@@ -31,7 +31,7 @@ or incompatible. The installer already offers firmware installation using
 
 The profile installs sudo and enables password-authenticated administration
 for wheel members. Desktop account creation in the installer suggests the
-wheel and video groups. For an existing account, an administrator can add
+wheel, video and dialer groups. For an existing account, an administrator can add
 only the appropriate membership using `pw groupmod`. Plasma, SDDM, the
 Breeze Dark default, Xwayland, PipeWire, WirePlumber, the OSS audio backend,
 Vulkan tools, Wi-Fi manager, the Rocky Linux userland and the included desktop
@@ -66,8 +66,9 @@ a 128-frame graph quantum. Observe audio timing and underruns with `pw-top`
 and restore adaptive quantum selection using `desktopctl audio-latency auto`.
 Suitable periods depend on the device and workload.
 
-The installer selects packages from the configured ABI-compatible repositories,
-including the native Wine Proton and Linux Steam utilities on amd64. CURRENT
+The installer selects graphics, virtualization and communications packages
+from the configured ABI-compatible repositories. Install the gaming runtime,
+NVIDIA guest driver, Steam, Vulkan and Proton inside CachyOS. CURRENT
 uses the Latest ports branch by default. `sudo desktopctl updates` refreshes
 package catalogues and previews ports upgrades. `sudo desktopctl upgrade`
 creates a boot environment when supported and runs the normal pkg upgrade
@@ -176,7 +177,6 @@ It can install FreeBSD ports packages supplying additional Linux libraries.
 
 ```
 linuxbox run native /path/to/linux/executable
-linuxbox install native linux-steam-utils
 linuxbox list
 ```
 
@@ -208,6 +208,122 @@ layout after authentication. Active providers, corrupt tables and pending
 GEOM edits are excluded from modification. Other filesystem formats, shrinking
 and partition movement remain in the project checklist.
 
+## High-performance guests and resource placement
+
+Bhyve provides modern VirtIO PCI block, network and input devices. The
+gaming profile pins virtual CPU threads to physical siblings, directs I/O
+workers to reserved host cores, wires guest memory, checks memory headroom
+including evictable ZFS ARC and learns disk read working sets. It also
+supports the GPU's physically allocated Resizable BAR and optional
+per-device interrupt affinity. Disjoint passthrough devices can be assigned
+to simultaneous guest profiles. The profile recovery journals preserve
+ownership and restore device drivers and interrupt affinity when a VM exits.
+
+See the bhyve examples for configuration details, cache warming and
+benchmark procedures. On the FreeBSD desktop, use:
+
+```
+sudo vmprofile status
+desktopctl vm-cache
+desktopctl devices
+```
+
+Use the provided `cachyos-guest-setup.sh` inside the installed CachyOS guest
+to install its current gaming packages, including the distro's Proton
+flavors. Obtain the NVIDIA driver matching the guest kernel through
+CachyOS. See the [CachyOS gaming guide](https://wiki.cachyos.org/configuration/gaming/).
+
+The design draws on QEMU's separation of virtual CPU and I/O execution,
+Xen's CPU placement and device-assignment model, VMware's CPU and memory
+reservations for latency-sensitive workloads, and Bottles' isolated
+application environments. The FreeBSD implementation combines those
+approaches with bhyve, LinuxBox, ZFS ARC, boot environments and jails.
+[QEMU I/O threads](https://www.qemu.org/docs/master/devel/multiple-iothreads.html),
+[Xen xl](https://xenbits.xenproject.org/docs/4.15-testing/man/xl.1.html),
+[VMware latency sensitivity](https://knowledge.broadcom.com/external/article/372084),
+[Bottles environments](https://docs.usebottles.com/getting-started/environments),
+[OpenZFS caching](https://openzfs.github.io/openzfs-docs/Performance%20and%20Tuning/Workload%20Tuning.html).
+
+## Wireless and mesh communications
+
+The installer requests Wireshark, MeshCore CLI, Reticulum, serial tools and
+pipx from Ports. The Meshtastic launcher installs the Python CLI in a
+private user environment on first use, retaining it for subsequent offline
+use. Connect to a serial device through its FreeBSD callout device path
+(such as `/dev/cuaU0`) or use a node's TCP address. The dialer group grants
+normal desktop accounts access to the serial devices. Configure the radio
+region and the Reticulum interfaces according to the actual hardware and
+network before transmitting.
+
+```
+desktopctl radios
+desktopctl wifi status
+sudo desktopctl wifi scan wlan0
+sudo desktopctl wifi reconnect wlan0
+meshcore-cli -s /dev/cuaU0 infos
+desktop-meshtastic --port /dev/cuaU1 --info
+desktop-meshtastic --update-client
+rnstatus
+```
+
+Native wireless scans now decode HE channel maps, 6 GHz operation, EHT
+operation and multi-link advertisements, and recognize sub-GHz (HaLow)
+capability elements. A scanned access point's advertised features and the
+host's negotiated mode are distinct measurements. Full 802.11ax, 6 GHz,
+802.11be and 802.11ah native operation requires additional work in net80211,
+LinuxKPI, firmware and drivers.
+[FreeBSD wireless status](https://www.freebsd.org/status/report-2026-07-2026-09/lkpi-wireless/),
+[experimental HE station work](https://lists.freebsd.org/archives/freebsd-wireless/2026-November/004526.html).
+
+Bluetooth controller reporting recognizes Core versions through 7.0, and
+hccontrol supports legacy and extended LE scans with a bounded duration
+and optional LE Coded PHY. Replace ubt0hci with the node shown by
+`hccontrol read_node_list`.
+
+```
+hccontrol -n ubt0hci read_local_version_information
+hccontrol -n ubt0hci le_read_local_supported_features
+hccontrol -n ubt0hci le_read_all_local_supported_features
+sudo desktopctl ble-scan ubt0hci extended
+```
+
+The all-features query requires a controller supporting the corresponding
+Bluetooth 6.0-or-later HCI command. Extended scanning requires an appropriate
+controller and its extended command mode. Switch between legacy and extended
+command modes after a controller reset during an idle session.
+The new scanning and feature-reporting paths are the foundation for further
+native GATT, SMP, HID, audio and Bluetooth 7.0 data-path development.
+[Bluetooth Core 7.0](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core_v7.0/out/en/index-en.html).
+
+The included radio gateway profile binds dedicated PCI or USB hardware to a
+Linux guest and joins other guests using an isolated VirtIO Ethernet network.
+Use Linux drivers for Wi-Fi 6/6E/7 and HaLow devices, and BlueZ for MeshCore
+or Meshtastic BLE connections. Protocol availability depends on the selected
+hardware, firmware, guest kernel and regulatory domain.
+[MeshCore CLI](https://github.com/meshcore-dev/meshcore-cli),
+[Meshtastic CLI](https://meshtastic.org/docs/software/python/cli/),
+[Reticulum](https://reticulum.network/),
+[Morse Micro HaLow driver](https://github.com/morsemicro/morse-driver).
+
+## Satmux and high-delay networks
+
+Satmux is relevant for remote development, package downloads and web traffic
+on lossy, high-RTT satellite connections. It multiplexes TCP streams across
+warm connections to a Linux relay and offers local SOCKS/HTTP proxy endpoints.
+The propagation delay of the satellite link remains. Use the current Linux
+client inside a development guest and configure individual tools to use its
+local proxy when needed. For example, with the Satmux client and ground relay
+already configured in the Fedora development environment:
+
+```
+linuxbox run fedora env ALL_PROXY=socks5h://127.0.0.1:1080 curl -I https://github.com/
+```
+
+Gaming and VR traffic use the direct network path. Satmux's Linux relay and
+client behavior on the target network require separate measurements, and
+the optional ground fetch changes the TLS endpoint to the trusted relay.
+[Satmux project](https://github.com/Th0rgal/satmux).
+
 ## References
 
 - [FreeBSD Handbook, desktop environments](https://docs.freebsd.org/en/books/handbook/desktop/)
@@ -217,4 +333,4 @@ and partition movement remain in the project checklist.
 - [Ports and packages](https://docs.freebsd.org/en/books/handbook/ports/)
 - [PipeWire OSS plugin](https://cgit.freebsd.org/ports/tree/audio/pipewire-spa-oss-ng/Makefile)
 - [PipeWire runtime settings](https://docs.pipewire.org/page_man_pipewire_1.html)
-- [Linux Steam utilities](https://cgit.freebsd.org/ports/tree/games/linux-steam-utils/Makefile)
+- [CachyOS gaming packages and Proton](https://wiki.cachyos.org/configuration/gaming/)

@@ -5,11 +5,15 @@ config=/vm/cachyos/bhyve.conf
 
 # Keep two physical cores (including SMT siblings) free of guest vCPU pins.
 host_cores=2
+# Warm the last guest read working set when the host has spare memory.
+cache_warm=2G
 
 # Detach HDMI/DisplayPort audio before the GPU, and restore the GPU first.
 device=pci0:2:0:1 hdac
 device=pci0:2:0:0 vgapci
 reset=pci0:2:0:0
+# Optional host CPU for the GPU's MSI/MSI-X interrupts (choose an I/O CPU).
+#irq_cpu=pci0:2:0:0 0
 
 # A dedicated USB controller, separate from the host's keyboard and storage.
 device=pci0:6:0:0 xhci

@@ -33,6 +33,9 @@
 #endif
 #include <sys/queue.h>
 #include <sys/errno.h>
+#include <sys/endian.h>
+#include <sys/file.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/ioctl.h>
 #include <sys/disk.h>
@@ -68,6 +71,29 @@
 #define BLOCKIF_NUMTHR	8
 #define BLOCKIF_MAXTHR	32
 
+/*
+ * On-disk read frequency hints for the next VM launch.  The little-endian
+ * format is shared with share/examples/bhyve/vmcache.py.  Only offsets and
+ * counts are stored; the actual data remains in the backing store and ARC.
+ */
+#define BLOCK_CACHE_MAGIC	"BHYVEC01"
+#define BLOCK_CACHE_SHIFT	20
+#define BLOCK_CACHE_BITS	14
+#define BLOCK_CACHE_ENTRIES	(1U << BLOCK_CACHE_BITS)
+
+struct block_cache_entry {
+	uint64_t chunk;
+	uint64_t hits;
+};
+
+struct block_cache_profile {
+	char magic[8];
+	uint64_t media_size;
+	uint64_t chunk_size;
+	uint64_t count;
+	struct block_cache_entry entries[BLOCK_CACHE_ENTRIES];
+};
+
 static const struct config_option blockif_config_options[] = {
 	{ "path", CONFIG_OPTION_STRING },
 	{ "nocache", CONFIG_OPTION_BOOL },
@@ -79,6 +105,7 @@ static const struct config_option blockif_config_options[] = {
 	{ "bootindex", CONFIG_OPTION_INTEGER },
 	{ "io_threads", CONFIG_OPTION_INTEGER },
 	{ "sequential", CONFIG_OPTION_BOOL },
+	{ "cache_profile", CONFIG_OPTION_STRING },
 };
 
 const struct config_option_set blockif_config_option_set = {
@@ -110,6 +137,7 @@ struct blockif_elem {
 	off_t		     be_end;
 	uint64_t	     be_sequence;
 	unsigned int	     be_dependencies;
+	off_t		     be_read_size;
 };
 
 struct blockif_ctxt {
@@ -136,6 +164,8 @@ struct blockif_ctxt {
 	blockif_resize_cb	*bc_resize_cb;
 	void			*bc_resize_cb_arg;
 	struct mevent		*bc_resize_event;
+	int			bc_cache_fd;
+	struct block_cache_profile *bc_cache;
 
 	/* Request elements and free/pending/busy queues */
 	TAILQ_HEAD(, blockif_elem) bc_freeq;
@@ -157,6 +187,106 @@ struct blockif_sig_elem {
 static struct blockif_sig_elem *blockif_bse_head;
 
 static void
+blockif_cache_open(struct blockif_ctxt *bc, const char *path,
+    const struct stat *disk)
+{
+	struct block_cache_profile *profile;
+	struct stat st;
+	struct {
+		char magic[8];
+		uint64_t media_size, chunk_size, count;
+	} header;
+	int fd;
+
+	fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK,
+	    0600);
+	if (fd == -1)
+		goto fail;
+	if (flock(fd, LOCK_EX | LOCK_NB) == -1 || fstat(fd, &st) == -1)
+		goto fail;
+	if (!S_ISREG(st.st_mode) || st.st_nlink != 1 ||
+	    st.st_uid != geteuid() || (st.st_mode & 022) != 0 ||
+	    (st.st_dev == disk->st_dev && st.st_ino == disk->st_ino)) {
+		errno = EINVAL;
+		goto fail;
+	}
+	if (st.st_size == 0) {
+		if (ftruncate(fd, sizeof(*profile)) == -1)
+			goto fail;
+	} else if (st.st_size != sizeof(*profile) ||
+	    pread(fd, &header, sizeof(header), 0) != sizeof(header) ||
+	    memcmp(header.magic, BLOCK_CACHE_MAGIC, sizeof(header.magic)) != 0 ||
+	    le64toh(header.chunk_size) != (1U << BLOCK_CACHE_SHIFT) ||
+	    le64toh(header.count) != BLOCK_CACHE_ENTRIES) {
+		errno = EINVAL;
+		goto fail;
+	}
+	profile = mmap(NULL, sizeof(*profile), PROT_READ | PROT_WRITE,
+	    MAP_SHARED, fd, 0);
+	if (profile == MAP_FAILED)
+		goto fail;
+	if (st.st_size == 0 ||
+	    le64toh(profile->media_size) != (uint64_t)bc->bc_size) {
+		memset(profile, 0, sizeof(*profile));
+		memcpy(profile->magic, BLOCK_CACHE_MAGIC, sizeof(profile->magic));
+		profile->media_size = htole64(bc->bc_size);
+		profile->chunk_size = htole64(1U << BLOCK_CACHE_SHIFT);
+		profile->count = htole64(BLOCK_CACHE_ENTRIES);
+	} else {
+		/* Age the previous working set so new workloads can replace it. */
+		for (unsigned int i = 0; i < BLOCK_CACHE_ENTRIES; i++)
+			profile->entries[i].hits =
+			    htole64(le64toh(profile->entries[i].hits) / 2);
+	}
+	bc->bc_cache_fd = fd;
+	bc->bc_cache = profile;
+	return;
+
+fail:
+	warn("Cannot open block read cache profile %s", path);
+	if (fd != -1)
+		close(fd);
+}
+
+static void
+blockif_cache_close(struct blockif_ctxt *bc)
+{
+	if (bc->bc_cache == NULL)
+		return;
+	munmap(bc->bc_cache, sizeof(*bc->bc_cache));
+	close(bc->bc_cache_fd);
+}
+
+/* Called with bc_mtx held.  Bound work even for a very large guest request. */
+static void
+blockif_cache_record(struct blockif_ctxt *bc, off_t offset, off_t length)
+{
+	struct block_cache_entry *entry;
+	uint64_t chunk, last, slot, hits;
+
+	if (bc->bc_cache == NULL || offset < 0 || length <= 0 ||
+	    offset >= bc->bc_size)
+		return;
+	length = MIN(length, bc->bc_size - offset);
+	chunk = (uint64_t)offset >> BLOCK_CACHE_SHIFT;
+	last = (uint64_t)(offset + length - 1) >> BLOCK_CACHE_SHIFT;
+	last = MIN(last, chunk + 63);
+	for (; chunk <= last; chunk++) {
+		slot = (chunk * UINT64_C(11400714819323198485)) >>
+		    (64 - BLOCK_CACHE_BITS);
+		entry = &bc->bc_cache->entries[slot];
+		hits = le64toh(entry->hits);
+		if (hits == 0 || le64toh(entry->chunk) == chunk) {
+			entry->chunk = htole64(chunk);
+			entry->hits = htole64(MIN(hits, UINT32_MAX - 1) + 1);
+		} else {
+			/* Keep frequently reused chunks across hash collisions. */
+			entry->hits = htole64(hits - 1);
+		}
+	}
+}
+
+static void
 blockif_enqueue(struct blockif_ctxt *bc, struct blockif_req *breq,
 		enum blockop op)
 {
@@ -170,6 +300,7 @@ blockif_enqueue(struct blockif_ctxt *bc, struct blockif_req *breq,
 	be->be_op = op;
 	be->be_sequence = bc->bc_sequence++;
 	be->be_dependencies = 0;
+	be->be_read_size = 0;
 	/* The caller may reuse its request as soon as its callback finishes. */
 	be->be_start = breq->br_offset;
 	be->be_end = OFF_MAX;
@@ -230,6 +361,8 @@ blockif_complete(struct blockif_ctxt *bc, struct blockif_elem *be)
 		TAILQ_REMOVE(&bc->bc_busyq, be, be_link);
 	else
 		TAILQ_REMOVE(&bc->bc_pendq, be, be_link);
+	if (be->be_read_size != 0)
+		blockif_cache_record(bc, be->be_start, be->be_read_size);
 	wake = be->be_op == BOP_FLUSH;
 	if (bc->bc_sequential && be->be_op != BOP_FLUSH) {
 		TAILQ_FOREACH(next, &bc->bc_pendq, be_link) {
@@ -411,6 +544,10 @@ blockif_proc(struct blockif_ctxt *bc, struct blockif_elem *be, uint8_t *buf)
 	}
 
 done:
+	if (be->be_op == BOP_READ && err == 0 && be->be_start >= 0 &&
+	    be->be_end > be->be_start && br->br_resid >= 0 &&
+	    br->br_resid <= be->be_end - be->be_start)
+		be->be_read_size = be->be_end - be->be_start - br->br_resid;
 	/* blockif_cancel() may be waiting with both the backend and device locks. */
 	atomic_store_rel_int(&be->be_status, BST_DONE);
 
@@ -539,6 +676,7 @@ blockif_open_queues(nvlist_t *nvl, const char *ident, unsigned int queues)
 	char tname[MAXCOMLEN + 1];
 	char name[MAXPATHLEN];
 	const char *path, *pssval, *ssval, *bootindex_val, *threads_val, *errstr;
+	const char *cache_path;
 	char *cp;
 	struct blockif_ctxt *bc;
 	struct stat sbuf;
@@ -732,6 +870,9 @@ blockif_open_queues(nvlist_t *nvl, const char *ident, unsigned int queues)
 	bc->bc_psectoff = psectoff;
 	bc->bc_sequential = get_config_bool_node_default(nvl, "sequential",
 	    queues == 1);
+	cache_path = get_config_value_node(nvl, "cache_profile");
+	if (cache_path != NULL && (extra & O_DIRECT) == 0)
+		blockif_cache_open(bc, cache_path, &sbuf);
 	bc->bc_nreqs = nreqs;
 	if (pthread_mutex_init(&bc->bc_mtx, NULL) != 0)
 		goto err;
@@ -776,6 +917,7 @@ err:
 			pthread_mutex_destroy(&bc->bc_mtx);
 		if (bc->bc_work_done_cond != NULL)
 			pthread_cond_destroy(&bc->bc_work_done_cond);
+		blockif_cache_close(bc);
 		free(bc);
 	}
 	if (fd >= 0)
@@ -809,6 +951,10 @@ blockif_resized(int fd, enum ev_type type __unused, void *arg)
 		return;
 	}
 	bc->bc_size = mediasize;
+	if (bc->bc_cache != NULL) {
+		memset(bc->bc_cache->entries, 0, sizeof(bc->bc_cache->entries));
+		bc->bc_cache->media_size = htole64(mediasize);
+	}
 	pthread_mutex_unlock(&bc->bc_mtx);
 	/* Frontends may hold their device lock while submitting requests. */
 	bc->bc_resize_cb(bc, bc->bc_resize_cb_arg, mediasize);
@@ -1021,6 +1167,7 @@ blockif_close(struct blockif_ctxt *bc)
 	 */
 	bc->bc_magic = 0;
 	close(bc->bc_fd);
+	blockif_cache_close(bc);
 	pthread_mutex_destroy(&bc->bc_mtx);
 	pthread_cond_destroy(&bc->bc_cond);
 	pthread_cond_destroy(&bc->bc_work_done_cond);

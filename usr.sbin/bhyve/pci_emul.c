@@ -2314,11 +2314,19 @@ pci_cfgrw(int in, int bus, int slot, int func, int coff, int bytes,
 	}
 
 	/*
-	 * Ignore all writes beyond the standard config space and return all
-	 * ones on reads.
+	 * Extended capabilities are supplied explicitly by the device model.
+	 * Never forward guest writes to extended physical configuration space.
 	 */
 	if (coff >= PCI_REGMAX + 1) {
 		if (in) {
+			pe = pi->pi_d;
+			if (pe->pe_ext_cfgread != NULL) {
+				pthread_mutex_lock(&pi->pi_cfg_lock);
+				needcfg = pe->pe_ext_cfgread(pi, coff, bytes, valp);
+				pthread_mutex_unlock(&pi->pi_cfg_lock);
+				if (needcfg == 0)
+					return;
+			}
 			*valp = 0xffffffff;
 			/*
 			 * Extended capabilities begin at offset 256 in config

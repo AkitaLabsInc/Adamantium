@@ -196,8 +196,13 @@ vi_modern_set_status(struct virtio_softc *vs, uint8_t status)
 		if ((vs->vs_negotiated_caps & VIRTIO_F_VERSION_1) == 0 ||
 		    (vs->vs_negotiated_caps & ~vc->vc_hv_caps) != 0)
 			status &= ~VIRTIO_CONFIG_S_FEATURES_OK;
-		else if (vc->vc_apply_features != NULL)
+		else if (vc->vc_apply_features != NULL) {
 			vc->vc_apply_features(vs, vs->vs_negotiated_caps);
+			if ((vs->vs_status & VIRTIO_CONFIG_S_NEEDS_RESET) != 0) {
+				status |= VIRTIO_CONFIG_S_NEEDS_RESET;
+				status &= ~VIRTIO_CONFIG_S_FEATURES_OK;
+			}
+		}
 	}
 	if ((status & VIRTIO_CONFIG_S_FEATURES_OK) == 0)
 		status &= ~VIRTIO_CONFIG_STATUS_DRIVER_OK;
@@ -324,10 +329,7 @@ vi_pci_modern_read(struct pci_devinst *pi, int baridx, uint64_t offset,
 	    (uint64_t)size <= sizeof(struct virtio_pci_common_cfg) - offset) {
 		value = vi_modern_common_read(vs, offset, size);
 	} else if (offset == VI_MODERN_ISR && size == 1) {
-		value = vs->vs_isr;
-		vs->vs_isr = 0;
-		if (value != 0)
-			pci_lintr_deassert(pi);
+		value = vi_read_isr(vs);
 	} else if (offset >= VI_MODERN_DEVICE && vc->vc_cfgread != NULL &&
 	    offset - VI_MODERN_DEVICE < vc->vc_cfgsize &&
 	    (uint64_t)size <= vc->vc_cfgsize - (offset - VI_MODERN_DEVICE)) {

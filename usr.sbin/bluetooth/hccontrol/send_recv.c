@@ -36,10 +36,60 @@
 #include <sys/endian.h>
 #include <assert.h>
 #include <errno.h>
+#include <limits.h>
+#include <poll.h>
+#include <time.h>
 #include <netgraph/bluetooth/include/ng_hci.h>
 #include <string.h>
 #include <unistd.h>
 #include "hccontrol.h"
+
+static int64_t
+hci_now(void)
+{
+	struct timespec now;
+
+	if (clock_gettime(CLOCK_MONOTONIC, &now) == -1)
+		return (-1);
+	return ((int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000);
+}
+
+/* Bound waits even when unrelated asynchronous events are arriving. */
+static int
+hci_recv_until(int s, char *buffer, int *size, int64_t deadline)
+{
+	struct pollfd pfd = { .fd = s, .events = POLLIN };
+	int64_t now, remaining;
+	int n;
+
+	for (;;) {
+		now = hci_now();
+		if (now < 0)
+			return (ERROR);
+		remaining = deadline - now;
+		if (remaining <= 0) {
+			errno = ETIMEDOUT;
+			return (ERROR);
+		}
+		n = poll(&pfd, 1, remaining > INT_MAX ? INT_MAX : remaining);
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n < 0)
+			return (ERROR);
+		if (n == 0)
+			continue;
+		n = recv(s, buffer, *size, MSG_DONTWAIT);
+		if (n < 0 && (errno == EINTR || errno == EAGAIN))
+			continue;
+		if (n <= 0) {
+			if (n == 0)
+				errno = EIO;
+			return (ERROR);
+		}
+		*size = n;
+		return (OK);
+	}
+}
 
 /* Send HCI request to the unit */
 int
@@ -47,6 +97,7 @@ hci_request(int s, int opcode, char const *cp, int cp_size, char *rp, int *rp_si
 {
 	char			 buffer[512];
 	int			 n;
+	int64_t deadline;
 	ng_hci_cmd_pkt_t	*c = (ng_hci_cmd_pkt_t *) buffer;
 	ng_hci_event_pkt_t	*e = (ng_hci_event_pkt_t *) buffer;
 
@@ -69,9 +120,13 @@ hci_request(int s, int opcode, char const *cp, int cp_size, char *rp, int *rp_si
 	if (hci_send(s, buffer, sizeof(*c) + cp_size) == ERROR)
 		return (ERROR);
 
+	deadline = hci_now();
+	if (deadline < 0)
+		return (ERROR);
+	deadline += (int64_t)timeout * 1000;
 again:
 	n = sizeof(buffer);
-	if (hci_recv(s, buffer, &n) == ERROR)
+	if (hci_recv_until(s, buffer, &n, deadline) == ERROR)
 		return (ERROR);
 
 	if (n < sizeof(*e)) {
@@ -83,18 +138,31 @@ again:
 		errno = EIO;
 		return (ERROR);
 	}
+	if (e->length != n - (int)sizeof(*e)) {
+		errno = EMSGSIZE;
+		return (ERROR);
+	}
 
 	switch (e->event) {
 	case NG_HCI_EVENT_COMMAND_COMPL: {
 		ng_hci_command_compl_ep	*cc = 
 				(ng_hci_command_compl_ep *)(e + 1);
 
+		if (n < (int)(sizeof(*e) + sizeof(*cc))) {
+			errno = EMSGSIZE;
+			return (ERROR);
+		}
 		cc->opcode = le16toh(cc->opcode);
 
 		if (cc->opcode == 0x0000 || cc->opcode != opcode)
 			goto again; 
 
 		n -= (sizeof(*e) + sizeof(*cc));
+		if (n == 0) {
+			errno = EMSGSIZE;
+			return (ERROR);
+		}
+		memset(rp, 0, *rp_size);
 		if (n < *rp_size)
 			*rp_size = n;
 
@@ -105,11 +173,16 @@ again:
 		ng_hci_command_status_ep	*cs = 
 				(ng_hci_command_status_ep *)(e + 1);
 
+		if (n < (int)(sizeof(*e) + sizeof(*cs))) {
+			errno = EMSGSIZE;
+			return (ERROR);
+		}
 		cs->opcode = le16toh(cs->opcode);
 
 		if (cs->opcode == 0x0000 || cs->opcode != opcode)
 			goto again; 
 
+		memset(rp, 0, *rp_size);
 		*rp_size = 1;
 		*rp = cs->status;
 		} break;
@@ -146,40 +219,12 @@ hci_send(int s, char const *buffer, int size)
 int
 hci_recv(int s, char *buffer, int *size)
 {
-	struct timeval	tv;
-	fd_set		rfd;
-	int		n;
+	int64_t now = hci_now();
 
 	assert(buffer != NULL);
 	assert(size != NULL);
 	assert(*size > sizeof(ng_hci_event_pkt_t));
-
-again:
-	FD_ZERO(&rfd);
-	FD_SET(s, &rfd);
-
-	tv.tv_sec = timeout;
-	tv.tv_usec = 0;
-
-	n = select(s + 1, &rfd, NULL, NULL, &tv);
-	if (n <= 0) {
-		if (n < 0) {
-			if (errno == EINTR)
-				goto again;
-		} else
-			errno = ETIMEDOUT;
-
+	if (now < 0)
 		return (ERROR);
-	}
-
-	assert(FD_ISSET(s, &rfd));
-
-	n = recv(s, buffer, *size, 0);
-	if (n < 0)
-		return (ERROR);
-
-	*size = n;
-
-	return (OK);
+	return (hci_recv_until(s, buffer, size, now + (int64_t)timeout * 1000));
 } /* hci_recv */
-

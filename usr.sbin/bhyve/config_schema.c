@@ -59,6 +59,7 @@ static const struct config_option config_options[] = {
 	{ "monitor.no_reboot", CONFIG_OPTION_BOOL },
 
 	{ "vcpu.N.cpuset", CONFIG_OPTION_STRING },
+	{ "io.cpuset", CONFIG_OPTION_STRING },
 	{ "domains.N.size", CONFIG_OPTION_STRING },
 	{ "domains.N.domain_policy", CONFIG_OPTION_STRING },
 	{ "domains.N.cpus", CONFIG_OPTION_STRING },
@@ -84,8 +85,10 @@ static const struct config_option config_options[] = {
 	{ "pci.B.S.F.port.N.bootindex", CONFIG_OPTION_INTEGER },
 	{ "pci.B.S.F.port.N.io_threads", CONFIG_OPTION_INTEGER },
 	{ "pci.B.S.F.port.N.sequential", CONFIG_OPTION_BOOL },
+	{ "pci.B.S.F.port.N.cache_profile", CONFIG_OPTION_STRING },
 
 	{ "pci.B.S.F.backend", CONFIG_OPTION_STRING },
+	{ "pci.B.S.F.rx_direct", CONFIG_OPTION_BOOL },
 	{ "pci.B.S.F.type", CONFIG_OPTION_STRING },
 	{ "pci.B.S.F.peerhook", CONFIG_OPTION_STRING },
 	{ "pci.B.S.F.socket", CONFIG_OPTION_STRING },

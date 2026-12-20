@@ -1684,7 +1684,11 @@ enum ieee80211_elemid_ext {
 	IEEE80211_ELEMID_EXT_OCT_SOURCE			= 91,
 	IEEE80211_ELEMID_EXT_REJECTED_GROUPS		= 92,
 	IEEE80211_ELEMID_EXT_ANTI_CLOGGING_TAOKEN_CONTAINER = 93,
-	/* 94-255 reserved. */
+	/* 94-105 reserved. */
+	IEEE80211_ELEMID_EXT_EHT_OPER			= 106,
+	IEEE80211_ELEMID_EXT_MULTI_LINK			= 107,
+	IEEE80211_ELEMID_EXT_EHT_CAPA			= 108,
+	/* Other extension IDs are not decoded here. */
 };
 
 struct ieee80211_tim_ie {
@@ -1890,6 +1894,7 @@ struct ieee80211_csa_ie {
 #define	RSN_ASE_8021X_SUITE_B_SHA256	11
 #define	RSN_ASE_8021X_SUITE_B_SHA384	12
 #define	RSN_ASE_FT_8021X_SHA384	13
+#define	RSN_ASE_OWE		18
 
 /* 802.11-2016 Figure 9-257 - RSN Capabilities (2 byte field) */
 #define	RSN_CAP_PREAUTH		0x0001

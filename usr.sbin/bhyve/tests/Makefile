@@ -4,7 +4,7 @@ ATF_TESTS_SH+=	bhyve_test
 
 PLAIN_TESTS_C+=	virtio_pci_test block_if_test
 .PATH: ${SRCTOP}/usr.sbin/bhyve
-SRCS.virtio_pci_test=	virtio_pci_test.c virtio.c virtio_pci.c
+SRCS.virtio_pci_test=	virtio_pci_test.c virtio.c virtio_pci.c iov.c
 CFLAGS.virtio_pci_test=	-I${SRCTOP}/usr.sbin/bhyve -I${SRCTOP}/sys \
 	-DWITHOUT_CAPSICUM
 LIBADD.virtio_pci_test=	pthread md

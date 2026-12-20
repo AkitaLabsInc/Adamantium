@@ -162,10 +162,17 @@ hci_ver2str(int ver)
 		/* 0x08 */ "Bluetooth HCI Specification 4.2",
 		/* 0x09 */ "Bluetooth HCI Specification 5.0",
 		/* 0x0a */ "Bluetooth HCI Specification 5.1",
-		/* 0x0b */ "Bluetooth HCI Specification 5.2"
+		/* 0x0b */ "Bluetooth HCI Specification 5.2",
+		/* 0x0c */ "Bluetooth HCI Specification 5.3",
+		/* 0x0d */ "Bluetooth HCI Specification 5.4",
+		/* 0x0e */ "Bluetooth HCI Specification 6.0",
+		/* 0x0f */ "Bluetooth HCI Specification 6.1",
+		/* 0x10 */ "Bluetooth HCI Specification 6.2",
+		/* 0x11 */ "Bluetooth HCI Specification 6.3",
+		/* 0x12 */ "Bluetooth HCI Specification 7.0"
 	};
 
-	return (ver >= SIZE(t)? "?" : t[ver]);
+	return (ver < 0 || ver >= SIZE(t)? "?" : t[ver]);
 } /* hci_ver2str */
 
 char const *
@@ -183,10 +190,17 @@ hci_lmpver2str(int ver)
 		/* 0x08 */ "Bluetooth LMP 4.2",
 		/* 0x09 */ "Bluetooth LMP 5.0",
 		/* 0x0a */ "Bluetooth LMP 5.1",
-		/* 0x0b */ "Bluetooth LMP 5.2"
+		/* 0x0b */ "Bluetooth LMP 5.2",
+		/* 0x0c */ "Bluetooth LMP 5.3",
+		/* 0x0d */ "Bluetooth LMP 5.4",
+		/* 0x0e */ "Bluetooth LMP 6.0",
+		/* 0x0f */ "Bluetooth LMP 6.1",
+		/* 0x10 */ "Bluetooth LMP 6.2",
+		/* 0x11 */ "Bluetooth LMP 6.3",
+		/* 0x12 */ "Bluetooth LMP 7.0"
 	};
 
-	return (ver >= SIZE(t)? "?" : t[ver]);
+	return (ver < 0 || ver >= SIZE(t)? "?" : t[ver]);
 } /* hci_lmpver2str */
 
 char const *
@@ -3086,23 +3100,23 @@ hci_le_features2str(uint8_t *features, char *buffer, int size)
 		/* 1 */ "<LE Power Control Request> ",
 		/* 2 */ "<LE Power Change Indication> ",
 		/* 3 */ "<LE Path Loss Monitoring> ",
-		/* 4 */ "<Reserved for future use> ",
-		/* 5 */ "<Unknown 4.5> ",
-		/* 6 */ "<Unknown 4.6> ",
-		/* 7 */ "<Unknown 4.7> "
+		/* 4 */ "<Periodic advertising ADI support> ",
+		/* 5 */ "<Connection subrating> ",
+		/* 6 */ "<Connection subrating (host support)> ",
+		/* 7 */ "<Channel classification> "
 	},
 	{ /* byte 5 */
-		/* 0 */ "<Unknown 5.0> ",
-		/* 1 */ "<Unknown 5.1> ",
-		/* 2 */ "<Unknown 5.2> ",
-		/* 3 */ "<Unknown 5.3> ",
-		/* 4 */ "<Unknown 5.4> ",
-		/* 5 */ "<Unknown 5.5> ",
-		/* 6 */ "<Unknown 5.6> ",
-		/* 7 */ "<Unknown 5.7> "
+		/* 0 */ "<Advertising coding selection> ",
+		/* 1 */ "<Advertising coding selection (host support)> ",
+		/* 2 */ "<Decision-based advertising filtering> ",
+		/* 3 */ "<PAwR advertiser> ",
+		/* 4 */ "<PAwR scanner> ",
+		/* 5 */ "<Unsegmented framed mode> ",
+		/* 6 */ "<Channel sounding> ",
+		/* 7 */ "<Channel sounding (host support)> "
 	},
 	{ /* byte 6 */
-		/* 0 */ "<Unknown 6.0> ",
+		/* 0 */ "<Channel sounding tone quality indication> ",
 		/* 1 */ "<Unknown 6.1> ",
 		/* 2 */ "<Unknown 6.2> ",
 		/* 3 */ "<Unknown 6.3> ",
@@ -3119,7 +3133,7 @@ hci_le_features2str(uint8_t *features, char *buffer, int size)
 		/* 4 */ "<Unknown 7.4> ",
 		/* 5 */ "<Unknown 7.5> ",
 		/* 6 */ "<Unknown 7.6> ",
-		/* 7 */ "<Unknown 7.7> "
+		/* 7 */ "<LL extended feature set> "
 	}};
 
 	if (buffer != NULL && size > 0) {

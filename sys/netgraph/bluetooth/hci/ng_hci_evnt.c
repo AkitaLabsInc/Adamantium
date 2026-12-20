@@ -95,6 +95,11 @@ ng_hci_process_event(ng_hci_unit_p unit, struct mbuf *event)
 		return (ENOBUFS);
 
 	hdr = mtod(event, ng_hci_event_pkt_t *);
+	if (hdr->type != NG_HCI_EVENT_PKT ||
+	    m_length(event, NULL) != sizeof(*hdr) + hdr->length) {
+		NG_FREE_M(event);
+		return (EMSGSIZE);
+	}
 
 	NG_HCI_INFO(
 "%s: %s - got HCI event=%#x, length=%d\n",
@@ -376,97 +381,95 @@ sync_con_queue(ng_hci_unit_p unit, ng_hci_unit_con_p con, int completed)
 /* le meta event */
 /* Inquiry result event */
 static int
-le_advertizing_report(ng_hci_unit_p unit, struct mbuf *event)
+le_advertizing_report(ng_hci_unit_p unit, struct mbuf *event, bool extended)
 {
-	ng_hci_le_advertising_report_ep	*ep = NULL;
-	ng_hci_neighbor_p		 n = NULL;
-	bdaddr_t			 bdaddr;
-	int				 error = 0;
-	int				 num_reports = 0;
-	u_int8_t addr_type;
+	ng_hci_le_advreport legacy;
+	ng_hci_le_ext_advreport ext;
+	ng_hci_neighbor_p neighbor;
+	bdaddr_t bdaddr;
+	uint8_t reports, addr_type, length, rssi;
+	bool complete;
+	int offset, remaining, header_size, trailer, link_type, error = 0;
 
-	NG_HCI_M_PULLUP(event, sizeof(*ep));
-	if (event == NULL)
-		return (ENOBUFS);
-
-	ep = mtod(event, ng_hci_le_advertising_report_ep *);
-	num_reports = ep->num_reports;
-	m_adj(event, sizeof(*ep));
-	ep = NULL;
-
-	for (; num_reports > 0; num_reports --) {
-		/* event_type */
-		m_adj(event, sizeof(u_int8_t));
-
-		/* Get remote unit address */
-		NG_HCI_M_PULLUP(event, sizeof(u_int8_t));
-		if (event == NULL) {
-			error = ENOBUFS;
+	remaining = m_length(event, NULL);
+	if (remaining < 1) {
+		error = EMSGSIZE;
+		goto out;
+	}
+	m_copydata(event, 0, 1, &reports);
+	offset = 1;
+	remaining--;
+	for (int i = 0; i < reports; i++) {
+		if (extended) {
+			header_size = sizeof(ext);
+			trailer = 0;
+			if (remaining < header_size) {
+				error = EMSGSIZE;
+				goto out;
+			}
+			m_copydata(event, offset, header_size, (caddr_t)&ext);
+			bdaddr = ext.bdaddr;
+			addr_type = ext.addr_type;
+			length = ext.length_data;
+			rssi = ext.rssi;
+			complete = (le16toh(ext.event_type) &
+			    NG_HCI_LE_EXT_ADV_DATA_STATUS) == 0;
+		} else {
+			header_size = offsetof(ng_hci_le_advreport, data);
+			trailer = 1;
+			if (remaining < header_size + trailer) {
+				error = EMSGSIZE;
+				goto out;
+			}
+			m_copydata(event, offset, header_size, (caddr_t)&legacy);
+			bdaddr = legacy.bdaddr;
+			addr_type = legacy.addr_type;
+			length = legacy.length_data;
+			if (length > NG_HCI_SCAN_RESPONSE_DATA_MAX) {
+				error = EMSGSIZE;
+				goto out;
+			}
+			complete = true;
+		}
+		offset += header_size;
+		remaining -= header_size;
+		if (remaining < length + trailer) {
+			error = EMSGSIZE;
 			goto out;
 		}
-		addr_type = *mtod(event, u_int8_t *);
-		m_adj(event, sizeof(u_int8_t));
+		if (!extended)
+			m_copydata(event, offset + length, 1, &rssi);
 
-		m_copydata(event, 0, sizeof(bdaddr), (caddr_t) &bdaddr);
-		m_adj(event, sizeof(bdaddr));
-		
-		/* Lookup entry in the cache */
-		n = ng_hci_get_neighbor(unit, &bdaddr, (addr_type) ? NG_HCI_LINK_LE_RANDOM:NG_HCI_LINK_LE_PUBLIC);
-		if (n == NULL) {
-			/* Create new entry */
-			n = ng_hci_new_neighbor(unit);
-			if (n == NULL) {
-				error = ENOMEM;
-				break;
-			}
-			bcopy(&bdaddr, &n->bdaddr, sizeof(n->bdaddr));
-			n->addrtype = (addr_type)? NG_HCI_LINK_LE_RANDOM :
-			  NG_HCI_LINK_LE_PUBLIC;
-			
-		} else
-			getmicrotime(&n->updated);
-		
-		{
-			/* 
-			 * TODO: Make these information 
-			 * Available from userland.
-			 */
-			u_int8_t length_data;
-			
-			event = m_pullup(event, sizeof(u_int8_t));
-			if(event == NULL){
-				NG_HCI_WARN("%s: Event datasize Pullup Failed\n", __func__);
-				goto out;
-			}
-			length_data = *mtod(event, u_int8_t *);
-			m_adj(event, sizeof(u_int8_t));
-			n->extinq_size = (length_data < NG_HCI_EXTINQ_MAX)?
-				length_data : NG_HCI_EXTINQ_MAX;
-			
-			/*Advertizement data*/
-			event = m_pullup(event, n->extinq_size);
-			if(event == NULL){
-				NG_HCI_WARN("%s: Event data pullup Failed\n", __func__);
-				goto out;
-			}
-			m_copydata(event, 0, n->extinq_size, n->extinq_data);
-			m_adj(event, n->extinq_size);
-			event = m_pullup(event, sizeof(char ));
-			/*Get RSSI*/
-			if(event == NULL){
-				NG_HCI_WARN("%s: Event rssi pull up Failed\n", __func__);
-				
-				goto out;
-			}				
-			n->page_scan_mode = *mtod(event, char *);
-			m_adj(event, sizeof(u_int8_t));
+		/* Anonymous and incomplete extended reports are for raw readers. */
+		if (addr_type <= 3 && complete) {
+			link_type = (addr_type & 1) != 0 ?
+			    NG_HCI_LINK_LE_RANDOM : NG_HCI_LINK_LE_PUBLIC;
+			neighbor = ng_hci_get_neighbor(unit, &bdaddr, link_type);
+			if (neighbor == NULL) {
+				neighbor = ng_hci_new_neighbor(unit);
+				if (neighbor == NULL) {
+					error = ENOMEM;
+					goto out;
+				}
+				neighbor->bdaddr = bdaddr;
+				neighbor->addrtype = link_type;
+			} else
+				getmicrotime(&neighbor->updated);
+			neighbor->extinq_size = MIN(length, NG_HCI_EXTINQ_MAX);
+			if (neighbor->extinq_size != 0)
+				m_copydata(event, offset, neighbor->extinq_size,
+				    neighbor->extinq_data);
+			neighbor->page_scan_mode = rssi;
 		}
+		offset += length + trailer;
+		remaining -= length + trailer;
 	}
- out:
+	if (remaining != 0)
+		error = EMSGSIZE;
+out:
 	NG_FREE_M(event);
-
 	return (error);
-} /* inquiry_result */
+}
 
 static int le_connection_complete(ng_hci_unit_p unit, struct mbuf *event)
 {
@@ -580,35 +583,26 @@ static int le_connection_update(ng_hci_unit_p unit, struct mbuf *event)
 static int
 le_event(ng_hci_unit_p unit, struct mbuf *event)
 {
-	int error = 0;
-	ng_hci_le_ep *lep;
+	uint8_t subevent;
 
-	NG_HCI_M_PULLUP(event, sizeof(*lep));
-	if(event ==NULL){
-		return ENOBUFS;
-	}
-	lep = mtod(event, ng_hci_le_ep *);
-	m_adj(event, sizeof(*lep));
-	switch(lep->subevent_code){
+	NG_HCI_M_PULLUP(event, sizeof(ng_hci_le_ep));
+	if (event == NULL)
+		return (ENOBUFS);
+	subevent = mtod(event, ng_hci_le_ep *)->subevent_code;
+	m_adj(event, sizeof(ng_hci_le_ep));
+	switch (subevent) {
 	case NG_HCI_LEEV_CON_COMPL:
-		le_connection_complete(unit, event);
-		break;
+		return (le_connection_complete(unit, event));
 	case NG_HCI_LEEV_ADVREP:
-		le_advertizing_report(unit, event);
-		break;
+		return (le_advertizing_report(unit, event, false));
+	case NG_HCI_LEEV_EXT_ADVREP:
+		return (le_advertizing_report(unit, event, true));
 	case NG_HCI_LEEV_CON_UPDATE_COMPL:
-		le_connection_update(unit, event);
-		break;
-	case NG_HCI_LEEV_READ_REMOTE_FEATURES_COMPL:
-		//TBD
-	  /*FALLTHROUGH*/
-	case NG_HCI_LEEV_LONG_TERM_KEY_REQUEST:
-		//TBD
-	  /*FALLTHROUGH*/
+		return (le_connection_update(unit, event));
 	default:
-	  	NG_FREE_M(event);
+		NG_FREE_M(event);
+		return (0);
 	}
-	return error;
 }
 
 /* Inquiry result event */

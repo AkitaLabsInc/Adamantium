@@ -50,9 +50,12 @@ the desktop.  A restore executable should be safe to retry.
 
 The optional host_cores setting selects whole physical CPU groups using the
 host's scheduling topology, maps each guest core's virtual threads to hardware
-siblings and leaves the specified number of physical cores outside the guest
-vCPU placement.  The normal host scheduler may still schedule other work on
-the selected CPUs.  Omit host_cores to configure vcpu.N.cpuset manually.
+siblings and reserves the specified number of physical cores outside the guest
+vCPU placement. It avoids single-CPU vCPU pins in existing profile journals.
+The selected host CPUs become the default io.cpuset for bhyve's event loop and
+device workers. An explicit io.cpuset overrides that selection. The normal
+host scheduler may schedule other work on guest CPUs. Omit host_cores to
+configure vcpu.N.cpuset manually.
 The sample configuration also requests 4 GiB of host memory headroom and uses
 modern VirtIO block with eight request queues.  memory.host_reserve checks
 free, inactive and evictable ZFS ARC memory at guest startup, helping reject a
@@ -60,6 +63,11 @@ VM allocation that would cause memory pressure.  Cooperating root launches
 serialize this check and their memory setup, including wiring for passthrough
 guests.  The kernel manages subsequent reclaim and concurrent workloads.
 Use fewer I/O queues/threads or sequential=true for rotational storage.
+The gaming and development examples also use modern VirtIO networking.
+Set batch_size to tune the packet budget for each RX and TX processing pass.
+For tap backends, rx_direct=true uses FIONREAD and readv to place incoming
+frames directly in guest buffers. Compare this with the default bounce buffer
+path under the actual packet sizes and latency requirements.
 
 These commands check the configuration and launch the guest as root.
 
@@ -76,11 +84,14 @@ interrupts restoration, run recover after the VM has shut down.
     /usr/local/sbin/vmprofile status
     /usr/local/sbin/vmprofile recover
 
-A persistent recovery record under /var/run/bhyve-profile identifies devices,
-their original drivers, and resources started by the profile.  Profiles
-that change shared hardware, start jails, or invoke host hooks retain the
-exclusive shared-resource lock.  Other profiles have independent per-VM
-locks and journals, so a development VM can run alongside a gaming VM.
+A recovery record under /var/run/bhyve-profile/guests/VM/active identifies
+devices, their original drivers, and resources started by the profile.
+Each guest has an independent lock and journal. A short registry lock
+serializes checks and journal publication. Profiles with disjoint PCI devices
+and jails can run simultaneously, including a gaming and communications VM.
+Profiles using arbitrary host hooks retain exclusive access to shared
+resources. Recovery also recognizes journals from previous versions in
+/var/run/bhyve-profile/active.
 Use development.conf and development.profile as a starting point for Fedora
 or Debian.  Give each VM its own disk, writable firmware variables, network
 endpoint and console port.  A VM with PCI passthrough always uses wired
@@ -105,6 +116,18 @@ Whether a particular GPU and its host driver can be detached, reset, and
 reattached repeatedly depends on the hardware and driver.  A separate host
 display adapter also permits continued use of the desktop during guest gaming.
 
+For a device with a Resizable BAR, bhyve reports the physical allocation and
+the currently supported size through a sanitized PCIe extended capability.
+Enable Above 4G Decoding and Resizable BAR in the firmware when available.
+Check the guest's PCI BAR resources using lspci -vv and the NVIDIA driver's
+GPU information. The host allocation determines the aperture size.
+
+The optional profile setting irq_cpu takes a PCI selector and a host CPU
+number. For example, irq_cpu=pci0:2:0:0 0 steers the GPU's MSI/MSI-X interrupts
+to host CPU 0 during the guest session. The previous PPT interrupt affinity
+is recorded and restored. A CPU value of -1 selects automatic interrupt
+routing. Binding support depends on the host interrupt controller.
+
 For a single host-attached standard gamepad, mouse, keyboard or joystick, use
 the virtio-input device with the corresponding /dev/input/eventX node.  The
 host evdev device is exclusively grabbed while the VM runs.  A modern Linux
@@ -123,6 +146,87 @@ supported by the Linux ABI compatibility layer.  Use a bhyve VM for CachyOS
 gaming, Fedora development and workloads requiring the Linux kernel or its
 physical GPU drivers.  The GPU remains available to one driver/VM at a time;
 the normal display output from that GPU is available directly at the monitor.
+
+ZFS read working set
+--------------------
+
+Set cache_profile to a dedicated file next to a VM's ZFS-backed disk or
+zvol. Bhyve records frequently read 1 MiB regions in a bounded 256 KiB
+working-set table. Only offsets and counts are recorded. A shared mapping
+persists the hints across guest shutdowns and the counters age on restart.
+
+Install vmcache.py as /usr/local/sbin/vmcache or use the desktop installer.
+With cache_warm=2G in a VM profile, the runner pre-reads the hottest regions
+before the first guest boot. The tool checks that the backing store uses ZFS
+primarycache=all, coordinates with bhyve's memory admission lock, subtracts
+guest memory and the host reserve, and applies both a byte budget and a read
+rate limit (512 MiB/s by default). The first run learns the working set.
+Use vmcache status to inspect ARC size, hits, misses and estimated reclaimable
+memory. A missing or invalid profile is skipped. ZFS remains responsible for
+actual data caching, write durability and eviction.
+
+Wireless communications VM
+--------------------------
+
+radio.conf and radio.profile provide an example Linux gateway with its own
+wireless PCI endpoint and modern VirtIO Ethernet. Use a Linux distribution
+with the driver and firmware for the actual Wi-Fi 6/6E/7 or HaLow device.
+A dedicated USB controller can carry Bluetooth adapters and mesh radios.
+Use hardware that is independently assignable, and include all PCI functions
+required by that controller. The Linux guest's network and Bluetooth stack
+determine its protocol support.
+
+On the FreeBSD host, create a private Ethernet segment for the radio guest
+and gaming guest (configure the gaming VM to use tap101).
+
+    sudo desktop-net create bridge100 tap100 tap101
+    sudo vmprofile run /etc/bhyve/radio.profile
+
+Inside the Linux radio VM, connect the physical wireless adapter to the
+desired network. Select the private VirtIO Ethernet interface using
+ip link, then run radio-gateway-setup.sh as root with that interface name.
+The script configures a NetworkManager shared IPv4 connection with address
+192.168.219.1 and provides DHCP and routing to the private tap network.
+The CachyOS guest can use DHCP on tap101 and send its traffic through the
+radio guest. The FreeBSD host can also route through 192.168.219.1 when
+configured as its gateway. If NetworkManager supports an explicit DHCP range,
+the script reserves addresses below .10 and above .200. In that case assign
+192.168.219.2/24 to bridge100 when a host address on this link is wanted.
+With an automatic DHCP range, use DHCP for the connected clients. Inspect
+the current routes and DNS settings before selecting the gateway.
+The host's independent wired or native wireless
+connection can also be used alongside the private segment.
+
+The host-side bridge is created without external physical interfaces. This
+works with normal three-address wireless stations because routing and NAT
+occur inside the Linux gateway. Modern wireless standard negotiation can be
+inspected there using iw dev and iw phy. HaLow devices such as Morse Micro
+chipsets may require the vendor's current driver, firmware and regulatory
+configuration. Use Linux Bluetooth tools for BLE pairing and GATT clients
+that require BlueZ. The gateway can run concurrently with GPU passthrough
+when its PCI and USB hardware is independent of the gaming VM.
+NetworkManager shared IPv4 behavior is documented at
+https://networkmanager.dev/docs/api/latest/settings-ipv4.html.
+
+CachyOS and performance validation
+---------------------------------
+
+Install the correct NVIDIA driver for the kernel selected in CachyOS, and
+run cachyos-guest-setup.sh inside the guest. It installs the distribution's
+gaming meta packages using pacman, including Steam and Proton-CachyOS, along
+with Vulkan, I/O and network measurement tools. Keep the guest on a complete
+distribution upgrade cadence. Use the guest console or direct GPU output
+for gaming.
+
+Compare the same game and driver settings on native Linux and bhyve using
+MangoHud frame-time logging. Collect the median, 95th, 99th and 99.9th
+percentiles and sustained FPS. Use lspci -vv, nvidia-smi, vulkaninfo --summary,
+lsusb -t and lscpu to verify actual PCI BAR allocation, graphics driver,
+USB controller and CPU topology. Use fio with a dedicated test file and
+iperf3 against a known peer for storage and network testing. Measure cold
+and repeated game launches with cache warming enabled and disabled. Observe
+ZFS ARC pressure, host responsiveness and interrupts on the host with
+vmcache status, zpool iostat and vmstat -i.
 
 Snapshots and hardware verification
 -----------------------------------

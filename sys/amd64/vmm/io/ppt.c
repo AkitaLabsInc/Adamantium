@@ -93,6 +93,7 @@ struct pptdev {
 	struct vm	*vm;			/* owner of this device */
 	bool		resetting;		/* reset in progress */
 	bool		suspended;
+	int		irq_cpu;		/* -1 selects normal interrupt routing */
 	TAILQ_ENTRY(pptdev)	next;
 	SLIST_ENTRY(pptdev)	vm_next;
 	struct pptseg mmio[MAX_MMIOSEGS];
@@ -154,6 +155,44 @@ ppt_available_sysctl(SYSCTL_HANDLER_ARGS)
 }
 
 static int
+ppt_irq_cpu_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	struct pptdev *ppt = arg1;
+	int cpu, error;
+
+	PPT_LOCK();
+	cpu = ppt->irq_cpu;
+	PPT_UNLOCK();
+	error = sysctl_handle_int(oidp, &cpu, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	if (cpu < -1 || cpu > mp_maxid ||
+	    (cpu >= 0 && !CPU_ISSET(cpu, &all_cpus)))
+		return (EINVAL);
+	PPT_LOCK();
+	if (ppt->vm != NULL || ppt->resetting || ppt->suspended)
+		error = EBUSY;
+	else
+		ppt->irq_cpu = cpu;
+	PPT_UNLOCK();
+	return (error);
+}
+
+static void
+ppt_bind_irq(struct pptdev *ppt, struct resource *res)
+{
+	int error;
+
+	PPT_ASSERT_LOCKED();
+	if (ppt->irq_cpu == -1)
+		return;
+	error = bus_bind_intr(ppt->dev, res, ppt->irq_cpu);
+	if (error != 0)
+		device_printf(ppt->dev, "cannot bind interrupt to CPU %d: %d\n",
+		    ppt->irq_cpu, error);
+}
+
+static int
 ppt_probe(device_t dev)
 {
 	int bus, slot, func;
@@ -211,6 +250,7 @@ ppt_attach(device_t dev)
 	num_pptdevs++;
 	TAILQ_INSERT_TAIL(&pptdev_list, ppt, next);
 	ppt->dev = dev;
+	ppt->irq_cpu = -1;
 	PPT_UNLOCK();
 	SYSCTL_ADD_PROC(device_get_sysctl_ctx(dev),
 	    SYSCTL_CHILDREN(device_get_sysctl_tree(dev)), OID_AUTO, "vm",
@@ -220,6 +260,10 @@ ppt_attach(device_t dev)
 	    SYSCTL_CHILDREN(device_get_sysctl_tree(dev)), OID_AUTO, "available",
 	    CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_MPSAFE, ppt, 0,
 	    ppt_available_sysctl, "I", "Device available for assignment");
+	SYSCTL_ADD_PROC(device_get_sysctl_ctx(dev),
+	    SYSCTL_CHILDREN(device_get_sysctl_tree(dev)), OID_AUTO, "irq_cpu",
+	    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, ppt, 0,
+	    ppt_irq_cpu_sysctl, "I", "Host CPU for MSI/MSI-X (-1 for automatic)");
 
 	if (bootverbose)
 		device_printf(dev, "attached\n");
@@ -993,6 +1037,8 @@ ppt_setup_msi(struct vm *vm, int bus, int slot, int func,
 				       &ppt->msi.cookie[i]);
 		if (error != 0)
 			break;
+		if (startrid != 0)
+			ppt_bind_irq(ppt, ppt->msi.res[i]);
 	}
 
 	if (i < numvec) {
@@ -1014,6 +1060,8 @@ ppt_setup_msix(struct vm *vm, int bus, int slot, int func,
 	int numvec, alloced, rid, error;
 	size_t res_size, cookie_size, arg_size;
 
+	if (idx < 0)
+		return (EINVAL);
 	PPT_LOCK();
 	error = ppt_find(vm, bus, slot, func, &ppt);
 	if (error)
@@ -1126,6 +1174,7 @@ ppt_setup_msix(struct vm *vm, int bus, int slot, int func,
 			error = ENXIO;
 			goto out;
 		}
+		ppt_bind_irq(ppt, ppt->msix.res[idx]);
 	} else {
 		/* Masked, tear it down if it's already been set up */
 		ppt_teardown_msix_intr(ppt, idx);

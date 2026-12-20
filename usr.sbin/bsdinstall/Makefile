@@ -18,6 +18,8 @@ FILESGROUPS=	FILES DESKTOP
 DESKTOPDIR=	${SHAREDIR}/bsdinstall/desktop
 DESKTOP=	desktop/setup.sh \
 		desktop/desktopctl.sh \
+		desktop/desktop-net.sh \
+		desktop/meshtastic.sh \
 		desktop/desktop-sleep.sh \
 		desktop/session.sh \
 		desktop/linuxbox.py \
@@ -32,6 +34,7 @@ DESKTOP=	desktop/setup.sh \
 		desktop/session.desktop \
 		desktop/disks.desktop \
 		desktop/bluetooth.desktop \
+		desktop/communications.desktop \
 		desktop/gaming.desktop \
 		desktop/updates.desktop \
 		desktop/README.md \

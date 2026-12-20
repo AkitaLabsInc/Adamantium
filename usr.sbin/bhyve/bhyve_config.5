@@ -171,6 +171,14 @@ Specify the keyboard layout name with the file name in
 This value only works when loaded with UEFI mode for VNC, and
 used a VNC client that don't support QEMU Extended Key Event
 Message (e.g. TightVNC).
+.It Va io.cpuset Ta string Ta Ta
+Host CPU list for the main event loop and device threads created by it.
+Format is a comma-separated list of CPUs and ranges.
+The value
+.Dq all
+uses the original host affinity mask.
+Explicit vCPU affinities remain in effect, and unpinned vCPUs use the
+original host affinity mask.
 .It Va pci.enable_bars Ta bool Ta Ta
 Enable and map PCI BARs before executing any guest code.
 This setting is false by default when using a boot ROM and true otherwise.
@@ -421,6 +429,15 @@ The path of the file or disk device to use as the backing store.
 .It nocache Ta bool Ta false Ta
 Disable caching on the backing file by opening the backing file with
 .Dv O_DIRECT .
+.It cache_profile Ta string Ta Ta
+Optional path to a dedicated read frequency profile.
+The profile stores only read offsets and counts in a bounded file.
+It can be used by
+.Pa /usr/share/examples/bhyve/vmcache.py
+to warm the backing store's cache before the next guest launch.
+Ignored when
+.Va nocache
+is true.
 .It nodelete Ta bool Ta false Ta
 Disable emulation of guest trim requests via
 .Dv DIOCGDELETE
@@ -460,6 +477,17 @@ Defaults to true when multiple request queues are requested and false
 otherwise.
 The guest firmware and driver must support modern VirtIO PCI when enabled.
 .El
+.Ss VirtIO Network Device Settings
+The following options are specific to the
+.Li virtio-net
+device model.
+.Bl -column "batch_size" "integer" "Default"
+.It Sy Name Ta Sy Format Ta Sy Default Ta Sy Description
+.It Va modern Ta bool Ta false Ta
+Use the VirtIO 1.x PCI transport with event-index notification suppression.
+.It Va batch_size Ta integer Ta 64 Ta
+Maximum packets processed per RX or TX batch, between 1 and 1024.
+.El
 .Ss Network Backend Settings
 Network devices use the following settings to configure their backend.
 The backend is responsible for passing packets between the device model
@@ -481,6 +509,11 @@ Use the
 interface named in
 .Va backend
 as the backend.
+The optional boolean
+.Va rx_direct
+enables direct reads into guest buffers using the next packet length
+reported by the tap driver.
+It defaults to false.
 .It netgraph
 Use a
 .Xr netgraph 4

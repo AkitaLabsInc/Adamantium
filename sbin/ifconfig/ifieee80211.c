@@ -84,9 +84,11 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <stdarg.h>
 #include <stddef.h>		/* NB: for offsetof */
@@ -2782,7 +2784,8 @@ static void
 printhecap(if_ctx *ctx, const char *tag, const uint8_t *ie)
 {
 	const struct ieee80211_he_cap_elem *hecap;
-	const struct ieee80211_he_mcs_nss_supp *mcsnss;
+	const uint8_t *mcs;
+	size_t needed;
 	unsigned int i;
 	uint8_t chw;
 
@@ -2797,6 +2800,16 @@ printhecap(if_ctx *ctx, const char *tag, const uint8_t *ie)
 	}
 	/* Skip Element ID, Length, EID Extension. */
 	hecap = (const struct ieee80211_he_cap_elem *)(ie + 3);
+	chw = hecap->phy_cap_info[0];
+	needed = 1 + sizeof(*hecap) + 4;
+	if ((chw & IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_160MHZ_IN_5G) != 0)
+		needed += 4;
+	if ((chw & IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_80PLUS80_MHZ_IN_5G) != 0)
+		needed += 4;
+	if (ie[1] < needed) {
+		printf("<err: incomplete HE MCS map>");
+		return;
+	}
 
 	/* XXX-BZ we need to somehow decode each field? */
 	printf("<mac_cap");
@@ -2806,22 +2819,19 @@ printhecap(if_ctx *ctx, const char *tag, const uint8_t *ie)
 	for (i = 0; i < nitems(hecap->phy_cap_info); i++)
 		printf(" %#04x", hecap->phy_cap_info[i]);
 
-	chw = hecap->phy_cap_info[0];
-	ie = (const uint8_t *)(const void *)(hecap + 1);
-	mcsnss = (const struct ieee80211_he_mcs_nss_supp *)ie;
+	mcs = (const uint8_t *)(const void *)(hecap + 1);
 	/* Cannot use <=  as < is a delimiter. */
 	printf(" rx/tx_he_mcs map: loweq80 %#06x/%#06x",
-	    mcsnss->rx_mcs_80, mcsnss->tx_mcs_80);
-	ie += 2;
-	if ((chw & (1<<2)) != 0) {
+	    LE_READ_2(mcs), LE_READ_2(mcs + 2));
+	mcs += 4;
+	if ((chw & IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_160MHZ_IN_5G) != 0) {
 		printf(" 160 %#06x/%#06x",
-		    mcsnss->rx_mcs_160, mcsnss->tx_mcs_160);
-		ie += 2;
+		    LE_READ_2(mcs), LE_READ_2(mcs + 2));
+		mcs += 4;
 	}
-	if ((chw & (1<<3)) != 0) {
+	if ((chw & IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_80PLUS80_MHZ_IN_5G) != 0) {
 		printf(" 80+80 %#06x/%#06x",
-		    mcsnss->rx_mcs_80p80, mcsnss->tx_mcs_80p80);
-		ie += 2;
+		    LE_READ_2(mcs), LE_READ_2(mcs + 2));
 	}
 	/* TODO: ppet = (struct ... *)ie; */
 
@@ -2835,6 +2845,9 @@ printheoper(if_ctx *ctx, const char *tag, const uint8_t *ie)
 	if (ctx->args->verbose) {
 		const struct ieee80211_he_operation *heoper;
 		uint32_t params;
+		size_t offset;
+		const uint8_t *info;
+		static const char *const widths[] = { "20", "40", "80", "160/80+80" };
 
 		/* Check that the right size. */
 		if (ie[1] < 1 + sizeof(*heoper)) {
@@ -2845,21 +2858,59 @@ printheoper(if_ctx *ctx, const char *tag, const uint8_t *ie)
 		heoper = (const struct ieee80211_he_operation *)(ie + 3);
 
 		/* XXX-BZ we need to somehow decode each field? */
-		params = heoper->he_oper_params & 0x00ffffff;
-		printf("<params %#08x", params);
-		printf(" bss_col %#04x", (heoper->he_oper_params & 0xff000000) >> 24);
-		printf(" mcs_nss %#06x", heoper->he_mcs_nss_set);
+		params = LE_READ_4(&heoper->he_oper_params);
+		printf("<params %#08x", params & 0x00ffffff);
+		printf(" bss_col %#04x", params >> 24);
+		printf(" mcs_nss %#06x", LE_READ_2(&heoper->he_mcs_nss_set));
+		offset = 1 + sizeof(*heoper);
 		if ((params & (1 << 14)) != 0) {
-			printf(" vht_op 0-3");
+			offset += 3;
 		}
 		if ((params & (1 << 15)) != 0) {
-			printf(" max_coh_bssid 0-1");
+			offset++;
 		}
 		if ((params & (1 << 17)) != 0) {
-			printf(" 6ghz_op 0-5");
+			if (ie[1] >= offset + 5) {
+				info = ie + 2 + offset;
+				printf(" 6GHz primary %u width %s MHz centers %u/%u",
+				    info[0], widths[info[1] & 3], info[2], info[3]);
+			} else
+				printf(" truncated 6GHz operation");
 		}
 		printf(">");
 	}
+}
+
+static void
+printehtoper(if_ctx *ctx, const uint8_t *ie)
+{
+	static const unsigned int widths[] = { 20, 40, 80, 160, 320 };
+	const uint8_t *info;
+	unsigned int width;
+
+	printf(" EHTOPER");
+	if (!ctx->args->verbose)
+		return;
+	/* Extension ID, operation parameters and basic EHT MCS/NSS map. */
+	if (ie[1] < 6) {
+		printf("<err: incomplete EHT operation>");
+		return;
+	}
+	printf("<basic_mcs %#08x", LE_READ_4(ie + 4));
+	if ((ie[3] & 1) != 0) {
+		if (ie[1] < 9)
+			printf(" truncated operation info");
+		else {
+			info = ie + 8;
+			width = info[0] & 7;
+			if (width < nitems(widths))
+				printf(" width %u MHz", widths[width]);
+			printf(" centers %u/%u", info[1], info[2]);
+			if ((ie[3] & 2) != 0 && ie[1] >= 11)
+				printf(" disabled_subchannels %#04x", LE_READ_2(info + 3));
+		}
+	}
+	printf(">");
 }
 
 static void
@@ -3013,7 +3064,7 @@ printvhtpwrenv(if_ctx *ctx, const char *tag, const u_int8_t *ie, size_t ielen)
 		"80",
 		"160",
 	};
-	if (ctx->args->verbose) {
+	if (ctx->args->verbose && ielen >= 3) {
 		const struct ieee80211_ie_vht_txpwrenv *vhtpwr =
 		    (const struct ieee80211_ie_vht_txpwrenv *) ie;
 		size_t i, n;
@@ -3023,8 +3074,7 @@ printvhtpwrenv(if_ctx *ctx, const char *tag, const u_int8_t *ie, size_t ielen)
 		n = (vhtpwr->tx_info &
 		    IEEE80211_VHT_TXPWRENV_INFO_COUNT_MASK) + 1;
 		/* Trim at ielen */
-		if (n + 3 > ielen)
-			n = ielen - 3;
+		n = MIN(n, MIN(ielen - 3, nitems(txpwrmap)));
 		printf("<tx_info 0x%02x pwr:[", vhtpwr->tx_info);
 		for (i = 0; i < n; i++) {
 			printf("%s%s:%.2f", sep, txpwrmap[i],
@@ -3040,7 +3090,7 @@ static void
 printhtcap(if_ctx *ctx, const char *tag, const u_int8_t *ie)
 {
 	printf("%s", tag);
-	if (ctx->args->verbose) {
+	if (ctx->args->verbose && ie[1] + 2 >= sizeof(struct ieee80211_ie_htcap)) {
 		const struct ieee80211_ie_htcap *htcap =
 		    (const struct ieee80211_ie_htcap *) ie;
 		const char *sep;
@@ -3074,7 +3124,7 @@ static void
 printhtinfo(if_ctx *ctx, const char *tag, const u_int8_t *ie)
 {
 	printf("%s", tag);
-	if (ctx->args->verbose) {
+	if (ctx->args->verbose && ie[1] + 2 >= sizeof(struct ieee80211_ie_htinfo)) {
 		const struct ieee80211_ie_htinfo *htinfo =
 		    (const struct ieee80211_ie_htinfo *) ie;
 		const char *sep;
@@ -3138,7 +3188,7 @@ printmeshconf(if_ctx *ctx, const char *tag, const uint8_t *ie)
 {
 
 	printf("%s", tag);
-	if (ctx->args->verbose) {
+	if (ctx->args->verbose && ie[1] + 2 >= sizeof(struct ieee80211_meshconf_ie)) {
 		const struct ieee80211_meshconf_ie *mconf =
 			(const struct ieee80211_meshconf_ie *)ie;
 		printf("<PATH:");
@@ -3175,7 +3225,7 @@ static void
 printbssload(if_ctx *ctx, const char *tag, const uint8_t *ie)
 {
 	printf("%s", tag);
-	if (ctx->args->verbose) {
+	if (ctx->args->verbose && ie[1] + 2 >= sizeof(struct ieee80211_bss_load_ie)) {
 		const struct ieee80211_bss_load_ie *bssload =
 		    (const struct ieee80211_bss_load_ie *) ie;
 		printf("<sta count %d, chan load %d, aac %d>",
@@ -3189,7 +3239,7 @@ static void
 printapchanrep(if_ctx *ctx, const char *tag, const u_int8_t *ie, size_t ielen)
 {
 	printf("%s", tag);
-	if (ctx->args->verbose) {
+	if (ctx->args->verbose && ielen >= 3) {
 		const struct ieee80211_ap_chan_report_ie *ap =
 		    (const struct ieee80211_ap_chan_report_ie *) ie;
 		const char *sep = "";
@@ -3247,13 +3297,17 @@ wpa_keymgmt(const u_int8_t *sel)
 static void
 printwpaie(if_ctx *ctx, const char *tag, const u_int8_t *ie)
 {
-	u_int8_t len = ie[1];
+	size_t len = ie[1];
 
 	printf("%s", tag);
 	if (ctx->args->verbose) {
 		const char *sep;
 		int n;
 
+		if (len < 4 + 8) {
+			printf("<truncated>");
+			return;
+		}
 		ie += 6, len -= 4;		/* NB: len is payload only */
 
 		printf("<v%u", LE_READ_2(ie));
@@ -3265,6 +3319,10 @@ printwpaie(if_ctx *ctx, const char *tag, const u_int8_t *ie)
 		/* unicast ciphers */
 		n = LE_READ_2(ie);
 		ie += 2, len -= 2;
+		if ((size_t)n > len / 4) {
+			printf(" truncated>");
+			return;
+		}
 		sep = " uc:";
 		for (; n > 0; n--) {
 			printf("%s%s", sep, wpa_cipher(ie));
@@ -3273,8 +3331,16 @@ printwpaie(if_ctx *ctx, const char *tag, const u_int8_t *ie)
 		}
 
 		/* key management algorithms */
+		if (len < 2) {
+			printf(" truncated>");
+			return;
+		}
 		n = LE_READ_2(ie);
 		ie += 2, len -= 2;
+		if ((size_t)n > len / 4) {
+			printf(" truncated>");
+			return;
+		}
 		sep = " km:";
 		for (; n > 0; n--) {
 			printf("%s%s", sep, wpa_keymgmt(ie));
@@ -3282,7 +3348,7 @@ printwpaie(if_ctx *ctx, const char *tag, const u_int8_t *ie)
 			sep = "+";
 		}
 
-		if (len > 2)		/* optional capabilities */
+		if (len >= 2)		/* optional capabilities */
 			printf(", caps 0x%x", LE_READ_2(ie));
 		printf(">");
 	}
@@ -3333,6 +3399,16 @@ rsn_keymgmt(const u_int8_t *sel)
 		return "8021X-UNSPEC-SHA256";
 	case RSN_SEL(RSN_ASE_8021X_PSK_SHA256):
 		return "8021X-PSK-256";
+	case RSN_SEL(RSN_ASE_SAE_UNSPEC):
+		return "SAE";
+	case RSN_SEL(RSN_ASE_FT_SAE):
+		return "FT-SAE";
+	case RSN_SEL(RSN_ASE_8021X_SUITE_B_SHA256):
+		return "SUITE-B";
+	case RSN_SEL(RSN_ASE_8021X_SUITE_B_SHA384):
+		return "SUITE-B-192";
+	case RSN_SEL(RSN_ASE_OWE):
+		return "OWE";
 	case RSN_SEL(RSN_ASE_NONE):
 		return "NONE";
 	}
@@ -3348,9 +3424,17 @@ printrsnie(if_ctx *ctx, const char *tag, const u_int8_t *ie, size_t ielen)
 		const char *sep;
 		int n;
 
+		if (ielen < 2 + 8) {
+			printf("<truncated>");
+			return;
+		}
 		ie += 2, ielen -= 2;
 
 		printf("<v%u", LE_READ_2(ie));
+		if (ielen < 2 + 8) {
+			printf("<truncated>");
+			return;
+		}
 		ie += 2, ielen -= 2;
 
 		printf(" mc:%s", rsn_cipher(ie));
@@ -3358,7 +3442,15 @@ printrsnie(if_ctx *ctx, const char *tag, const u_int8_t *ie, size_t ielen)
 
 		/* unicast ciphers */
 		n = LE_READ_2(ie);
+		if (ielen < 2 + 8) {
+			printf("<truncated>");
+			return;
+		}
 		ie += 2, ielen -= 2;
+		if ((size_t)n > ielen / 4) {
+			printf(" truncated>");
+			return;
+		}
 		sep = " uc:";
 		for (; n > 0; n--) {
 			printf("%s%s", sep, rsn_cipher(ie));
@@ -3367,8 +3459,20 @@ printrsnie(if_ctx *ctx, const char *tag, const u_int8_t *ie, size_t ielen)
 		}
 
 		/* key management algorithms */
+		if (ielen < 2) {
+			printf(" truncated>");
+			return;
+		}
 		n = LE_READ_2(ie);
+		if (ielen < 2 + 8) {
+			printf("<truncated>");
+			return;
+		}
 		ie += 2, ielen -= 2;
+		if ((size_t)n > ielen / 4) {
+			printf(" truncated>");
+			return;
+		}
 		sep = " km:";
 		for (; n > 0; n--) {
 			printf("%s%s", sep, rsn_keymgmt(ie));
@@ -3376,7 +3480,7 @@ printrsnie(if_ctx *ctx, const char *tag, const u_int8_t *ie, size_t ielen)
 			sep = "+";
 		}
 
-		if (ielen > 2)		/* optional capabilities */
+		if (ielen >= 2)		/* optional capabilities */
 			printf(", caps 0x%x", LE_READ_2(ie));
 		/* XXXPMKID */
 		printf(">");
@@ -3389,7 +3493,7 @@ printrsnxe(if_ctx *ctx, const char *tag, const u_int8_t *ie)
 	size_t n;
 
 	printf("%s", tag);
-	if (!ctx->args->verbose)
+	if (!ctx->args->verbose || ie[1] == 0)
 		return;
 
 	ie += 2;
@@ -3437,13 +3541,13 @@ printwpsie(if_ctx *ctx, const char *tag, const u_int8_t *ie)
 
 		/* WPS IE in Beacon and Probe Resp frames have different fields */
 		printf("<");
-		while (len) {
+		while (len >= 4) {
 			uint16_t tlv_type = BE_READ_2(ie);
 			uint16_t tlv_len  = BE_READ_2(ie + 2);
 			uint16_t cfg_mthd;
 
 			/* some devices broadcast invalid WPS frames */
-			if (tlv_len > len) {
+			if (tlv_len > len - 4) {
 				printf("bad frame length tlv_type=0x%02x "
 				    "tlv_len=%d len=%d", tlv_type, tlv_len,
 				    len);
@@ -3451,6 +3555,8 @@ printwpsie(if_ctx *ctx, const char *tag, const u_int8_t *ie)
 			}
 
 			ie += 4, len -= 4;
+			if (tlv_len == 0)
+				continue;
 
 			switch (tlv_type) {
 			case IEEE80211_WPS_ATTR_VERSION:
@@ -3462,6 +3568,8 @@ printwpsie(if_ctx *ctx, const char *tag, const u_int8_t *ie)
 				break;
 			case IEEE80211_WPS_ATTR_CONFIG_METHODS:
 			case IEEE80211_WPS_ATTR_SELECTED_REGISTRAR_CONFIG_METHODS:
+				if (tlv_len < 2)
+					break;
 				if (tlv_type == IEEE80211_WPS_ATTR_SELECTED_REGISTRAR_CONFIG_METHODS)
 					printf(" sel_reg_cfg_mthd:");
 				else
@@ -3553,7 +3661,9 @@ printwpsie(if_ctx *ctx, const char *tag, const u_int8_t *ie)
 				printf(" device_name:<%.*s>", tlv_len, ie);
 				break;
 			case IEEE80211_WPS_ATTR_DEV_PASSWORD_ID:
-				n = LE_READ_2(ie);
+				if (tlv_len < 2)
+					break;
+				n = BE_READ_2(ie);
 				if (n < (int)nitems(dev_pass_id))
 					printf(" dpi:%s", dev_pass_id[n]);
 				break;
@@ -3795,6 +3905,10 @@ ie_ext_name(uint8_t ext_elemid)
 	case IEEE80211_ELEMID_EXT_HE_CAPA:		return " HECAP";
 	case IEEE80211_ELEMID_EXT_HE_OPER:		return " HEOPER";
 	case IEEE80211_ELEMID_EXT_MU_EDCA_PARAM_SET:	return " MU_EDCA_PARAM_SET";
+	case IEEE80211_ELEMID_EXT_HE_6GHZ_BAND_CAPA:	return " HE6GHZCAP";
+	case IEEE80211_ELEMID_EXT_EHT_OPER:		return " EHTOPER";
+	case IEEE80211_ELEMID_EXT_EHT_CAPA:		return " EHTCAP";
+	case IEEE80211_ELEMID_EXT_MULTI_LINK:		return " MULTILINK";
 	}
 	snprintf(iename_buf, sizeof(iename_buf), " ELEMID_EXT_%d",
 	    ext_elemid & 0xff);
@@ -3836,6 +3950,8 @@ iename(uint8_t elemid, const u_int8_t *vp)
 	case IEEE80211_ELEMID_CCKM:	return " CCKM";
 	case IEEE80211_ELEMID_EXTCAP:	return " EXTCAP";
 	case IEEE80211_ELEMID_RSN_EXT:	return " RSNXE";
+	case IEEE80211_ELEMID_SIG_CAPS:	return " S1GCAP";
+	case IEEE80211_ELEMID_SIG_OP:	return " S1GOPER";
 	case IEEE80211_ELEMID_EXTFIELD:
 		if (vp[1] >= 1)
 			return ie_ext_name(vp[2]);
@@ -3864,6 +3980,17 @@ printexties(if_ctx *ctx, const u_int8_t *vp, unsigned int maxcols)
 	case IEEE80211_ELEMID_EXT_MU_EDCA_PARAM_SET:
 		printmuedcaparamset(ctx, " MU_EDCA_PARAM_SET", vp);
 		break;
+	case IEEE80211_ELEMID_EXT_EHT_OPER:
+		printehtoper(ctx, vp);
+		break;
+	case IEEE80211_ELEMID_EXT_HE_6GHZ_BAND_CAPA:
+	case IEEE80211_ELEMID_EXT_EHT_CAPA:
+	case IEEE80211_ELEMID_EXT_MULTI_LINK:
+		if (verbose)
+			printie(ctx, ie_ext_name(vp[2]), vp, 2 + vp[1], maxcols);
+		else
+			printf("%s", ie_ext_name(vp[2]));
+		break;
 	default:
 		if (verbose)
 			printie(ctx, iename(vp[0], vp), vp, 2+vp[1], maxcols);
@@ -3876,7 +4003,7 @@ printies(if_ctx *ctx, const u_int8_t *vp, int ielen, unsigned int maxcols)
 {
 	const int verbose = ctx->args->verbose;
 
-	while (ielen > 0) {
+	while (ielen >= 2 && vp[1] <= ielen - 2) {
 		switch (vp[0]) {
 		case IEEE80211_ELEMID_SSID:
 			if (verbose)
@@ -3889,25 +4016,25 @@ printies(if_ctx *ctx, const u_int8_t *vp, int ielen, unsigned int maxcols)
 				    " RATES" : " XRATES", vp, 2+vp[1]);
 			break;
 		case IEEE80211_ELEMID_DSPARMS:
-			if (verbose)
+			if (verbose && vp[1] >= 1)
 				printf(" DSPARMS<%u>", vp[2]);
 			break;
 		case IEEE80211_ELEMID_COUNTRY:
-			if (verbose)
+			if (verbose && vp[1] >= 3)
 				printcountry(" COUNTRY", vp);
 			break;
 		case IEEE80211_ELEMID_ERP:
-			if (verbose)
+			if (verbose && vp[1] >= 1)
 				printf(" ERP<0x%x>", vp[2]);
 			break;
 		case IEEE80211_ELEMID_VENDOR:
 			if (iswpaoui(vp))
 				printwpaie(ctx, " WPA", vp);
-			else if (iswmeinfo(vp))
+			else if (iswmeinfo(vp) && vp[1] + 2 >= sizeof(struct ieee80211_wme_info))
 				printwmeinfo(ctx, " WME", vp);
-			else if (iswmeparam(vp))
+			else if (iswmeparam(vp) && vp[1] + 2 >= sizeof(struct ieee80211_wme_param))
 				printwmeparam(ctx, " WME", vp);
-			else if (isatherosoui(vp))
+			else if (isatherosoui(vp) && vp[1] + 2 >= sizeof(struct ieee80211_ath_ie))
 				printathie(ctx, " ATH", vp);
 			else if (iswpsoui(vp))
 				printwpsie(ctx, " WPS", vp);
@@ -3956,6 +4083,13 @@ printies(if_ctx *ctx, const u_int8_t *vp, int ielen, unsigned int maxcols)
 			break;
 		case IEEE80211_ELEMID_EXTFIELD:
 			printexties(ctx, vp, maxcols);
+			break;
+		case IEEE80211_ELEMID_SIG_CAPS:
+		case IEEE80211_ELEMID_SIG_OP:
+			if (verbose)
+				printie(ctx, iename(vp[0], vp), vp, 2 + vp[1], maxcols);
+			else
+				printf("%s", iename(vp[0], vp));
 			break;
 		default:
 			if (verbose)
@@ -4037,6 +4171,14 @@ list_scan(if_ctx *ctx)
 		const uint8_t *vp, *idp;
 
 		sr = (const struct ieee80211req_scan_result *)(const void *) cp;
+		if (sr->isr_len < sizeof(*sr) || sr->isr_len > len ||
+		    sr->isr_ie_off < sizeof(*sr) ||
+		    sr->isr_ie_off + sr->isr_ssid_len + sr->isr_meshid_len +
+		    sr->isr_ie_len > sr->isr_len ||
+		    sr->isr_nrates > nitems(sr->isr_rates)) {
+			warnx("malformed wireless scan result");
+			break;
+		}
 		vp = cp + sr->isr_ie_off;
 		if (sr->isr_meshid_len) {
 			idp = vp + sr->isr_ssid_len;
@@ -4069,8 +4211,13 @@ scan_and_wait(if_ctx *ctx)
 {
 	struct ieee80211_scan_req sr;
 	struct ieee80211req ireq;
-	int sroute;
+	struct timespec start, now;
+	struct pollfd pfd;
+	unsigned int index;
+	int64_t elapsed;
+	int sroute, n;
 
+	index = if_nametoindex(ctx->ifname);
 	sroute = socket(PF_ROUTE, SOCK_RAW, 0);
 	if (sroute < 0) {
 		perror("socket(PF_ROUTE,SOCK_RAW)");
@@ -4081,36 +4228,51 @@ scan_and_wait(if_ctx *ctx)
 	ireq.i_type = IEEE80211_IOC_SCAN_REQ;
 
 	memset(&sr, 0, sizeof(sr));
-	sr.sr_flags = IEEE80211_IOC_SCAN_ACTIVE
-		    | IEEE80211_IOC_SCAN_BGSCAN
-		    | IEEE80211_IOC_SCAN_NOPICK
-		    | IEEE80211_IOC_SCAN_ONCE;
-	sr.sr_duration = IEEE80211_IOC_SCAN_FOREVER;
-	sr.sr_nssid = 0;
-
+	sr.sr_flags = IEEE80211_IOC_SCAN_ACTIVE |
+	    IEEE80211_IOC_SCAN_BGSCAN | IEEE80211_IOC_SCAN_NOPICK |
+	    IEEE80211_IOC_SCAN_ONCE;
+	sr.sr_duration = 60000;	/* milliseconds */
 	ireq.i_data = &sr;
 	ireq.i_len = sizeof(sr);
 	/*
-	 * NB: only root can trigger a scan so ignore errors. Also ignore
-	 * possible errors from net80211, even if no new scan could be
-	 * started there might still be a valid scan cache.
+	 * A cached result is still useful when the caller cannot initiate
+	 * a scan.  Only wait for completion of a successfully started scan.
 	 */
-	if (ioctl_ctx(ctx, SIOCS80211, &ireq) == 0) {
-		char buf[2048];
-		struct if_announcemsghdr *ifan;
-		struct rt_msghdr *rtm;
-
-		do {
-			if (read(sroute, buf, sizeof(buf)) < 0) {
-				perror("read(PF_ROUTE)");
+	if (ioctl_ctx(ctx, SIOCS80211, &ireq) == 0 &&
+	    clock_gettime(CLOCK_MONOTONIC, &start) == 0) {
+		pfd = (struct pollfd){ .fd = sroute, .events = POLLIN };
+		for (;;) {
+			struct if_announcemsghdr msg;
+			if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
+				break;
+			elapsed = (now.tv_sec - start.tv_sec) * INT64_C(1000) +
+			    (now.tv_nsec - start.tv_nsec) / 1000000;
+			if (elapsed >= 65000) {
+				warnx("wireless scan timed out; showing cached results");
 				break;
 			}
-			rtm = (struct rt_msghdr *)(void *)buf;
-			if (rtm->rtm_version != RTM_VERSION)
+			n = poll(&pfd, 1, 65000 - elapsed);
+			if (n == 0)
+				continue;
+			if (n < 0) {
+				if (errno == EINTR)
+					continue;
+				warn("poll(PF_ROUTE)");
 				break;
-			ifan = (struct if_announcemsghdr *) rtm;
-		} while (rtm->rtm_type != RTM_IEEE80211 ||
-		    ifan->ifan_what != RTM_IEEE80211_SCAN);
+			}
+			/* Routing messages are datagrams; discard unrelated events. */
+			n = read(sroute, &msg, sizeof(msg));
+			if (n < 0 && errno == EINTR)
+				continue;
+			if (n <= 0)
+				break;
+			if ((size_t)n >= sizeof(msg) &&
+			    msg.ifan_version == RTM_VERSION &&
+			    msg.ifan_type == RTM_IEEE80211 &&
+			    msg.ifan_index == index &&
+			    msg.ifan_what == RTM_IEEE80211_SCAN)
+				break;
+		}
 	}
 	close(sroute);
 }

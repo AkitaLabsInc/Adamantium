@@ -34,6 +34,7 @@
 
 #include <dev/virtio/pci/virtio_pci_legacy_var.h>
 
+#include <err.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
@@ -71,13 +72,16 @@ vi_softc_linkup(struct virtio_softc *vs, struct virtio_consts *vc,
 		void *dev_softc, struct pci_devinst *pi,
 		struct vqueue_info *queues)
 {
-	int i;
+	int error, i;
 
 	/* vs and dev_softc addresses must match */
 	assert((void *)vs == dev_softc);
 	vs->vs_vc = vc;
 	vs->vs_pi = pi;
 	pi->pi_arg = vs;
+	error = pthread_mutex_init(&vs->vs_isr_mtx, NULL);
+	if (error != 0)
+		errx(4, "virtio interrupt mutex: %s", strerror(error));
 
 	vs->vs_queues = queues;
 	for (i = 0; i < vc->vc_nvq; i++) {
@@ -122,9 +126,7 @@ vi_reset_dev(struct virtio_softc *vs)
 	vs->vs_device_feature_select = 0;
 	vs->vs_driver_feature_select = 0;
 	vs->vs_curq = 0;
-	if (vs->vs_isr)
-		pci_lintr_deassert(vs->vs_pi);
-	vs->vs_isr = 0;
+	(void)vi_read_isr(vs);
 	vs->vs_msix_cfg_idx = VIRTIO_MSI_NO_VECTOR;
 }
 
@@ -695,10 +697,7 @@ bad:
 		value = vs->vs_status;
 		break;
 	case VIRTIO_PCI_ISR:
-		value = vs->vs_isr;
-		vs->vs_isr = 0;		/* a read clears this flag */
-		if (value)
-			pci_lintr_deassert(pi);
+		value = vi_read_isr(vs);
 		break;
 	case VIRTIO_MSI_CONFIG_VECTOR:
 		value = vs->vs_msix_cfg_idx;

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Network and Radio Status
+Comment=Inspect wireless interfaces, Bluetooth and mesh radio devices
+Exec=konsole --hold -e /usr/local/sbin/desktopctl radios
+Icon=network-wireless
+Terminal=false
+Categories=Network;System;

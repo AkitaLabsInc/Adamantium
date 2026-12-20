@@ -83,8 +83,8 @@ char const *    hci_role2str        (int role);
 char const *    hci_mc_accuracy2str (int accuracy);
 char const * 	hci_le_chanmap2str  (uint8_t *, char *, int);
 
-void dump_adv_data(int len, uint8_t* advdata);
-void print_adv_data(int len, uint8_t* advdata);
+void dump_adv_data(int len, const uint8_t* advdata);
+void print_adv_data(int len, const uint8_t* advdata);
 
 #endif /* _HCCONTROL_H_ */
 

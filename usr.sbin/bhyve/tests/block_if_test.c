@@ -185,12 +185,53 @@ test_cancel_pending_flush(void)
 	free(bc);
 }
 
+static void
+test_read_profile(void)
+{
+	struct blockif_ctxt *bc = fixture(false);
+	struct blockif_req read = {
+		.br_offset = (1 << BLOCK_CACHE_SHIFT) - 512,
+		.br_resid = 1024,
+	};
+	struct blockif_elem *be;
+	struct block_cache_entry *entry;
+	uint64_t first, second;
+
+	bc->bc_size = 4 << BLOCK_CACHE_SHIFT;
+	bc->bc_cache = calloc(1, sizeof(*bc->bc_cache));
+	assert(bc->bc_cache != NULL);
+	blockif_enqueue(bc, &read, BOP_READ);
+	be = dequeue(bc, &read);
+	be->be_read_size = 1024;
+	blockif_complete(bc, be);
+	first = second = 0;
+	for (unsigned int i = 0; i < BLOCK_CACHE_ENTRIES; i++) {
+		entry = &bc->bc_cache->entries[i];
+		if (le64toh(entry->hits) == 0)
+			continue;
+		assert(le64toh(entry->hits) == 1);
+		if (le64toh(entry->chunk) == 0)
+			first++;
+		else if (le64toh(entry->chunk) == 1)
+			second++;
+		else
+			assert(false);
+	}
+	assert(first == 1 && second == 1);
+	blockif_cache_record(bc, bc->bc_size, 512);
+	blockif_cache_record(bc, -1, 512);
+	assert(le64toh(bc->bc_cache->entries[0].hits) == 1);
+	free(bc->bc_cache);
+	free(bc);
+}
+
 int
 main(void)
 {
 	test_flush_barrier();
 	test_sequential_dependencies();
 	test_cancel_pending_flush();
-	puts("Block I/O scheduler tests passed");
+	test_read_profile();
+	puts("Block I/O scheduler and read profile tests passed");
 	return (0);
 }

@@ -19,17 +19,38 @@ root_required()
 
 usage()
 {
-	fail 'usage: desktopctl status|devices|audio|audio-latency [auto|frames]|graphics|updates|upgrade|sleep|hibernate|vm profile|vm-start profile'
+	fail 'usage: desktopctl status|devices|radios|wifi status|wifi scan interface|wifi reconnect interface|ble-scan node [legacy|extended|coded]|vm-cache|audio|audio-latency [auto|frames]|graphics|updates|upgrade|sleep|hibernate|vm profile|vm-start profile'
 }
 
 check_sleep()
 {
+	local journal
 	if [ -d /var/run/bhyve-profile/active ]; then
 		fail 'shut down the active passthrough VM and complete device recovery before sleeping'
 	fi
+	set +f
+	for journal in /var/run/bhyve-profile/guests/*/active; do
+		[ -d "$journal" ] || continue
+		if [ -f "$journal/hooks" ] ||
+		    grep -q '[^[:space:]]' "$journal/devices" 2>/dev/null; then
+			fail 'shut down the passthrough VM and complete device recovery before sleeping'
+		fi
+	done
+	set -f
 	if sysctl -a 2>/dev/null | awk '/^dev\.ppt\.[0-9]+\.vm: / && NF > 1 { active=1 } END { exit !active }'; then
 		fail 'a guest owns PCI devices. Shut down that guest before sleeping'
 	fi
+}
+
+wifi_status()
+{
+	local iface
+	for iface in $(ifconfig -g wlan 2>/dev/null); do
+		printf '\n%s\n' "$iface"
+		ifconfig "$iface"
+		timeout 3 wpa_cli -i "$iface" status 2>/dev/null || :
+		ifconfig "$iface" list caps 2>/dev/null || :
+	done
 }
 
 case "${1:-}" in
@@ -70,7 +91,56 @@ graphics)
 devices)
 	pciconf -lv
 	usbconfig list 2>/dev/null || :
-	sysctl -a 2>/dev/null | awk '/^dev\.ppt\.[0-9]+\.(vm|available):/'
+	sysctl -a 2>/dev/null | awk '/^dev\.ppt\.[0-9]+\.(vm|available|irq_cpu):/'
+	;;
+vm-cache)
+	[ "$#" -eq 1 ] || usage
+	[ -x /usr/local/sbin/vmcache ] || fail 'install the bhyve vmcache example'
+	exec /usr/local/sbin/vmcache status
+	;;
+radios)
+	wifi_status
+	printf '\nBluetooth controllers\n'
+	hccontrol read_node_list 2>/dev/null || :
+	printf '\nUSB serial radios\n'
+	find /dev -maxdepth 1 -name 'cuaU*' -type c 2>/dev/null |
+	    awk '/^\/dev\/cuaU[0-9]+$/'
+	printf '\nCommunications tools\n'
+	for tool in meshcore-cli desktop-meshtastic rnsd rnstatus wireshark; do
+		command -v "$tool" || :
+	done
+	;;
+wifi)
+	case "${2:-status}" in
+	status)
+		[ "$#" -le 2 ] || usage
+		wifi_status
+		;;
+	scan|reconnect)
+		[ "$#" -eq 3 ] || usage
+		root_required
+		ifconfig -g wlan | grep -Fxq "$3" || fail 'select a current wireless interface'
+		if [ "$2" = scan ]; then
+			exec ifconfig -v "$3" scan
+		fi
+		exec wpa_cli -i "$3" reassociate
+		;;
+	*) usage ;;
+	esac
+	;;
+ble-scan)
+	[ "$#" -ge 2 ] && [ "$#" -le 3 ] || usage
+	root_required
+	case "${3:-legacy}" in
+	legacy) set -- "$2" ;;
+	extended) set -- "$2" -E ;;
+	coded) set -- "$2" -E -c ;;
+	*) usage ;;
+	esac
+	node=$1
+	shift
+	hccontrol -n "$node" le_enable enable
+	exec hccontrol -n "$node" le_scan -v -n 0 -t 10 "$@"
 	;;
 updates|upgrade)
 	root_required

@@ -127,6 +127,8 @@ static struct vcpu_info {
 } *vcpu_info;
 
 static cpuset_t **vcpumap;
+static cpuset_t io_cpuset, original_cpuset;
+static bool io_cpuset_configured;
 
 static void
 monitor_pipe_handler(int fd __unused, enum ev_type type __unused,
@@ -595,6 +597,26 @@ build_vcpumaps(void)
 }
 
 static void
+parse_io_cpuset(void)
+{
+	const char *value = get_config_value("io.cpuset");
+	int error;
+
+	if (value == NULL)
+		return;
+	error = pthread_getaffinity_np(pthread_self(), sizeof(original_cpuset),
+	    &original_cpuset);
+	if (error != 0)
+		errx(EX_OSERR, "Cannot get host CPU set: %s", strerror(error));
+	if (strcasecmp(value, "all") == 0)
+		io_cpuset = original_cpuset;
+	else if (cpuset_parselist(value, &io_cpuset) != CPUSET_PARSE_OK ||
+	    CPU_EMPTY(&io_cpuset) || !CPU_SUBSET(&original_cpuset, &io_cpuset))
+		errx(EX_USAGE, "Invalid or unavailable io.cpuset '%s'", value);
+	io_cpuset_configured = true;
+}
+
+static void
 set_vcpu_affinities(void)
 {
 	int cpu, error;
@@ -677,21 +699,19 @@ fbsdrun_start_thread(void *param)
 {
 	char tname[MAXCOMLEN + 1];
 	struct vcpu_info *vi = param;
+	cpuset_t *set;
 
 	snprintf(tname, sizeof(tname), "vcpu %d", vi->vcpuid);
 	pthread_set_name_np(pthread_self(), tname);
 
-	if (vcpumap[vi->vcpuid] != NULL) {
-		if (pthread_setaffinity_np(pthread_self(),
-		    sizeof(cpuset_t), vcpumap[vi->vcpuid]) != 0) {
-			int i;
-			warn("Error pinning vcpu %d to host cpuset@%p", vi->vcpuid,
-			    vcpumap[vi->vcpuid]);
-			CPU_FOREACH_ISSET(i, vcpumap[vi->vcpuid]) {
-				warnx("cpu %d enabled\n", i);
-			}
-			exit(BHYVE_EXIT_ERROR);
-		}
+	set = vcpumap[vi->vcpuid];
+	if (set == NULL && io_cpuset_configured)
+		set = &original_cpuset;
+	if (set != NULL) {
+		int error = pthread_setaffinity_np(pthread_self(), sizeof(*set), set);
+		if (error != 0)
+			errx(BHYVE_EXIT_ERROR, "Cannot pin vCPU %d: %s",
+			    vi->vcpuid, strerror(error));
 	}
 
 #ifdef BHYVE_SNAPSHOT
@@ -1002,6 +1022,7 @@ main(int argc, char *argv[])
 
 	calc_topology();
 	build_vcpumaps();
+	parse_io_cpuset();
 
 	value = get_config_value("memory.size");
 	error = vm_parse_memsize(value, &memsize);
@@ -1108,6 +1129,17 @@ main(int argc, char *argv[])
 				exit(BHYVE_EXIT_ERROR);
 			};
 		}
+	}
+
+	/*
+	 * Device workers inherit this affinity.  Each vCPU restores its
+	 * configured mask (or the original host mask) before entering the VM.
+	 */
+	if (io_cpuset_configured) {
+		error = pthread_setaffinity_np(pthread_self(), sizeof(io_cpuset),
+		    &io_cpuset);
+		if (error != 0)
+			errx(EX_OSERR, "Cannot pin device I/O: %s", strerror(error));
 	}
 
 	bsp = vm_vcpu_open(ctx, BSP);

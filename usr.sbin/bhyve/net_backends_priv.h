@@ -29,6 +29,7 @@
 #define __NET_BACKENDS_PRIV_H__
 
 #include <sys/linker_set.h>
+#include <stdbool.h>
 
 /*
  * Each network backend registers a set of function pointers that are
@@ -129,6 +130,7 @@ SET_DECLARE(net_backend_set, struct net_backend);
 
 struct tap_priv {
 	struct mevent *mevp;
+	bool direct_rx;
 	/*
 	 * A bounce buffer that allows us to implement the peek_recvlen
 	 * callback. In the future we may get the same information from

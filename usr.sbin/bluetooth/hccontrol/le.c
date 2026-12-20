@@ -28,7 +28,7 @@
  * $Id: hccontrol.c,v 1.5 2003/09/05 00:38:24 max Exp $
  */
 
-#include <sys/types.h>
+#include <sys/param.h>
 #include <sys/ioctl.h>
 #include <sys/sysctl.h>
 #include <sys/select.h>
@@ -37,13 +37,16 @@
 #include <err.h>
 #include <errno.h>
 #include <netgraph/ng_message.h>
-#include <errno.h>
+#include <limits.h>
+#include <poll.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <stdint.h>
+#include <time.h>
 #define L2CAP_SOCKET_CHECKED
 #include <bluetooth.h>
 #include "hccontrol.h"
@@ -61,7 +64,6 @@ static int le_set_advertising_enable(int s, int argc, char *argv[]);
 static int le_set_advertising_param(int s, int argc, char *argv[]);
 static int le_read_advertising_channel_tx_power(int s, int argc, char *argv[]);
 static int le_scan(int s, int argc, char *argv[]);
-static void handle_le_event(ng_hci_event_pkt_t* e, bool verbose);
 static int le_read_white_list_size(int s, int argc, char *argv[]);
 static int le_clear_white_list(int s, int argc, char *argv[]);
 static int le_add_device_to_white_list(int s, int argc, char *argv[]);
@@ -81,6 +83,8 @@ le_set_scan_param(int s, int argc, char *argv[])
 	int adrtype;
 	int policy;
 	int n;
+	double interval_ms, window_ms;
+	char *end;
 
 	ng_hci_le_set_scan_parameters_cp cp;
 	ng_hci_le_set_scan_parameters_rp rp;
@@ -95,10 +99,14 @@ le_set_scan_param(int s, int argc, char *argv[])
 	else
 		return (USAGE);
 
-	interval = (int)(atof(argv[1])/0.625);
-	interval = (interval < 4)? 4: interval;
-	window = (int)(atof(argv[2])/0.625);
-	window = (window < 4) ? 4 : interval;
+	interval_ms = strtod(argv[1], &end);
+	if (*end != '\0' || !(interval_ms >= 2.5 && interval_ms <= 10240))
+		return (USAGE);
+	window_ms = strtod(argv[2], &end);
+	if (*end != '\0' || !(window_ms >= 2.5 && window_ms <= interval_ms))
+		return (USAGE);
+	interval = interval_ms / 0.625;
+	window = window_ms / 0.625;
 	
 	if (strcmp(argv[3], "public") == 0)
 		adrtype = 0;
@@ -115,9 +123,9 @@ le_set_scan_param(int s, int argc, char *argv[])
 		return (USAGE);
 
 	cp.le_scan_type = type;
-	cp.le_scan_interval = interval;
+	cp.le_scan_interval = htole16(interval);
 	cp.own_address_type = adrtype;
-	cp.le_scan_window = window;
+	cp.le_scan_window = htole16(window);
 	cp.scanning_filter_policy = policy;
 	n = sizeof(rp);
 
@@ -312,6 +320,66 @@ le_read_local_supported_features(int s, int argc ,char *argv[])
 }
 
 static int
+le_read_all_local_features(int s, int argc, char *argv[] __unused)
+{
+	ng_hci_le_read_all_local_features_rp rp;
+	static const char *const names[] = {
+		[0] = "Monitoring advertisers",
+		[1] = "Frame space update",
+		[2] = "UTP OTA mode",
+		[3] = "UTP HCI mode",
+		[8] = "Shorter connection intervals",
+		[9] = "Shorter connection intervals (host)",
+		[10] = "Flushable ACL data",
+		[11] = "Channel sounding enhancement 1",
+		[12] = "Encryption key schedule",
+		[13] = "High data throughput",
+		[14] = "Receive HDT6",
+		[15] = "Transmit HDT6",
+		[16] = "Receive HDT7.5",
+		[17] = "Transmit HDT7.5",
+		[18] = "HDT packet format 1",
+		[19] = "Link quality feedback",
+		[20] = "HDT isochronous broadcaster",
+		[21] = "HDT synchronized receiver",
+		[22] = "CIS parameter update",
+		[23] = "CIS parameter update (host)",
+		[24] = "CIS transport latency change",
+		[25] = "CIS transport latency change (host)",
+		[26] = "Opportunistic encryption (host)",
+		[27] = "Data-change-driven private address updates",
+	};
+	char buffer[2048];
+	int n = sizeof(rp);
+
+	if (argc != 0)
+		return (USAGE);
+	if (hci_simple_request(s, NG_HCI_OPCODE(NG_HCI_OGF_LE,
+	    NG_HCI_OCF_LE_READ_ALL_LOCAL_SUPPORTED_FEATURES), (void *)&rp, &n) == ERROR)
+		return (ERROR);
+	if (rp.status != 0) {
+		fprintf(stderr, "Status: %s [%#02x]\n",
+		    hci_status2str(rp.status), rp.status);
+		return (FAILED);
+	}
+	if (n != sizeof(rp)) {
+		errno = EMSGSIZE;
+		return (ERROR);
+	}
+	fprintf(stdout, "LE controller feature page 0:\n%s\n",
+	    hci_le_features2str(rp.features, buffer, sizeof(buffer)));
+	fprintf(stdout, "Highest supported feature page: %u\n", rp.max_page);
+	for (unsigned int bit = 64; bit < sizeof(rp.features) * 8; bit++) {
+		if ((rp.features[bit / 8] & (1U << (bit % 8))) == 0)
+			continue;
+		fprintf(stdout, "Feature %u: %s\n", bit,
+		    bit - 64 < nitems(names) && names[bit - 64] != NULL ?
+		    names[bit - 64] : "set");
+	}
+	return (OK);
+}
+
+static int
 le_read_supported_states(int s, int argc, char *argv[])
 {
 	ng_hci_le_read_supported_states_rp rp;
@@ -391,7 +459,9 @@ set_event_mask(int s, uint64_t mask)
 static
 int le_enable(int s, int argc, char *argv[])
 {
-        int result;
+	ng_hci_le_read_local_supported_features_rp features;
+	uint64_t mask;
+	int result, n;
 
 	if (argc != 1)
 		return (USAGE);
@@ -401,7 +471,17 @@ int le_enable(int s, int argc, char *argv[])
 			       NG_HCI_EVENT_MASK_LE);
 		if (result != OK)
 			return result;
-		result = set_le_event_mask(s, NG_HCI_LE_EVENT_MASK_ALL);
+		mask = NG_HCI_LE_EVENT_MASK_ALL;
+		n = sizeof(features);
+		if (hci_simple_request(s, NG_HCI_OPCODE(NG_HCI_OGF_LE,
+		    NG_HCI_OCF_LE_READ_LOCAL_SUPPORTED_FEATURES),
+		    (void *)&features, &n) == OK && n == sizeof(features) &&
+		    features.status == 0 && (le64toh(features.le_features) &
+		    NG_HCI_LE_FEATURE_EXT_ADV) != 0)
+			mask |= NG_HCI_LE_EVENT_MASK_EXT_SCAN;
+		result = set_le_event_mask(s, mask);
+		if (result == FAILED && mask != NG_HCI_LE_EVENT_MASK_ALL)
+			result = set_le_event_mask(s, NG_HCI_LE_EVENT_MASK_ALL);
 		if (result == OK) {
 			fprintf(stdout, "LE enabled\n"); 
 			return (OK);
@@ -641,150 +721,300 @@ le_read_buffer_size(int s, int argc, char *argv[])
 	return (OK);
 }
 
+static volatile sig_atomic_t scan_interrupted;
+
+static void
+scan_signal(int signo __unused)
+{
+	scan_interrupted = 1;
+}
+
+static int
+scan_command(int s, int ocf, const void *cp, int len)
+{
+	ng_hci_status_rp rp;
+	int n = sizeof(rp);
+
+	if (hci_request(s, NG_HCI_OPCODE(NG_HCI_OGF_LE, ocf), cp, len,
+	    (void *)&rp, &n) == ERROR)
+		return (ERROR);
+	if (n != sizeof(rp)) {
+		errno = EMSGSIZE;
+		return (ERROR);
+	}
+	if (rp.status != 0) {
+		fprintf(stderr, "LE command %#x: %s [%#02x]\n", ocf,
+		    hci_status2str(rp.status), rp.status);
+		return (FAILED);
+	}
+	return (OK);
+}
+
+/* An event can contain several reports with distinct payload lengths. */
+static int
+handle_le_event(const uint8_t *b, size_t len, bool verbose, int limit)
+{
+	const ng_hci_event_pkt_t *e = (const void *)b;
+	const ng_hci_le_advreport *legacy;
+	const ng_hci_le_ext_advreport *ext;
+	const uint8_t *p, *data;
+	const bdaddr_t *addr;
+	size_t header, trailer, length;
+	int count, printed = 0, rssi, addr_type;
+	bool extended, complete;
+
+	if (len < sizeof(*e) + 2 || e->type != NG_HCI_EVENT_PKT ||
+	    e->event != NG_HCI_EVENT_LE || e->length != len - sizeof(*e))
+		return (0);
+	p = b + sizeof(*e);
+	extended = *p == NG_HCI_LEEV_EXT_ADVREP;
+	if (!extended && *p != NG_HCI_LEEV_ADVREP)
+		return (0);
+	count = p[1];
+	p += 2;
+	len -= sizeof(*e) + 2;
+	for (int i = 0; i < count && printed < limit; i++) {
+		if (extended) {
+			header = sizeof(*ext);
+			trailer = 0;
+			if (len < header)
+				break;
+			ext = (const void *)p;
+			addr = &ext->bdaddr;
+			addr_type = ext->addr_type;
+			length = ext->length_data;
+			rssi = ext->rssi;
+			complete = (le16toh(ext->event_type) &
+			    NG_HCI_LE_EXT_ADV_DATA_STATUS) == 0;
+		} else {
+			header = offsetof(ng_hci_le_advreport, data);
+			trailer = 1;
+			if (len < header + trailer)
+				break;
+			legacy = (const void *)p;
+			addr = &legacy->bdaddr;
+			addr_type = legacy->addr_type;
+			length = legacy->length_data;
+			if (length > NG_HCI_SCAN_RESPONSE_DATA_MAX)
+				break;
+			complete = true;
+		}
+		if (length + header + trailer > len)
+			break;
+		data = p + header;
+		if (!extended)
+			rssi = (int8_t)data[length];
+		fprintf(stdout, "\tBD_ADDR %s\n",
+		    addr_type == 0xff ? "anonymous" : hci_bdaddr2str(addr));
+		fprintf(stdout, "\tAddress type: %s\n",
+		    addr_type == 0xff ? "Anonymous" : hci_addrtype2str(addr_type));
+		if (rssi == 127)
+			fprintf(stdout, "\tRSSI: unavailable\n");
+		else
+			fprintf(stdout, "\tRSSI: %d dBm\n", rssi);
+		if (extended) {
+			fprintf(stdout, "\tPrimary PHY: %u, secondary PHY: %u, SID: %u%s\n",
+			    ext->primary_phy, ext->secondary_phy, ext->sid,
+			    complete ? "" : " (incomplete data)");
+		}
+		if (verbose && length != 0) {
+			dump_adv_data(length, data);
+			if (complete)
+				print_adv_data(length, data);
+		}
+		fprintf(stdout, "\n");
+		printed++;
+		p += header + length + trailer;
+		len -= header + length + trailer;
+	}
+	return (printed);
+}
+
+static int64_t
+scan_clock(void)
+{
+	struct timespec now;
+
+	if (clock_gettime(CLOCK_MONOTONIC, &now) == -1)
+		return (-1);
+	return ((int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000);
+}
+
 static int
 le_scan(int s, int argc, char *argv[])
 {
-	int n, bufsize, scancount, numscans;
-	bool verbose;
-	uint8_t active = 0;
-	char ch;
-
-	char			 b[512];
-	ng_hci_event_pkt_t	*e = (ng_hci_event_pkt_t *) b;
-
-	ng_hci_le_set_scan_parameters_cp scan_param_cp;
-	ng_hci_le_set_scan_parameters_rp scan_param_rp;
-
-	ng_hci_le_set_scan_enable_cp scan_enable_cp;
-	ng_hci_le_set_scan_enable_rp scan_enable_rp;
+	ng_hci_le_set_scan_parameters_cp legacy = {0};
+	ng_hci_le_set_scan_enable_cp legacy_enable = {0};
+	ng_hci_le_set_ext_scan_parameters_cp ext = {0};
+	ng_hci_le_set_ext_scan_enable_cp ext_enable = {0};
+	struct sigaction action = {0}, old_int, old_term, old_hup;
+	struct pollfd pfd = { .fd = s, .events = POLLIN };
+	uint8_t buffer[sizeof(ng_hci_event_pkt_t) + NG_HCI_EVENT_PKT_SIZE];
+	const char *errstr;
+	void *enable;
+	int64_t deadline, now;
+	int ch, duration = 10, count = 1, printed = 0, n, result, stop_result;
+	int enable_ocf, enable_size, saved_errno;
+	bool active = false, extended = false, coded = false, verbose = false;
 
 	optreset = 1;
 	optind = 0;
-	verbose = false;
-	numscans = 1;
-
-	while ((ch = getopt(argc, argv , "an:v")) != -1) {
-		switch(ch) {
+	while ((ch = getopt(argc, argv, "aEcn:t:v")) != -1) {
+		switch (ch) {
 		case 'a':
-			active = 1;
+			active = true;
+			break;
+		case 'E':
+			extended = true;
+			break;
+		case 'c':
+			coded = true;
 			break;
 		case 'n':
-			numscans = (uint8_t)strtol(optarg, NULL, 10);
+			count = strtonum(optarg, 0, INT_MAX, &errstr);
+			if (errstr != NULL)
+				return (USAGE);
+			break;
+		case 't':
+			duration = strtonum(optarg, 1, 655, &errstr);
+			if (errstr != NULL)
+				return (USAGE);
 			break;
 		case 'v':
 			verbose = true;
 			break;
+		default:
+			return (USAGE);
 		}
 	}
+	if (optind != argc || (coded && !extended))
+		return (USAGE);
+	if (count == 0)
+		count = INT_MAX;
 
-	scan_param_cp.le_scan_type = active;
-	scan_param_cp.le_scan_interval = (uint16_t)(100/0.625);
-	scan_param_cp.le_scan_window = (uint16_t)(50/0.625);
-	/* Address type public */
-	scan_param_cp.own_address_type = 0;
-	/* 'All' filter policy */
-	scan_param_cp.scanning_filter_policy = 0;
-	n = sizeof(scan_param_rp);
+	if (extended) {
+		ng_hci_le_read_local_supported_features_rp features;
+		uint64_t required = NG_HCI_LE_FEATURE_EXT_ADV;
 
-	if (hci_request(s, NG_HCI_OPCODE(NG_HCI_OGF_LE,
-		NG_HCI_OCF_LE_SET_SCAN_PARAMETERS), 
-		(void *)&scan_param_cp, sizeof(scan_param_cp),
-		(void *)&scan_param_rp, &n) == ERROR)
-		return (ERROR);
-
-	if (scan_param_rp.status != 0x00) {
-		fprintf(stdout, "LE_Set_Scan_Parameters failed. Status: %s [%#02x]\n", 
-			hci_status2str(scan_param_rp.status),
-			scan_param_rp.status);
-		return (FAILED);
-	}
-
-	/* Enable scanning */
-	n = sizeof(scan_enable_rp);
-	scan_enable_cp.le_scan_enable = 1;
-	scan_enable_cp.filter_duplicates = 1;
-	if (hci_request(s, NG_HCI_OPCODE(NG_HCI_OGF_LE,
-		NG_HCI_OCF_LE_SET_SCAN_ENABLE), 
-		(void *)&scan_enable_cp, sizeof(scan_enable_cp),
-		(void *)&scan_enable_rp, &n) == ERROR)
-		return (ERROR);
-			
-	if (scan_enable_rp.status != 0x00) {
-		fprintf(stdout, "LE_Scan_Enable enable failed. Status: %s [%#02x]\n", 
-			hci_status2str(scan_enable_rp.status),
-			scan_enable_rp.status);
-		return (FAILED);
-	}
-
-	scancount = 0;
-	while (scancount < numscans) {
-		/* wait for scan events */
-		bufsize = sizeof(b);
-		if (hci_recv(s, b, &bufsize) == ERROR) {
+		if (coded)
+			required |= NG_HCI_LE_FEATURE_CODED_PHY;
+		n = sizeof(features);
+		if (hci_simple_request(s, NG_HCI_OPCODE(NG_HCI_OGF_LE,
+		    NG_HCI_OCF_LE_READ_LOCAL_SUPPORTED_FEATURES),
+		    (void *)&features, &n) == ERROR)
 			return (ERROR);
+		if (n != sizeof(features) || features.status != 0 ||
+		    (le64toh(features.le_features) & required) != required) {
+			fprintf(stderr, "Controller lacks requested LE scan features\n");
+			return (FAILED);
 		}
-
-		if (bufsize < sizeof(*e)) {
-			errno = EIO;
-			return (ERROR);
+		ext.scanning_phys = NG_HCI_LE_SCAN_PHY_1M;
+		ext.phys[0].scan_type = active;
+		ext.phys[0].scan_interval = htole16(160);
+		ext.phys[0].scan_window = htole16(80);
+		n = 1;
+		if (coded) {
+			ext.scanning_phys |= NG_HCI_LE_SCAN_PHY_CODED;
+			ext.phys[1] = ext.phys[0];
+			n++;
 		}
-		scancount++;
-		if (e->event == NG_HCI_EVENT_LE) {
-		 	fprintf(stdout, "Scan %d\n", scancount);	
-			handle_le_event(e, verbose);
-		}
+		result = scan_command(s, NG_HCI_OCF_LE_SET_EXT_SCAN_PARAMETERS,
+		    &ext, offsetof(ng_hci_le_set_ext_scan_parameters_cp, phys) +
+		    n * sizeof(ext.phys[0]));
+		enable_ocf = NG_HCI_OCF_LE_SET_EXT_SCAN_ENABLE;
+		ext_enable.enable = 1;
+		ext_enable.filter_duplicates = 1;
+		ext_enable.duration = htole16(duration * 100);
+		enable = &ext_enable;
+		enable_size = sizeof(ext_enable);
+	} else {
+		legacy.le_scan_type = active;
+		legacy.le_scan_interval = htole16(160);
+		legacy.le_scan_window = htole16(80);
+		result = scan_command(s, NG_HCI_OCF_LE_SET_SCAN_PARAMETERS,
+		    &legacy, sizeof(legacy));
+		enable_ocf = NG_HCI_OCF_LE_SET_SCAN_ENABLE;
+		legacy_enable.le_scan_enable = 1;
+		legacy_enable.filter_duplicates = 1;
+		enable = &legacy_enable;
+		enable_size = sizeof(legacy_enable);
 	}
+	if (result != OK)
+		return (result);
 
-	fprintf(stdout, "Scan complete\n");
-
-	/* Disable scanning */
-	n = sizeof(scan_enable_rp);
-	scan_enable_cp.le_scan_enable = 0;
-	if (hci_request(s, NG_HCI_OPCODE(NG_HCI_OGF_LE,
-		NG_HCI_OCF_LE_SET_SCAN_ENABLE), 
-		(void *)&scan_enable_cp, sizeof(scan_enable_cp),
-		(void *)&scan_enable_rp, &n) == ERROR)
+	/* Always stop the controller scan after a timeout or interruption. */
+	action.sa_handler = scan_signal;
+	sigemptyset(&action.sa_mask);
+	scan_interrupted = 0;
+	if (sigaction(SIGINT, &action, &old_int) == -1)
 		return (ERROR);
-			
-	if (scan_enable_rp.status != 0x00) {
-		fprintf(stdout, "LE_Scan_Enable disable failed. Status: %s [%#02x]\n", 
-			hci_status2str(scan_enable_rp.status),
-			scan_enable_rp.status);
-		return (FAILED);
+	if (sigaction(SIGTERM, &action, &old_term) == -1) {
+		sigaction(SIGINT, &old_int, NULL);
+		return (ERROR);
 	}
+	if (sigaction(SIGHUP, &action, &old_hup) == -1) {
+		sigaction(SIGTERM, &old_term, NULL);
+		sigaction(SIGINT, &old_int, NULL);
+		return (ERROR);
+	}
+	result = scan_command(s, enable_ocf, enable, enable_size);
+	if (result == FAILED)
+		goto restore;
+	if (result == ERROR)
+		goto stop;
 
-	return (OK);
-}
-
-static void handle_le_event(ng_hci_event_pkt_t* e, bool verbose) 
-{
-	int rc;
-	ng_hci_le_ep	*leer = 
-			(ng_hci_le_ep *)(e + 1);
-	ng_hci_le_advertising_report_ep *advrep = 
-		(ng_hci_le_advertising_report_ep *)(leer + 1); 
-	ng_hci_le_advreport	*reports =
-		(ng_hci_le_advreport *)(advrep + 1);
-
-	if (leer->subevent_code == NG_HCI_LEEV_ADVREP) {
-		fprintf(stdout, "Scan result, num_reports: %d\n",
-			advrep->num_reports);
-		for(rc = 0; rc < advrep->num_reports; rc++) {
-			uint8_t length = (uint8_t)reports[rc].length_data;	
-			fprintf(stdout, "\tBD_ADDR %s \n",
-				hci_bdaddr2str(&reports[rc].bdaddr));
-			fprintf(stdout, "\tAddress type: %s\n",
-				hci_addrtype2str(reports[rc].addr_type));
-			if (length > 0 && verbose) {
-				dump_adv_data(length, reports[rc].data);
-				print_adv_data(length, reports[rc].data);
-				fprintf(stdout,
-					"\tRSSI: %d dBm\n",
-					(int8_t)reports[rc].data[length]);
-				fprintf(stdout, "\n");
-			}
+	now = scan_clock();
+	if (now < 0) {
+		result = ERROR;
+		goto stop;
+	}
+	deadline = now + (int64_t)duration * 1000;
+	while (!scan_interrupted && printed < count) {
+		now = scan_clock();
+		if (now < 0) {
+			result = ERROR;
+			break;
 		}
+		if (now >= deadline)
+			break;
+		n = poll(&pfd, 1, deadline - now);
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n <= 0) {
+			if (n < 0)
+				result = ERROR;
+			break;
+		}
+		n = recv(s, buffer, sizeof(buffer), MSG_DONTWAIT);
+		if (n < 0 && (errno == EINTR || errno == EAGAIN))
+			continue;
+		if (n <= 0) {
+			if (n == 0)
+				errno = EIO;
+			result = ERROR;
+			break;
+		}
+		if (extended && n == (int)(sizeof(ng_hci_event_pkt_t) + 1) &&
+		    buffer[1] == NG_HCI_EVENT_LE && buffer[2] == 1 &&
+		    buffer[3] == NG_HCI_LEEV_SCAN_TIMEOUT)
+			break;
+		printed += handle_le_event(buffer, n, verbose, count - printed);
 	}
+stop:
+	saved_errno = errno;
+	memset(enable, 0, enable_size);
+	stop_result = scan_command(s, enable_ocf, enable, enable_size);
+	if (result == OK)
+		result = stop_result;
+	else
+		errno = saved_errno;
+restore:
+	sigaction(SIGHUP, &old_hup, NULL);
+	sigaction(SIGTERM, &old_term, NULL);
+	sigaction(SIGINT, &old_int, NULL);
+	if (result == OK)
+		fprintf(stdout, "Scan complete (%d reports)\n", printed);
+	return (result);
 }
 
 static int
@@ -1260,6 +1490,12 @@ struct hci_command le_commands[] = {
 	&le_enable,
 },
   {
+	  "le_read_all_local_supported_features",
+	  "le_read_all_local_supported_features\n"
+	  "Read extended LE controller feature pages (Bluetooth 6.0 and later)",
+	  &le_read_all_local_features
+  },
+  {
 	  "le_read_local_supported_features",
 	  "le_read_local_supported_features\n" 
 	  "read local supported features mask",
@@ -1326,7 +1562,7 @@ struct hci_command le_commands[] = {
   },
   {
 	  "le_scan",
-	  "le_scan [-a] [-v] [-n number_of_scans]\n"
+	  "le_scan [-a] [-E [-c]] [-v] [-n reports] [-t seconds]\n"
 	  "Do an LE scan",
 	  &le_scan
   },

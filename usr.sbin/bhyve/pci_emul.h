@@ -68,6 +68,9 @@ struct pci_devemu {
 			       int bytes, uint32_t val);
 	int	(*pe_cfgread)(struct pci_devinst *pi, int offset,
 			      int bytes, uint32_t *retval);
+	/* Optional sanitized, read-only PCIe extended configuration space. */
+	int	(*pe_ext_cfgread)(struct pci_devinst *pi, int offset,
+			      int bytes, uint32_t *retval);
 
 	/* BAR read/write callbacks */
 	void      (*pe_barwrite)(struct pci_devinst *pi, int baridx,

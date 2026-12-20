@@ -113,6 +113,8 @@ struct passthru_softc {
 		bool		has_devctl2;
 	} psc_pcie;
 	struct pcisel psc_sel;
+	uint32_t psc_rebar[1 + 2 * (PCI_BARMAX + 1)];
+	unsigned int psc_rebar_count;
 	pthread_mutex_t	psc_io_mtx;
 	bool		psc_resetting;
 
@@ -706,6 +708,87 @@ cfginitbar(struct passthru_softc *sc)
 	return (0);
 }
 
+/*
+ * Advertise only the sizes already allocated on the physical device.
+ * Reprogramming a physical BAR would invalidate the host resource map as
+ * well as the guest's existing mappings.  Do not expose physical controls.
+ */
+static void
+cfginitrebar(struct passthru_softc *sc)
+{
+	const struct pcibar *bar;
+	uint32_t header, cap, ctrl;
+	unsigned int pos, next, count, n, size, idx, supported, seen;
+	unsigned int ttl = (PCIE_REGMAX - PCI_REGMAX) / sizeof(uint32_t);
+
+	if (sc->psc_pcie.capoff == 0)
+		return;
+	for (pos = PCI_REGMAX + 1; ttl != 0; pos = next, ttl--) {
+		header = passthru_read_config(&sc->psc_sel, pos, 4);
+		if (header == 0 || header == UINT32_MAX)
+			return;
+		if (PCI_EXTCAP_ID(header) == PCIZ_RESIZE_BAR)
+			break;
+		next = PCI_EXTCAP_NEXTPTR(header);
+		if (next <= PCI_REGMAX || next > PCIE_REGMAX - 3 ||
+		    next == pos || (next & 3) != 0)
+			return;
+	}
+	if (ttl == 0 || pos > PCIE_REGMAX - PCIR_REBAR_CTRL(0) - 3)
+		return;
+	ctrl = passthru_read_config(&sc->psc_sel, pos + PCIR_REBAR_CTRL(0), 4);
+	count = (ctrl & PCIM_REBAR_CTRL_NBAR_MASK) >> PCIM_REBAR_CTRL_NBAR_SHIFT;
+	if (count == 0 || count > PCI_BARMAX + 1 ||
+	    pos + PCIR_REBAR_CTRL(count - 1) + 3 > PCIE_REGMAX)
+		return;
+
+	seen = 0;
+	supported = 0;
+	for (n = 0; n < count; n++) {
+		cap = passthru_read_config(&sc->psc_sel, pos + PCIR_REBAR_CAP(n), 4);
+		ctrl = passthru_read_config(&sc->psc_sel, pos + PCIR_REBAR_CTRL(n), 4);
+		if (cap == UINT32_MAX || ctrl == UINT32_MAX)
+			continue;
+		idx = ctrl & PCIM_REBAR_CTRL_BAR_IDX;
+		if (idx > PCI_BARMAX || (seen & (1U << idx)) != 0)
+			continue;
+		seen |= 1U << idx;
+		bar = &sc->psc_bar[idx];
+		if ((bar->type != PCIBAR_MEM32 && bar->type != PCIBAR_MEM64) ||
+		    bar->size < (1UL << 20) || !powerof2(bar->size))
+			continue;
+		size = flsll(bar->size) - 21;
+		if (size > 27 || (cap & (1U << (size + 4))) == 0 ||
+		    ((ctrl & PCIM_REBAR_CTRL_SIZE_MASK) >>
+		    PCIM_REBAR_CTRL_SIZE_SHIFT) != size)
+			continue;
+		sc->psc_rebar[1 + 2 * supported] = 1U << (size + 4);
+		sc->psc_rebar[2 + 2 * supported] = idx |
+		    (size << PCIM_REBAR_CTRL_SIZE_SHIFT);
+		supported++;
+	}
+	if (supported != 0) {
+		sc->psc_rebar[0] = PCIZ_RESIZE_BAR | (1U << 16);
+		sc->psc_rebar[2] |= supported << PCIM_REBAR_CTRL_NBAR_SHIFT;
+		sc->psc_rebar_count = supported;
+	}
+}
+
+static int
+passthru_ext_cfgread(struct pci_devinst *pi, int coff, int bytes, uint32_t *rv)
+{
+	struct passthru_softc *sc = pi->pi_arg;
+	unsigned int offset = coff - (PCI_REGMAX + 1);
+
+	if (sc->psc_rebar_count == 0 ||
+	    offset + bytes > (1 + 2 * sc->psc_rebar_count) * sizeof(uint32_t))
+		return (1);
+	*rv = sc->psc_rebar[offset / sizeof(uint32_t)] >> (8 * (offset & 3));
+	if (bytes != 4)
+		*rv &= (1U << (8 * bytes)) - 1;
+	return (0);
+}
+
 static int
 cfginit(struct pci_devinst *pi, int bus, int slot, int func)
 {
@@ -749,6 +832,7 @@ cfginit(struct pci_devinst *pi, int bus, int slot, int func)
 		    bus, slot, func);
 		goto done;
 	}
+	cfginitrebar(sc);
 
 	if (pci_msix_table_bar(pi) >= 0) {
 		error = init_msix_table(sc);
@@ -1837,6 +1921,7 @@ static const struct pci_devemu passthru = {
 	.pe_legacy_config = passthru_legacy_config,
 	.pe_cfgwrite	= passthru_cfgwrite,
 	.pe_cfgread	= passthru_cfgread,
+	.pe_ext_cfgread	= passthru_ext_cfgread,
 	.pe_barwrite 	= passthru_write,
 	.pe_barread    	= passthru_read,
 	.pe_baraddr	= passthru_addr,

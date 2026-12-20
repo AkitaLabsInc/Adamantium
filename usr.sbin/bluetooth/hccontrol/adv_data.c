@@ -38,33 +38,33 @@
 #include <bluetooth.h>
 #include "hccontrol.h"
 
-static char* const adv_data2str(int len, uint8_t* data, char* buffer,
+static char* const adv_data2str(int len, const uint8_t* data, char* buffer,
 	int size);
-static char* const adv_name2str(int len, uint8_t* advdata, char* buffer,
+static char* const adv_name2str(int len, const uint8_t* advdata, char* buffer,
 	int size);
-static char* const adv_uuid2str(int datalen, uint8_t* data, char* buffer,
+static char* const adv_uuid2str(int datalen, const uint8_t* data, char* buffer,
 	int size);
 
-void dump_adv_data(int len, uint8_t* advdata)
+void dump_adv_data(int len, const uint8_t* advdata)
 {
 	int n=0;
 	fprintf(stdout, "\tADV Data: ");
-	for (n = 0; n < len+1; n++) {
+	for (n = 0; n < len; n++) {
 		fprintf(stdout, "%02x ", advdata[n]);
 	}
 	fprintf(stdout, "\n");
 }
 
-void print_adv_data(int len, uint8_t* advdata)
+void print_adv_data(int len, const uint8_t* advdata)
 {
 	int n=0;
 	while(n < len)
 	{
 		char buffer[2048];
-		uint8_t datalen = advdata[n];
-		uint8_t datatype = advdata[++n];
-		/* Skip type */ 
-		++n;
+		uint8_t datalen = advdata[n++];
+		if (datalen == 0 || datalen > len - n)
+			break;
+		uint8_t datatype = advdata[n++];
 		datalen--;
 		switch (datatype) {
 			case 0x01:
@@ -125,6 +125,8 @@ void print_adv_data(int len, uint8_t* advdata)
 						sizeof(buffer)));
 				break;
 			case 0x0a:
+				if (datalen < 1)
+					break;
 				fprintf(stdout,
 					"\tTx Power level: %d dBm\n",
 						(int8_t)advdata[n]);
@@ -157,6 +159,8 @@ void print_adv_data(int len, uint8_t* advdata)
 						sizeof(buffer)));
 				break;
 			case 0xff:
+				if (datalen < 2)
+					break;
 				fprintf(stdout,
 					"\tManufacturer: %s\n",
 			       		hci_manufacturer2str(
@@ -183,7 +187,7 @@ void print_adv_data(int len, uint8_t* advdata)
 	}
 }
 
-static char* const adv_data2str(int datalen, uint8_t* data, char* buffer,
+static char* const adv_data2str(int datalen, const uint8_t* data, char* buffer,
 	int size)
 {
         int i = 0;
@@ -197,14 +201,14 @@ static char* const adv_data2str(int datalen, uint8_t* data, char* buffer,
 	while(i < datalen) {
 		(void)snprintf(tmpbuf, sizeof(tmpbuf), "%02x ", data[i]);
 		/* Check if buffer is full */
-		if (strlcat(buffer, tmpbuf, size) > size)
+		if (strlcat(buffer, tmpbuf, size) >= (size_t)size)
 			break;
 		i++;
 	}
 	return buffer;
 }
 
-static char* const adv_name2str(int datalen, uint8_t* data, char* buffer,
+static char* const adv_name2str(int datalen, const uint8_t* data, char* buffer,
 	int size)
 {
 	if (buffer == NULL)
@@ -212,17 +216,18 @@ static char* const adv_name2str(int datalen, uint8_t* data, char* buffer,
 
 	memset(buffer, 0, size);
 
-	(void)strlcpy(buffer, (char*)data, datalen+1);
+	for (int i = 0; i < datalen && i < size - 1; i++)
+		buffer[i] = (data[i] >= 0x20 && data[i] != 0x7f) ? data[i] : '?';
 	return buffer;
 }
 
-static char* const adv_uuid2str(int datalen, uint8_t* data, char* buffer,
+static char* const adv_uuid2str(int datalen, const uint8_t* data, char* buffer,
 	int size)
 {
 	int i;
 	uuid_t uuid;
 	uint32_t ustatus;
-	char* tmpstr;
+	char* tmpstr = NULL;
 
 	if (buffer == NULL)
 		return NULL;

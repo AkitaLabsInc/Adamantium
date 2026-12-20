@@ -168,6 +168,7 @@
  */
 #define	VIRTIO_VENDOR		0x1AF4
 #define	VIRTIO_DEV_NET		0x1000
+#define	VIRTIO_DEV_NET_MODERN	0x1041
 #define	VIRTIO_DEV_BLOCK	0x1001
 #define	VIRTIO_DEV_BLOCK_MODERN	0x1042
 #define	VIRTIO_DEV_CONSOLE	0x1003
@@ -246,6 +247,7 @@ struct virtio_softc {
 	int	vs_curq;		/* current queue */
 	uint8_t	vs_status;		/* value from last status write */
 	uint8_t	vs_isr;			/* ISR flags, if not MSI-X */
+	pthread_mutex_t vs_isr_mtx;	/* serializes legacy interrupt delivery */
 	uint16_t vs_msix_cfg_idx;	/* MSI-X vector for config event */
 
 	/* Modern PCI transport. */
@@ -358,7 +360,7 @@ vq_has_descs(struct vqueue_info *vq)
 {
 
 	return (vq_ring_ready(vq) && vq->vq_last_avail !=
-	    vq->vq_avail->idx);
+	    atomic_load_acq_16(&vq->vq_avail->idx));
 }
 
 static inline bool
@@ -377,22 +379,30 @@ vi_driver_ready(struct virtio_softc *vs)
 static inline void
 vi_interrupt(struct virtio_softc *vs, uint8_t isr, uint16_t msix_idx)
 {
-	bool lock;
-
 	if (pci_msix_enabled(vs->vs_pi))
 		pci_generate_msix(vs->vs_pi, msix_idx);
 	else {
-		/* A queue callback may already hold the device mutex. */
-		lock = vs->vs_mtx != NULL &&
-		    !pthread_mutex_isowned_np(vs->vs_mtx);
-		if (lock)
-			VS_LOCK(vs);
+		/* Queue workers may hold locks needed by a device reset. */
+		pthread_mutex_lock(&vs->vs_isr_mtx);
 		vs->vs_isr |= isr;
 		pci_generate_msi(vs->vs_pi, 0);
 		pci_lintr_assert(vs->vs_pi);
-		if (lock)
-			VS_UNLOCK(vs);
+		pthread_mutex_unlock(&vs->vs_isr_mtx);
 	}
+}
+
+static inline uint8_t
+vi_read_isr(struct virtio_softc *vs)
+{
+	uint8_t value;
+
+	pthread_mutex_lock(&vs->vs_isr_mtx);
+	value = vs->vs_isr;
+	vs->vs_isr = 0;
+	if (value != 0)
+		pci_lintr_deassert(vs->vs_pi);
+	pthread_mutex_unlock(&vs->vs_isr_mtx);
+	return (value);
 }
 
 /*
@@ -410,9 +420,12 @@ static inline void
 vq_kick_enable(struct vqueue_info *vq)
 {
 
-	vq->vq_used->flags &= ~VRING_USED_F_NO_NOTIFY;
+	if ((vq->vq_vs->vs_negotiated_caps & VIRTIO_RING_F_EVENT_IDX) != 0)
+		atomic_store_rel_16(&VQ_AVAIL_EVENT_IDX(vq), vq->vq_last_avail);
+	else
+		vq->vq_used->flags &= ~VRING_USED_F_NO_NOTIFY;
 	/*
-	 * Full memory barrier to make sure the store to vq_used->flags
+	 * Full memory barrier to make sure the notification enable
 	 * happens before the load from vq_avail->idx, which results from a
 	 * subsequent call to vq_has_descs().
 	 */
@@ -423,7 +436,10 @@ static inline void
 vq_kick_disable(struct vqueue_info *vq)
 {
 
-	vq->vq_used->flags |= VRING_USED_F_NO_NOTIFY;
+	if ((vq->vq_vs->vs_negotiated_caps & VIRTIO_RING_F_EVENT_IDX) != 0)
+		atomic_store_rel_16(&VQ_AVAIL_EVENT_IDX(vq), vq->vq_last_avail - 1);
+	else
+		vq->vq_used->flags |= VRING_USED_F_NO_NOTIFY;
 }
 
 struct iovec;

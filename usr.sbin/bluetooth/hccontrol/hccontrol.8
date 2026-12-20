@@ -146,6 +146,9 @@ are:
 .It Cm Read_RSSI
 .It Cm LE_Enable
 .It Cm LE_Read_Local_Supported_Features
+.It Cm LE_Read_All_Local_Supported_Features
+Read the extended controller feature pages on Bluetooth 6.0 and newer
+controllers.
 .It Cm LE_Set_Advertising_Parameters
 .It Cm LE_Read_Advertising_Physical_Channel_Tx_Power
 .It Cm LE_Set_Advertising_Data
@@ -156,6 +159,26 @@ are:
 .It Cm LE_Read_Supported_States
 .It Cm LE_Read_Buffer_Size
 .It Cm LE_Scan
+Discover nearby LE advertising devices.
+The
+.Fl E
+option selects extended scanning, and
+.Fl c
+adds the coded PHY when supported.
+Use
+.Fl n Ar reports
+to select the report limit (zero for all reports during the scan),
+.Fl t Ar seconds
+to select a bounded duration,
+.Fl a
+for active scanning, and
+.Fl v
+to display advertising data.
+Enable LE events using
+.Cm LE_Enable enable
+before scanning.
+The controller requires a reset before switching between the legacy and
+extended advertising, scanning and connection command sets.
 .It Cm LE_Read_White_List_Size
 .It Cm LE_Clear_White_List
 .It Cm LE_Add_Device_To_White_List

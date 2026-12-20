@@ -22,6 +22,9 @@ static int input_ioctl(int, unsigned long, ...);
 #undef DPRINTF
 #undef WPRINTF
 #include "../pci_virtio_block.c"
+#undef DPRINTF
+#undef WPRINTF
+#include "../pci_virtio_net.c"
 
 /* Guest RAM, PCI config space, and interrupts for the transport tests. */
 static _Alignas(16) uint8_t guest_mem[0x10000];
@@ -325,6 +328,7 @@ input_ioctl(int fd __unused, unsigned long cmd, ...)
 
 static struct pci_vtinput_softc sc;
 static struct pci_devinst pi;
+static bool input_initialized;
 
 /* Device register offsets defined by the PCI transport capability. */
 static uint32_t common, devcfg, notify;
@@ -345,11 +349,14 @@ find_cap(uint8_t type)
 static void
 fixture_init(void)
 {
+	if (input_initialized)
+		pthread_mutex_destroy(&sc.vsc_vs.vs_isr_mtx);
 	memset(guest_mem, 0, sizeof(guest_mem));
 	memset(&pi, 0, sizeof(pi));
 	memset(&sc, 0, sizeof(sc));
 	interrupts = event_enables = 0;
 	vi_softc_linkup(&sc.vsc_vs, &vtinput_vi_consts, &sc, &pi, sc.vsc_queues);
+	input_initialized = true;
 	sc.vsc_queues[VTINPUT_EVENTQ].vq_qsize = VTINPUT_RINGSZ;
 	sc.vsc_queues[VTINPUT_EVENTQ].vq_notify = pci_vtinput_notify_eventq;
 	sc.vsc_queues[VTINPUT_STATUSQ].vq_qsize = VTINPUT_RINGSZ;
@@ -612,6 +619,7 @@ block_fixture_done(void)
 	reg_write(VIRTIO_PCI_COMMON_STATUS, 1, 0);
 	pthread_cond_destroy(&blk.vbsc_idle);
 	pthread_mutex_destroy(&blk.vsc_mtx);
+	pthread_mutex_destroy(&blk.vbsc_vs.vs_isr_mtx);
 }
 
 static void
@@ -707,6 +715,264 @@ test_block_reset(void)
 	block_fixture_done();
 }
 
+/* A backend retaining a single packet models tap's bounce buffer. */
+struct net_backend {
+	uint8_t rx[60];
+	uint8_t tx[60];
+	size_t rx_len, tx_len, hdr_len;
+	bool enabled, fail_cap;
+};
+
+int
+netbe_init(net_backend_t **be __unused, nvlist_t *nvl __unused,
+    net_be_rxeof_t cb __unused, void *arg __unused)
+{
+	return (EINVAL);
+}
+
+int
+netbe_legacy_config(nvlist_t *nvl __unused, const char *opts __unused)
+{
+	return (0);
+}
+
+void
+netbe_cleanup(net_backend_t *be __unused)
+{
+}
+
+uint64_t
+netbe_get_cap(net_backend_t *be __unused)
+{
+	return (VIRTIO_NET_F_CSUM);
+}
+
+int
+netbe_set_cap(net_backend_t *be, uint64_t features __unused, unsigned len)
+{
+	if (be->fail_cap)
+		return (EINVAL);
+	be->hdr_len = len;
+	return (0);
+}
+
+size_t
+netbe_get_vnet_hdr_len(net_backend_t *be)
+{
+	return (be->hdr_len);
+}
+
+ssize_t
+netbe_peek_recvlen(net_backend_t *be)
+{
+	return (be->rx_len);
+}
+
+ssize_t
+netbe_recv(net_backend_t *be, const struct iovec *iov, int count)
+{
+	size_t len = buf_to_iov(be->rx, be->rx_len, iov, count);
+
+	be->rx_len = 0;
+	return (len);
+}
+
+ssize_t
+netbe_send(net_backend_t *be, const struct iovec *iov, int count)
+{
+	size_t offset = 0;
+
+	for (int i = 0; i < count; i++) {
+		assert(offset + iov[i].iov_len <= sizeof(be->tx));
+		memcpy(be->tx + offset, iov[i].iov_base, iov[i].iov_len);
+		offset += iov[i].iov_len;
+	}
+	be->tx_len = offset;
+	return (offset);
+}
+
+ssize_t
+netbe_rx_discard(net_backend_t *be)
+{
+	size_t len = be->rx_len;
+
+	be->rx_len = 0;
+	return (len);
+}
+
+void
+netbe_rx_enable(net_backend_t *be)
+{
+	be->enabled = true;
+}
+
+void
+netbe_rx_disable(net_backend_t *be)
+{
+	be->enabled = false;
+}
+
+int
+net_parsemac(const char *value __unused, uint8_t *mac __unused)
+{
+	return (EINVAL);
+}
+
+void
+net_genmac(struct pci_devinst *dev __unused, uint8_t *mac)
+{
+	memset(mac, 0, 6);
+}
+
+int
+net_parsemtu(const char *value __unused, unsigned long *mtu __unused)
+{
+	return (EINVAL);
+}
+
+static struct pci_vtnet_softc net;
+static struct net_backend backend;
+
+static void
+net_fixture(bool reject_features)
+{
+	memset(&net, 0, sizeof(net));
+	memset(&backend, 0, sizeof(backend));
+	memset(&pi, 0, sizeof(pi));
+	memset(guest_mem, 0, sizeof(guest_mem));
+
+	net.vsc_consts = vtnet_vi_consts;
+	net.vsc_consts.vc_hv_caps |= VIRTIO_F_VERSION_1 |
+	    VIRTIO_RING_F_EVENT_IDX | VIRTIO_NET_F_MRG_RXBUF;
+	net.vsc_be = &backend;
+	net.batch_size = 64;
+	assert(pthread_mutex_init(&net.vsc_mtx, NULL) == 0);
+	assert(pthread_mutex_init(&net.rx_mtx, NULL) == 0);
+	assert(pthread_mutex_init(&net.tx_mtx, NULL) == 0);
+	assert(pthread_cond_init(&net.tx_cond, NULL) == 0);
+	vi_softc_linkup(&net.vsc_vs, &net.vsc_consts, &net, &pi, net.vsc_queues);
+	net.vsc_vs.vs_mtx = &net.vsc_mtx;
+	for (unsigned int i = 0; i < nitems(net.vsc_queues); i++)
+		net.vsc_queues[i].vq_qsize = 8;
+	net.vsc_queues[VTNET_RXQ].vq_notify = pci_vtnet_ping_rxq;
+	net.vsc_queues[VTNET_TXQ].vq_notify = pci_vtnet_ping_txq;
+	assert(vi_intr_init(&net.vsc_vs, 1, 1) == 0);
+	assert(vi_set_modern_bar(&net.vsc_vs, 0) == 0);
+	common = pci_get_cfgdata32(&pi, find_cap(VIRTIO_PCI_CAP_COMMON_CFG) +
+	    VIRTIO_PCI_CAP_OFFSET);
+	notify = pci_get_cfgdata32(&pi, find_cap(VIRTIO_PCI_CAP_NOTIFY_CFG) +
+	    VIRTIO_PCI_CAP_OFFSET);
+
+	if (reject_features) {
+		net.backend_caps = VIRTIO_NET_F_CSUM;
+		net.vsc_consts.vc_hv_caps |= net.backend_caps;
+		backend.fail_cap = true;
+	}
+	reg_write(VIRTIO_PCI_COMMON_GFSELECT, 4, 0);
+	reg_write(VIRTIO_PCI_COMMON_GF, 4, VIRTIO_NET_F_MRG_RXBUF |
+	    VIRTIO_RING_F_EVENT_IDX | net.backend_caps);
+	reg_write(VIRTIO_PCI_COMMON_GFSELECT, 4, 1);
+	reg_write(VIRTIO_PCI_COMMON_GF, 4, 1);
+	reg_write(VIRTIO_PCI_COMMON_STATUS, 1, VIRTIO_CONFIG_STATUS_ACK |
+	    VIRTIO_CONFIG_STATUS_DRIVER | VIRTIO_CONFIG_S_FEATURES_OK);
+	if (reject_features) {
+		assert((reg_read(VIRTIO_PCI_COMMON_STATUS, 1) &
+		    (VIRTIO_CONFIG_S_FEATURES_OK | VIRTIO_CONFIG_S_NEEDS_RESET)) ==
+		    VIRTIO_CONFIG_S_NEEDS_RESET);
+		return;
+	}
+	assert(net.features_negotiated && net.vhdrlen == VNET_HDR_LEN);
+	for (unsigned int i = 0; i < nitems(net.vsc_queues); i++) {
+		reg_write(VIRTIO_PCI_COMMON_Q_SELECT, 2, i);
+		reg_write(VIRTIO_PCI_COMMON_Q_DESCLO, 4, 0x1000 + i * 0x3000);
+		reg_write(VIRTIO_PCI_COMMON_Q_AVAILLO, 4, 0x2000 + i * 0x3000);
+		reg_write(VIRTIO_PCI_COMMON_Q_USEDLO, 4, 0x3000 + i * 0x3000);
+		reg_write(VIRTIO_PCI_COMMON_Q_ENABLE, 2, 1);
+		assert(vq_ring_ready(&net.vsc_queues[i]));
+	}
+	reg_write(VIRTIO_PCI_COMMON_STATUS, 1, VIRTIO_CONFIG_STATUS_DRIVER_OK);
+}
+
+static void
+net_fixture_done(void)
+{
+	reg_write(VIRTIO_PCI_COMMON_STATUS, 1, 0);
+	pthread_cond_destroy(&net.tx_cond);
+	pthread_mutex_destroy(&net.tx_mtx);
+	pthread_mutex_destroy(&net.rx_mtx);
+	pthread_mutex_destroy(&net.vsc_mtx);
+	pthread_mutex_destroy(&net.vsc_vs.vs_isr_mtx);
+}
+
+static void
+test_network(void)
+{
+	struct vqueue_info *rx, *tx;
+	struct virtio_net_rxhdr hdr = {0};
+	uint8_t header[VNET_HDR_LEN];
+
+	net_fixture(false);
+	rx = &net.vsc_queues[VTNET_RXQ];
+	tx = &net.vsc_queues[VTNET_TXQ];
+	for (unsigned int i = 0; i < sizeof(backend.rx); i++)
+		backend.rx[i] = i;
+	backend.rx_len = sizeof(backend.rx);
+
+	/* Split the header across descriptors, and the frame across chains. */
+	rx->vq_desc[0] = (struct vring_desc){ .addr = 0x9000, .len = 5,
+	    .flags = VRING_DESC_F_WRITE | VRING_DESC_F_NEXT, .next = 1 };
+	rx->vq_desc[1] = (struct vring_desc){ .addr = 0x9100, .len = 17,
+	    .flags = VRING_DESC_F_WRITE };
+	rx->vq_desc[2] = (struct vring_desc){ .addr = 0x9200, .len = 80,
+	    .flags = VRING_DESC_F_WRITE };
+	memset(guest_mem + 0x9200, 0xaa, 80);
+	rx->vq_avail->ring[0] = 0;
+	rx->vq_avail->idx = 1;
+	assert(pci_vtnet_rx(&net));
+	assert(net.rx_waiting && !backend.enabled);
+	assert(rx->vq_last_avail == 0 && rx->vq_used->idx == 0);
+	assert(VQ_AVAIL_EVENT_IDX(rx) == 1);
+	rx->vq_avail->ring[1] = 2;
+	rx->vq_avail->idx = 2;
+	vi_pci_modern_write(&pi, 0, notify, 2, VTNET_RXQ);
+	assert(rx->vq_used->idx == 2 && !net.rx_waiting);
+	assert(rx->vq_used->ring[0].len == 22);
+	assert(rx->vq_used->ring[1].len == 50);
+	memcpy(header, guest_mem + 0x9000, 5);
+	memcpy(header + 5, guest_mem + 0x9100, VNET_HDR_LEN - 5);
+	hdr.vrh_bufs = htole16(2);
+	assert(memcmp(header, &hdr, VNET_HDR_LEN) == 0);
+	assert(memcmp(guest_mem + 0x9100 + VNET_HDR_LEN - 5, backend.rx, 10) == 0);
+	assert(memcmp(guest_mem + 0x9200, backend.rx + 10, 50) == 0);
+	assert(guest_mem[0x9200 + 50] == 0xaa);
+
+	/* TX accepts a split modern header and publishes zero writable bytes. */
+	tx->vq_desc[0] = (struct vring_desc){ .addr = 0xa000, .len = 5,
+	    .flags = VRING_DESC_F_NEXT, .next = 1 };
+	tx->vq_desc[1] = (struct vring_desc){ .addr = 0xa100,
+	    .len = VNET_HDR_LEN - 5 + sizeof(backend.rx) };
+	memcpy(guest_mem + 0xa100 + VNET_HDR_LEN - 5, backend.rx, sizeof(backend.rx));
+	tx->vq_avail->ring[0] = 0;
+	tx->vq_avail->idx = 1;
+	assert(pci_vtnet_proctx(&net, tx));
+	assert(backend.tx_len == sizeof(backend.rx) &&
+	    memcmp(backend.rx, backend.tx, backend.tx_len) == 0);
+	assert(tx->vq_used->idx == 1 && tx->vq_used->ring[0].len == 0);
+
+	/* A malformed writable chain requests a reset instead of asserting. */
+	backend.rx_len = sizeof(backend.rx);
+	rx->vq_desc[3] = (struct vring_desc){ .addr = 0xb000, .len = 100 };
+	rx->vq_avail->ring[2] = 3;
+	rx->vq_avail->idx = 3;
+	pci_vtnet_rx_callback(0, EVF_READ, &net);
+	assert(net.rx_failed && !backend.enabled);
+	assert(reg_read(VIRTIO_PCI_COMMON_STATUS, 1) & VIRTIO_CONFIG_S_NEEDS_RESET);
+	net_fixture_done();
+
+	net_fixture(true);
+	net_fixture_done();
+}
+
 int
 main(void)
 {
@@ -717,6 +983,8 @@ main(void)
 	test_report_reset();
 	test_block_queues();
 	test_block_reset();
-	puts("VirtIO PCI transport, input and block tests passed");
+	test_network();
+	pthread_mutex_destroy(&sc.vsc_vs.vs_isr_mtx);
+	puts("VirtIO PCI transport, input, block and network tests passed");
 	return (0);
 }

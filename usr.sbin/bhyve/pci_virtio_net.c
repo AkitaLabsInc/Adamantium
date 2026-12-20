@@ -50,6 +50,7 @@
 
 #include "bhyverun.h"
 #include "config.h"
+#include "config_schema.h"
 #include "debug.h"
 #include "pci_emul.h"
 #include "mevent.h"
@@ -63,6 +64,8 @@
 #define VTNET_MAXSEGS	256
 
 #define VTNET_MAX_PKT_LEN	(65536 + 64)
+#define VTNET_BATCH_DEFAULT	64
+#define VTNET_BATCH_MAX		1024
 
 #define VTNET_MIN_MTU	ETHERMIN
 #define VTNET_MAX_MTU	65535
@@ -70,6 +73,18 @@
 #define VTNET_S_HOSTCAPS      \
   ( VIRTIO_NET_F_MAC | VIRTIO_NET_F_STATUS | \
     VIRTIO_F_NOTIFY_ON_EMPTY | VIRTIO_RING_F_INDIRECT_DESC)
+
+static const struct config_option vtnet_config_options[] = {
+	{ "modern", CONFIG_OPTION_BOOL },
+	{ "batch_size", CONFIG_OPTION_INTEGER },
+};
+
+static const struct config_option_set vtnet_config_option_set = {
+	.prefix = "pci.B.S.F.",
+	.options = vtnet_config_options,
+	.count = nitems(vtnet_config_options),
+};
+CONFIG_OPTION_SET(vtnet_config_option_set);
 
 /*
  * PCI config-space "registers"
@@ -106,6 +121,9 @@ struct pci_vtnet_softc {
 	pthread_mutex_t vsc_mtx;
 
 	net_backend_t	*vsc_be;
+	uint64_t	backend_caps;
+	unsigned int	batch_size;
+	uint64_t	generation;	/* updated under both queue locks */
 
 	bool    features_negotiated;	/* protected by rx_mtx */
 
@@ -115,11 +133,15 @@ struct pci_vtnet_softc {
 
 	pthread_mutex_t	rx_mtx;
 	int		rx_merge;	/* merged rx bufs in use */
+	bool		rx_failed;
+	bool		rx_waiting;	/* backend packet waiting for guest buffers */
 
 	pthread_t 	tx_tid;
 	pthread_mutex_t	tx_mtx;
 	pthread_cond_t	tx_cond;
 	int		tx_in_progress;
+	bool		tx_started;
+	bool		tx_failed;
 
 	size_t		vhdrlen;
 	size_t		be_vhdrlen;
@@ -173,17 +195,15 @@ pci_vtnet_reset(void *vsc)
 	 * Receive operation will be enabled again once the guest adds
 	 * the first receive buffers and kicks us.
 	 */
-	sc->features_negotiated = false;
-	netbe_rx_disable(sc->vsc_be);
+	if (sc->vsc_be != NULL)
+		netbe_rx_disable(sc->vsc_be);
 
 	/* Set sc->resetting and give a chance to the TX thread to stop. */
 	pthread_mutex_lock(&sc->tx_mtx);
 	sc->resetting = 1;
-	while (sc->tx_in_progress) {
-		pthread_mutex_unlock(&sc->tx_mtx);
-		usleep(10000);
-		pthread_mutex_lock(&sc->tx_mtx);
-	}
+	while (sc->tx_in_progress)
+		pthread_cond_wait(&sc->tx_cond, &sc->tx_mtx);
+	sc->features_negotiated = false;
 
 	/*
 	 * Now reset rings, MSI-X vectors, and negotiated capabilities.
@@ -191,6 +211,11 @@ pci_vtnet_reset(void *vsc)
 	 * sc->resetting.
 	 */
 	vi_reset_dev(&sc->vsc_vs);
+	sc->generation++;
+	sc->rx_failed = false;
+	sc->rx_waiting = false;
+	sc->tx_failed = false;
+	sc->tx_started = false;
 
 	sc->resetting = 0;
 	pthread_mutex_unlock(&sc->tx_mtx);
@@ -200,33 +225,16 @@ pci_vtnet_reset(void *vsc)
 static __inline struct iovec *
 iov_trim_hdr(struct iovec *iov, int *iovcnt, unsigned int hlen)
 {
-	struct iovec *riov;
-
-	if (iov[0].iov_len < hlen) {
-		/*
-		 * Not enough header space in the first fragment.
-		 * That's not ok for us.
-		 */
-		return NULL;
+	while (*iovcnt > 0 && hlen >= iov->iov_len) {
+		hlen -= iov->iov_len;
+		iov++;
+		(*iovcnt)--;
 	}
-
-	iov[0].iov_len -= hlen;
-	if (iov[0].iov_len == 0) {
-		*iovcnt -= 1;
-		if (*iovcnt == 0) {
-			/*
-			 * Only space for the header. That's not
-			 * enough for us.
-			 */
-			return NULL;
-		}
-		riov = &iov[1];
-	} else {
-		iov[0].iov_base = (void *)((uintptr_t)iov[0].iov_base + hlen);
-		riov = &iov[0];
-	}
-
-	return (riov);
+	if (*iovcnt == 0)
+		return (NULL);
+	iov->iov_base = (uint8_t *)iov->iov_base + hlen;
+	iov->iov_len -= hlen;
+	return (iov);
 }
 
 struct virtio_mrg_rxbuf_info {
@@ -235,173 +243,162 @@ struct virtio_mrg_rxbuf_info {
 	uint32_t len;
 };
 
-static void
+/* Process a bounded batch so other mevent users can make progress. */
+static bool
 pci_vtnet_rx(struct pci_vtnet_softc *sc)
 {
-	int prepend_hdr_len = sc->vhdrlen - sc->be_vhdrlen;
 	struct virtio_mrg_rxbuf_info info[VTNET_MAXSEGS];
 	struct iovec iov[VTNET_MAXSEGS + 1];
+	struct virtio_net_rxhdr hdr;
 	struct vqueue_info *vq;
+	struct iovec *riov;
 	struct vi_req req;
+	size_t capacity, length, nsend, unused;
+	ssize_t plen, rlen;
+	uint16_t buffers;
+	uint32_t ulen, iolen;
+	unsigned int batch;
+	int prepend_hdr_len, n, niov, nchains, i;
 
 	vq = &sc->vsc_queues[VTNET_RXQ];
+	if (!sc->features_negotiated || sc->rx_failed || sc->vsc_be == NULL ||
+	    !vq_ring_ready(vq))
+		return (true);
+	sc->rx_waiting = false;
+	prepend_hdr_len = sc->vhdrlen - sc->be_vhdrlen;
 
-	/* Features must be negotiated */
-	if (!sc->features_negotiated) {
-		return;
-	}
-
-	for (;;) {
-		struct virtio_net_rxhdr *hdr;
-		uint32_t riov_bytes;
-		struct iovec *riov;
-		uint32_t ulen;
-		int riov_len;
-		int n_chains;
-		ssize_t rlen;
-		ssize_t plen;
-
+	for (batch = 0; batch < sc->batch_size; batch++) {
 		plen = netbe_peek_recvlen(sc->vsc_be);
-		if (plen <= 0) {
-			/*
-			 * No more packets (plen == 0), or backend errored
-			 * (plen < 0). Interrupt if needed and stop.
-			 */
-			vq_endchains(vq, /*used_all_avail=*/0);
-			return;
+		if (plen <= 0)
+			break;
+		if ((size_t)plen > VTNET_MAX_PKT_LEN + VNET_HDR_LEN ||
+		    (size_t)plen < sc->be_vhdrlen + ETHER_HDR_LEN) {
+			if (netbe_rx_discard(sc->vsc_be) <= 0)
+				break;
+			continue;
 		}
 		plen += prepend_hdr_len;
 
-		/*
-		 * Get a descriptor chain to store the next ingress
-		 * packet. In case of mergeable rx buffers, get as
-		 * many chains as necessary in order to make room
-		 * for plen bytes.
-		 */
-		riov_bytes = 0;
-		riov_len = 0;
-		riov = iov;
-		n_chains = 0;
-		do {
-			int n = vq_getchain(vq, riov, VTNET_MAXSEGS - riov_len,
+		capacity = 0;
+		niov = nchains = 0;
+		for (;;) {
+			n = vq_getchain(vq, iov + niov, VTNET_MAXSEGS - niov,
 			    &req);
-			info[n_chains].idx = req.idx;
-
 			if (n == 0) {
-				/*
-				 * No rx buffers. Enable RX kicks and double
-				 * check.
-				 */
+				/* Recheck the ring after enabling notifications. */
 				vq_kick_enable(vq);
-				if (!vq_has_descs(vq)) {
-					/*
-					 * Still no buffers. Return the unused
-					 * chains (if any), interrupt if needed
-					 * (including for NOTIFY_ON_EMPTY), and
-					 * disable the backend until the next
-					 * kick.
-					 */
-					vq_retchains(vq, n_chains);
-					vq_endchains(vq, /*used_all_avail=*/1);
-					netbe_rx_disable(sc->vsc_be);
-					return;
+				if (vq_has_descs(vq)) {
+					vq_kick_disable(vq);
+					continue;
 				}
-
-				/* More rx buffers found, so keep going. */
-				vq_kick_disable(vq);
-				continue;
+				vq_retchains(vq, nchains);
+				vq_endchains(vq, 1);
+				sc->rx_waiting = true;
+				netbe_rx_disable(sc->vsc_be);
+				return (true);
 			}
-			assert(n >= 1 && riov_len + n <= VTNET_MAXSEGS);
-			riov_len += n;
-			if (!sc->rx_merge) {
-				n_chains = 1;
+			if (n < 0 || n > VTNET_MAXSEGS - niov ||
+			    req.readable != 0 || req.writable != n)
+				goto malformed;
+			length = count_iov(iov + niov, n);
+			if (length == 0 || length > UINT32_MAX)
+				goto malformed;
+			info[nchains].idx = req.idx;
+			info[nchains].len = length;
+			nchains++;
+			niov += n;
+			capacity += length;
+			if (!sc->rx_merge || capacity >= (size_t)plen ||
+			    niov == VTNET_MAXSEGS)
 				break;
-			}
-			info[n_chains].len = (uint32_t)count_iov(riov, n);
-			riov_bytes += info[n_chains].len;
-			riov += n;
-			n_chains++;
-		} while (riov_bytes < plen && riov_len < VTNET_MAXSEGS);
-
-		riov = iov;
-		hdr = riov[0].iov_base;
-		if (prepend_hdr_len > 0) {
-			/*
-			 * The frontend uses a virtio-net header, but the
-			 * backend does not. We need to prepend a zeroed
-			 * header.
-			 */
-			riov = iov_trim_hdr(riov, &riov_len, prepend_hdr_len);
-			if (riov == NULL) {
-				/*
-				 * The first collected chain is nonsensical,
-				 * as it is not even enough to store the
-				 * virtio-net header. Just drop it.
-				 */
-				vq_relchain(vq, info[0].idx, 0);
-				vq_retchains(vq, n_chains - 1);
-				continue;
-			}
-			memset(hdr, 0, prepend_hdr_len);
 		}
 
-		rlen = netbe_recv(sc->vsc_be, riov, riov_len);
-		if (rlen != plen - prepend_hdr_len) {
-			/*
-			 * If this happens it means there is something
-			 * wrong with the backend (e.g., some other
-			 * process is stealing our packets).
-			 */
-			WPRINTF(("netbe_recv: expected %zd bytes, "
-				"got %zd", plen - prepend_hdr_len, rlen));
-			vq_retchains(vq, n_chains);
+		if (capacity < (size_t)plen) {
+			/* A short receive buffer cannot be reused for this frame. */
+			for (i = 0; i < nchains; i++)
+				vq_relchain_prepare(vq, info[i].idx, 0);
+			vq_relchain_publish(vq);
+			if (netbe_rx_discard(sc->vsc_be) <= 0)
+				break;
 			continue;
 		}
 
-		ulen = (uint32_t)plen;
-
-		/*
-		 * Publish the used buffers to the guest, reporting the
-		 * number of bytes that we wrote.
-		 */
-		if (!sc->rx_merge) {
-			vq_relchain(vq, info[0].idx, ulen);
-		} else {
-			uint32_t iolen;
-			int i = 0;
-
-			do {
-				iolen = info[i].len;
-				if (iolen > ulen) {
-					iolen = ulen;
-				}
-				vq_relchain_prepare(vq, info[i].idx, iolen);
-				ulen -= iolen;
-				i++;
-			} while (ulen > 0);
-
-			hdr->vrh_bufs = i;
-			vq_relchain_publish(vq);
-			assert(i == n_chains);
+		buffers = htole16(nchains);
+		riov = iov;
+		if (prepend_hdr_len != 0) {
+			/* Tap and slirp carry Ethernet frames without a virtio header. */
+			memset(&hdr, 0, sizeof(hdr));
+			hdr.vrh_bufs = buffers;
+			buf_to_iov(&hdr, prepend_hdr_len, iov, niov);
+			riov = iov_trim_hdr(iov, &niov, prepend_hdr_len);
+			if (riov == NULL)
+				goto malformed;
 		}
-	}
 
+		/* Do not pass oversized guest buffers to the network backend. */
+		nsend = niov;
+		split_iov(riov, &nsend, plen - prepend_hdr_len, &unused);
+		rlen = netbe_recv(sc->vsc_be, riov, nsend);
+		if (rlen != plen - prepend_hdr_len) {
+			WPRINTF(("netbe_recv: expected %zd bytes, got %zd",
+			    plen - prepend_hdr_len, rlen));
+			vq_retchains(vq, nchains);
+			break;
+		}
+
+		if (prepend_hdr_len == 0 && sc->vhdrlen == VNET_HDR_LEN) {
+			niov = nsend;
+			riov = iov_trim_hdr(iov, &niov,
+			    offsetof(struct virtio_net_rxhdr, vrh_bufs));
+			if (riov == NULL)
+				goto malformed;
+			buf_to_iov(&buffers, sizeof(buffers), riov, niov);
+		}
+
+		ulen = (uint32_t)plen;
+		for (i = 0; i < nchains; i++) {
+			iolen = MIN(ulen, info[i].len);
+			vq_relchain_prepare(vq, info[i].idx, iolen);
+			ulen -= iolen;
+		}
+		vq_relchain_publish(vq);
+	}
+	vq_endchains(vq, batch != 0 && !vq_has_descs(vq));
+	return (true);
+
+malformed:
+	WPRINTF(("vtnet: malformed receive descriptor"));
+	vq_endchains(vq, 0);
+	return (false);
 }
 
-/*
- * Called when there is read activity on the backend file descriptor.
- * Each buffer posted by the guest is assumed to be able to contain
- * an entire ethernet frame + rx header.
- */
+/* Report a queue fault after releasing its worker lock. */
+static void
+pci_vtnet_queue_fault(struct pci_vtnet_softc *sc, uint64_t generation)
+{
+	pthread_mutex_lock(&sc->vsc_mtx);
+	if (sc->generation == generation && !sc->vsc_vs.vs_resetting)
+		vi_needs_reset(&sc->vsc_vs);
+	pthread_mutex_unlock(&sc->vsc_mtx);
+}
+
 static void
 pci_vtnet_rx_callback(int fd __unused, enum ev_type type __unused, void *param)
 {
 	struct pci_vtnet_softc *sc = param;
+	uint64_t generation;
+	bool failed;
 
 	pthread_mutex_lock(&sc->rx_mtx);
-	pci_vtnet_rx(sc);
+	generation = sc->generation;
+	failed = !pci_vtnet_rx(sc);
+	if (failed) {
+		sc->rx_failed = true;
+		netbe_rx_disable(sc->vsc_be);
+	}
 	pthread_mutex_unlock(&sc->rx_mtx);
-
+	if (failed)
+		pci_vtnet_queue_fault(sc, generation);
 }
 
 /* Called on RX kick. */
@@ -409,139 +406,114 @@ static void
 pci_vtnet_ping_rxq(void *vsc, struct vqueue_info *vq)
 {
 	struct pci_vtnet_softc *sc = vsc;
+	bool failed = false;
 
-	/*
-	 * A qnotify means that the rx process can now begin.
-	 * Enable RX only if features are negotiated.
-	 */
 	pthread_mutex_lock(&sc->rx_mtx);
-	if (!sc->features_negotiated) {
-		pthread_mutex_unlock(&sc->rx_mtx);
-		return;
+	if (sc->features_negotiated && !sc->rx_failed && sc->vsc_be != NULL) {
+		vq_kick_disable(vq);
+		netbe_rx_enable(sc->vsc_be);
+		/*
+		 * A tap packet may already be in the backend's bounce buffer,
+		 * leaving its descriptor unreadable to the event loop.
+		 */
+		if (sc->rx_waiting && !pci_vtnet_rx(sc)) {
+			sc->rx_failed = failed = true;
+			netbe_rx_disable(sc->vsc_be);
+		}
 	}
-
-	vq_kick_disable(vq);
-	netbe_rx_enable(sc->vsc_be);
 	pthread_mutex_unlock(&sc->rx_mtx);
+	if (failed)
+		vi_needs_reset(&sc->vsc_vs);
 }
 
 /* TX virtqueue processing, called by the TX thread. */
-static void
+static bool
 pci_vtnet_proctx(struct pci_vtnet_softc *sc, struct vqueue_info *vq)
 {
-	struct iovec iov[VTNET_MAXSEGS + 1];
+	struct iovec iov[VTNET_MAXSEGS];
 	struct iovec *siov = iov;
 	struct vi_req req;
-	ssize_t len;
+	size_t length;
 	int n;
 
-	/*
-	 * Obtain chain of descriptors. The first descriptor also
-	 * contains the virtio-net header.
-	 */
 	n = vq_getchain(vq, iov, VTNET_MAXSEGS, &req);
-	assert(n >= 1 && n <= VTNET_MAXSEGS);
-
-	if (sc->vhdrlen != sc->be_vhdrlen) {
-		/*
-		 * The frontend uses a virtio-net header, but the backend
-		 * does not. We simply strip the header and ignore it, as
-		 * it should be zero-filled.
-		 */
-		siov = iov_trim_hdr(siov, &n, sc->vhdrlen);
+	if (n <= 0 || n > VTNET_MAXSEGS || req.readable != n || req.writable != 0)
+		return (false);
+	length = count_iov(iov, n);
+	if (length < sc->vhdrlen + ETHER_HDR_LEN ||
+	    length > VTNET_MAX_PKT_LEN + sc->vhdrlen) {
+		vq_relchain(vq, req.idx, 0);
+		return (true);
 	}
+	if (sc->be_vhdrlen == 0)
+		siov = iov_trim_hdr(iov, &n, sc->vhdrlen);
+	if (siov != NULL && sc->vsc_be != NULL)
+		(void)netbe_send(sc->vsc_be, siov, n);
 
-	if (siov == NULL) {
-		/* The chain is nonsensical. Just drop it. */
-		len = 0;
-	} else {
-		len = netbe_send(sc->vsc_be, siov, n);
-		if (len < 0) {
-			/*
-			 * If send failed, report that 0 bytes
-			 * were read.
-			 */
-			len = 0;
-		}
-	}
-
-	/*
-	 * Return the processed chain to the guest, reporting
-	 * the number of bytes that we read.
-	 */
-	vq_relchain(vq, req.idx, len);
+	/* TX chains contain no device-writable buffers. */
+	vq_relchain(vq, req.idx, 0);
+	return (true);
 }
 
-/* Called on TX kick. */
+/* Called on TX kick. The worker owns the queue indexes. */
 static void
-pci_vtnet_ping_txq(void *vsc, struct vqueue_info *vq)
+pci_vtnet_ping_txq(void *vsc, struct vqueue_info *vq __unused)
 {
 	struct pci_vtnet_softc *sc = vsc;
 
-	/*
-	 * Any ring entries to process?
-	 */
-	if (!vq_has_descs(vq))
-		return;
-
-	/* Signal the tx thread for processing */
 	pthread_mutex_lock(&sc->tx_mtx);
-	vq_kick_disable(vq);
-	if (sc->tx_in_progress == 0)
+	if (sc->features_negotiated && !sc->tx_failed) {
+		sc->tx_started = true;
 		pthread_cond_signal(&sc->tx_cond);
+	}
 	pthread_mutex_unlock(&sc->tx_mtx);
 }
 
-/*
- * Thread which will handle processing of TX desc
- */
 static void *
 pci_vtnet_tx_thread(void *param)
 {
 	struct pci_vtnet_softc *sc = param;
-	struct vqueue_info *vq;
-	int error;
+	struct vqueue_info *vq = &sc->vsc_queues[VTNET_TXQ];
+	uint64_t generation;
+	unsigned int batch;
+	bool failed;
 
-	vq = &sc->vsc_queues[VTNET_TXQ];
-
-	/*
-	 * Let us wait till the tx queue pointers get initialised &
-	 * first tx signaled
-	 */
 	pthread_mutex_lock(&sc->tx_mtx);
-	error = pthread_cond_wait(&sc->tx_cond, &sc->tx_mtx);
-	assert(error == 0);
-
 	for (;;) {
-		/* note - tx mutex is locked here */
-		while (sc->resetting || !vq_has_descs(vq)) {
-			vq_kick_enable(vq);
-			if (!sc->resetting && vq_has_descs(vq))
-				break;
-
-			sc->tx_in_progress = 0;
-			error = pthread_cond_wait(&sc->tx_cond, &sc->tx_mtx);
-			assert(error == 0);
+		while (sc->resetting || !sc->tx_started || sc->tx_failed ||
+		    !vq_has_descs(vq)) {
+			if (!sc->resetting && sc->tx_started && !sc->tx_failed &&
+			    vq_ring_ready(vq)) {
+				vq_kick_enable(vq);
+				if (vq_has_descs(vq))
+					break;
+			}
+			pthread_cond_wait(&sc->tx_cond, &sc->tx_mtx);
 		}
 		vq_kick_disable(vq);
 		sc->tx_in_progress = 1;
+		generation = sc->generation;
 		pthread_mutex_unlock(&sc->tx_mtx);
 
-		do {
-			/*
-			 * Run through entries, placing them into
-			 * iovecs and sending when an end-of-packet
-			 * is found
-			 */
-			pci_vtnet_proctx(sc, vq);
-		} while (vq_has_descs(vq));
-
-		/*
-		 * Generate an interrupt if needed.
-		 */
-		vq_endchains(vq, /*used_all_avail=*/1);
+		failed = false;
+		for (batch = 0; batch < sc->batch_size && vq_has_descs(vq); batch++) {
+			if (!pci_vtnet_proctx(sc, vq)) {
+				failed = true;
+				break;
+			}
+		}
+		vq_endchains(vq, !failed && !vq_has_descs(vq));
 
 		pthread_mutex_lock(&sc->tx_mtx);
+		sc->tx_in_progress = 0;
+		if (failed)
+			sc->tx_failed = true;
+		pthread_cond_broadcast(&sc->tx_cond);
+		if (failed) {
+			pthread_mutex_unlock(&sc->tx_mtx);
+			pci_vtnet_queue_fault(sc, generation);
+			pthread_mutex_lock(&sc->tx_mtx);
+		}
 	}
 }
 
@@ -558,118 +530,131 @@ static int
 pci_vtnet_init(struct pci_devinst *pi, nvlist_t *nvl)
 {
 	struct pci_vtnet_softc *sc;
-	const char *value;
+	const char *value, *errstr;
 	char tname[MAXCOMLEN + 1];
 	unsigned long mtu = ETHERMTU;
+	bool modern;
 	int err;
 
-	/*
-	 * Allocate data structures for further virtio initializations.
-	 * sc also contains a copy of vtnet_vi_consts, since capabilities
-	 * change depending on the backend.
-	 */
-	sc = calloc(1, sizeof(struct pci_vtnet_softc));
-
+	sc = calloc(1, sizeof(*sc));
+	if (sc == NULL)
+		return (ENOMEM);
 	sc->vsc_consts = vtnet_vi_consts;
-	pthread_mutex_init(&sc->vsc_mtx, NULL);
-
+	modern = get_config_bool_node_default(nvl, "modern", false);
+	if (modern) {
+		sc->vsc_consts.vc_hv_caps &= ~VIRTIO_F_NOTIFY_ON_EMPTY;
+		sc->vsc_consts.vc_hv_caps |= VIRTIO_F_VERSION_1 |
+		    VIRTIO_RING_F_EVENT_IDX;
+	}
+	sc->batch_size = VTNET_BATCH_DEFAULT;
+	value = get_config_value_node(nvl, "batch_size");
+	if (value != NULL) {
+		sc->batch_size = strtonum(value, 1, VTNET_BATCH_MAX, &errstr);
+		if (errstr != NULL) {
+			EPRINTLN("virtio-net: invalid batch size: %s", value);
+			err = EINVAL;
+			goto fail;
+		}
+	}
 	sc->vsc_queues[VTNET_RXQ].vq_qsize = VTNET_RINGSZ;
 	sc->vsc_queues[VTNET_RXQ].vq_notify = pci_vtnet_ping_rxq;
 	sc->vsc_queues[VTNET_TXQ].vq_qsize = VTNET_RINGSZ;
 	sc->vsc_queues[VTNET_TXQ].vq_notify = pci_vtnet_ping_txq;
-#ifdef notyet
-	sc->vsc_queues[VTNET_CTLQ].vq_qsize = VTNET_RINGSZ;
-        sc->vsc_queues[VTNET_CTLQ].vq_notify = pci_vtnet_ping_ctlq;
-#endif
 
 	value = get_config_value_node(nvl, "mac");
 	if (value != NULL) {
 		err = net_parsemac(value, sc->vsc_config.mac);
-		if (err) {
-			free(sc);
-			return (err);
-		}
+		if (err != 0)
+			goto fail;
 	} else
 		net_genmac(pi, sc->vsc_config.mac);
 
 	value = get_config_value_node(nvl, "mtu");
 	if (value != NULL) {
 		err = net_parsemtu(value, &mtu);
-		if (err) {
-			free(sc);
-			return (err);
-		}
-
+		if (err != 0)
+			goto fail;
 		if (mtu < VTNET_MIN_MTU || mtu > VTNET_MAX_MTU) {
-			err = EINVAL;
-			errno = EINVAL;
-			free(sc);
-			return (err);
+			err = errno = EINVAL;
+			goto fail;
 		}
 		sc->vsc_consts.vc_hv_caps |= VIRTIO_NET_F_MTU;
 	}
 	sc->vsc_config.mtu = mtu;
+	sc->vhdrlen = modern ? VNET_HDR_LEN : VNET_HDR_LEN - sizeof(uint16_t);
 
-	/* Permit interfaces without a configured backend. */
+	err = pthread_mutex_init(&sc->vsc_mtx, NULL);
+	if (err != 0)
+		goto fail;
+	err = pthread_mutex_init(&sc->rx_mtx, NULL);
+	if (err != 0)
+		goto fail_device_mutex;
+	err = pthread_mutex_init(&sc->tx_mtx, NULL);
+	if (err != 0)
+		goto fail_rx_mutex;
+	err = pthread_cond_init(&sc->tx_cond, NULL);
+	if (err != 0)
+		goto fail_tx_mutex;
+
+	/* An interface with no backend represents a disconnected link. */
 	if (get_config_value_node(nvl, "backend") != NULL) {
 		err = netbe_init(&sc->vsc_be, nvl, pci_vtnet_rx_callback, sc);
-		if (err) {
-			free(sc);
-			return (err);
-		}
+		if (err != 0)
+			goto fail_cond;
+		sc->backend_caps = netbe_get_cap(sc->vsc_be);
+		sc->be_vhdrlen = netbe_get_vnet_hdr_len(sc->vsc_be);
+		sc->vsc_config.status = 1;
 	}
-
-	sc->vsc_consts.vc_hv_caps |= VIRTIO_NET_F_MRG_RXBUF |
-	    netbe_get_cap(sc->vsc_be);
-
-	/*
-	 * Since we do not actually support multiqueue,
-	 * set the maximum virtqueue pairs to 1.
-	 */
+	sc->vsc_consts.vc_hv_caps |= VIRTIO_NET_F_MRG_RXBUF | sc->backend_caps;
 	sc->vsc_config.max_virtqueue_pairs = 1;
 
-	/* initialize config space */
-	pci_set_cfgdata16(pi, PCIR_DEVICE, VIRTIO_DEV_NET);
+	pci_set_cfgdata16(pi, PCIR_DEVICE,
+	    modern ? VIRTIO_DEV_NET_MODERN : VIRTIO_DEV_NET);
 	pci_set_cfgdata16(pi, PCIR_VENDOR, VIRTIO_VENDOR);
 	pci_set_cfgdata8(pi, PCIR_CLASS, PCIC_NETWORK);
-	pci_set_cfgdata16(pi, PCIR_SUBDEV_0, VIRTIO_ID_NETWORK);
+	pci_set_cfgdata16(pi, PCIR_SUBDEV_0,
+	    modern ? VIRTIO_DEV_NET_MODERN : VIRTIO_ID_NETWORK);
 	pci_set_cfgdata16(pi, PCIR_SUBVEND_0, VIRTIO_VENDOR);
-
-	/* Link is always up. */
-	sc->vsc_config.status = 1;
+	if (modern)
+		pci_set_cfgdata8(pi, PCIR_REVID, 1);
 
 	vi_softc_linkup(&sc->vsc_vs, &sc->vsc_consts, sc, pi, sc->vsc_queues);
 	sc->vsc_vs.vs_mtx = &sc->vsc_mtx;
-
-	/* use BAR 1 to map MSI-X table and PBA, if we're using MSI-X */
-	if (vi_intr_init(&sc->vsc_vs, 1, fbsdrun_virtio_msix())) {
-		free(sc);
-		return (1);
+	if (vi_intr_init(&sc->vsc_vs, 1, fbsdrun_virtio_msix()) != 0) {
+		err = ENXIO;
+		goto fail_linked;
 	}
+	if (modern) {
+		if (vi_set_modern_bar(&sc->vsc_vs, 0) != 0) {
+			err = ENXIO;
+			goto fail_linked;
+		}
+	} else
+		vi_set_io_bar(&sc->vsc_vs, 0);
 
-	/* use BAR 0 to map config regs in IO space */
-	vi_set_io_bar(&sc->vsc_vs, 0);
-
-	sc->resetting = 0;
-
-	sc->rx_merge = 0;
-	sc->vhdrlen = sizeof(struct virtio_net_rxhdr) - 2;
-	pthread_mutex_init(&sc->rx_mtx, NULL);
-
-	/*
-	 * Initialize tx semaphore & spawn TX processing thread.
-	 * As of now, only one thread for TX desc processing is
-	 * spawned.
-	 */
-	sc->tx_in_progress = 0;
-	pthread_mutex_init(&sc->tx_mtx, NULL);
-	pthread_cond_init(&sc->tx_cond, NULL);
-	pthread_create(&sc->tx_tid, NULL, pci_vtnet_tx_thread, (void *)sc);
+	err = pthread_create(&sc->tx_tid, NULL, pci_vtnet_tx_thread, sc);
+	if (err != 0)
+		goto fail_linked;
 	snprintf(tname, sizeof(tname), "vtnet-%d:%d tx", pi->pi_slot,
 	    pi->pi_func);
 	pthread_set_name_np(sc->tx_tid, tname);
-
 	return (0);
+
+fail_linked:
+	netbe_cleanup(sc->vsc_be);
+	pthread_mutex_destroy(&sc->vsc_vs.vs_isr_mtx);
+	pi->pi_arg = NULL;
+fail_cond:
+	pthread_cond_destroy(&sc->tx_cond);
+fail_tx_mutex:
+	pthread_mutex_destroy(&sc->tx_mtx);
+fail_rx_mutex:
+	pthread_mutex_destroy(&sc->rx_mtx);
+fail_device_mutex:
+	pthread_mutex_destroy(&sc->vsc_mtx);
+fail:
+	free(sc);
+	return (err);
 }
 
 static int
@@ -678,8 +663,8 @@ pci_vtnet_cfgwrite(void *vsc, int offset, int size, uint32_t value)
 	struct pci_vtnet_softc *sc = vsc;
 	void *ptr;
 
-	if (offset < (int)sizeof(sc->vsc_config.mac)) {
-		assert(offset + size <= (int)sizeof(sc->vsc_config.mac));
+	if ((sc->vsc_consts.vc_hv_caps & VIRTIO_F_VERSION_1) == 0 &&
+	    offset >= 0 && offset + size <= (int)sizeof(sc->vsc_config.mac)) {
 		/*
 		 * The driver is allowed to change the MAC address
 		 */
@@ -704,33 +689,59 @@ pci_vtnet_cfgread(void *vsc, int offset, int size, uint32_t *retval)
 	return (0);
 }
 
+/* Both queue locks must be held and TX must be idle. */
+static int
+pci_vtnet_apply_features(struct pci_vtnet_softc *sc,
+    uint64_t negotiated_features)
+{
+	uint64_t offloads;
+	int error = 0;
+
+	sc->rx_merge = (negotiated_features & VIRTIO_NET_F_MRG_RXBUF) != 0;
+	if (sc->rx_merge || (negotiated_features & VIRTIO_F_VERSION_1) != 0)
+		sc->vhdrlen = VNET_HDR_LEN;
+	else
+		sc->vhdrlen = VNET_HDR_LEN - sizeof(uint16_t);
+
+	offloads = negotiated_features & sc->backend_caps;
+	if (sc->vsc_be != NULL && (offloads != 0 || sc->be_vhdrlen != 0)) {
+		error = netbe_set_cap(sc->vsc_be, offloads,
+		    offloads != 0 ? sc->vhdrlen : 0);
+		sc->be_vhdrlen = netbe_get_vnet_hdr_len(sc->vsc_be);
+		if ((offloads != 0 && sc->be_vhdrlen != sc->vhdrlen) ||
+		    (offloads == 0 && sc->be_vhdrlen != 0))
+			error = EIO;
+	}
+	sc->vsc_features = negotiated_features;
+	sc->features_negotiated = error == 0;
+	if (error != 0) {
+		sc->tx_started = false;
+		netbe_rx_disable(sc->vsc_be);
+	}
+	return (error);
+}
+
 static void
 pci_vtnet_neg_features(void *vsc, uint64_t negotiated_features)
 {
 	struct pci_vtnet_softc *sc = vsc;
+	int error;
 
-	sc->vsc_features = negotiated_features;
-
-	if (negotiated_features & VIRTIO_NET_F_MRG_RXBUF) {
-		sc->vhdrlen = sizeof(struct virtio_net_rxhdr);
-		sc->rx_merge = 1;
-	} else {
-		/*
-		 * Without mergeable rx buffers, virtio-net header is 2
-		 * bytes shorter than sizeof(struct virtio_net_rxhdr).
-		 */
-		sc->vhdrlen = sizeof(struct virtio_net_rxhdr) - 2;
-		sc->rx_merge = 0;
-	}
-
-	/* Tell the backend to enable some capabilities it has advertised. */
-	netbe_set_cap(sc->vsc_be, negotiated_features, sc->vhdrlen);
-	sc->be_vhdrlen = netbe_get_vnet_hdr_len(sc->vsc_be);
-	assert(sc->be_vhdrlen == 0 || sc->be_vhdrlen == sc->vhdrlen);
-
+	/* Quiesce both queues before changing the backend header format. */
 	pthread_mutex_lock(&sc->rx_mtx);
-	sc->features_negotiated = true;
+	pthread_mutex_lock(&sc->tx_mtx);
+	sc->resetting = 1;
+	while (sc->tx_in_progress)
+		pthread_cond_wait(&sc->tx_cond, &sc->tx_mtx);
+	error = pci_vtnet_apply_features(sc, negotiated_features);
+	sc->resetting = 0;
+	pthread_cond_broadcast(&sc->tx_cond);
+	pthread_mutex_unlock(&sc->tx_mtx);
 	pthread_mutex_unlock(&sc->rx_mtx);
+	if (error != 0) {
+		EPRINTLN("virtio-net: backend rejected negotiated features");
+		vi_needs_reset(&sc->vsc_vs);
+	}
 }
 
 #ifdef BHYVE_SNAPSHOT
@@ -741,16 +752,15 @@ pci_vtnet_pause(void *vsc)
 
 	DPRINTF(("vtnet: device pause requested !\n"));
 
+	pthread_mutex_lock(&sc->vsc_mtx);
 	/* Acquire the RX lock to block RX processing. */
 	pthread_mutex_lock(&sc->rx_mtx);
 
 	/* Wait for the transmit thread to finish its processing. */
 	pthread_mutex_lock(&sc->tx_mtx);
-	while (sc->tx_in_progress) {
-		pthread_mutex_unlock(&sc->tx_mtx);
-		usleep(10000);
-		pthread_mutex_lock(&sc->tx_mtx);
-	}
+	sc->resetting = 1;
+	while (sc->tx_in_progress)
+		pthread_cond_wait(&sc->tx_cond, &sc->tx_mtx);
 }
 
 static void
@@ -760,9 +770,12 @@ pci_vtnet_resume(void *vsc)
 
 	DPRINTF(("vtnet: device resume requested !\n"));
 
+	sc->resetting = 0;
+	pthread_cond_broadcast(&sc->tx_cond);
 	pthread_mutex_unlock(&sc->tx_mtx);
 	/* The RX lock should have been acquired in vtnet_pause. */
 	pthread_mutex_unlock(&sc->rx_mtx);
+	pthread_mutex_unlock(&sc->vsc_mtx);
 }
 
 static int
@@ -770,6 +783,7 @@ pci_vtnet_snapshot(void *vsc, struct vm_snapshot_meta *meta)
 {
 	int ret;
 	struct pci_vtnet_softc *sc = vsc;
+	size_t be_vhdrlen;
 
 	DPRINTF(("vtnet: device snapshot requested !\n"));
 
@@ -782,18 +796,23 @@ pci_vtnet_snapshot(void *vsc, struct vm_snapshot_meta *meta)
 	SNAPSHOT_VAR_OR_LEAVE(sc->vsc_features, meta, ret, done);
 	SNAPSHOT_VAR_OR_LEAVE(sc->features_negotiated, meta, ret, done);
 
-	/* Force reapply negotiated features at restore time */
-	if (meta->op == VM_SNAPSHOT_RESTORE &&
-	    sc->features_negotiated) {
-		pci_vtnet_neg_features(sc, sc->vsc_features);
-		netbe_rx_enable(sc->vsc_be);
-	}
-
 	SNAPSHOT_VAR_OR_LEAVE(sc->vsc_config, meta, ret, done);
 	SNAPSHOT_VAR_OR_LEAVE(sc->rx_merge, meta, ret, done);
 
 	SNAPSHOT_VAR_OR_LEAVE(sc->vhdrlen, meta, ret, done);
-	SNAPSHOT_VAR_OR_LEAVE(sc->be_vhdrlen, meta, ret, done);
+	/* The restored backend may require a different header length. */
+	be_vhdrlen = sc->be_vhdrlen;
+	SNAPSHOT_VAR_OR_LEAVE(be_vhdrlen, meta, ret, done);
+
+	if (meta->op == VM_SNAPSHOT_RESTORE && sc->features_negotiated) {
+		ret = pci_vtnet_apply_features(sc, sc->vsc_features);
+		if (ret != 0)
+			goto done;
+		sc->tx_started = vq_ring_ready(&sc->vsc_queues[VTNET_TXQ]);
+		if (sc->vsc_be != NULL &&
+		    vq_ring_ready(&sc->vsc_queues[VTNET_RXQ]))
+			netbe_rx_enable(sc->vsc_be);
+	}
 
 done:
 	return (ret);
@@ -804,6 +823,8 @@ static const struct pci_devemu pci_de_vnet = {
 	.pe_emu = 	"virtio-net",
 	.pe_init =	pci_vtnet_init,
 	.pe_legacy_config = netbe_legacy_config,
+	.pe_cfgread =	vi_pci_modern_cfgread,
+	.pe_cfgwrite =	vi_pci_modern_cfgwrite,
 	.pe_barwrite =	vi_pci_write,
 	.pe_barread =	vi_pci_read,
 #ifdef BHYVE_SNAPSHOT

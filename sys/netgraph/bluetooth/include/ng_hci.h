@@ -1594,6 +1594,9 @@ typedef struct {
 } __attribute__ ((packed)) ng_hci_le_set_event_mask_cp;
 typedef ng_hci_status_rp	ng_hci_le_set_event_mask_rp;
 #define NG_HCI_LE_EVENT_MASK_ALL 0x1f
+#define NG_HCI_LE_EVENT_MASK_EXT_SCAN	0x11000ULL
+#define NG_HCI_LE_FEATURE_CODED_PHY	(1ULL << 11)
+#define NG_HCI_LE_FEATURE_EXT_ADV	(1ULL << 12)
 
 #define NG_HCI_OCF_LE_READ_BUFFER_SIZE			0x0002
 /*No command parameter */
@@ -1820,6 +1823,37 @@ typedef struct {
 	u_int16_t 	hc_iso_data_packet_length;
 	u_int8_t	hc_total_num_iso_data_packets; 
 } __attribute__ ((packed)) ng_hci_le_read_buffer_size_rp_v2;
+
+#define NG_HCI_OCF_LE_SET_EXT_SCAN_PARAMETERS		0x0041
+#define NG_HCI_LE_SCAN_PHY_1M			0x01
+#define NG_HCI_LE_SCAN_PHY_CODED			0x04
+typedef struct {
+	uint8_t scan_type;
+	uint16_t scan_interval;
+	uint16_t scan_window;
+} __attribute__((packed)) ng_hci_le_ext_scan_phy;
+typedef struct {
+	uint8_t own_address_type;
+	uint8_t scanning_filter_policy;
+	uint8_t scanning_phys;
+	ng_hci_le_ext_scan_phy phys[2];	/* One entry per selected PHY */
+} __attribute__((packed)) ng_hci_le_set_ext_scan_parameters_cp;
+
+#define NG_HCI_OCF_LE_SET_EXT_SCAN_ENABLE		0x0042
+typedef struct {
+	uint8_t enable;
+	uint8_t filter_duplicates;
+	uint16_t duration;	/* 10 ms units */
+	uint16_t period;	/* 1.28 s units */
+} __attribute__((packed)) ng_hci_le_set_ext_scan_enable_cp;
+
+#define NG_HCI_OCF_LE_READ_ALL_LOCAL_SUPPORTED_FEATURES	0x0087
+#define NG_HCI_LE_ALL_FEATURES_SIZE	248
+typedef struct {
+	uint8_t status;
+	uint8_t max_page;
+	uint8_t features[NG_HCI_LE_ALL_FEATURES_SIZE];
+} __attribute__((packed)) ng_hci_le_read_all_local_features_rp;
 
 #define NG_HCI_OCF_LE_READ_SUPPORTED_STATES		0x001c
 /*No command parameter*/
@@ -2140,6 +2174,25 @@ typedef struct {
 	/* The last octet is for RSSI */
 	u_int8_t data[NG_HCI_SCAN_RESPONSE_DATA_MAX+1];
 }__attribute__((packed)) ng_hci_le_advreport;
+
+#define NG_HCI_LEEV_EXT_ADVREP			0x0d
+#define NG_HCI_LEEV_SCAN_TIMEOUT			0x11
+#define NG_HCI_LE_EXT_ADV_DATA_STATUS		0x0060
+typedef struct {
+	uint16_t event_type;
+	uint8_t addr_type;
+	bdaddr_t bdaddr;
+	uint8_t primary_phy;
+	uint8_t secondary_phy;
+	uint8_t sid;
+	int8_t tx_power;
+	int8_t rssi;
+	uint16_t periodic_interval;
+	uint8_t direct_addr_type;
+	bdaddr_t direct_addr;
+	uint8_t length_data;
+	uint8_t data[];
+} __attribute__((packed)) ng_hci_le_ext_advreport;
 
 #define NG_HCI_LEEV_CON_UPDATE_COMPL 0x03
 typedef struct {

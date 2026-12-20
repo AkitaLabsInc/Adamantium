@@ -261,11 +261,11 @@ netmap_peek_recvlen(struct net_backend *be)
 
 		totlen += slot->len;
 		if ((slot->flags & NS_MOREFRAG) == 0)
-			break;
+			return (totlen);
 		head = nm_ring_next(ring, head);
 	}
 
-	return (totlen);
+	return (0);
 }
 
 static ssize_t
@@ -275,7 +275,7 @@ netmap_recv(struct net_backend *be, const struct iovec *iov, int iovcnt)
 	struct netmap_slot *slot = NULL;
 	struct netmap_ring *ring;
 	uint8_t *iov_frag_buf;
-	int iov_frag_size;
+	size_t iov_frag_size;
 	ssize_t totlen = 0;
 	uint32_t head;
 
@@ -288,7 +288,7 @@ netmap_recv(struct net_backend *be, const struct iovec *iov, int iovcnt)
 
 	do {
 		uint8_t *nm_buf;
-		int nm_buf_len;
+		size_t nm_buf_len;
 
 		if (head == ring->tail) {
 			return (0);
@@ -299,7 +299,7 @@ netmap_recv(struct net_backend *be, const struct iovec *iov, int iovcnt)
 		nm_buf_len = slot->len;
 
 		for (;;) {
-			int copylen = nm_buf_len < iov_frag_size ?
+			size_t copylen = nm_buf_len < iov_frag_size ?
 			    nm_buf_len : iov_frag_size;
 
 			memcpy(iov_frag_buf, nm_buf, copylen);
@@ -319,6 +319,17 @@ netmap_recv(struct net_backend *be, const struct iovec *iov, int iovcnt)
 				/* No space to receive. */
 				EPRINTLN("Short iov, drop %zd bytes",
 				    totlen);
+				/*
+				 * Consume the rest of this packet so the
+				 * next read can make progress.
+				 */
+				while (head != ring->tail) {
+					slot = &ring->slot[head];
+					head = nm_ring_next(ring, head);
+					if ((slot->flags & NS_MOREFRAG) == 0)
+						break;
+				}
+				ring->head = ring->cur = head;
 				return (-ENOSPC);
 			}
 			iov_frag_buf = iov->iov_base;

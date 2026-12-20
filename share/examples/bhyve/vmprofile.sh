@@ -51,12 +51,31 @@ valid_bdf()
 read_profile()
 {
 	vm_name= config= devices= resets= snapshots= jails= prepare= restore= host_cores=
+	cache_warm= irq_cpus=
 	while IFS= read -r line || [ -n "$line" ]; do
 		value=${line#*=}
 		case "$line" in
 		''|\#*) continue ;;
 		vm=*) vm_name=$value ;;
 		config=*) config=$value ;;
+		cache_warm=*)
+			printf '%s\n' "$value" | grep -Eq '^[0-9]+[KMGTPE]?$' ||
+			    die "invalid cache_warm size: $value"
+			cache_warm=$value
+			;;
+		irq_cpu=*)
+			set -- $value
+			[ "$#" -eq 2 ] && valid_bdf "$1" ||
+			    die "invalid irq_cpu entry: $value"
+			case "$2" in
+			-1|0) ;;
+			''|0*|*[!0-9]*) die "invalid interrupt CPU: $2" ;;
+			esac
+			case " $irq_cpus " in
+			*" $1="*) die "duplicate irq_cpu for $1" ;;
+			esac
+			irq_cpus="$irq_cpus $1=$2"
+			;;
 		host_cores=*)
 			case "$value" in
 			''|0|0*|*[!0-9]*) die "invalid host_cores: $value" ;;
@@ -102,6 +121,12 @@ read_profile()
 		'') ;;
 		/*) [ -x "$hook" ] || die "cannot execute $hook" ;;
 		*) die "hook paths must be absolute" ;;
+		esac
+	done
+	for entry in $irq_cpus; do
+		case " $devices " in
+		*" ${entry%=*}="*) ;;
+		*) die "interrupt CPU specified for a device outside the profile" ;;
 		esac
 	done
 }
@@ -239,7 +264,7 @@ reset_links()
 # Refuse incomplete or inconsistent topology information and manual pins.
 plan_cpus()
 {
-	local guest topology allowed physical logical pins
+	local guest topology allowed physical logical pins pinned journal
 	[ -n "$host_cores" ] || return 0
 	guest=$(printf '%s\n' "$config_dump" | awk -F= '
 	    /^vcpu\.[0-9]+\.cpuset=/ { manual = 1 }
@@ -261,14 +286,20 @@ plan_cpus()
 	logical=$(sysctl -n kern.smp.cpus) || die "cannot read logical CPU count"
 	allowed=$(cpuset -g -p $$ | awk '/ mask: / {
 	    sub(/^.* mask: /, ""); gsub(/[[:space:]]/, ""); print; exit }')
+	set +f
+	pinned=$(for journal in "$shared_active" "$runtime"/guests/*/active; do
+		[ -r "$journal/config" ] || continue
+		awk -F= '/^vcpu\.[0-9]+\.cpuset=[0-9]+$/ { print $2 }' "$journal/config"
+	done | sort -nu | paste -sd, -)
+	set -f
 	pins=$(printf '%s\n' "$topology" | awk -v allowed="$allowed" \
 	    -v physical="$physical" -v logical="$logical" -v reserve="$host_cores" \
-	    -v cpus="$1" -v threads="$2" '
+	    -v cpus="$1" -v threads="$2" -v pinned="$pinned" '
 	    function addcore(list,    n, i, ids, complete) {
 	        n = split(list, ids, ","); complete = 1;
 	        for (i = 1; i <= n; i++) {
 	            if (ids[i] !~ /^(0|[1-9][0-9]*)$/ || seen[ids[i]]++) bad = 1;
-	            if (!(ids[i] in allowed_cpu)) complete = 0;
+	            if (!(ids[i] in allowed_cpu) || (ids[i] in pinned_cpu)) complete = 0;
 	            found_cpus++;
 	        }
 	        found_cores++;
@@ -277,6 +308,8 @@ plan_cpus()
 	    BEGIN {
 	        n = split(allowed, ids, ",");
 	        for (i = 1; i <= n; i++) allowed_cpu[ids[i]] = 1;
+	        n = split(pinned, ids, ",");
+	        for (i = 1; i <= n; i++) pinned_cpu[ids[i]] = 1;
 	    }
 	    /<group[[:space:]]/ {
 	        if (depth) children[depth] = 1;
@@ -301,6 +334,10 @@ plan_cpus()
 	    END {
 	        if (bad || depth != 0 || found_cores != physical || found_cpus != logical ||
 	            eligible < reserve + cpus / threads) exit 1;
+	        printf "io.cpuset=";
+	        for (g = 1; g <= reserve; g++)
+	            printf "%s%s", g == 1 ? "" : ",", groups[g];
+	        printf "\n";
 	        vcpu = 0;
 	        for (g = reserve + 1; g <= eligible && vcpu < cpus; g++) {
 	            if (widths[g] < threads) continue;
@@ -309,6 +346,10 @@ plan_cpus()
 	        }
 	        if (vcpu != cpus) exit 1;
 	    }') || die "cannot reserve $host_cores host cores and map $1 vCPUs; use manual pins"
+	# A manually configured I/O affinity takes precedence over the default.
+	if printf '%s\n' "$config_dump" | grep -q '^io\.cpuset='; then
+		pins=$(printf '%s\n' "$pins" | sed '/^io\.cpuset=/d')
+	fi
 	config_dump="$config_dump
 $pins"
 	say "CPU placement (leaving $host_cores physical cores for host work):"
@@ -408,6 +449,36 @@ claim_devices()
 	done < "$active/devices"
 }
 
+configure_irqs()
+{
+	local entry device cpu unit previous
+	for entry in $irq_cpus; do
+		device=${entry%=*}
+		cpu=${entry#*=}
+		unit=$(device_unit "$device")
+		previous=$(sysctl -n "dev.ppt.${unit#ppt}.irq_cpu") ||
+		    die "cannot read interrupt affinity for $device"
+		printf '%s\n' "$previous" > "$active/irq-$device" ||
+		    die "cannot record interrupt affinity for $device"
+		sysctl "dev.ppt.${unit#ppt}.irq_cpu=$cpu" ||
+		    die "cannot bind interrupts for $device"
+	done
+}
+
+return_irqs()
+{
+	local device driver id unit previous
+	while read -r device driver id; do
+		[ -f "$active/irq-$device" ] || continue
+		identity_matches "$device" "$id" check &&
+		    driver_is "$device" ppt && ppt_idle "$device" || return 1
+		unit=$(device_unit "$device")
+		read -r previous < "$active/irq-$device" || return 1
+		sysctl "dev.ppt.${unit#ppt}.irq_cpu=$previous" || return 1
+		rm -f "$active/irq-$device" || return 1
+	done < "$active/devices"
+}
+
 return_devices()
 {
 	local device driver id reverse failed=0
@@ -493,7 +564,7 @@ recover_session()
 		reset_links reset || return 1
 		rm -f "$active/needs-reset" || return 1
 	fi
-	return_devices || return 1
+	return_irqs && return_devices || return 1
 	if [ -f "$active/needs-restore" ]; then
 		IFS= read -r hook < "$active/restore" || return 1
 		"$hook" 8>&- 9>&- || return 1
@@ -505,7 +576,8 @@ recover_session()
 	mv "$active" "$completed/active" || return 1
 	rm -f "$completed/active/vm" "$completed/active/config" \
 	    "$completed/active/devices" "$completed/active/resets" \
-	    "$completed/active/jails" "$completed/active/restore"
+	    "$completed/active/jails" "$completed/active/restore" \
+	    "$completed/active/hooks"
 	rmdir "$completed/active" "$completed"
 }
 
@@ -524,7 +596,40 @@ on_exit()
 lock_shared()
 {
 	exec 9> "$runtime/lock"
-	lockf -t 0 9 || die "another profile owns the shared host resources"
+	lockf -t 15 9 || die "profile registry is busy"
+}
+
+# The registry lock is held only to inspect and publish journals.  Journals
+# retain ownership until recovery has finished, even after a process crash.
+check_conflicts()
+{
+	local journal entry device name other
+	[ -n "$devices$resets$jails$prepare$restore" ] || return 0
+	set +f
+	for journal in "$shared_active" "$runtime"/guests/*/active; do
+		[ -d "$journal" ] || continue
+		other=$(cat "$journal/vm") || die "unreadable VM ownership journal"
+		if [ "$journal" = "$shared_active" ] ||
+		    [ -f "$journal/hooks" ] ||
+		    { [ -n "$prepare$restore" ] &&
+		      { grep -q '[^[:space:]]' "$journal/devices" ||
+		        grep -q '[^[:space:]]' "$journal/jails"; }; }; then
+			die "profile $other owns shared host resources"
+		fi
+		for entry in $devices; do
+			device=${entry%=*}
+			if awk -v dev="$device" '$1 == dev { found=1 } END { exit !found }' \
+			    "$journal/devices"; then
+				die "$device is reserved by profile $other"
+			fi
+		done
+		for name in $jails; do
+			if grep -Fxq "$name" "$journal/jails"; then
+				die "jail $name is reserved by profile $other"
+			fi
+		done
+	done
+	set -f
 }
 
 lock_vm()
@@ -575,9 +680,18 @@ mkdir -p "$runtime" || die "cannot create $runtime"
 if [ "$1" = recover ]; then
 	if [ "$#" -eq 1 ]; then
 		lock_shared
-		[ -d "$shared_active" ] || exit 0
-		vm_name=$(shared_vm) || die "cannot read shared recovery journal"
+		set +f
+		vm_name=
+		for journal in "$shared_active" "$runtime"/guests/*/active; do
+			[ -f "$journal/vm" ] || continue
+			[ -z "$vm_name" ] || die "specify the VM name to recover"
+			vm_name=$(cat "$journal/vm") || die "cannot read VM recovery journal"
+			active=$journal
+		done
+		set -f
+		[ -n "$vm_name" ] || exit 0
 		lock_vm
+		exec 9>&-
 	else
 		vm_name=$2
 		lock_vm
@@ -594,18 +708,12 @@ fi
 action=$1
 read_profile "$2"
 
-# Only profiles changing shared host resources need the global lock. Ordinary
-# guests can run concurrently, each with its own lock and recovery journal.
-if [ -n "$devices$resets$jails$prepare$restore" ]; then
-	lock_shared
-	[ ! -d "$shared_active" ] || die "previous shared profile requires recovery"
-fi
 lock_vm
+lock_shared
 [ ! -d "$guest_dir/active" ] && [ "$vm_name" != "$(shared_vm)" ] ||
     die "previous VM profile requires recovery"
-if [ -z "$devices$resets$jails$prepare$restore" ]; then
-	active="$guest_dir/active"
-fi
+active="$guest_dir/active"
+check_conflicts
 wire=
 [ -z "$devices" ] || wire=-S
 preflight
@@ -619,19 +727,33 @@ printf '%s\n' "$vm_name" > "$staging/vm" &&
     printf '%s' "$records" > "$staging/devices" &&
     printf '%s\n' "$resets" > "$staging/resets" &&
     printf '%s\n' $jails > "$staging/jails" &&
-    printf '%s\n' "$restore" > "$staging/restore" &&
-    mv "$staging" "$active" || die "cannot record session"
+    printf '%s\n' "$restore" > "$staging/restore" ||
+    die "cannot record session"
+if [ -n "$prepare$restore" ]; then
+	touch "$staging/hooks" || die "cannot record host hooks"
+fi
+mv "$staging" "$active" || die "cannot publish session"
+exec 9>&-
 trap on_exit EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
 take_snapshots
+if [ -n "$cache_warm" ]; then
+	if command -v vmcache >/dev/null 2>&1; then
+		vmcache warm "$active/config" --budget "$cache_warm" 8>&- 9>&- ||
+		    say "VM cache warming unavailable"
+	else
+		say "Install vmcache.py to enable cache warming"
+	fi
+fi
 if [ -n "$restore" ]; then
 	touch "$active/needs-restore" || die "cannot record restore hook"
 fi
 [ -z "$prepare" ] || "$prepare" 8>&- 9>&- || die "prepare hook failed"
 claim_devices
+configure_irqs
 start_jails
 
 # Use monitor mode for automatic destruction on exit, including on crashes.

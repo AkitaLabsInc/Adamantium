@@ -32,7 +32,7 @@
  * features) is exported by net_backends.h.
  */
 
-#include <sys/types.h>
+#include <sys/param.h>
 #ifndef WITHOUT_CAPSICUM
 #include <sys/capsicum.h>
 #endif
@@ -86,14 +86,15 @@ tap_cleanup(struct net_backend *be)
 
 static int
 tap_init(struct net_backend *be, const char *devname,
-    nvlist_t *nvl __unused, net_be_rxeof_t cb, void *param)
+    nvlist_t *nvl, net_be_rxeof_t cb, void *param)
 {
 	struct tap_priv *priv = NET_BE_PRIV(be);
 	char tbuf[80];
-	int opt = 1, up = IFF_UP;
+	int opt = 1, up = IFF_UP, pending;
 
 #ifndef WITHOUT_CAPSICUM
 	cap_rights_t rights;
+	cap_ioctl_t cmds[] = { FIONREAD };
 #endif
 
 	if (cb == NULL) {
@@ -125,10 +126,26 @@ tap_init(struct net_backend *be, const char *devname,
 		goto error;
 	}
 
+	/*
+	 * tap(4) reports the size of the next queued frame with FIONREAD.
+	 * This permits readv directly into guest buffers when requested.
+	 */
+	if (get_config_bool_node_default(nvl, "rx_direct", false) &&
+	    strcmp(be->prefix, "ngd") != 0) {
+		if (ioctl(be->fd, FIONREAD, &pending) == 0)
+			priv->direct_rx = true;
+		else
+			warn("tap direct receive unavailable, using bounce buffer");
+	}
 #ifndef WITHOUT_CAPSICUM
 	cap_rights_init(&rights, CAP_EVENT, CAP_READ, CAP_WRITE);
+	if (priv->direct_rx)
+		cap_rights_set(&rights, CAP_IOCTL);
 	if (caph_rights_limit(be->fd, &rights) == -1)
 		errx(EX_OSERR, "Unable to apply rights for sandbox");
+	if (priv->direct_rx &&
+	    caph_ioctls_limit(be->fd, cmds, nitems(cmds)) == -1)
+		errx(EX_OSERR, "Unable to limit tap receive ioctls");
 #endif
 
 	memset(priv->bbuf, 0, sizeof(priv->bbuf));
@@ -161,6 +178,16 @@ tap_peek_recvlen(struct net_backend *be)
 {
 	struct tap_priv *priv = NET_BE_PRIV(be);
 	ssize_t ret;
+	int pending;
+
+	if (priv->direct_rx) {
+		if (ioctl(be->fd, FIONREAD, &pending) == 0)
+			return (pending);
+		if (errno == EINTR)
+			return (0);
+		priv->direct_rx = false;
+		warn("tap direct receive failed, using bounce buffer");
+	}
 
 	if (priv->bbuflen > 0) {
 		/*
@@ -338,6 +365,8 @@ netbe_init(struct net_backend **ret, nvlist_t *nvl, net_be_rxeof_t cb,
 		return (-1);
 	}
 	devname = strdup(value);
+	if (devname == NULL)
+		return (ENOMEM);
 
 	/*
 	 * Use the type given by configuration if exists; otherwise
@@ -372,6 +401,10 @@ netbe_init(struct net_backend **ret, nvlist_t *nvl, net_be_rxeof_t cb,
 	}
 
 	nbe = calloc(1, NET_BE_SIZE(tbe));
+	if (nbe == NULL) {
+		free(devname);
+		return (ENOMEM);
+	}
 	*nbe = *tbe;	/* copy the template */
 	nbe->fd = -1;
 	nbe->sc = param;
@@ -414,6 +447,7 @@ int
 netbe_set_cap(struct net_backend *be, uint64_t features,
 	      unsigned vnet_hdr_len)
 {
+	unsigned old_hdr_len;
 	int ret;
 
 	assert(be != NULL);
@@ -423,9 +457,14 @@ netbe_set_cap(struct net_backend *be, uint64_t features,
 		&& vnet_hdr_len != (VNET_HDR_LEN - sizeof(uint16_t)))
 		return (-1);
 
+	old_hdr_len = be->fe_vnet_hdr_len;
 	be->fe_vnet_hdr_len = vnet_hdr_len;
 
 	ret = be->set_cap(be, features, vnet_hdr_len);
+	if (ret != 0) {
+		be->fe_vnet_hdr_len = old_hdr_len;
+		return (ret);
+	}
 	assert(be->be_vnet_hdr_len == 0 ||
 	       be->be_vnet_hdr_len == be->fe_vnet_hdr_len);
 
@@ -466,12 +505,8 @@ netbe_recv(struct net_backend *be, const struct iovec *iov, int iovcnt)
 ssize_t
 netbe_rx_discard(struct net_backend *be)
 {
-	/*
-	 * MP note: the dummybuf is only used to discard frames,
-	 * so there is no need for it to be per-vtnet or locked.
-	 * We only make it large enough for TSO-sized segment.
-	 */
-	static uint8_t dummybuf[65536 + 64];
+	/* RX may run in a device worker as well as the event loop. */
+	uint8_t dummybuf[65536 + 64 + VNET_HDR_LEN];
 	struct iovec iov;
 
 	iov.iov_base = dummybuf;

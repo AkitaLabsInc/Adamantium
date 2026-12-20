@@ -878,6 +878,9 @@ ng_btsocket_hci_raw_init(void *arg __unused)
 	f = ng_btsocket_hci_raw_sec_filter->commands[NG_HCI_OGF_LE -1];
 	bit_set(f, NG_HCI_OCF_LE_SET_SCAN_ENABLE - 1);
 	bit_set(f, NG_HCI_OCF_LE_SET_SCAN_PARAMETERS - 1);
+	bit_set(f, NG_HCI_OCF_LE_SET_EXT_SCAN_PARAMETERS - 1);
+	bit_set(f, NG_HCI_OCF_LE_SET_EXT_SCAN_ENABLE - 1);
+	bit_set(f, NG_HCI_OCF_LE_READ_ALL_LOCAL_SUPPORTED_FEATURES - 1);
 	bit_set(f, NG_HCI_OCF_LE_READ_LOCAL_SUPPORTED_FEATURES - 1);
 	bit_set(f, NG_HCI_OCF_LE_READ_BUFFER_SIZE - 1);
 	bit_set(f, NG_HCI_OCF_LE_READ_WHITE_LIST_SIZE - 1);

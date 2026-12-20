@@ -96,18 +96,20 @@ amd64|aarch64)
 esac
 install_packages "$@"
 # Use the default Python flavor from the installed interpreter.
-qt_package=$(in_target /usr/local/bin/python3 -c \
-    'import sys; print("py%d%d-qt6-pyqt" % sys.version_info[:2])')
-install_packages "$qt_package"
+python_flavor=$(in_target /usr/local/bin/python3 -c \
+    'import sys; print("py%d%d" % sys.version_info[:2])')
+install_packages "$python_flavor-qt6-pyqt"
 in_target /usr/local/bin/python3 -c 'from PyQt6 import QtWidgets'
 
 extra_failed=0
+for package in wireshark reticulum socat "$python_flavor-pyserial" \
+    "$python_flavor-meshcore_cli" "$python_flavor-pipx"; do
+	install_packages "$package" || extra_failed=1
+done
 case "$arch" in
 amd64)
-	# Package builders may temporarily miss a gaming dependency. Continue
-	# configuring the desktop and report the incomplete component.
+	# The guest owns its gaming runtime and graphics stack.
 	install_packages bhyve-firmware || extra_failed=1
-	install_packages linux-steam-utils wine-proton || extra_failed=1
 	if [ -f "$target/boot/kernel/vmm.ko" ]; then
 		install -d -m 0755 "$target/boot/loader.conf.d"
 		printf 'vmm_load="YES"\n' > "$target/boot/loader.conf.d/desktop-vmm.conf"
@@ -162,12 +164,17 @@ install -d -m 0755 "$localbase/libexec/freebsd-desktop" "$localbase/sbin" \
     "$localbase/etc/xdg" "$localbase/etc/pulse/client.conf.d" \
     "$localbase/etc/sddm.conf.d" "$localbase/share/applications"
 install -m 0555 "$assets/desktopctl.sh" "$localbase/sbin/desktopctl"
+install -m 0555 "$assets/desktop-net.sh" "$localbase/sbin/desktop-net"
+install -m 0555 "$assets/meshtastic.sh" "$localbase/bin/desktop-meshtastic"
+if [ ! -e "$localbase/bin/meshtastic" ] && [ ! -L "$localbase/bin/meshtastic" ]; then
+	ln -s desktop-meshtastic "$localbase/bin/meshtastic"
+fi
 install -m 0555 "$assets/linuxbox.py" "$localbase/bin/linuxbox"
 install -m 0555 "$assets/linuxbox-create.sh" "$localbase/libexec/freebsd-desktop/linuxbox-create"
 install -m 0555 "$assets/disks.py" "$localbase/bin/desktop-disks"
 install -m 0555 "$assets/session.sh" "$localbase/libexec/freebsd-desktop/session"
 install -m 0555 "$assets/desktop-sleep.sh" "$localbase/etc/rc.d/desktop_sleep"
-for entry in disks bluetooth gaming updates; do
+for entry in disks bluetooth gaming updates communications; do
 	install -m 0644 "$assets/$entry.desktop" "$localbase/share/applications/freebsd-$entry.desktop"
 done
 install -m 0644 "$assets/session.desktop" "$localbase/etc/xdg/autostart/freebsd-desktop.desktop"
@@ -187,12 +194,15 @@ if [ -r "$target/usr/share/examples/bhyve/vmprofile.sh" ]; then
 	install -m 0555 "$target/usr/share/examples/bhyve/vmprofile.sh" "$localbase/sbin/vmprofile"
 	install -d -m 0755 "$target/etc/bhyve"
 fi
+if [ -r "$target/usr/share/examples/bhyve/vmcache.py" ]; then
+	install -m 0555 "$target/usr/share/examples/bhyve/vmcache.py" "$localbase/sbin/vmcache"
+fi
 
 in_target /usr/sbin/sysrc dbus_enable=YES linux_enable=YES \
     hcsecd_enable=YES sdpd_enable=YES bthidd_enable=YES desktop_sleep_enable=YES
 # On bare metal, set up login only after all required packages and tools exist.
 in_target /usr/sbin/sysrc sddm_enable=YES
 if [ "$extra_failed" -ne 0 ]; then
-	fail 'desktop installed with incomplete graphics, firmware or gaming packages. Retry the profile'
+	fail 'desktop installed with incomplete graphics, firmware or communications packages. Retry the profile'
 fi
 printf 'Desktop profile installed. The display manager starts at the next boot.\n'

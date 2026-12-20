@@ -12,12 +12,25 @@ results required before declaring the workstation production-ready.
   PCIe link reset checks, and device recovery journal.
 - [x] Launch and recover exclusive GPU + USB controller profiles, including
   guest reboot handling, ZFS snapshots and existing jails.
-- [x] Independent ordinary VM profiles can run concurrently with each other
-  and with an exclusive passthrough guest. Per-VM locks and recovery journals
-  prevent duplicate starts and support recovery by name.
+- [x] Independent VM profiles can run concurrently, including disjoint
+  passthrough devices and jails. Per-VM locks, a serialized reservation journal
+  and recovery by name protect shared devices and arbitrary host hooks.
 - [x] Modern VirtIO block, per-queue MSI-X, configurable 1–16 request queues
   and I/O workers, event indexes, accurate completion lengths, discard and
   flush ordering across request queues, drain outstanding I/O on reset.
+- [x] Modern VirtIO network transport, event-index notification suppression,
+  bounded packet batches, split headers, merged RX buffers, queue fault
+  handling, reset synchronization and optional direct TAP receive.
+- [x] Expose the GPU's allocated Resizable BAR size through a read-only
+  PCIe capability. Add idle PPT interrupt affinity and profile restoration
+  of the previous IRQ placement.
+- [ ] VirtIO network multiqueue/RSS with independently scheduled backend
+  queues, zero-copy host networking where supported, and measured adaptive
+  interrupt moderation.
+- [ ] IOMMU-backed device interrupt remapping into posted interrupt
+  descriptors where hardware permits it. Measure the existing APICv/AVIC
+  fast paths first. Investigate safe write-combining of discrete GPU
+  framebuffer apertures with validated guest PAT attributes.
 - [ ] Generic single USB device assignment independent of controller
   ownership. Integrate asynchronous USB transfers into xHCI emulation,
   including configuration, alternate settings, hotplug, cancellation,
@@ -38,6 +51,8 @@ results required before declaring the workstation production-ready.
 
 - [x] Preserve guest vCPU topology and automatically place virtual core
   threads on physical sibling groups with configurable host core headroom.
+- [x] Affinity for the bhyve event loop and device workers using the reserved
+  host cores. Automatic placement avoids CPUs pinned by active profiles.
 - [x] Admission check for guest allocation plus host memory headroom,
   including free/inactive pages and bounded evictable ZFS ARC estimates.
 - [x] Serialize root launches with a memory reserve through memory setup,
@@ -48,6 +63,9 @@ results required before declaring the workstation production-ready.
 - [x] Coalesce contiguous wired guest memory for IOMMU mappings and implement
   capability-gated Intel VT-d 2 MiB/1 GiB pages, including partial-page
   demotion and teardown. Correct AMD-Vi mapping ranges and page-table depth.
+- [x] Bounded per-disk read working-set tracker and ARC warming utility with
+  byte/rate budgets, ZFS dataset checks, host/guest memory headroom and
+  coordination with memory admission.
 - [ ] Host resource broker coordinating multiple VMs, jails and desktop
   workloads. Track admission/reservations for concurrent starts, per-domain
   memory pressure, CPU ownership/topology, and I/O prioritization.
@@ -87,19 +105,33 @@ results required before declaring the workstation production-ready.
   PulseAudio compatibility and desktop portal packages.
 - [x] Per-runtime audio startup lock, supervised session audio processes,
   restart on process exit, and configurable live PipeWire graph quantum.
-- [x] Existing Wi-Fi management GUI, resume reassociation and diagnostics.
+- [x] Existing Wi-Fi management GUI, resume reassociation, status and
+  scan controls, bounded interface-specific scan completion and HE/EHT/6 GHz
+  and HaLow information element decoding.
 - [x] Native Bluetooth scan/selection and pairing launcher, corrected HID
   configuration detection and safer descriptor/config publication.
-- [x] Vulkan tools, Linux Steam launcher, Wine Proton, current ABI-compatible
-  package selection, package update/upgrade with ZFS boot environment support.
+- [x] Bluetooth version recognition through Core 7.0, extended controller
+  feature queries, legacy and extended LE scans, coded PHY option, bounded
+  command/scan waits and length-checked advertising decoders.
+- [x] Native Vulkan tools, current ABI-compatible desktop package selection,
+  package update/upgrade with ZFS boot environment support, and CachyOS
+  guest installation script for Steam, Proton and Vulkan measurement tools.
+- [x] Default MeshCore CLI, Reticulum, Wireshark, serial tools and isolated
+  Meshtastic CLI launcher, plus serial access via the dialer group.
+- [x] Dedicated Linux radio gateway profile, private Ethernet bridge
+  provisioning and NetworkManager-based routed guest connectivity.
+- [ ] Complete native HE (Wi-Fi 6), 6 GHz (Wi-Fi 6E), EHT (Wi-Fi 7), MLO
+  and S1G (HaLow) support in net80211 and LinuxKPI with regulatory, channel,
+  rate, authentication, aggregation and driver validation.
 - [x] GEOM partition management GUI with disk layout, free extents and
   authenticated GPT create/add/grow/delete/empty-table operations.
 - [x] Authenticated native UFS/FAT32 creation and UFS filesystem expansion
   for inactive partitions, with geometry and identity revalidation.
 - [ ] Wireless roaming, captive portals, connection credential management,
   WPA3 and multi-adapter selection validation across supported Wi-Fi drivers.
-- [ ] Bluetooth BLE/GATT, HID over GATT, Secure Simple Pairing, audio codecs,
-  hands-free audio, DualSense full features and reliable reconnect on wake.
+- [ ] Bluetooth SMP/GATT, HID over GATT, Secure Simple Pairing, LE Audio,
+  Bluetooth 7.0 higher-rate PHY and connection feature integration, audio
+  codecs, DualSense full features and reliable reconnect on wake.
 - [ ] Audio backend testing and improvements for USB audio, multiple channels,
   low-period real-time graphs, JACK, microphone, Bluetooth and screen capture.
 - [ ] Add additional filesystems, shrinking, partition-table backup/restore
@@ -119,9 +151,11 @@ results required before declaring the workstation production-ready.
   surfaces for LinuxBox VM applications.
 - [ ] Validate proprietary applications and Linux compatibility gaps
   (system calls, ioctl interfaces, namespaces, sandboxing, graphics and IPC).
-- [ ] Validate native Vulkan drivers, Linux Steam and Proton releases against
-  compatible ports and kernel versions. Track upstream releases and add
-  reproducible driver/guest graphics regression testing.
+- [ ] Validate native Vulkan for host applications and current Linux Steam,
+  Proton and Vulkan drivers inside CachyOS against the guest kernel versions.
+  Track upstream releases and measure reproducible guest graphics regressions.
+- [ ] Measure Satmux for TCP downloads and development on an actual
+  high-delay link. Keep latency-sensitive guest game traffic on the direct path.
 
 ## Acceptance and verification
 
@@ -137,6 +171,16 @@ results required before declaring the workstation production-ready.
   staging, Bluetooth pairing, LinuxBox, and PipeWire session supervision.
 - [x] Exercise Disk Manager geometry and operation validation and render
   the Qt interface using synthetic GEOM data.
+- [x] Cross-build the modern VirtIO network frontend, updated PCI passthrough
+  and VMM module, HCI/socket modules, hccontrol and ifconfig. Compile the
+  snapshot-enabled network, block and VirtIO transport objects.
+- [x] Run sanitizer-backed VirtIO network split-header, merged RX,
+  receive-buffer starvation, malformed descriptor and feature-rejection
+  tests, plus read working-set counter tests. Exercise mocked Bluetooth
+  and wireless element lengths and Resizable BAR capability filtering.
+- [x] Verify cached-read ranking and budget limits using mock ZFS/VM counters,
+  including read-only disk access. Exercise disjoint PCI profiles, duplicate
+  ownership rejection, independent recovery and desktop package selection.
 
 - [ ] Boot and install an amd64 desktop image from this source tree on actual
   FreeBSD hardware with the selected GPU driver and package repository.
@@ -157,3 +201,6 @@ results required before declaring the workstation production-ready.
   USB sound and Bluetooth devices on the host or in the passthrough guest.
 - [ ] Verify desktop login, sudo, dark theme, PipeWire audio/video, Bluetooth,
   Wi-Fi, LinuxBox application launch and Disk Manager on installed FreeBSD.
+- [ ] Validate simultaneous CachyOS GPU passthrough and Linux radio gateway
+  passthrough with independent devices. Test modern Wi-Fi modes, HaLow, BLE,
+  MeshCore, Meshtastic, Reticulum and Wireshark using real supported radios.
