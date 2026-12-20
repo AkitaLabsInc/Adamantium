@@ -207,7 +207,10 @@ else
 	t=$(date)
 fi
 i=$(${MAKE:-make} -V KERN_IDENT)
-compiler_v=$($(${MAKE:-make} -V CC) -v 2>&1 | grep -w 'version')
+# Compiler configuration and accelerator diagnostics can contain version strings.
+compiler_v=$($(${MAKE:-make} -V CC) -v 2>&1 | \
+    awk '/(^|[[:space:]])(clang|gcc) version / { print; exit }' | \
+    sed 's/[\\"]/\\&/g')
 
 for dir in /usr/bin /usr/local/bin; do
 	if [ ! -z "${svnversion}" ] ; then
