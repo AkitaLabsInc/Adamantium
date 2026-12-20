@@ -2795,9 +2795,10 @@ pmap_cache_bits(pmap_t pmap, int mode, bool is_pde)
 
 	case PT_EPT:
 		cache_bits = EPT_PG_MEMORY_TYPE(mode);
-		/* A prefetchable device aperture may use WC, but the guest must
-		 * still be able to request a stricter UC mapping through PAT. */
-		if (mode != VM_MEMATTR_WRITE_COMBINING)
+		/* Combine the host page's memory type with the guest PAT when
+		 * hardware saves and restores PAT on guest transitions. */
+		if ((pmap->pm_flags & PMAP_HONOR_GUEST_PAT) == 0 &&
+		    mode != VM_MEMATTR_WRITE_COMBINING)
 			cache_bits |= EPT_PG_IGNORE_PAT;
 		break;
 

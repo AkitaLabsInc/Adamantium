@@ -5,9 +5,12 @@
  * All rights reserved.
  */
 
-#include <sys/types.h>
+#include <sys/param.h>
+#include <sys/kernel.h>
 #include <sys/lock.h>
 #include <sys/malloc.h>
+#include <sys/proc.h>
+#include <sys/rwlock.h>
 #include <sys/sx.h>
 #include <sys/systm.h>
 
@@ -20,12 +23,31 @@
 #include <vm/vm_map.h>
 #include <vm/vm_object.h>
 #include <vm/vm_page.h>
+#include <vm/vm_pager.h>
 
 #include <dev/vmm/vmm_dev.h>
 #include <dev/vmm/vmm_mem.h>
 #include <dev/vmm/vmm_vm.h>
 
 static void vm_free_memmap(struct vm *vm, int ident);
+
+#define VM_MAX_USER_MAPPINGS 4096
+
+struct vm_user_mapping {
+	RB_ENTRY(vm_user_mapping) link;
+	vm_paddr_t gpa;
+	size_t len;
+};
+
+static MALLOC_DEFINE(M_VMM_USERMAP, "vmm usermap", "VMM shared host mappings");
+
+static int
+vm_user_mapping_cmp(struct vm_user_mapping *a, struct vm_user_mapping *b)
+{
+	return ((a->gpa > b->gpa) - (a->gpa < b->gpa));
+}
+
+RB_GENERATE_STATIC(vm_user_mappings, vm_user_mapping, link, vm_user_mapping_cmp);
 
 int
 vm_mem_init(struct vm_mem *mem, vm_offset_t lo, vm_offset_t hi)
@@ -34,6 +56,8 @@ vm_mem_init(struct vm_mem *mem, vm_offset_t lo, vm_offset_t hi)
 	if (mem->mem_vmspace == NULL)
 		return (ENOMEM);
 	sx_init(&mem->mem_segs_lock, "vm_mem_segs");
+	RB_INIT(&mem->mem_user_mappings);
+	mem->mem_user_count = 0;
 	return (0);
 }
 
@@ -65,6 +89,7 @@ void
 vm_mem_cleanup(struct vm *vm)
 {
 	struct vm_mem *mem;
+	struct vm_user_mapping *mapping;
 
 	mem = vm_mem(vm);
 
@@ -80,6 +105,10 @@ vm_mem_cleanup(struct vm *vm)
 		if (!sysmem_mapping(mem, i))
 			vm_free_memmap(vm, i);
 	}
+	while ((mapping = RB_MIN(vm_user_mappings, &mem->mem_user_mappings)) != NULL) {
+		if (vm_unmap_user_mem(vm, mapping->gpa, mapping->len) != 0)
+			panic("cannot remove VMM shared host mapping");
+	}
 }
 
 void
@@ -89,6 +118,7 @@ vm_mem_destroy(struct vm *vm)
 
 	mem = vm_mem(vm);
 	vm_assert_memseg_xlocked(vm);
+	KASSERT(RB_EMPTY(&mem->mem_user_mappings), ("remaining shared host mappings"));
 
 	for (int i = 0; i < VM_MAX_MEMMAPS; i++) {
 		if (sysmem_mapping(mem, i))
@@ -154,6 +184,8 @@ vm_mem_allocated(struct vcpu *vcpu, vm_paddr_t gpa)
 {
 	struct vm *vm = vcpu_vm(vcpu);
 	struct vm_mem_map *mm;
+	struct vm_mem *mem = vm_mem(vm);
+	struct vm_user_mapping key = { .gpa = gpa }, *mapping;
 	int i;
 
 #ifdef INVARIANTS
@@ -169,7 +201,13 @@ vm_mem_allocated(struct vcpu *vcpu, vm_paddr_t gpa)
 			return (true);		/* 'gpa' is sysmem or devmem */
 	}
 
-	return (false);
+	/* Shared host mappings are CPU-accessible, and are never guest RAM. */
+	mapping = RB_NFIND(vm_user_mappings, &mem->mem_user_mappings, &key);
+	if (mapping == NULL)
+		mapping = RB_MAX(vm_user_mappings, &mem->mem_user_mappings);
+	else if (mapping->gpa > gpa)
+		mapping = RB_PREV(vm_user_mappings, &mem->mem_user_mappings, mapping);
+	return (mapping != NULL && gpa - mapping->gpa < mapping->len);
 }
 
 int
@@ -349,6 +387,108 @@ vm_munmap_memseg(struct vm *vm, vm_paddr_t gpa, size_t len)
 	}
 
 	return (EINVAL);
+}
+
+/*
+ * Import an existing writable, shared mapping from the calling process.
+ * In particular, use the object established by a device's mmap operation,
+ * which may require the caller's vmspace. The guest retains its own object
+ * reference. These mappings are deliberately excluded from vm_gpa_hold(),
+ * the system-memory iterator, and the passthrough IOMMU domain.
+ */
+int
+vm_map_user_mem(struct vm *vm, struct thread *td, vm_paddr_t gpa,
+    vm_offset_t addr, size_t len)
+{
+	struct vm_mem *mem = vm_mem(vm);
+	struct vm_user_mapping *mapping;
+	struct vm_map *src, *dst;
+	vm_map_entry_t entry;
+	vm_object_t obj;
+	vm_ooffset_t offset;
+	int error, flags;
+
+	vm_assert_memseg_xlocked(vm);
+	if (len == 0 || ((gpa | addr | len) & PAGE_MASK) != 0 ||
+	    gpa + len <= gpa || addr + len <= addr)
+		return (EINVAL);
+	if (mem->mem_user_count >= VM_MAX_USER_MAPPINGS)
+		return (ENOSPC);
+	dst = &mem->mem_vmspace->vm_map;
+	if (!vm_map_range_valid(dst, gpa, gpa + len))
+		return (EINVAL);
+
+	src = &td->td_proc->p_vmspace->vm_map;
+	vm_map_lock_read(src);
+	if (!vm_map_lookup_entry(src, addr, &entry) || addr + len > entry->end ||
+	    entry->inheritance != VM_INHERIT_SHARE ||
+	    (entry->protection & VM_PROT_RW) != VM_PROT_RW ||
+	    (entry->max_protection & VM_PROT_RW) != VM_PROT_RW ||
+	    (entry->eflags & (MAP_ENTRY_IS_SUB_MAP | MAP_ENTRY_COW |
+	    MAP_ENTRY_NEEDS_COPY | MAP_ENTRY_NOFAULT | MAP_ENTRY_GUARD |
+	    MAP_ENTRY_IN_TRANSITION)) != 0 ||
+	    (obj = entry->object.vm_object) == NULL || obj == kernel_object) {
+		vm_map_unlock_read(src);
+		return (EINVAL);
+	}
+	offset = entry->offset + (addr - entry->start);
+	VM_OBJECT_RLOCK(obj);
+	if ((obj->flags & OBJ_DEAD) != 0 || obj->backing_object != NULL ||
+	    (obj->type != OBJT_SWAP && obj->type != OBJT_PHYS &&
+	    obj->type != OBJT_DEVICE && obj->type != OBJT_MGTDEVICE &&
+	    obj->type != OBJT_SG) || offset < entry->offset ||
+	    (offset & PAGE_MASK) != 0 || offset + len < offset ||
+	    OFF_TO_IDX(offset + len) > obj->size) {
+		VM_OBJECT_RUNLOCK(obj);
+		vm_map_unlock_read(src);
+		return (EINVAL);
+	}
+	vm_object_reference_locked(obj);
+	VM_OBJECT_RUNLOCK(obj);
+	flags = MAP_INHERIT_SHARE | MAP_DISABLE_COREDUMP;
+	if ((entry->eflags & MAP_ENTRY_WRITECNT) != 0) {
+		vm_pager_update_writecount(obj, addr, addr + len);
+		flags |= MAP_WRITECOUNT;
+	}
+	vm_map_unlock_read(src);
+
+	mapping = malloc(sizeof(*mapping), M_VMM_USERMAP, M_WAITOK | M_ZERO);
+	vm_map_lock(dst);
+	error = vm_map_insert(dst, obj, offset, gpa, gpa + len, VM_PROT_RW,
+	    VM_PROT_RW, flags);
+	vm_map_unlock(dst);
+	if (error != KERN_SUCCESS) {
+		if ((flags & MAP_WRITECOUNT) != 0)
+			vm_pager_release_writecount(obj, addr, addr + len);
+		vm_object_deallocate(obj);
+		free(mapping, M_VMM_USERMAP);
+		return (vm_mmap_to_errno(error));
+	}
+	mapping->gpa = gpa;
+	mapping->len = len;
+	RB_INSERT(vm_user_mappings, &mem->mem_user_mappings, mapping);
+	mem->mem_user_count++;
+	return (0);
+}
+
+int
+vm_unmap_user_mem(struct vm *vm, vm_paddr_t gpa, size_t len)
+{
+	struct vm_mem *mem = vm_mem(vm);
+	struct vm_user_mapping key = { .gpa = gpa }, *mapping;
+	int error;
+
+	vm_assert_memseg_xlocked(vm);
+	mapping = RB_FIND(vm_user_mappings, &mem->mem_user_mappings, &key);
+	if (mapping == NULL || mapping->len != len)
+		return (EINVAL);
+	error = vm_map_remove(&mem->mem_vmspace->vm_map, gpa, gpa + len);
+	if (error != KERN_SUCCESS)
+		return (vm_mmap_to_errno(error));
+	RB_REMOVE(vm_user_mappings, &mem->mem_user_mappings, mapping);
+	mem->mem_user_count--;
+	free(mapping, M_VMM_USERMAP);
+	return (0);
 }
 
 int

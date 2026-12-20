@@ -73,7 +73,7 @@ SYSCTL_INT(_hw_vmm_ept, OID_AUTO, pmap_flags, CTLFLAG_RD,
     &ept_pmap_flags, 0, NULL);
 
 int
-ept_init(int ipinum)
+ept_init(int ipinum, bool guest_pat)
 {
 	int use_hw_ad_bits, use_superpages, use_exec_only;
 	uint64_t cap;
@@ -96,6 +96,8 @@ ept_init(int ipinum)
 		return (EINVAL);
 
 	ept_pmap_flags = ipinum & PMAP_NESTED_IPIMASK;
+	if (guest_pat)
+		ept_pmap_flags |= PMAP_HONOR_GUEST_PAT;
 
 	use_superpages = 1;
 	TUNABLE_INT_FETCH("hw.vmm.ept.use_superpages", &use_superpages);

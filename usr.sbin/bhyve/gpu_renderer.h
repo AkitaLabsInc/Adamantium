@@ -6,12 +6,19 @@
 #define _BHYVE_GPU_RENDERER_H_
 
 #include <stddef.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <sys/uio.h>
 
 #define GPU_RENDERER_PATH "/usr/libexec/bhyve-virgl-renderer"
-#define GPU_RENDER_PROTOCOL 2
+#define GPU_RENDER_PROTOCOL 3
 #define GPU_RENDER_CONTEXT_INIT 1U
+#define GPU_RENDER_BLOB 2U
+#define GPU_RENDER_VENUS 4U
+#define GPU_RENDER_FD_DMABUF 1U
+#define GPU_RENDER_FD_SHM 3U
+#define GPU_RENDER_MAX_RESOURCES 2048U
+#define GPU_RENDER_MAX_MEMORY (16ULL * 1024 * 1024 * 1024)
 #define GPU_RENDER_MAPS 16
 #define GPU_RENDER_INPUT_SIZE (16U * 1024 * 1024)
 #define GPU_RENDER_OUTPUT_SIZE (64U * 1024)
@@ -36,7 +43,7 @@ struct gpu_render_init {
 	uint32_t width;
 	uint32_t height;
 	uint32_t fps;
-	uint32_t reserved;
+	uint32_t features;
 	uint64_t scanout_size;
 	uint64_t resource_limit;
 	struct gpu_render_mapping memory[GPU_RENDER_MAPS];
@@ -63,18 +70,22 @@ struct gpu_render_reply {
 	uint32_t capsets;
 	int32_t error;
 	uint32_t features;
+	uint64_t blob_size;
+	uint32_t fd_type;
+	uint32_t reserved;
 };
 
 struct vmctx;
 struct gpu_renderer;
 int gpu_renderer_reserve(int *, void **);
 struct gpu_renderer *gpu_renderer_start(struct vmctx *, const char *, int,
-    void *, size_t, size_t, uint32_t, uint32_t, uint32_t);
+    void *, size_t, size_t, uint32_t, uint32_t, uint32_t, size_t);
 unsigned int gpu_renderer_capsets(const struct gpu_renderer *);
 unsigned int gpu_renderer_features(const struct gpu_renderer *);
 int gpu_renderer_command(struct gpu_renderer *, unsigned int, unsigned int,
     const struct iovec *, unsigned int, unsigned int, size_t *);
 int gpu_renderer_reset(struct gpu_renderer *);
+int gpu_renderer_baraddr(struct gpu_renderer *, bool, uint64_t);
 void gpu_renderer_stop(struct gpu_renderer *);
 
 #endif

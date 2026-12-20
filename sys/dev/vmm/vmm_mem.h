@@ -35,8 +35,10 @@ enum {
 
 #include <sys/types.h>
 #include <sys/_sx.h>
+#include <sys/tree.h>
 
 struct domainset;
+struct thread;
 struct vcpu;
 struct vm;
 struct vm_guest_paging;
@@ -58,11 +60,16 @@ struct vm_mem_map {
 	int		flags;
 };
 
+struct vm_user_mapping;
+RB_HEAD(vm_user_mappings, vm_user_mapping);
+
 struct vm_mem {
 	struct vm_mem_map	mem_maps[VM_MAX_MEMMAPS];
 	struct vm_mem_seg	mem_segs[VM_MAX_MEMSEGS];
 	struct sx		mem_segs_lock;
 	struct vmspace		*mem_vmspace;
+	struct vm_user_mappings mem_user_mappings;
+	unsigned int		mem_user_count;
 };
 
 int	vm_mem_init(struct vm_mem *mem, vm_offset_t lo, vm_offset_t hi);
@@ -82,6 +89,9 @@ void vm_assert_memseg_xlocked(struct vm *vm);
 int vm_mmap_memseg(struct vm *vm, vm_paddr_t gpa, int segid, vm_ooffset_t off,
     size_t len, int prot, int flags);
 int vm_munmap_memseg(struct vm *vm, vm_paddr_t gpa, size_t len);
+int vm_map_user_mem(struct vm *vm, struct thread *td, vm_paddr_t gpa,
+    vm_offset_t addr, size_t len);
+int vm_unmap_user_mem(struct vm *vm, vm_paddr_t gpa, size_t len);
 int vm_alloc_memseg(struct vm *vm, int ident, size_t len, bool sysmem,
     struct domainset *obj_domainset);
 void vm_free_memseg(struct vm *vm, int ident);

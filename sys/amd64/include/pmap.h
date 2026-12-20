@@ -342,6 +342,7 @@ struct pmap {
 #define	PMAP_PDE_SUPERPAGE	(1 << 8)	/* supports 2MB superpages */
 #define	PMAP_EMULATE_AD_BITS	(1 << 9)	/* needs A/D bits emulation */
 #define	PMAP_SUPPORTS_EXEC_ONLY	(1 << 10)	/* execute only mappings ok */
+#define	PMAP_HONOR_GUEST_PAT	(1 << 11)	/* use guest PAT with EPT */
 
 typedef struct pmap	*pmap_t;
 

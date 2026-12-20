@@ -407,6 +407,10 @@ static const struct vmmdev_ioctl vmmdev_ioctls[] = {
 	    VMMDEV_IOCTL_XLOCK_MEMSEGS | VMMDEV_IOCTL_LOCK_ALL_VCPUS),
 	VMMDEV_IOCTL(VM_MUNMAP_MEMSEG,
 	    VMMDEV_IOCTL_XLOCK_MEMSEGS | VMMDEV_IOCTL_LOCK_ALL_VCPUS),
+	VMMDEV_IOCTL(VM_MAP_USER_MEM,
+	    VMMDEV_IOCTL_XLOCK_MEMSEGS | VMMDEV_IOCTL_LOCK_ALL_VCPUS),
+	VMMDEV_IOCTL(VM_UNMAP_USER_MEM,
+	    VMMDEV_IOCTL_XLOCK_MEMSEGS | VMMDEV_IOCTL_LOCK_ALL_VCPUS),
 	VMMDEV_IOCTL(VM_REINIT,
 	    VMMDEV_IOCTL_XLOCK_MEMSEGS | VMMDEV_IOCTL_LOCK_ALL_VCPUS |
 	    VMMDEV_IOCTL_REINIT),
@@ -568,6 +572,18 @@ vmmdev_ioctl(struct cdev *cdev, u_long cmd, caddr_t data, int fflag,
 
 		mu = (struct vm_munmap *)data;
 		error = vm_munmap_memseg(sc->vm, mu->gpa, mu->len);
+		break;
+	}
+	case VM_MAP_USER_MEM: {
+		struct vm_user_memmap *um = (struct vm_user_memmap *)data;
+
+		error = vm_map_user_mem(sc->vm, td, um->gpa, um->addr, um->len);
+		break;
+	}
+	case VM_UNMAP_USER_MEM: {
+		struct vm_munmap *mu = (struct vm_munmap *)data;
+
+		error = vm_unmap_user_mem(sc->vm, mu->gpa, mu->len);
 		break;
 	}
 #ifdef __amd64__

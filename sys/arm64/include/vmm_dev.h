@@ -48,6 +48,12 @@ struct vm_munmap {
 	size_t		len;
 };
 
+struct vm_user_memmap {
+	vm_paddr_t	gpa;
+	vm_offset_t	addr;		/* shared mapping in calling process */
+	size_t		len;
+};
+
 #define	VM_MEMSEG_NAME(m)	((m)->name[0] != '\0' ? (m)->name : NULL)
 struct vm_memseg {
 	int		segid;
@@ -213,6 +219,10 @@ enum {
 	/* vm_attach_vgic */
 	IOCNUM_GET_VGIC_VERSION = 110,
 	IOCNUM_ATTACH_VGIC = 111,
+
+	/* Shared host memory */
+	IOCNUM_MAP_USER_MEM = 116,
+	IOCNUM_UNMAP_USER_MEM = 117,
 };
 
 #define	VM_RUN		\
@@ -231,6 +241,10 @@ enum {
 	_IOWR('v', IOCNUM_MMAP_GETNEXT, struct vm_memmap)
 #define	VM_MUNMAP_MEMSEG	\
 	_IOW('v', IOCNUM_MUNMAP_MEMSEG, struct vm_munmap)
+#define	VM_MAP_USER_MEM	\
+	_IOW('v', IOCNUM_MAP_USER_MEM, struct vm_user_memmap)
+#define	VM_UNMAP_USER_MEM	\
+	_IOW('v', IOCNUM_UNMAP_USER_MEM, struct vm_munmap)
 #define	VM_SET_REGISTER \
 	_IOW('v', IOCNUM_SET_REGISTER, struct vm_register)
 #define	VM_GET_REGISTER \

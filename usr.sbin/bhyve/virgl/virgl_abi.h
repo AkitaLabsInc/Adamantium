@@ -32,6 +32,8 @@
 #define VIRGL_RENDERER_USE_EGL 1
 #define VIRGL_RENDERER_THREAD_SYNC 2
 #define VIRGL_RENDERER_USE_SURFACELESS (1 << 3)
+#define VIRGL_RENDERER_USE_EXTERNAL_BLOB (1 << 5)
+#define VIRGL_RENDERER_VENUS (1 << 6)
 #define VIRGL_RES_BIND_RENDER_TARGET (1 << 1)
 #define VIRGL_RES_BIND_SAMPLER_VIEW (1 << 3)
 #define VIRGL_RES_BIND_SCANOUT (1 << 18)
@@ -63,6 +65,17 @@ struct virgl_renderer_resource_create_args {
 	uint32_t flags;
 };
 
+struct virgl_renderer_resource_create_blob_args {
+	uint32_t res_handle;
+	uint32_t ctx_id;
+	uint32_t blob_mem;
+	uint32_t blob_flags;
+	uint64_t blob_id;
+	uint64_t size;
+	const struct iovec *iovecs;
+	uint32_t num_iovs;
+};
+
 /* Layout of the Gallium transfer box consumed by the public API. */
 struct virgl_box {
 	uint32_t x, y, z;
@@ -82,6 +95,11 @@ struct virgl_api {
 	void (*context_poll)(uint32_t);
 	void (*context_destroy)(uint32_t);
 	int (*resource_create)(struct virgl_renderer_resource_create_args *, struct iovec *, uint32_t);
+	int (*resource_create_blob)(const struct virgl_renderer_resource_create_blob_args *);
+	int (*resource_export_blob)(uint32_t, uint32_t *, int *);
+	int (*resource_get_map_info)(uint32_t, uint32_t *);
+	int (*resource_map)(uint32_t, void **, uint64_t *);
+	int (*resource_unmap)(uint32_t);
 	void (*resource_unref)(uint32_t);
 	int (*resource_attach_iov)(int, struct iovec *, int);
 	void (*resource_detach_iov)(int, struct iovec **, int *);

@@ -113,6 +113,11 @@ int	vm_mmap_memseg(struct vmctx *ctx, vm_paddr_t gpa, int segid,
 
 int	vm_munmap_memseg(struct vmctx *ctx, vm_paddr_t gpa, size_t len);
 
+/* Map a writable shared mapping into a guest device aperture. */
+int	vm_map_user_mem(struct vmctx *ctx, vm_paddr_t gpa, void *addr,
+	    size_t len);
+int	vm_unmap_user_mem(struct vmctx *ctx, vm_paddr_t gpa, size_t len);
+
 int	vm_create(const char *name);
 struct vmctx *vm_open(const char *name);
 #define	VMMAPI_OPEN_CREATE	0x01	/* create if the VM does not exist */

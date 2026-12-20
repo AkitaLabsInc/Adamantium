@@ -34,7 +34,7 @@
 #ifndef VIRGL_LIBRARY
 #define VIRGL_LIBRARY "/usr/local/lib/libvirglrenderer.so.1"
 #endif
-#define RESOURCE_MAX 2048
+#define RESOURCE_MAX GPU_RENDER_MAX_RESOURCES
 #define CONTEXT_MAX 64
 #define CURSOR_SIZE 64
 #define FENCE_TIMEOUT_NS UINT64_C(5000000000)
@@ -52,24 +52,33 @@ struct render_resource {
 	uint32_t entries;
 	uint64_t backing_bytes;
 	uint64_t cost;
+	uint64_t blob_size;
+	uint32_t blob_mem, blob_flags;
+};
+
+struct render_context {
+	uint32_t id, capset;
 };
 
 struct render_state {
 	struct virgl_api api;
 	struct gpu_render_init init;
 	struct render_resource resources[RESOURCE_MAX];
-	uint32_t contexts[CONTEXT_MAX];
+	struct render_context contexts[CONTEXT_MAX];
 	uint64_t used;
 	uint8_t *guest;
 	uint8_t *stage;
 	struct vmframe_writer writer;
-	uint32_t capset_id[2], capset_version[2], capset_size[2], capsets;
+	uint32_t capset_id[3], capset_version[3], capset_size[3], capsets;
 	uint32_t scanout;
 	struct virtio_gpu_rect visible;
+	void *scanout_map;
+	uint32_t scanout_width, scanout_height, scanout_stride, scanout_offset;
+	uint32_t scanout_format;
 	uint8_t cursor[CURSOR_SIZE * CURSOR_SIZE * 4];
 	uint32_t cursor_x, cursor_y, hot_x, hot_y;
 	uint32_t fence, retired;
-	uint32_t features, retired_context;
+	uint32_t features, retired_context, retired_ring;
 	uint64_t context_fence, retired_context_fence;
 	uint64_t next_frame, interval;
 	bool cursor_visible, dirty;
@@ -98,10 +107,9 @@ write_context_fence(void *cookie, uint32_t context, uint32_t ring, uint64_t fenc
 {
 	struct render_state *s = cookie;
 
-	if (ring == 0) {
-		s->retired_context = context;
-		s->retired_context_fence = fence;
-	}
+	s->retired_context = context;
+	s->retired_ring = ring;
+	s->retired_context_fence = fence;
 }
 
 static int
@@ -118,6 +126,12 @@ static void
 load_renderer(struct render_state *s)
 {
 	void *lib, *egl;
+	int flags = VIRGL_RENDERER_USE_EGL | VIRGL_RENDERER_USE_SURFACELESS |
+	    VIRGL_RENDERER_THREAD_SYNC;
+	bool venus = (s->init.features & GPU_RENDER_VENUS) != 0;
+	bool venus_capset = false;
+	const uint32_t ids[] = { VIRTIO_GPU_CAPSET_VIRGL, VIRTIO_GPU_CAPSET_VIRGL2,
+	    VIRTIO_GPU_CAPSET_VENUS };
 	void (*(*get_proc)(const char *))(void);
 	const unsigned char *(*get_string)(unsigned int);
 	const unsigned char *renderer_name;
@@ -152,6 +166,14 @@ load_renderer(struct render_state *s)
 	LOAD(create_fence);
 	LOAD(force_ctx_0);
 	LOAD(get_cursor_data);
+	if (venus) {
+		LOAD(resource_create_blob);
+		LOAD(resource_export_blob);
+		LOAD(resource_get_map_info);
+		LOAD(resource_map);
+		LOAD(resource_unmap);
+		flags |= VIRGL_RENDERER_VENUS | VIRGL_RENDERER_USE_EXTERNAL_BLOB;
+	}
 #undef LOAD
 	s->api.context_create_with_flags = dlsym(lib, "virgl_renderer_context_create_with_flags");
 	s->api.context_create_fence = dlsym(lib, "virgl_renderer_context_create_fence");
@@ -162,21 +184,30 @@ load_renderer(struct render_state *s)
 		s->features = GPU_RENDER_CONTEXT_INIT;
 		callbacks.version = 3;
 	}
-	if (s->api.init(s, VIRGL_RENDERER_USE_EGL | VIRGL_RENDERER_USE_SURFACELESS |
-	    VIRGL_RENDERER_THREAD_SYNC,
-	    &callbacks) != 0)
+	if (venus && (s->features & GPU_RENDER_CONTEXT_INIT) == 0)
+		errx(1, "Venus requires context timelines");
+	if (s->api.init(s, flags, &callbacks) != 0)
 		errx(1, "virglrenderer EGL initialization failed");
-	for (uint32_t id = VIRTIO_GPU_CAPSET_VIRGL; id <= VIRTIO_GPU_CAPSET_VIRGL2; id++) {
+	for (unsigned int i = 0; i < sizeof(ids) / sizeof(ids[0]); i++) {
+		uint32_t id = ids[i];
 		uint32_t ver = 0, size = 0;
+		if (id == VIRTIO_GPU_CAPSET_VENUS && !venus)
+			continue;
 		s->api.get_cap_set(id, &ver, &size);
 		if (size == 0 || size > GPU_RENDER_OUTPUT_SIZE - sizeof(struct virtio_gpu_ctrl_hdr))
 			continue;
 		s->capset_id[s->capsets] = id;
 		s->capset_version[s->capsets] = ver;
 		s->capset_size[s->capsets++] = size;
+		if (id == VIRTIO_GPU_CAPSET_VENUS)
+			venus_capset = true;
 	}
 	if (s->capsets == 0)
 		errx(1, "virglrenderer exposes no usable VirGL capsets");
+	if (venus && !venus_capset)
+		errx(1, "virglrenderer exposes no usable Venus capset");
+	if (venus)
+		s->features |= GPU_RENDER_BLOB | GPU_RENDER_VENUS;
 	/* Record the actual GL renderer for hardware acceptance and diagnosis. */
 	egl = dlopen("libEGL.so.1", RTLD_LAZY | RTLD_LOCAL);
 	if (egl != NULL) {
@@ -218,10 +249,12 @@ map_memory(struct render_state *s)
 	long pagesize = sysconf(_SC_PAGESIZE);
 
 	if (pagesize <= 0 || s->init.version != GPU_RENDER_PROTOCOL ||
+	    (s->init.features & ~GPU_RENDER_VENUS) != 0 ||
 	    s->init.maps == 0 || s->init.maps > GPU_RENDER_MAPS ||
 	    s->init.fps == 0 || s->init.fps > 240 ||
 	    s->init.resource_limit < 16U * 1024 * 1024 ||
-	    s->init.resource_limit > UINT64_C(1024) * 1024 * 1024 ||
+	    s->init.resource_limit > ((s->init.features & GPU_RENDER_VENUS) != 0 ?
+	    GPU_RENDER_MAX_MEMORY : UINT64_C(1024) * 1024 * 1024) ||
 	    s->init.scanout_size > VMFRAME_MAX_SIZE ||
 	    vmframe_capacity(s->init.scanout_size, s->init.width, s->init.height) == 0)
 		errx(1, "invalid renderer initialization");
@@ -290,11 +323,11 @@ find_resource(struct render_state *s, uint32_t id)
 	return (NULL);
 }
 
-static uint32_t *
+static struct render_context *
 find_context(struct render_state *s, uint32_t id)
 {
 	for (unsigned int i = 0; i < CONTEXT_MAX; i++)
-		if (s->contexts[i] == id)
+		if (s->contexts[i].id == id)
 			return (&s->contexts[i]);
 	return (NULL);
 }

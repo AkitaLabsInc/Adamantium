@@ -351,6 +351,23 @@ vm_munmap_memseg(struct vmctx *ctx, vm_paddr_t gpa, size_t len)
 }
 
 int
+vm_map_user_mem(struct vmctx *ctx, vm_paddr_t gpa, void *addr, size_t len)
+{
+	struct vm_user_memmap mapping = { .gpa = gpa,
+	    .addr = (vm_offset_t)addr, .len = len };
+
+	return (ioctl(ctx->fd, VM_MAP_USER_MEM, &mapping));
+}
+
+int
+vm_unmap_user_mem(struct vmctx *ctx, vm_paddr_t gpa, size_t len)
+{
+	struct vm_munmap mapping = { .gpa = gpa, .len = len };
+
+	return (ioctl(ctx->fd, VM_UNMAP_USER_MEM, &mapping));
+}
+
+int
 vm_mmap_getnext(struct vmctx *ctx, vm_paddr_t *gpa, int *segid,
     vm_ooffset_t *segoff, size_t *len, int *prot, int *flags)
 {

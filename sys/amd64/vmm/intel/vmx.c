@@ -933,7 +933,7 @@ vmx_modinit(int ipinum)
 		    pinbased_ctls |= PINBASED_POSTED_INTERRUPT;
 
 	/* Initialize EPT */
-	error = ept_init(ipinum);
+	error = ept_init(ipinum, vmx_have_guest_pat);
 	if (error) {
 		printf("vmx_modinit: ept initialization failed (%d)\n", error);
 		return (error);
