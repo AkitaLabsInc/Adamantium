@@ -35,7 +35,7 @@ class Disconnected(Exception):
 class Frame:
     width: int
     height: int
-    pixels: bytes
+    pixels: bytes | bytearray
 
 
 @dataclass(frozen=True)

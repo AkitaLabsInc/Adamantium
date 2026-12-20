@@ -64,6 +64,10 @@ Use `desktopctl audio-latency` to inspect the current PipeWire graph settings.
 For a low-latency workload, `desktopctl audio-latency 128` temporarily forces
 a 128-frame graph quantum. Observe audio timing and underruns with `pw-top`
 and restore adaptive quantum selection using `desktopctl audio-latency auto`.
+Use `desktopctl audio-stats` to capture graph timing, quantum, rate and error
+counters. Emulated HDA streams accept a per-device `period_frames` and
+`buffer_periods` request. The backend reports the effective OSS buffer size,
+handles partial I/O, and cancels outstanding I/O when a guest stream stops.
 Suitable periods depend on the device and workload.
 
 The installer selects graphics, virtualization and communications packages
@@ -203,12 +207,18 @@ while the gaming GPU is assigned to bhyve.
 [Sunshine installation and setup](https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2getting__started.html).
 
 The optional `ivshmem` PCI device exposes a private shared memory region to a
-guest and authorized host process. It follows the plain IVSHMEM PCI interface
-and accounts for its allocation during host memory admission. It provides a
-foundation for shared-buffer graphics and other low-overhead IPC. The
-[IVSHMEM setup in README.profile](../../../share/examples/bhyve/README.profile)
-describes mapping and validation. Integrating a Linux capture producer and
-FreeBSD shared-memory display client remains in the checklist.
+guest and authorized host process. Add `shared_view=managed` to the profile
+and configure one IVSHMEM device. The native VM Center **Display** tab can
+connect to the shared GPU capture or the firmware console, with automatic
+reconnection, fullscreen viewing, frame rate and skipped-frame statistics.
+When both sources are configured, Auto display starts with the firmware
+console and switches when the first complete shared GPU frame is ready.
+The guest `vmframe` producer publishes packed BGRA frames from its actual
+desktop. `vmframe-capture.py` uses the ScreenCast portal and PipeWire in a
+Linux desktop session. The host opens the region read-only and copies only
+complete frames. Use direct passthrough HID for input or the GPU stream for
+integrated remote input and audio.
+[IVSHMEM setup and capture instructions](../../../share/examples/bhyve/README.profile).
 [IVSHMEM specification](https://www.qemu.org/docs/master/specs/ivshmem-spec.html).
 
 ## LinuxBox
@@ -274,19 +284,30 @@ linuxbox list
 ## Power, networking and disks
 
 `sudo desktopctl sleep` requests the configured FreeBSD suspend mode via
-`zzz(8)`. A passthrough ownership check protects an active profile. The kernel
-continues to enforce device suspend/resume constraints. Before and after
-suspend, `desktop_sleep` records hardware, network and kernel information in
-root-accessible `/var/log/freebsd-desktop-sleep/{before,after}.log`. On resume
-it restores a previously connected wireless interface when needed, recreating
-a persistently configured WLAN interface and restarting its connection setup
-when the interface or supplicant has disappeared. The desktop uses the existing Wi-Fi Manager application
+`zzz(8)`. For a workspace with running managed guests, use
+`sudo desktopctl sleep --guests`. The tool verifies all guest agents, records
+restart intent, requests graceful shutdown in reverse launch order, waits for
+VM destruction and device restoration, and prevents other managed launches
+until host resume. The resume service starts the profiles again in launch
+order. Direct power requests are also checked by the suspend hook.
+`sudo desktopctl sleep-status` reports the journal and
+`sudo desktopctl sleep-recover` retries an interrupted workspace restoration.
+
+The kernel exposes counts of completed sleep transitions, failures and
+diagnostic bounces. `sudo desktopctl wake-report` displays the counters,
+the wake history and device inventory changes. Detailed logs reside in
+`/var/log/freebsd-desktop-sleep`. After wake the recovery service checks
+previously connected WLAN interfaces with bounded reassociation retries and
+reinitializes an unresponsive USB Bluetooth stack when its recorded hardware
+identity matches. The desktop uses the existing Wi-Fi Manager application
 and the native `bluetooth-config` pairing utility. The Bluetooth Devices
 menu item opens the pairing utility in a terminal.
 
-`sudo desktopctl hibernate` uses the supported firmware hibernate state
-(S4BIOS) when present. Software suspend-to-disk (S4OS) requires a kernel and
-loader implementation as described in TODO.md.
+`sudo desktopctl hibernate [--guests]` requests the hibernation sleep type
+configured in `kern.power.hibernate` through `zzz -H`. On the current base
+kernel this requires S4BIOS support. The software image writer and EFI
+restoration are under upstream development for amd64 UEFI systems.
+[FreeBSD hibernation project status](https://www.freebsd.org/status/report-2026-04-2026-06/).
 
 Disk Manager reads GEOM's XML topology without requiring administrator access.
 It shows partition sizes, types and free extents. It supports creating an empty
@@ -386,12 +407,16 @@ hccontrol -n ubt0hci le_read_local_supported_features
 hccontrol -n ubt0hci le_read_all_local_supported_features
 sudo desktopctl ble-scan ubt0hci auto
 sudo desktopctl ble-scan ubt0hci extended
+sudo desktopctl ble-scan ubt0hci auto 32 32 duplicates
 ```
 
 The all-features query requires a controller supporting the corresponding
 Bluetooth 6.0-or-later HCI command. Extended scanning requires an appropriate
 controller and its extended command mode. Switch between legacy and extended
 command modes after a controller reset during an idle session.
+Interval and window are specified in 0.625 ms units. The last example
+requests continuous scanning with a 20 ms window and duplicate reports,
+which makes report timing observable at the cost of additional traffic.
 The new scanning and feature-reporting paths are the foundation for further
 native GATT, SMP, HID, audio and Bluetooth 7.0 data-path development.
 [Bluetooth Core 7.0](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core_v7.0/out/en/index-en.html).

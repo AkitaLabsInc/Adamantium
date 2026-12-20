@@ -258,6 +258,7 @@ struct pci_xhci_dev_emu {
 	struct xhci_dev_ctx	*dev_ctx;
 	struct pci_xhci_dev_ep	eps[XHCI_MAX_ENDPOINTS];
 	int			dev_slotstate;
+	bool			disconnected;
 
 	struct usb_devemu	*dev_ue;	/* USB emulated dev */
 	void			*dev_sc;	/* device's softc */
@@ -354,6 +355,23 @@ static void pci_xhci_update_ep_ring(struct pci_xhci_softc *sc,
     uint64_t ringaddr, int ccs);
 static int pci_xhci_validate_slot(uint32_t slot);
 
+static int
+pci_xhci_ep_address(int epid)
+{
+	return (epid / 2 | ((epid & 1) != 0 ? 0x80 : 0));
+}
+
+static void
+pci_xhci_cancel_ep(struct pci_xhci_dev_emu *dev, int epid)
+{
+	struct usb_data_xfer *xfer = dev->eps[epid].ep_xfer;
+
+	if (dev->dev_ue->ue_cancel != NULL)
+		dev->dev_ue->ue_cancel(dev->dev_sc, pci_xhci_ep_address(epid));
+	if (xfer != NULL)
+		USB_DATA_XFER_RESET(xfer);
+}
+
 static void
 pci_xhci_set_evtrb(struct xhci_trb *evtrb, uint64_t port, uint32_t errcode,
     uint32_t evtype)
@@ -399,7 +417,8 @@ pci_xhci_usbcmd_write(struct pci_xhci_softc *sc, uint32_t cmd)
 				struct pci_xhci_portregs *port;
 				struct xhci_trb		evtrb;
 
-				if ((dev = XHCI_DEVINST_PTR(sc, i)) == NULL)
+				if ((dev = XHCI_DEVINST_PTR(sc, i)) == NULL ||
+				    dev->disconnected)
 					continue;
 
 				port = XHCI_PORTREG_PTR(sc, i);
@@ -586,8 +605,8 @@ pci_xhci_get_dev_ctx(struct pci_xhci_softc *sc, uint32_t slot)
 	struct xhci_dev_ctx *devctx;
 
 	assert(slot > 0 && slot <= XHCI_MAX_SLOTS);
-	assert(XHCI_SLOTDEV_PTR(sc, slot) != NULL);
-	assert(sc->opregs.dcbaa_p != NULL);
+	if (XHCI_SLOTDEV_PTR(sc, slot) == NULL || sc->opregs.dcbaa_p == NULL)
+		return (NULL);
 
 	devctx_addr = sc->opregs.dcbaa_p->dcba[slot];
 
@@ -598,7 +617,8 @@ pci_xhci_get_dev_ctx(struct pci_xhci_softc *sc, uint32_t slot)
 
 	DPRINTF(("pci_xhci: get dev ctx, slot %u devctx addr %016lx",
 	        slot, devctx_addr));
-	devctx = XHCI_GADDR(sc, devctx_addr & ~0x3FUL);
+	devctx = paddr_guest2host(sc->xsc_pi->pi_vmctx,
+	    devctx_addr & ~0x3FUL, sizeof(*devctx));
 
 	return (devctx);
 }
@@ -617,10 +637,8 @@ pci_xhci_trb_next(struct pci_xhci_softc *sc, struct xhci_trb *curtrb,
 		next = XHCI_GADDR(sc, trb0);
 	} else {
 		*guestaddr += sizeof(struct xhci_trb);
-		if (XHCI_GADDR(sc, *guestaddr) == NULL)
-			next = NULL;
-		else
-			next = curtrb + 1;
+		next = paddr_guest2host(sc->xsc_pi->pi_vmctx, *guestaddr,
+		    sizeof(*next));
 	}
 
 	return (next);
@@ -709,10 +727,13 @@ pci_xhci_disable_ep(struct pci_xhci_dev_emu *dev, int epid)
 	ep_ctx->dwEpCtx0 = (ep_ctx->dwEpCtx0 & ~0x7) | XHCI_ST_EPCTX_DISABLED;
 
 	devep = &dev->eps[epid];
+	pci_xhci_cancel_ep(dev, epid);
 	if (devep->ep_MaxPStreams > 0)
 		free(devep->ep_sctx_trbs);
 
 	if (devep->ep_xfer != NULL) {
+		free(devep->ep_xfer->ureq);
+		pthread_mutex_destroy(&devep->ep_xfer->mtx);
 		free(devep->ep_xfer);
 		devep->ep_xfer = NULL;
 	}
@@ -726,12 +747,19 @@ static void
 pci_xhci_reset_slot(struct pci_xhci_softc *sc, int slot)
 {
 	struct pci_xhci_dev_emu *dev;
+	int i;
 
 	dev = XHCI_SLOTDEV_PTR(sc, slot);
 
 	if (!dev) {
 		DPRINTF(("xhci reset unassigned slot (%d)?", slot));
 	} else {
+		if (dev->dev_ctx != NULL) {
+			for (i = 1; i < XHCI_MAX_ENDPOINTS; i++)
+				pci_xhci_disable_ep(dev, i);
+		}
+		dev->dev_ctx = NULL;
+		dev->hci.hci_address = 0;
 		dev->dev_slotstate = XHCI_ST_DISABLED;
 	}
 
@@ -742,80 +770,26 @@ static int
 pci_xhci_insert_event(struct pci_xhci_softc *sc, struct xhci_trb *evtrb,
     int do_intr)
 {
-	struct pci_xhci_rtsregs *rts;
-	uint64_t	erdp;
-	int		erdp_idx;
-	int		err;
-	struct xhci_trb *evtrbptr;
+	struct pci_xhci_rtsregs *rts = &sc->rtsregs;
+	struct xhci_trb *entry;
 
-	err = XHCI_TRB_ERROR_SUCCESS;
+	if (rts->erst_p == NULL || rts->er_size == 0 ||
+	    rts->er_events_cnt >= rts->er_size)
+		return (XHCI_TRB_ERROR_EV_RING_FULL);
 
-	rts = &sc->rtsregs;
-
-	erdp = rts->intrreg.erdp & ~0xF;
-	erdp_idx = (erdp - rts->erstba_p[rts->er_deq_seg].qwEvrsTablePtr) /
-	           sizeof(struct xhci_trb);
-
-	DPRINTF(("pci_xhci: insert event 0[%lx] 2[%x] 3[%x]",
-	         evtrb->qwTrb0, evtrb->dwTrb2, evtrb->dwTrb3));
-	DPRINTF(("\terdp idx %d/seg %d, enq idx %d/seg %d, pcs %u",
-	         erdp_idx, rts->er_deq_seg, rts->er_enq_idx,
-	         rts->er_enq_seg, rts->event_pcs));
-	DPRINTF(("\t(erdp=0x%lx, erst=0x%lx, tblsz=%u, do_intr %d)",
-		 erdp, rts->erstba_p->qwEvrsTablePtr,
-	         rts->erstba_p->dwEvrsTableSize, do_intr));
-
-	evtrbptr = &rts->erst_p[rts->er_enq_idx];
-
-	/* TODO: multi-segment table */
-	if (rts->er_events_cnt >= rts->er_size) {
-		DPRINTF(("pci_xhci[%d] cannot insert event; ring full",
-		         __LINE__));
-		err = XHCI_TRB_ERROR_EV_RING_FULL;
-		goto done;
-	}
-
-	if (rts->er_events_cnt == rts->er_size - 1) {
-		struct xhci_trb	errev;
-
-		if ((evtrbptr->dwTrb3 & 0x1) == (rts->event_pcs & 0x1)) {
-
-			DPRINTF(("pci_xhci[%d] insert evt err: ring full",
-			         __LINE__));
-
-			errev.qwTrb0 = 0;
-			errev.dwTrb2 = XHCI_TRB_2_ERROR_SET(
-			                    XHCI_TRB_ERROR_EV_RING_FULL);
-			errev.dwTrb3 = XHCI_TRB_3_TYPE_SET(
-			                    XHCI_TRB_EVENT_HOST_CTRL) |
-			               rts->event_pcs;
-			rts->er_events_cnt++;
-			memcpy(&rts->erst_p[rts->er_enq_idx], &errev,
-			       sizeof(struct xhci_trb));
-			rts->er_enq_idx = (rts->er_enq_idx + 1) % rts->er_size;
-			err = XHCI_TRB_ERROR_EV_RING_FULL;
-			do_intr = 1;
-
-			goto done;
-		}
-	} else {
-		rts->er_events_cnt++;
-	}
-
-	evtrb->dwTrb3 &= ~XHCI_TRB_3_CYCLE_BIT;
-	evtrb->dwTrb3 |= rts->event_pcs;
-
-	memcpy(&rts->erst_p[rts->er_enq_idx], evtrb, sizeof(struct xhci_trb));
+	entry = &rts->erst_p[rts->er_enq_idx];
+	entry->qwTrb0 = evtrb->qwTrb0;
+	entry->dwTrb2 = evtrb->dwTrb2;
+	/* The cycle bit is the guest's publication indicator. */
+	atomic_store_rel_32(&entry->dwTrb3,
+	    (evtrb->dwTrb3 & ~XHCI_TRB_3_CYCLE_BIT) | rts->event_pcs);
+	rts->er_events_cnt++;
 	rts->er_enq_idx = (rts->er_enq_idx + 1) % rts->er_size;
-
 	if (rts->er_enq_idx == 0)
 		rts->event_pcs ^= 1;
-
-done:
 	if (do_intr)
 		pci_xhci_assert_interrupt(sc);
-
-	return (err);
+	return (XHCI_TRB_ERROR_SUCCESS);
 }
 
 static uint32_t
@@ -829,7 +803,8 @@ pci_xhci_cmd_enable_slot(struct pci_xhci_softc *sc, uint32_t *slot)
 	if (sc->portregs != NULL)
 		for (i = 1; i <= XHCI_MAX_SLOTS; i++) {
 			dev = XHCI_SLOTDEV_PTR(sc, i);
-			if (dev && dev->dev_slotstate == XHCI_ST_DISABLED) {
+			if (dev && !dev->disconnected &&
+			    dev->dev_slotstate == XHCI_ST_DISABLED) {
 				*slot = i;
 				dev->dev_slotstate = XHCI_ST_ENABLED;
 				cmderr = XHCI_TRB_ERROR_SUCCESS;
@@ -866,8 +841,7 @@ pci_xhci_cmd_disable_slot(struct pci_xhci_softc *sc, uint32_t slot)
 		if (dev->dev_slotstate == XHCI_ST_DISABLED) {
 			cmderr = XHCI_TRB_ERROR_SLOT_NOT_ON;
 		} else {
-			dev->dev_slotstate = XHCI_ST_DISABLED;
-			/* TODO: reset events and endpoints */
+			pci_xhci_reset_slot(sc, slot);
 		}
 	} else
 		cmderr = XHCI_TRB_ERROR_SLOT_NOT_ON;
@@ -881,7 +855,6 @@ pci_xhci_cmd_reset_device(struct pci_xhci_softc *sc, uint32_t slot)
 {
 	struct pci_xhci_dev_emu *dev;
 	struct xhci_dev_ctx     *dev_ctx;
-	struct xhci_endp_ctx    *ep_ctx;
 	uint32_t	cmderr;
 	int		i;
 
@@ -897,12 +870,12 @@ pci_xhci_cmd_reset_device(struct pci_xhci_softc *sc, uint32_t slot)
 		goto done;
 
 	dev = XHCI_SLOTDEV_PTR(sc, slot);
-	if (!dev || dev->dev_slotstate == XHCI_ST_DISABLED)
+	if (!dev || dev->dev_slotstate == XHCI_ST_DISABLED || dev->dev_ctx == NULL)
 		cmderr = XHCI_TRB_ERROR_SLOT_NOT_ON;
 	else {
 		dev->dev_slotstate = XHCI_ST_DEFAULT;
 
-		dev->hci.hci_address = 0;
+		dev->hci.hci_address = slot;
 		dev_ctx = pci_xhci_get_dev_ctx(sc, slot);
 		if (dev_ctx == NULL) {
 			cmderr = XHCI_TRB_ERROR_PARAMETER;
@@ -910,23 +883,21 @@ pci_xhci_cmd_reset_device(struct pci_xhci_softc *sc, uint32_t slot)
 		}
 
 		/* slot state */
-		dev_ctx->ctx_slot.dwSctx3 = FIELD_REPLACE(
-		    dev_ctx->ctx_slot.dwSctx3, XHCI_ST_SLCTX_DEFAULT,
-		    0x1F, 27);
+		dev_ctx->ctx_slot.dwSctx3 =
+		    XHCI_SCTX_3_SLOT_STATE_SET(XHCI_ST_SLCTX_DEFAULT);
 
 		/* number of contexts */
 		dev_ctx->ctx_slot.dwSctx0 = FIELD_REPLACE(
 		    dev_ctx->ctx_slot.dwSctx0, 1, 0x1F, 27);
 
 		/* reset all eps other than ep-0 */
-		for (i = 2; i <= 31; i++) {
-			ep_ctx = &dev_ctx->ctx_ep[i];
-			ep_ctx->dwEpCtx0 = FIELD_REPLACE( ep_ctx->dwEpCtx0,
-			    XHCI_ST_EPCTX_DISABLED, 0x7, 0);
-		}
+		pci_xhci_cancel_ep(dev, 1);
+		for (i = 2; i <= 31; i++)
+			pci_xhci_disable_ep(dev, i);
+		if (dev->dev_ue->ue_reset != NULL &&
+		    dev->dev_ue->ue_reset(dev->dev_sc) < 0)
+			cmderr = XHCI_TRB_ERROR_ENDP_NOT_ON;
 	}
-
-	pci_xhci_reset_slot(sc, slot);
 
 done:
 	return (cmderr);
@@ -936,14 +907,18 @@ static uint32_t
 pci_xhci_cmd_address_device(struct pci_xhci_softc *sc, uint32_t slot,
     struct xhci_trb *trb)
 {
-	struct pci_xhci_dev_emu	*dev;
+	struct pci_xhci_dev_emu	*dev, *target;
 	struct xhci_input_dev_ctx *input_ctx;
 	struct xhci_slot_ctx	*islot_ctx;
 	struct xhci_dev_ctx	*dev_ctx;
 	struct xhci_endp_ctx	*ep0_ctx;
-	uint32_t		cmderr;
+	uint32_t		cmderr, port;
+	int other, state;
 
-	input_ctx = XHCI_GADDR(sc, trb->qwTrb0 & ~0xFUL);
+	input_ctx = paddr_guest2host(sc->xsc_pi->pi_vmctx,
+	    trb->qwTrb0 & ~0xFUL, sizeof(*input_ctx));
+	if (input_ctx == NULL)
+		return (XHCI_TRB_ERROR_PARAMETER);
 	islot_ctx = &input_ctx->ctx_slot;
 	ep0_ctx = &input_ctx->ctx_ep[1];
 
@@ -981,22 +956,57 @@ pci_xhci_cmd_address_device(struct pci_xhci_softc *sc, uint32_t slot,
 	        dev_ctx->ctx_slot.dwSctx2, dev_ctx->ctx_slot.dwSctx3));
 
 	dev = XHCI_SLOTDEV_PTR(sc, slot);
-	assert(dev != NULL);
+	port = XHCI_SCTX_1_RH_PORT_GET(islot_ctx->dwSctx1);
+	if (dev == NULL || port == 0 || port > XHCI_MAX_DEVS ||
+	    (target = XHCI_DEVINST_PTR(sc, port)) == NULL ||
+	    target->disconnected) {
+		cmderr = XHCI_TRB_ERROR_SLOT_NOT_ON;
+		goto done;
+	}
+	/* Slot IDs are assigned by the guest independently of root ports. */
+	if (dev != target) {
+		if (target->dev_slotstate >= XHCI_ST_ADDRESSED ||
+		    dev->dev_ctx != NULL || target->dev_ctx != NULL) {
+			cmderr = XHCI_TRB_ERROR_CONTEXT_STATE;
+			goto done;
+		}
+		for (other = 1; other <= XHCI_MAX_SLOTS; other++)
+			if (XHCI_SLOTDEV_PTR(sc, other) == target)
+				break;
+		if (other > XHCI_MAX_SLOTS) {
+			cmderr = XHCI_TRB_ERROR_SLOT_NOT_ON;
+			goto done;
+		}
+		state = target->dev_slotstate;
+		target->dev_slotstate = dev->dev_slotstate;
+		dev->dev_slotstate = state;
+		dev->hci.hci_address = state == XHCI_ST_DISABLED ? 0 : other;
+		XHCI_SLOTDEV_PTR(sc, other) = dev;
+		XHCI_SLOTDEV_PTR(sc, slot) = target;
+		dev = target;
+	}
 
 	dev->hci.hci_address = slot;
+	if (dev->dev_ctx != NULL)
+		pci_xhci_disable_ep(dev, 1);
 	dev->dev_ctx = dev_ctx;
 
 	if (dev->dev_ue->ue_reset == NULL ||
 	    dev->dev_ue->ue_reset(dev->dev_sc) < 0) {
+		dev->dev_ctx = NULL;
 		cmderr = XHCI_TRB_ERROR_ENDP_NOT_ON;
 		goto done;
 	}
 
 	memcpy(&dev_ctx->ctx_slot, islot_ctx, sizeof(struct xhci_slot_ctx));
 
-	dev_ctx->ctx_slot.dwSctx3 =
-	    XHCI_SCTX_3_SLOT_STATE_SET(XHCI_ST_SLCTX_ADDRESSED) |
-	    XHCI_SCTX_3_DEV_ADDR_SET(slot);
+	if (trb->dwTrb3 & XHCI_TRB_3_BSR_BIT)
+		dev_ctx->ctx_slot.dwSctx3 =
+		    XHCI_SCTX_3_SLOT_STATE_SET(XHCI_ST_SLCTX_DEFAULT);
+	else
+		dev_ctx->ctx_slot.dwSctx3 =
+		    XHCI_SCTX_3_SLOT_STATE_SET(XHCI_ST_SLCTX_ADDRESSED) |
+		    XHCI_SCTX_3_DEV_ADDR_SET(slot);
 
 	memcpy(&dev_ctx->ctx_ep[1], ep0_ctx, sizeof(struct xhci_endp_ctx));
 	ep0_ctx = &dev_ctx->ctx_ep[1];
@@ -1005,7 +1015,8 @@ pci_xhci_cmd_address_device(struct pci_xhci_softc *sc, uint32_t slot,
 
 	pci_xhci_init_ep(dev, 1);
 
-	dev->dev_slotstate = XHCI_ST_ADDRESSED;
+	dev->dev_slotstate = (trb->dwTrb3 & XHCI_TRB_3_BSR_BIT) ?
+	    XHCI_ST_DEFAULT : XHCI_ST_ADDRESSED;
 
 	DPRINTF(("pci_xhci: address device, output ctx"));
 	DPRINTF(("          slot %08x %08x %08x %08x",
@@ -1037,7 +1048,8 @@ pci_xhci_cmd_config_ep(struct pci_xhci_softc *sc, uint32_t slot,
 		goto done;
 
 	dev = XHCI_SLOTDEV_PTR(sc, slot);
-	assert(dev != NULL);
+	if (dev == NULL || dev->dev_ctx == NULL)
+		return (XHCI_TRB_ERROR_SLOT_NOT_ON);
 
 	if ((trb->dwTrb3 & XHCI_TRB_3_DCEP_BIT) != 0) {
 		DPRINTF(("pci_xhci config_ep - deconfigure ep slot %u",
@@ -1047,7 +1059,7 @@ pci_xhci_cmd_config_ep(struct pci_xhci_softc *sc, uint32_t slot,
 
 		dev->dev_slotstate = XHCI_ST_ADDRESSED;
 
-		dev->hci.hci_address = 0;
+		dev->hci.hci_address = slot;
 		dev_ctx = pci_xhci_get_dev_ctx(sc, slot);
 		if (dev_ctx == NULL) {
 			cmderr = XHCI_TRB_ERROR_PARAMETER;
@@ -1093,8 +1105,17 @@ pci_xhci_cmd_config_ep(struct pci_xhci_softc *sc, uint32_t slot,
 	 *   slot->state = configured
 	 */
 
-	input_ctx = XHCI_GADDR(sc, trb->qwTrb0 & ~0xFUL);
+	input_ctx = paddr_guest2host(sc->xsc_pi->pi_vmctx,
+	    trb->qwTrb0 & ~0xFUL, sizeof(*input_ctx));
+	if (input_ctx == NULL)
+		return (XHCI_TRB_ERROR_PARAMETER);
 	dev_ctx = dev->dev_ctx;
+	if (dev->dev_ue->ue_cancel != NULL) {
+		for (i = 2; i <= 31; i++)
+			if ((input_ctx->ctx_input.dwInCtx1 & XHCI_INCTX_1_ADD_MASK(i)) &&
+			    XHCI_EPCTX_0_MAXP_STREAMS_GET(input_ctx->ctx_ep[i].dwEpCtx0) != 0)
+				return (XHCI_TRB_ERROR_STREAM_TYPE);
+	}
 	DPRINTF(("pci_xhci: config_ep inputctx: D:x%08x A:x%08x 7:x%08x",
 		input_ctx->ctx_input.dwInCtx0, input_ctx->ctx_input.dwInCtx1,
 	        input_ctx->ctx_input.dwInCtx7));
@@ -1116,8 +1137,9 @@ pci_xhci_cmd_config_ep(struct pci_xhci_softc *sc, uint32_t slot,
 			   i, iep_ctx->dwEpCtx0, iep_ctx->dwEpCtx1,
 			   iep_ctx->qwEpCtx2, iep_ctx->dwEpCtx4));
 
+			if (dev->eps[i].ep_xfer != NULL)
+				pci_xhci_disable_ep(dev, i);
 			memcpy(ep_ctx, iep_ctx, sizeof(struct xhci_endp_ctx));
-
 			pci_xhci_init_ep(dev, i);
 
 			/* ep state */
@@ -1178,8 +1200,7 @@ pci_xhci_cmd_reset_ep(struct pci_xhci_softc *sc, uint32_t slot,
 	}
 
 	devep = &dev->eps[epid];
-	if (devep->ep_xfer != NULL)
-		USB_DATA_XFER_RESET(devep->ep_xfer);
+	pci_xhci_cancel_ep(dev, epid);
 
 	dev_ctx = dev->dev_ctx;
 	assert(dev_ctx != NULL);
@@ -1195,7 +1216,7 @@ pci_xhci_cmd_reset_ep(struct pci_xhci_softc *sc, uint32_t slot,
 	        epid, ep_ctx->dwEpCtx0, ep_ctx->dwEpCtx1, ep_ctx->qwEpCtx2,
 	        ep_ctx->dwEpCtx4));
 
-	if (type == XHCI_TRB_TYPE_RESET_EP &&
+	if (type == XHCI_TRB_TYPE_RESET_EP && dev->dev_ue->ue_cancel == NULL &&
 	    (dev->dev_ue->ue_reset == NULL ||
 	    dev->dev_ue->ue_reset(dev->dev_sc) < 0)) {
 		cmderr = XHCI_TRB_ERROR_ENDP_NOT_ON;
@@ -1288,6 +1309,7 @@ pci_xhci_cmd_set_tr(struct pci_xhci_softc *sc, uint32_t slot,
 	}
 
 	streamid = XHCI_TRB_2_STREAM_GET(trb->dwTrb2);
+	pci_xhci_cancel_ep(dev, epid);
 	if (devep->ep_MaxPStreams > 0) {
 		cmderr = pci_xhci_find_stream(sc, ep_ctx, devep, streamid);
 		if (cmderr == XHCI_TRB_ERROR_SUCCESS) {
@@ -1328,7 +1350,10 @@ pci_xhci_cmd_eval_ctx(struct pci_xhci_softc *sc, uint32_t slot,
 	struct xhci_endp_ctx      *ep0_ctx;
 	uint32_t cmderr;
 
-	input_ctx = XHCI_GADDR(sc, trb->qwTrb0 & ~0xFUL);
+	input_ctx = paddr_guest2host(sc->xsc_pi->pi_vmctx,
+	    trb->qwTrb0 & ~0xFUL, sizeof(*input_ctx));
+	if (input_ctx == NULL)
+		return (XHCI_TRB_ERROR_PARAMETER);
 	islot_ctx = &input_ctx->ctx_slot;
 	ep0_ctx = &input_ctx->ctx_ep[1];
 
@@ -1573,95 +1598,88 @@ pci_xhci_dump_trb(struct xhci_trb *trb)
 	         trb->qwTrb0, trb->dwTrb2, trb->dwTrb3));
 }
 
+/*
+ * Complete a TD once. Keep the remaining entries if the event ring fills;
+ * a subsequent doorbell or ERDP update must not submit the physical I/O again.
+ */
 static int
 pci_xhci_xfer_complete(struct pci_xhci_softc *sc, struct usb_data_xfer *xfer,
-     uint32_t slot, uint32_t epid, int *do_intr)
+    uint32_t slot, uint32_t epid, int *do_intr)
 {
-	struct pci_xhci_dev_emu *dev;
-	struct pci_xhci_dev_ep	*devep;
-	struct xhci_dev_ctx	*dev_ctx;
-	struct xhci_endp_ctx	*ep_ctx;
-	struct xhci_trb		*trb;
-	struct xhci_trb		evtrb;
-	uint32_t trbflags;
-	uint32_t edtla;
-	int i, err;
+	struct pci_xhci_dev_emu *dev = XHCI_SLOTDEV_PTR(sc, slot);
+	struct pci_xhci_dev_ep *devep = &dev->eps[epid];
+	struct xhci_dev_ctx *dev_ctx = pci_xhci_get_dev_ctx(sc, slot);
+	struct xhci_endp_ctx *ep_ctx;
+	struct usb_data_xfer_block *block;
+	struct xhci_trb *trb, event;
+	uint32_t flags, type, code, bytes;
+	int err;
+	bool report, short_packet, failed;
 
-	dev = XHCI_SLOTDEV_PTR(sc, slot);
-	devep = &dev->eps[epid];
-	dev_ctx = pci_xhci_get_dev_ctx(sc, slot);
-	if (dev_ctx == NULL) {
-		return XHCI_TRB_ERROR_PARAMETER;
-	}
-
+	if (dev_ctx == NULL)
+		return (XHCI_TRB_ERROR_PARAMETER);
 	ep_ctx = &dev_ctx->ctx_ep[epid];
-
-	err = XHCI_TRB_ERROR_SUCCESS;
 	*do_intr = 0;
-	edtla = 0;
-
-	/* go through list of TRBs and insert event(s) */
-	for (i = xfer->head; xfer->ndata > 0; ) {
-		evtrb.qwTrb0 = (uint64_t)xfer->data[i].hci_data;
-		trb = XHCI_GADDR(sc, evtrb.qwTrb0);
-		trbflags = trb->dwTrb3;
-
-		DPRINTF(("pci_xhci: xfer[%d] done?%u:%d trb %x %016lx %x "
-		         "(err %d) IOC?%d",
-		     i, xfer->data[i].processed, xfer->data[i].blen,
-		     XHCI_TRB_3_TYPE_GET(trbflags), evtrb.qwTrb0,
-		     trbflags, err,
-		     trb->dwTrb3 & XHCI_TRB_3_IOC_BIT ? 1 : 0));
-
-		if (!xfer->data[i].processed) {
-			xfer->head = i;
-			break;
+	failed = xfer->completion != XHCI_TRB_ERROR_SUCCESS &&
+	    xfer->completion != XHCI_TRB_ERROR_SHORT_PKT;
+	while (xfer->ndata > 0) {
+		block = &xfer->data[xfer->head];
+		trb = paddr_guest2host(sc->xsc_pi->pi_vmctx,
+		    (uint64_t)block->hci_data, sizeof(*trb));
+		if (trb == NULL)
+			return (XHCI_TRB_ERROR_DATA_BUF);
+		flags = atomic_load_32(&trb->dwTrb3);
+		type = XHCI_TRB_3_TYPE_GET(flags);
+		bytes = xfer->completed_bytes + block->bdone;
+		code = XHCI_TRB_ERROR_SUCCESS;
+		short_packet = xfer->completion == XHCI_TRB_ERROR_SHORT_PKT &&
+		    block->buf != NULL && block->blen > 0;
+		report = (flags & XHCI_TRB_3_IOC_BIT) != 0;
+		if (failed) {
+			/* A failed TD produces one error event, even without IOC. */
+			report = !xfer->short_reported &&
+			    (block->buf != NULL || xfer->ndata == 1);
+			code = xfer->completion;
+		} else if (short_packet && !xfer->short_reported) {
+			code = XHCI_TRB_ERROR_SHORT_PKT;
+			report |= (flags & XHCI_TRB_3_ISP_BIT) != 0;
+		} else if (epid != 1 && xfer->short_seen) {
+			code = XHCI_TRB_ERROR_SHORT_PKT;
 		}
-
+		if (!failed && epid != 1 && xfer->short_reported)
+			report = false;
+		if (report) {
+			event.qwTrb0 = (uint64_t)block->hci_data;
+			event.dwTrb2 = XHCI_TRB_2_ERROR_SET(code) |
+			    XHCI_TRB_2_REM_SET(code == XHCI_TRB_ERROR_SUCCESS ?
+			    block->blen : xfer->residual);
+			event.dwTrb3 = XHCI_TRB_3_TYPE_SET(XHCI_TRB_EVENT_TRANSFER) |
+			    XHCI_TRB_3_SLOT_SET(slot) | XHCI_TRB_3_EP_SET(epid);
+			if (type == XHCI_TRB_TYPE_EVENT_DATA) {
+				event.qwTrb0 = trb->qwTrb0;
+				event.dwTrb2 = (bytes & 0xfffff) |
+				    XHCI_TRB_2_ERROR_SET(code);
+				event.dwTrb3 |= XHCI_TRB_3_ED_BIT;
+				bytes = 0;
+			}
+			err = pci_xhci_insert_event(sc, &event, 0);
+			if (err != XHCI_TRB_ERROR_SUCCESS)
+				return (err);
+			*do_intr = 1;
+			if (code != XHCI_TRB_ERROR_SUCCESS)
+				xfer->short_reported = 1;
+		}
+		xfer->completed_bytes = bytes;
+		xfer->short_seen |= short_packet;
 		xfer->ndata--;
-		edtla += xfer->data[i].bdone;
-
-		trb->dwTrb3 = (trb->dwTrb3 & ~0x1) | (xfer->data[i].ccs);
-
+		xfer->head = (xfer->head + 1) % USB_MAX_XFER_BLOCKS;
 		pci_xhci_update_ep_ring(sc, dev, devep, ep_ctx,
-		    xfer->data[i].streamid, xfer->data[i].trbnext,
-		    xfer->data[i].ccs);
-
-		/* Only interrupt if IOC or short packet */
-		if (!(trb->dwTrb3 & XHCI_TRB_3_IOC_BIT) &&
-		    !((err == XHCI_TRB_ERROR_SHORT_PKT) &&
-		      (trb->dwTrb3 & XHCI_TRB_3_ISP_BIT))) {
-
-			i = (i + 1) % USB_MAX_XFER_BLOCKS;
-			continue;
-		}
-
-		evtrb.dwTrb2 = XHCI_TRB_2_ERROR_SET(err) |
-		               XHCI_TRB_2_REM_SET(xfer->data[i].blen);
-
-		evtrb.dwTrb3 = XHCI_TRB_3_TYPE_SET(XHCI_TRB_EVENT_TRANSFER) |
-		    XHCI_TRB_3_SLOT_SET(slot) | XHCI_TRB_3_EP_SET(epid);
-
-		if (XHCI_TRB_3_TYPE_GET(trbflags) == XHCI_TRB_TYPE_EVENT_DATA) {
-			DPRINTF(("pci_xhci EVENT_DATA edtla %u", edtla));
-			evtrb.qwTrb0 = trb->qwTrb0;
-			evtrb.dwTrb2 = (edtla & 0xFFFFF) |
-			         XHCI_TRB_2_ERROR_SET(err);
-			evtrb.dwTrb3 |= XHCI_TRB_3_ED_BIT;
-			edtla = 0;
-		}
-
-		*do_intr = 1;
-
-		err = pci_xhci_insert_event(sc, &evtrb, 0);
-		if (err != XHCI_TRB_ERROR_SUCCESS) {
-			break;
-		}
-
-		i = (i + 1) % USB_MAX_XFER_BLOCKS;
+		    block->streamid, block->trbnext, block->ccs);
 	}
-
-	return (err);
+	if (failed)
+		ep_ctx->dwEpCtx0 = FIELD_REPLACE(ep_ctx->dwEpCtx0,
+		    XHCI_ST_EPCTX_HALTED, 0x7, 0);
+	return (XHCI_TRB_ERROR_SUCCESS);
 }
 
 static void
@@ -1703,54 +1721,49 @@ pci_xhci_validate_slot(uint32_t slot)
 }
 
 /*
- * Outstanding transfer still in progress (device NAK'd earlier) so retry
- * the transfer again to see if it succeeds.
+ * The controller mutex serializes both doorbells and asynchronous device
+ * callbacks. The backend may return pending without consuming guest buffers.
  */
 static int
 pci_xhci_try_usb_xfer(struct pci_xhci_softc *sc,
     struct pci_xhci_dev_emu *dev, struct pci_xhci_dev_ep *devep,
     struct xhci_endp_ctx *ep_ctx, uint32_t slot, uint32_t epid)
 {
-	struct usb_data_xfer *xfer;
-	int		err;
-	int		do_intr;
+	struct usb_data_xfer *xfer = devep->ep_xfer;
+	int err, do_intr, i, index;
 
-	ep_ctx->dwEpCtx0 = FIELD_REPLACE(
-		    ep_ctx->dwEpCtx0, XHCI_ST_EPCTX_RUNNING, 0x7, 0);
+	if (!xfer->completed) {
+		ep_ctx->dwEpCtx0 = FIELD_REPLACE(ep_ctx->dwEpCtx0,
+		    XHCI_ST_EPCTX_RUNNING, 0x7, 0);
+		if (epid == 1 && dev->dev_ue->ue_request != NULL)
+			err = dev->dev_ue->ue_request(dev->dev_sc, xfer);
+		else if (epid != 1 && dev->dev_ue->ue_data != NULL)
+			err = dev->dev_ue->ue_data(dev->dev_sc, xfer,
+			    epid & 1 ? USB_XFER_IN : USB_XFER_OUT, epid / 2);
+		else
+			err = USB_ERR_NOT_STARTED;
 
-	err = 0;
-	do_intr = 0;
-
-	xfer = devep->ep_xfer;
-	USB_DATA_XFER_LOCK(xfer);
-
-	/* outstanding requests queued up */
-	if (dev->dev_ue->ue_data != NULL) {
-		err = dev->dev_ue->ue_data(dev->dev_sc, xfer,
-		            epid & 0x1 ? USB_XFER_IN : USB_XFER_OUT, epid/2);
-		if (err == USB_ERR_CANCELLED) {
-			if (USB_DATA_GET_ERRCODE(&xfer->data[xfer->head]) ==
-			    USB_NAK)
-				err = XHCI_TRB_ERROR_SUCCESS;
-		} else {
-			err = pci_xhci_xfer_complete(sc, xfer, slot, epid,
-			                             &do_intr);
-			if (err == XHCI_TRB_ERROR_SUCCESS && do_intr) {
-				pci_xhci_assert_interrupt(sc);
-			}
-
-
-			/* XXX should not do it if error? */
-			USB_DATA_XFER_RESET(xfer);
+		if (err == USB_ERR_PENDING_REQUESTS ||
+		    (err == USB_ERR_CANCELLED &&
+		    USB_DATA_GET_ERRCODE(&xfer->data[xfer->head]) == USB_NAK))
+			return (XHCI_TRB_ERROR_SUCCESS);
+		xfer->completion = (err == USB_ERR_IOERROR || err == USB_ERR_TIMEOUT) ?
+		    XHCI_TRB_ERROR_XACT : USB_TO_XHCI_ERR(err);
+		xfer->completed = 1;
+		for (i = 0, index = xfer->head; i < xfer->ndata; i++) {
+			xfer->residual += MAX(xfer->data[index].blen, 0);
+			index = (index + 1) % USB_MAX_XFER_BLOCKS;
 		}
 	}
 
-	USB_DATA_XFER_UNLOCK(xfer);
-
-
+	do_intr = 0;
+	err = pci_xhci_xfer_complete(sc, xfer, slot, epid, &do_intr);
+	if (do_intr)
+		pci_xhci_assert_interrupt(sc);
+	if (err == XHCI_TRB_ERROR_SUCCESS)
+		USB_DATA_XFER_RESET(xfer);
 	return (err);
 }
-
 
 static int
 pci_xhci_handle_transfer(struct pci_xhci_softc *sc,
@@ -1758,189 +1771,123 @@ pci_xhci_handle_transfer(struct pci_xhci_softc *sc,
     struct xhci_endp_ctx *ep_ctx, struct xhci_trb *trb, uint32_t slot,
     uint32_t epid, uint64_t addr, uint32_t ccs, uint32_t streamid)
 {
-	struct xhci_trb *setup_trb;
-	struct usb_data_xfer *xfer;
-	struct usb_data_xfer_block *xfer_block;
-	uint64_t	val;
-	int		do_intr, err;
-	int		do_retry;
+	struct usb_data_xfer *xfer = devep->ep_xfer;
+	struct usb_data_xfer_block *block;
+	uint32_t flags, type, len, control_length = 0;
+	uint64_t value;
+	void *buf;
+	bool setup = false, status = false, complete = false, control_in = false;
+	bool has_transfer = false;
 
-	ep_ctx->dwEpCtx0 = FIELD_REPLACE(ep_ctx->dwEpCtx0,
-	                                 XHCI_ST_EPCTX_RUNNING, 0x7, 0);
-
-	xfer = devep->ep_xfer;
-	USB_DATA_XFER_LOCK(xfer);
-
-	DPRINTF(("pci_xhci handle_transfer slot %u", slot));
-
-retry:
-	err = XHCI_TRB_ERROR_INVALID;
-	do_retry = 0;
-	do_intr = 0;
-	setup_trb = NULL;
-
-	while (1) {
-		uint32_t trb3, type;
-
-		pci_xhci_dump_trb(trb);
-
-		trb3 = atomic_load_32(&trb->dwTrb3);
-		type = XHCI_TRB_3_TYPE_GET(trb3);
-		if (type != XHCI_TRB_TYPE_LINK &&
-		    (trb3 & XHCI_TRB_3_CYCLE_BIT) !=
-		    (ccs & XHCI_TRB_3_CYCLE_BIT)) {
-			DPRINTF(("Cycle-bit changed trbflags %x, ccs %x",
-			    trb3 & XHCI_TRB_3_CYCLE_BIT, ccs));
+	/*
+	 * A bounded TD is assembled before submission. Map full buffer lengths,
+	 * including page crossings, and never dereference an invalid TRB/GPA.
+	 */
+	while (trb != NULL && xfer->ndata < USB_MAX_XFER_BLOCKS) {
+		flags = atomic_load_32(&trb->dwTrb3);
+		type = XHCI_TRB_3_TYPE_GET(flags);
+		if ((flags & XHCI_TRB_3_CYCLE_BIT) != (ccs & 1))
 			break;
-		}
-
-		xfer_block = NULL;
-
+		buf = NULL;
+		len = 0;
 		switch (type) {
 		case XHCI_TRB_TYPE_LINK:
-			if (trb3 & XHCI_TRB_3_TC_BIT)
-				ccs ^= 0x1;
-
-			xfer_block = usb_data_xfer_append(xfer, NULL, 0,
-			                                  (void *)addr, ccs);
-			xfer_block->processed = 1;
+			if (flags & XHCI_TRB_3_TC_BIT)
+				ccs ^= 1;
 			break;
-
 		case XHCI_TRB_TYPE_SETUP_STAGE:
-			if ((trb3 & XHCI_TRB_3_IDT_BIT) == 0 ||
-			    XHCI_TRB_2_BYTES_GET(trb->dwTrb2) != 8) {
-				DPRINTF(("pci_xhci: invalid setup trb"));
-				err = XHCI_TRB_ERROR_TRB;
-				goto errout;
+			if (epid != 1 || setup ||
+			    (flags & XHCI_TRB_3_IDT_BIT) == 0 ||
+			    XHCI_TRB_2_BYTES_GET(trb->dwTrb2) != 8)
+				goto invalid;
+			if (xfer->ureq == NULL) {
+				xfer->ureq = malloc(sizeof(*xfer->ureq));
+				if (xfer->ureq == NULL)
+					goto invalid;
 			}
-			setup_trb = trb;
-
-			val = trb->qwTrb0;
-			if (!xfer->ureq)
-				xfer->ureq = malloc(
-				           sizeof(struct usb_device_request));
-			memcpy(xfer->ureq, &val,
-			       sizeof(struct usb_device_request));
-
-			xfer_block = usb_data_xfer_append(xfer, NULL, 0,
-			                                  (void *)addr, ccs);
-			xfer_block->processed = 1;
+			value = atomic_load_64(&trb->qwTrb0);
+			memcpy(xfer->ureq, &value, sizeof(*xfer->ureq));
+			setup = true;
+			has_transfer = true;
+			control_in = (xfer->ureq->bmRequestType & UT_READ) != 0;
 			break;
-
+		case XHCI_TRB_TYPE_DATA_STAGE:
+			if (epid != 1 || !setup || status ||
+			    control_in != ((flags & XHCI_TRB_3_DIR_IN) != 0))
+				goto invalid;
+			/* FALLTHROUGH */
 		case XHCI_TRB_TYPE_NORMAL:
 		case XHCI_TRB_TYPE_ISOCH:
-			if (setup_trb != NULL) {
-				DPRINTF(("pci_xhci: trb not supposed to be in "
-				         "ctl scope"));
-				err = XHCI_TRB_ERROR_TRB;
-				goto errout;
+			if (epid == 1 && (!setup || status || type == XHCI_TRB_TYPE_ISOCH))
+				goto invalid;
+			has_transfer = true;
+			len = trb->dwTrb2 & 0x1ffff;
+			if (flags & XHCI_TRB_3_IDT_BIT) {
+				if (len > sizeof(trb->qwTrb0) ||
+				    (epid == 1 ? control_in : (epid & 1)))
+					goto invalid;
+				buf = &trb->qwTrb0;
+			} else if (len != 0) {
+				buf = paddr_guest2host(sc->xsc_pi->pi_vmctx,
+				    atomic_load_64(&trb->qwTrb0), len);
+				if (buf == NULL)
+					goto invalid;
 			}
-			/* fall through */
-
-		case XHCI_TRB_TYPE_DATA_STAGE:
-			xfer_block = usb_data_xfer_append(xfer,
-			     (void *)(trb3 & XHCI_TRB_3_IDT_BIT ?
-			         &trb->qwTrb0 : XHCI_GADDR(sc, trb->qwTrb0)),
-			     trb->dwTrb2 & 0x1FFFF, (void *)addr, ccs);
-			break;
-
-		case XHCI_TRB_TYPE_STATUS_STAGE:
-			xfer_block = usb_data_xfer_append(xfer, NULL, 0,
-			                                  (void *)addr, ccs);
-			break;
-
-		case XHCI_TRB_TYPE_NOOP:
-			xfer_block = usb_data_xfer_append(xfer, NULL, 0,
-			                                  (void *)addr, ccs);
-			xfer_block->processed = 1;
-			break;
-
-		case XHCI_TRB_TYPE_EVENT_DATA:
-			xfer_block = usb_data_xfer_append(xfer, NULL, 0,
-			                                  (void *)addr, ccs);
-			if ((epid > 1) && (trb3 & XHCI_TRB_3_IOC_BIT)) {
-				xfer_block->processed = 1;
-			}
-			break;
-
-		default:
-			DPRINTF(("pci_xhci: handle xfer unexpected trb type "
-			         "0x%x", type));
-			err = XHCI_TRB_ERROR_TRB;
-			goto errout;
-		}
-
-		trb = pci_xhci_trb_next(sc, trb, type, &addr);
-		DPRINTF(("pci_xhci: next trb: 0x%lx", (uint64_t)trb));
-
-		if (xfer_block) {
-			xfer_block->trbnext = addr;
-			xfer_block->streamid = streamid;
-		}
-
-		if (!setup_trb && !(trb3 & XHCI_TRB_3_CHAIN_BIT) &&
-		    type != XHCI_TRB_TYPE_LINK) {
-			break;
-		}
-
-		/* handle current batch that requires interrupt on complete */
-		if (trb3 & XHCI_TRB_3_IOC_BIT) {
-			DPRINTF(("pci_xhci: trb IOC bit set"));
 			if (epid == 1)
-				do_retry = 1;
+				control_length += len;
 			break;
+		case XHCI_TRB_TYPE_STATUS_STAGE:
+			if (epid != 1 || !setup || status ||
+			    control_length != (uint32_t)UGETW(xfer->ureq->wLength) ||
+			    (control_length != 0 &&
+			    control_in == ((flags & XHCI_TRB_3_DIR_IN) != 0)))
+				goto invalid;
+			status = true;
+			complete = (flags & XHCI_TRB_3_CHAIN_BIT) == 0;
+			break;
+		case XHCI_TRB_TYPE_NOOP:
+			if (epid == 1)
+				goto invalid;
+			break;
+		case XHCI_TRB_TYPE_EVENT_DATA:
+			if (epid == 1) {
+				if (!status)
+					goto invalid;
+				complete = (flags & XHCI_TRB_3_CHAIN_BIT) == 0;
+			}
+			break;
+		default:
+			goto invalid;
 		}
+		block = usb_data_xfer_append(xfer, buf, len, (void *)addr, ccs);
+		if (block == NULL)
+			goto invalid;
+		trb = pci_xhci_trb_next(sc, trb, type, &addr);
+		block->trbnext = addr;
+		block->streamid = streamid;
+		if (epid != 1 && type != XHCI_TRB_TYPE_LINK &&
+		    (flags & XHCI_TRB_3_CHAIN_BIT) == 0)
+			complete = true;
+		if (complete)
+			break;
 	}
-
-	DPRINTF(("pci_xhci[%d]: xfer->ndata %u", __LINE__, xfer->ndata));
-
-	if (xfer->ndata <= 0)
-		goto errout;
-
-	if (epid == 1) {
-		int usberr;
-
-		if (dev->dev_ue->ue_request != NULL)
-			usberr = dev->dev_ue->ue_request(dev->dev_sc, xfer);
-		else
-			usberr = USB_ERR_NOT_STARTED;
-		err = USB_TO_XHCI_ERR(usberr);
-		if (err == XHCI_TRB_ERROR_SUCCESS ||
-		    err == XHCI_TRB_ERROR_STALL ||
-		    err == XHCI_TRB_ERROR_SHORT_PKT) {
-			err = pci_xhci_xfer_complete(sc, xfer, slot, epid,
-			    &do_intr);
-			if (err != XHCI_TRB_ERROR_SUCCESS)
-				do_retry = 0;
-		}
-
-	} else {
-		/* handle data transfer */
-		pci_xhci_try_usb_xfer(sc, dev, devep, ep_ctx, slot, epid);
-		err = XHCI_TRB_ERROR_SUCCESS;
-	}
-
-errout:
-	if (err == XHCI_TRB_ERROR_EV_RING_FULL)
-		DPRINTF(("pci_xhci[%d]: event ring full", __LINE__));
-
-	if (!do_retry)
-		USB_DATA_XFER_UNLOCK(xfer);
-
-	if (do_intr)
-		pci_xhci_assert_interrupt(sc);
-
-	if (do_retry) {
+	if (!complete) {
+		/* The producer may still be filling the ring. A full bounded
+		 * chain with no terminator is malformed for this controller. */
+		if (xfer->ndata == USB_MAX_XFER_BLOCKS)
+			goto invalid;
 		USB_DATA_XFER_RESET(xfer);
-		DPRINTF(("pci_xhci[%d]: retry:continuing with next TRBs",
-		         __LINE__));
-		goto retry;
+		return (XHCI_TRB_ERROR_SUCCESS);
 	}
+	if (!has_transfer) {
+		xfer->completed = 1;
+		xfer->completion = XHCI_TRB_ERROR_SUCCESS;
+	}
+	return (pci_xhci_try_usb_xfer(sc, dev, devep, ep_ctx, slot, epid));
 
-	if (epid == 1)
-		USB_DATA_XFER_RESET(xfer);
-
-	return (err);
+invalid:
+	USB_DATA_XFER_RESET(xfer);
+	return (XHCI_TRB_ERROR_TRB);
 }
 
 static void
@@ -1971,7 +1918,11 @@ pci_xhci_device_doorbell(struct pci_xhci_softc *sc, uint32_t slot,
 	}
 
 	dev = XHCI_SLOTDEV_PTR(sc, slot);
+	if (dev == NULL || dev->disconnected || dev->dev_ctx == NULL)
+		return;
 	devep = &dev->eps[epid];
+	if (devep->ep_xfer == NULL)
+		return;
 	dev_ctx = pci_xhci_get_dev_ctx(sc, slot);
 	if (!dev_ctx) {
 		return;
@@ -1984,13 +1935,17 @@ pci_xhci_device_doorbell(struct pci_xhci_softc *sc, uint32_t slot,
 	        epid, ep_ctx->dwEpCtx0, ep_ctx->dwEpCtx1, ep_ctx->qwEpCtx2,
 	        ep_ctx->dwEpCtx4));
 
-	if (ep_ctx->qwEpCtx2 == 0)
+	if (ep_ctx->qwEpCtx2 == 0 ||
+	    XHCI_EPCTX_0_EPSTATE_GET(ep_ctx->dwEpCtx0) == XHCI_ST_EPCTX_DISABLED ||
+	    XHCI_EPCTX_0_EPSTATE_GET(ep_ctx->dwEpCtx0) == XHCI_ST_EPCTX_HALTED)
 		return;
 
-	/* handle pending transfers */
+	/* A completion can make the next queued TD ready without a new doorbell. */
 	if (devep->ep_xfer->ndata > 0) {
 		pci_xhci_try_usb_xfer(sc, dev, devep, ep_ctx, slot, epid);
-		return;
+		if (devep->ep_xfer->ndata > 0 ||
+		    XHCI_EPCTX_0_EPSTATE_GET(ep_ctx->dwEpCtx0) == XHCI_ST_EPCTX_HALTED)
+			return;
 	}
 
 	/* get next trb work item */
@@ -2014,9 +1969,7 @@ pci_xhci_device_doorbell(struct pci_xhci_softc *sc, uint32_t slot,
 		ringaddr = sctx_tr->ringaddr;
 		ccs = sctx_tr->ccs;
 		trb = XHCI_GADDR(sc, sctx_tr->ringaddr & ~0xFUL);
-		DPRINTF(("doorbell, stream %u, ccs %lx, trb ccs %x",
-		        streamid, ep_ctx->qwEpCtx2 & XHCI_TRB_3_CYCLE_BIT,
-		        trb->dwTrb3 & XHCI_TRB_3_CYCLE_BIT));
+
 	} else {
 		if (streamid != 0) {
 			DPRINTF(("pci_xhci: invalid stream %u", streamid));
@@ -2025,19 +1978,30 @@ pci_xhci_device_doorbell(struct pci_xhci_softc *sc, uint32_t slot,
 		ringaddr = devep->ep_ringaddr;
 		ccs = devep->ep_ccs;
 		trb = devep->ep_tr;
-		DPRINTF(("doorbell, ccs %lx, trb ccs %x",
-		        ep_ctx->qwEpCtx2 & XHCI_TRB_3_CYCLE_BIT,
-		        trb->dwTrb3 & XHCI_TRB_3_CYCLE_BIT));
+
 	}
 
+	if (trb == NULL)
+		return;
 	if (XHCI_TRB_3_TYPE_GET(trb->dwTrb3) == 0) {
 		DPRINTF(("pci_xhci: ring %lx trb[%lx] EP %u is RESERVED?",
 		        ep_ctx->qwEpCtx2, devep->ep_ringaddr, epid));
 		return;
 	}
 
-	pci_xhci_handle_transfer(sc, dev, devep, ep_ctx, trb, slot, epid,
-	                         ringaddr, ccs, streamid);
+	error = pci_xhci_handle_transfer(sc, dev, devep, ep_ctx, trb, slot, epid,
+	    ringaddr, ccs, streamid);
+	if (error == XHCI_TRB_ERROR_TRB) {
+		struct xhci_trb event = {
+			.qwTrb0 = ringaddr,
+			.dwTrb2 = XHCI_TRB_2_ERROR_SET(error),
+			.dwTrb3 = XHCI_TRB_3_TYPE_SET(XHCI_TRB_EVENT_TRANSFER) |
+			    XHCI_TRB_3_SLOT_SET(slot) | XHCI_TRB_3_EP_SET(epid),
+		};
+		ep_ctx->dwEpCtx0 = FIELD_REPLACE(ep_ctx->dwEpCtx0,
+		    XHCI_ST_EPCTX_HALTED, 0x7, 0);
+		pci_xhci_insert_event(sc, &event, 1);
+	}
 }
 
 static void
@@ -2060,6 +2024,44 @@ pci_xhci_dbregs_write(struct pci_xhci_softc *sc, uint64_t offset,
 	else if (sc->portregs != NULL)
 		pci_xhci_device_doorbell(sc, offset,
 		   XHCI_DB_TARGET_GET(value), XHCI_DB_SID_GET(value));
+}
+
+static void
+pci_xhci_update_erdp(struct pci_xhci_softc *sc)
+{
+	struct pci_xhci_rtsregs *rts = &sc->rtsregs;
+	struct pci_xhci_dev_emu *dev;
+	struct usb_data_xfer *xfer;
+	uint64_t erdp;
+	uintptr_t ptr, base;
+	int index, slot, ep;
+
+	if (rts->erst_p == NULL || rts->er_size == 0 || rts->er_deq_seg != 0)
+		return;
+	erdp = rts->intrreg.erdp & ~0xfUL;
+	ptr = (uintptr_t)paddr_guest2host(sc->xsc_pi->pi_vmctx, erdp,
+	    sizeof(struct xhci_trb));
+	base = (uintptr_t)rts->erst_p;
+	if (ptr < base || ptr - base >= rts->er_size * sizeof(struct xhci_trb) ||
+	    (ptr - base) % sizeof(struct xhci_trb) != 0)
+		return;
+	index = (ptr - base) / sizeof(struct xhci_trb);
+	rts->er_events_cnt = (rts->er_enq_idx + rts->er_size - index) % rts->er_size;
+	/* Retry completions deferred by a full ring without repeating USB I/O. */
+	for (slot = 1; slot <= XHCI_MAX_SLOTS; slot++) {
+		dev = XHCI_SLOTDEV_PTR(sc, slot);
+		if (dev == NULL || dev->dev_ctx == NULL || dev->disconnected)
+			continue;
+		for (ep = 1; ep < XHCI_MAX_ENDPOINTS; ep++) {
+			xfer = dev->eps[ep].ep_xfer;
+			if (xfer != NULL && xfer->completed && xfer->ndata != 0) {
+				pci_xhci_device_doorbell(sc, slot, ep,
+				    xfer->data[xfer->head].streamid);
+				if (rts->er_events_cnt == rts->er_size)
+					return;
+			}
+		}
+	}
 }
 
 static void
@@ -2159,7 +2161,7 @@ pci_xhci_rtsregs_write(struct pci_xhci_softc *sc, uint64_t offset,
 		}
 
 		rts->er_deq_seg = XHCI_ERDP_LO_SINDEX(value);
-
+		pci_xhci_update_erdp(sc);
 		break;
 
 	case 0x1C:
@@ -2167,32 +2169,7 @@ pci_xhci_rtsregs_write(struct pci_xhci_softc *sc, uint64_t offset,
 		rts->intrreg.erdp = (value << 32) |
 		    MASK_64_LO(sc->rtsregs.intrreg.erdp);
 
-		if (rts->er_events_cnt > 0) {
-			void *trb;
-			uint64_t erdp;
-			int erdp_i;
-
-			erdp = rts->intrreg.erdp & ~0xF;
-			trb = XHCI_GADDR(sc, erdp);
-			if ((uintptr_t)trb < (uintptr_t)rts->erst_p ||
-			    (uintptr_t)trb >= (uintptr_t)rts->erst_p +
-			    rts->er_size * sizeof(struct xhci_trb)) {
-				DPRINTF(("pci_xhci: ERDP 0x%lx out of range",
-				        erdp));
-				break;
-			}
-
-			erdp_i = ((uintptr_t)trb - (uintptr_t)rts->erst_p) /
-			    sizeof(struct xhci_trb);
-			if (erdp_i <= rts->er_enq_idx)
-				rts->er_events_cnt = rts->er_enq_idx - erdp_i;
-			else
-				rts->er_events_cnt =
-				    rts->er_size - (erdp_i - rts->er_enq_idx);
-
-			DPRINTF(("pci_xhci: erdp 0x%lx, events cnt %u",
-			        erdp, rts->er_events_cnt));
-		}
+		pci_xhci_update_erdp(sc);
 
 		break;
 
@@ -2616,7 +2593,7 @@ pci_xhci_reset_port(struct pci_xhci_softc *sc, int portn, int warm)
 
 	port = XHCI_PORTREG_PTR(sc, portn);
 	dev = XHCI_DEVINST_PTR(sc, portn);
-	if (dev) {
+	if (dev && !dev->disconnected) {
 		port->portsc &= ~(XHCI_PS_PLS_MASK | XHCI_PS_PR | XHCI_PS_PRC);
 		port->portsc |= XHCI_PS_PED |
 		    XHCI_PS_SPEED_SET(dev->hci.hci_speed);
@@ -2647,7 +2624,7 @@ pci_xhci_init_port(struct pci_xhci_softc *sc, int portn)
 
 	port = XHCI_PORTREG_PTR(sc, portn);
 	dev = XHCI_DEVINST_PTR(sc, portn);
-	if (dev) {
+	if (dev && !dev->disconnected) {
 		port->portsc = XHCI_PS_CCS |		/* connected */
 		               XHCI_PS_PP;		/* port power */
 
@@ -2695,7 +2672,7 @@ pci_xhci_dev_intr(struct usb_hci *hci, int epctx)
 	/* check if device is ready; OS has to initialise it */
 	if (sc->rtsregs.erstba_p == NULL ||
 	    (sc->opregs.usbcmd & XHCI_CMD_RS) == 0 ||
-	    dev->dev_ctx == NULL)
+	    dev->dev_ctx == NULL || dev->disconnected || hci->hci_address == 0)
 		goto done;
 
 	p = XHCI_PORTREG_PTR(sc, hci->hci_port);
@@ -2718,7 +2695,7 @@ pci_xhci_dev_intr(struct usb_hci *hci, int epctx)
 
 	dev_ctx = dev->dev_ctx;
 	ep_ctx = &dev_ctx->ctx_ep[epid];
-	if ((ep_ctx->dwEpCtx0 & 0x7) == XHCI_ST_EPCTX_DISABLED) {
+	if (XHCI_EPCTX_0_EPSTATE_GET(ep_ctx->dwEpCtx0) != XHCI_ST_EPCTX_RUNNING) {
 		DPRINTF(("xhci device interrupt on disabled endpoint %d",
 		         epid));
 		goto done;
@@ -2726,7 +2703,7 @@ pci_xhci_dev_intr(struct usb_hci *hci, int epctx)
 
 	DPRINTF(("xhci device interrupt on endpoint %d", epid));
 
-	pci_xhci_device_doorbell(sc, hci->hci_port, epid, 0);
+	pci_xhci_device_doorbell(sc, hci->hci_address, epid, 0);
 
 done:
 	pthread_mutex_unlock(&sc->mtx);
@@ -2734,11 +2711,32 @@ done:
 }
 
 static int
-pci_xhci_dev_event(struct usb_hci *hci, enum hci_usbev evid __unused,
+pci_xhci_dev_event(struct usb_hci *hci, enum hci_usbev evid,
     void *param __unused)
 {
-	DPRINTF(("xhci device event port %d", hci->hci_port));
-	return (0);
+	struct pci_xhci_dev_emu *dev = hci->hci_sc;
+	struct pci_xhci_softc *sc = dev->xsc;
+	struct pci_xhci_portregs *port;
+	struct xhci_trb event;
+	int error = 0, i;
+
+	if (evid != USBDEV_REMOVE)
+		return (0);
+	pthread_mutex_lock(&sc->mtx);
+	dev->disconnected = true;
+	for (i = 1; i < XHCI_MAX_ENDPOINTS; i++)
+		pci_xhci_cancel_ep(dev, i);
+	if (sc->portregs != NULL && hci->hci_port != 0) {
+		port = XHCI_PORTREG_PTR(sc, hci->hci_port);
+		port->portsc &= ~(XHCI_PS_CCS | XHCI_PS_PED | XHCI_PS_PLS_MASK);
+		port->portsc |= XHCI_PS_CSC | XHCI_PS_PLS_SET(UPS_PORT_LS_RX_DET);
+		pci_xhci_set_evtrb(&event, hci->hci_port, XHCI_TRB_ERROR_SUCCESS,
+		    XHCI_TRB_EVENT_PORT_STS_CHANGE);
+		if (sc->opregs.usbcmd & XHCI_CMD_RS)
+			error = pci_xhci_insert_event(sc, &event, 1);
+	}
+	pthread_mutex_unlock(&sc->mtx);
+	return (error);
 }
 
 /*
@@ -2818,8 +2816,7 @@ pci_xhci_parse_devices(struct pci_xhci_softc *sc, nvlist_t *nvl)
 
 	cookie = NULL;
 	while ((name = nvlist_next(slots_nvl, &type, &cookie)) != NULL) {
-		if (usb2_port == ((sc->usb2_port_start) + XHCI_MAX_DEVS / 2) ||
-		    usb3_port == ((sc->usb3_port_start) + XHCI_MAX_DEVS / 2)) {
+		if (ndevices == XHCI_MAX_DEVS) {
 			WPRINTF(("pci_xhci max number of USB 2 or 3 "
 			     "devices reached, max %d", XHCI_MAX_DEVS/2));
 			goto bad;
@@ -2869,7 +2866,8 @@ pci_xhci_parse_devices(struct pci_xhci_softc *sc, nvlist_t *nvl)
 		dev->hci.hci_speed = USB_SPEED_MAX;
 		dev->hci.hci_usbver = -1;
 
-		devsc = ue->ue_probe(&dev->hci, nvl);
+		dev->dev_ue = ue;
+		devsc = ue->ue_probe(&dev->hci, slot_nvl);
 		if (devsc == NULL) {
 			free(dev);
 			goto bad;
@@ -2884,6 +2882,8 @@ pci_xhci_parse_devices(struct pci_xhci_softc *sc, nvlist_t *nvl)
 			    XHCI_MAX_DEVS / 2) {
 				WPRINTF(("pci_xhci max number of USB 2 devices "
 				     "reached, max %d", XHCI_MAX_DEVS / 2));
+				if (ue->ue_remove != NULL)
+					ue->ue_remove(dev->dev_sc);
 				free(dev->dev_sc);
 				free(dev);
 				goto bad;
@@ -2895,6 +2895,8 @@ pci_xhci_parse_devices(struct pci_xhci_softc *sc, nvlist_t *nvl)
 			    XHCI_MAX_DEVS / 2) {
 				WPRINTF(("pci_xhci max number of USB 3 devices "
 				     "reached, max %d", XHCI_MAX_DEVS / 2));
+				if (ue->ue_remove != NULL)
+					ue->ue_remove(dev->dev_sc);
 				free(dev->dev_sc);
 				free(dev);
 				goto bad;
@@ -2930,9 +2932,13 @@ portsfinal:
 
 bad:
 	for (i = 1; i <= XHCI_MAX_DEVS; i++) {
-		if (XHCI_DEVINST_PTR(sc, i) != NULL)
-			free(XHCI_DEVINST_PTR(sc, i)->dev_sc);
-		free(XHCI_DEVINST_PTR(sc, i));
+		dev = XHCI_DEVINST_PTR(sc, i);
+		if (dev != NULL) {
+			if (dev->dev_ue->ue_remove != NULL)
+				dev->dev_ue->ue_remove(dev->dev_sc);
+			free(dev->dev_sc);
+			free(dev);
+		}
 	}
 
 	free(sc->devices);
@@ -2960,6 +2966,7 @@ pci_xhci_init(struct pci_devinst *pi, nvlist_t *nvl)
 	sc->usb2_port_start = (XHCI_MAX_DEVS/2) + 1;
 	sc->usb3_port_start = 1;
 
+	pthread_mutex_init(&sc->mtx, NULL);
 	/* discover devices */
 	error = pci_xhci_parse_devices(sc, nvl);
 	if (error < 0)
@@ -3025,10 +3032,9 @@ pci_xhci_init(struct pci_devinst *pi, nvlist_t *nvl)
 
 	pci_lintr_request(pi);
 
-	pthread_mutex_init(&sc->mtx, NULL);
-
 done:
 	if (error) {
+		pthread_mutex_destroy(&sc->mtx);
 		free(sc);
 	}
 
@@ -3078,6 +3084,9 @@ pci_xhci_snapshot_ep(struct pci_xhci_softc *sc, struct pci_xhci_dev_emu *dev,
 		pci_xhci_init_ep(dev, idx);
 		xfer = dev->eps[idx].ep_xfer;
 	}
+
+	if (meta->op == VM_SNAPSHOT_SAVE && xfer->completed)
+		return (EBUSY);
 
 	/* save / restore proper */
 	for (k = 0; k < USB_MAX_XFER_BLOCKS; k++) {
@@ -3129,6 +3138,11 @@ pci_xhci_snapshot(struct vm_snapshot_meta *meta)
 
 	pi = meta->dev_data;
 	sc = pi->pi_arg;
+	for (i = 1; i <= XHCI_MAX_DEVS; i++) {
+		dev = XHCI_DEVINST_PTR(sc, i);
+		if (dev != NULL && dev->dev_ue->ue_cancel != NULL)
+			return (EOPNOTSUPP);
+	}
 
 	SNAPSHOT_VAR_OR_LEAVE(sc->caplength, meta, ret, done);
 	SNAPSHOT_VAR_OR_LEAVE(sc->hcsparams1, meta, ret, done);
@@ -3274,7 +3288,11 @@ pci_xhci_snapshot(struct vm_snapshot_meta *meta)
 		SNAPSHOT_VAR_OR_LEAVE(dev->dev_slotstate, meta, ret, done);
 
 		/* devices[i]->dev_sc */
-		dev->dev_ue->ue_snapshot(dev->dev_sc, meta);
+		if (dev->dev_ue->ue_snapshot == NULL)
+			return (EOPNOTSUPP);
+		ret = dev->dev_ue->ue_snapshot(dev->dev_sc, meta);
+		if (ret != 0)
+			goto done;
 
 		/* devices[i]->hci */
 		SNAPSHOT_VAR_OR_LEAVE(dev->hci.hci_address, meta, ret, done);

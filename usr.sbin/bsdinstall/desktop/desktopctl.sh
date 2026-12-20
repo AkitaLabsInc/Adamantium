@@ -19,27 +19,7 @@ root_required()
 
 usage()
 {
-	fail 'usage: desktopctl status|devices|radios|wifi status|wifi scan interface|wifi reconnect interface|wifi recover interface|ble-scan node [auto|legacy|extended|coded]|vm-cache|audio|audio-latency [auto|frames]|graphics|updates|upgrade|sleep|hibernate|vm profile|vm-start profile|vm-check profile|vm-log profile|vm-recover vm-name|vm-agent vm-name action'
-}
-
-check_sleep()
-{
-	local journal
-	if [ -d /var/run/bhyve-profile/active ]; then
-		fail 'shut down the active passthrough VM and complete device recovery before sleeping'
-	fi
-	set +f
-	for journal in /var/run/bhyve-profile/guests/*/active; do
-		[ -d "$journal" ] || continue
-		if [ -f "$journal/hooks" ] ||
-		    grep -q '[^[:space:]]' "$journal/devices" 2>/dev/null; then
-			fail 'shut down the passthrough VM and complete device recovery before sleeping'
-		fi
-	done
-	set -f
-	if sysctl -a 2>/dev/null | awk '/^dev\.ppt\.[0-9]+\.vm: / && NF > 1 { active=1 } END { exit !active }'; then
-		fail 'a guest owns PCI devices. Shut down that guest before sleeping'
-	fi
+	fail 'usage: desktopctl status|devices|radios|wifi status|wifi scan interface|wifi reconnect interface|wifi recover interface|ble-scan node [auto|legacy|extended|coded [interval window [duplicates]]]|vm-cache|audio|audio-stats|audio-latency [auto|frames]|graphics|updates|upgrade|sleep [--guests]|hibernate [--guests]|sleep-status|sleep-recover|wake-report|vm profile|vm-start profile|vm-check profile|vm-log profile|vm-recover vm-name|vm-agent vm-name action'
 }
 
 known_wlan()
@@ -112,6 +92,11 @@ audio)
 	LC_ALL=C pactl info
 	LC_ALL=C pactl info | grep -q 'Server Name: .*PipeWire' || fail 'the PulseAudio-compatible PipeWire server is unavailable'
 	;;
+audio-stats)
+	[ "$#" -eq 1 ] || usage
+	pw-metadata -n settings 0
+	pw-top -b -n 1
+	;;
 audio-latency)
 	[ "$#" -le 2 ] || usage
 	if [ "$#" -eq 1 ]; then
@@ -131,7 +116,7 @@ graphics)
 devices)
 	pciconf -lv
 	usbconfig list 2>/dev/null || :
-	sysctl -a 2>/dev/null | awk '/^dev\.ppt\.[0-9]+\.(vm|available|irq_cpu):/'
+	sysctl -i dev.ppt 2>/dev/null | awk '/^dev\.ppt\.[0-9]+\.(vm|available|irq_cpu|reset_error|reset_method):/'
 	;;
 vm-cache)
 	[ "$#" -eq 1 ] || usage
@@ -173,25 +158,29 @@ wifi)
 	esac
 	;;
 ble-scan)
-	[ "$#" -ge 2 ] && [ "$#" -le 3 ] || usage
+	case "$#" in 2|3|5|6) ;; *) usage ;; esac
 	root_required
 	case "${2:-}" in
 	''|.|..|-*|*[!a-zA-Z0-9_.-]*) fail 'invalid Bluetooth controller name' ;;
 	esac
-	case "${3:-auto}" in
-	auto) set -- "$2" -A ;;
-	legacy) set -- "$2" ;;
-	extended) set -- "$2" -E ;;
-	coded) set -- "$2" -E -c ;;
+	node=$2 mode=${3:-auto} interval=${4:-160} window=${5:-80}
+	duplicates=${6:-}
+	case "$mode" in
+	auto) set -- -A ;;
+	legacy) set -- ;;
+	extended) set -- -E ;;
+	coded) set -- -E -c ;;
 	*) usage ;;
 	esac
-	node=$1
-	shift
+	case "$interval:$window" in *[!0-9:]*|:*) usage ;; esac
+	[ "$interval" -ge 4 ] && [ "$interval" -le 65535 ] &&
+	    [ "$window" -ge 4 ] && [ "$window" -le "$interval" ] || usage
+	case "$duplicates" in '' ) ;; duplicates) set -- "$@" -D ;; *) usage ;; esac
 	install -d -m 0700 /var/run/freebsd-desktop-ble
 	exec 9> "/var/run/freebsd-desktop-ble/$node.lock"
 	lockf -t 0 9 || fail 'a managed scan is already running on this controller'
 	hccontrol -n "$node" le_enable enable || :
-	exec hccontrol -n "$node" le_scan -v -n 0 -t 10 "$@"
+	exec hccontrol -n "$node" le_scan -v -n 0 -t 10 -i "$interval" -w "$window" "$@"
 	;;
 updates|upgrade)
 	root_required
@@ -213,18 +202,26 @@ updates|upgrade)
 		pkg upgrade "$@"
 	fi
 	;;
-sleep)
+sleep|hibernate)
 	root_required
-	check_sleep
-	exec /usr/sbin/zzz
+	exec /usr/local/libexec/freebsd-desktop/vmsleep.py "$@"
 	;;
-hibernate)
+sleep-status|sleep-recover)
 	root_required
-	check_sleep
-	case " $(sysctl -n kern.power.supported_stype) " in
-	*' fw_hibernate '*) exec /usr/sbin/acpiconf -s 4 ;;
-	*) fail 'firmware hibernation is unavailable on this system' ;;
-	esac
+	[ "$#" -eq 1 ] || usage
+	exec /usr/local/libexec/freebsd-desktop/vmsleep.py "${1#sleep-}"
+	;;
+wake-report)
+	root_required
+	[ "$#" -eq 1 ] || usage
+	sysctl -i hw.acpi.sleep_successes hw.acpi.sleep_failures hw.acpi.sleep_bounces
+	log=/var/log/freebsd-desktop-sleep
+	if [ -r "$log/history.log" ]; then
+		tail -n 30 "$log/history.log"
+	fi
+	if [ -r "$log/before.devices" ] && [ -r "$log/after.devices" ]; then
+		diff -u "$log/before.devices" "$log/after.devices" || :
+	fi
 	;;
 vm-agent|vm-recover)
 	root_required

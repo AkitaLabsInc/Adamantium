@@ -82,7 +82,7 @@ SRCS+=	snapshot.c
 
 .include "${MACHINE_CPUARCH}/Makefile.inc"
 
-SUBDIR+= slirp
+SUBDIR+= slirp vmframe
 
 .if defined(BHYVE_FDT_SUPPORT)
 LIBADD+= fdt
@@ -103,6 +103,12 @@ CFLAGS+=-I${.CURDIR}		\
 	-I${SRCTOP}/sys
 
 LIBADD+= vmmapi md nv uvmem pthread z util sbuf cam 9p
+
+.if ${MK_USB} != "no"
+SRCS+=	usb_host.c
+LIBADD+=	usb
+SUBDIR+=	vmusb
+.endif
 
 .if ${MK_BHYVE_SNAPSHOT} != "no"
 LIBADD+= ucl xo

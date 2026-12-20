@@ -7,9 +7,12 @@
 #include <sys/param.h>
 #include <sys/endian.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 
 #include <err.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <grp.h>
 #include <libutil.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -17,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sysexits.h>
+#include <unistd.h>
 
 #include <dev/vmm/vmm_mem.h>
 #include <vmmapi.h>
@@ -36,6 +40,7 @@
 
 static const struct config_option ivshmem_config_options[] = {
 	{ "size", CONFIG_OPTION_STRING },
+	{ "viewer", CONFIG_OPTION_BOOL },
 };
 static const struct config_option_set ivshmem_config_option_set = {
 	.prefix = "pci.B.S.F.",
@@ -51,6 +56,7 @@ struct pci_ivshmem_softc {
 
 static size_t shared_size;
 static void *shared_memory;
+static bool shared_viewer;
 
 static size_t
 ivshmem_parse_size(const nvlist_t *nvl)
@@ -81,6 +87,7 @@ pci_ivshmem_configure(void)
 	int bus, slot, func;
 
 	shared_size = 0;
+	shared_viewer = false;
 	for (bus = 0; bus <= PCI_BUSMAX; bus++) {
 		snprintf(path, sizeof(path), "pci.%d", bus);
 		if (find_config_node(path) == NULL)
@@ -98,6 +105,8 @@ pci_ivshmem_configure(void)
 				if (shared_size != 0)
 					errx(EX_USAGE, "Only one ivshmem device is supported");
 				shared_size = ivshmem_parse_size(nvl);
+				shared_viewer = get_config_bool_node_default(nvl,
+				    "viewer", false);
 			}
 		}
 	}
@@ -107,6 +116,11 @@ pci_ivshmem_configure(void)
 int
 pci_ivshmem_reserve(struct vmctx *ctx)
 {
+	char path[MAXPATHLEN];
+	struct group *group;
+	struct stat st;
+	int fd, error;
+
 	if (shared_size == 0)
 		return (0);
 
@@ -115,7 +129,48 @@ pci_ivshmem_reserve(struct vmctx *ctx)
 		return (-1);
 	/* Commit the pages before another guest can pass admission. */
 	memset(shared_memory, 0, shared_size);
-	return (0);
+	if (!shared_viewer)
+		return (0);
+
+	/*
+	 * An administrator can explicitly expose this region to a local
+	 * desktop viewer. Grant wheel read access only to this device;
+	 * other VM memory and guest-agent endpoints retain their modes.
+	 */
+	if (geteuid() != 0) {
+		errno = EPERM;
+		return (-1);
+	}
+	group = getgrnam("wheel");
+	if (group == NULL) {
+		errno = ENOENT;
+		return (-1);
+	}
+	if (snprintf(path, sizeof(path), "/dev/vmm.io/%s.ivshmem",
+	    vm_get_name(ctx)) >= (int)sizeof(path)) {
+		errno = ENAMETOOLONG;
+		return (-1);
+	}
+	fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+	if (fd == -1)
+		return (-1);
+	error = fstat(fd, &st);
+	if (error == 0 && (!S_ISCHR(st.st_mode) || st.st_uid != 0)) {
+		errno = EPERM;
+		error = -1;
+	}
+	if (error == 0)
+		error = fchown(fd, 0, group->gr_gid);
+	if (error == 0)
+		error = fchmod(fd, 0640);
+	if (error != 0) {
+		int saved = errno;
+
+		(void)close(fd);
+		errno = saved;
+	} else
+		error = close(fd);
+	return (error);
 }
 
 static void

@@ -3,6 +3,8 @@
 vm=cachyos
 config=/vm/cachyos/bhyve.conf
 agent=managed
+# Enable with the IVSHMEM device in gaming.conf and a guest vmframe producer.
+#shared_view=managed
 # Optional private-network Sunshine endpoint for the GPU stream.
 #stream_host=192.168.50.10
 #stream_app=Desktop

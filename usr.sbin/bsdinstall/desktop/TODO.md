@@ -44,10 +44,17 @@ results required before declaring the workstation production-ready.
   descriptors where hardware permits it. Measure the existing APICv/AVIC
   fast paths first. Investigate safe write-combining of discrete GPU
   framebuffer apertures with validated guest PAT attributes.
-- [ ] Generic single USB device assignment independent of controller
-  ownership. Integrate asynchronous USB transfers into xHCI emulation,
-  including configuration, alternate settings, hotplug, cancellation,
-  interrupts and isochronous streams. Preserve endpoint timing and ordering.
+- [x] Single USB device assignment through xHCI for the active physical
+  configuration, control/bulk/interrupt transfers, asynchronous cancellation
+  and disconnect. Validate TD addresses and lengths, publish transfer events
+  in order, and journal USB driver handoff by physical plug generation.
+- [ ] Extend physical USB coverage to configuration changes, alternate
+  settings, isochronous packet scheduling, bulk streams, USB 3.2 speeds,
+  physical reset and identity-safe automatic reattachment. Validate VR and
+  advanced controller features on real hardware.
+- [x] NVIDIA-aware configuration readiness checks, bounded reset waits,
+  verified PCI power transitions, recorded reset mechanism/error and
+  multifunction link recovery.
 - [ ] GPU-specific reset paths for NVIDIA Ampere and newer architectures,
   including FLR support where exposed, power-state and firmware recovery,
   multifunction devices and repeated VM termination without host reboot.
@@ -57,9 +64,17 @@ results required before declaring the workstation production-ready.
 - [x] Accelerated guest display integration through Sunshine inside the
   guest and the native Moonlight client with codec, decoder, display/audio
   options, HDR requests, frame pacing and performance overlay.
-- [ ] Shared-memory capture producer and compatible FreeBSD viewing client for
-  Linux and Windows, coordinated checkpoints, optional IVSHMEM interrupts,
-  monitor-input switching and host/guest audio routing.
+- [x] Versioned latest-frame BGRA protocol, Linux raw/ScreenCast producer,
+  FreeBSD native read-only shared viewer, display selection, reconnect,
+  automatic firmware-to-GPU display switching, fullscreen and skipped-frame
+  statistics.
+- [ ] Windows shared-memory capture, GPU DMA/shared rendering, shared input
+  and audio, HDR, coordinated checkpoints, IVSHMEM interrupts and monitor
+  input switching. Validate real Linux capture and presentation latency.
+- [x] Open-loop shared-memory latency probe with missed requests and
+  p50/p95/p99/p99.9/max scheduled latency and actual round-trip distributions.
+  Portable vmbench records and compares frame-time, input-latency,
+  shared-memory, fio and iperf3 measurements with hardware inventories.
 - [ ] Guest-native NIC and USB radio passthrough benchmarking, including RSS,
   hardware offloads, interrupt affinity and private management links.
 - [ ] End-to-end GPU, USB and interrupt latency measurement against native
@@ -110,18 +125,25 @@ results required before declaring the workstation production-ready.
 - [x] Desktop suspend/resume diagnostics and targeted Wi-Fi recovery,
   including reconstruction of persistently configured missing WLAN
   interfaces and recovery of a missing supplicant.
-- [x] Expose hardware-supported firmware hibernate through desktopctl.
+- [x] Expose configured, hardware-supported hibernate through the generic
+  power transition interface and desktopctl. Serialize queued power requests
+  and reject unsupported types. Report ACPI pending state and cycle counters.
 - [ ] Validate S3 and suspend-to-idle on target firmware, including repeated
   cycles, GPU display/USB restore, Wi-Fi, Bluetooth, audio and VMM operation.
-- [ ] Implement software suspend-to-disk (S4OS). Add a kernel image writer and
+- [ ] Integrate upstream software suspend-to-disk (S4OS) work for amd64 UEFI.
+  Track the [image-saving prototype](https://github.com/OlCe2/freebsd-src/tree/oc-hibernate)
+  and [EFI resume loader](https://github.com/OlCe2/freebsd-src/tree/for_kib-hiber).
+  Complete the kernel image writer and
   loader restore path, coordinated process/filesystem/CPU and device freeze,
   DMA/IOMMU quiescing, reserved restore pages and a boot-time resume handshake.
   Use separate hibernation storage with capacity checks, integrity validation,
   protected saved memory and atomic image validity. Test cancellation, power
   loss, stale/incompatible kernel images and restoration of failed devices.
-- [ ] Support a VM-aware host sleep workflow that safely quiesces or suspends
-  guests and restores device ownership after waking. Active passthrough VM
-  sleep remains subject to the PPT driver veto.
+- [x] VM-aware host sleep and hibernate workflow with all-agent preflight,
+  graceful shutdown, device recovery, registry guard, suspend-hook veto,
+  journalled profile restart after wake and explicit interrupted recovery.
+- [ ] Validate complete workspace restoration across actual repeated S3,
+  S0ix and future S4OS cycles and failed firmware transitions.
 
 ## Desktop installation and hardware management
 
@@ -144,6 +166,12 @@ results required before declaring the workstation production-ready.
   command/scan waits and length-checked advertising decoders.
 - [x] Automatic LE scan-mode selection from controller feature bits and
   serialized desktop-managed scans per Bluetooth controller.
+- [x] Configurable LE scan interval/window and duplicate report filtering,
+  bounded Wi-Fi reassociation retries, identity-checked Bluetooth controller
+  recovery, wake-device inventory and cycle history.
+- [x] Cancellable nonblocking HDA playback/capture, stream-generation
+  validation, serialized guest DMA, configurable OSS fragment geometry,
+  effective buffer reporting and live PipeWire graph/error statistics.
 - [x] Native Vulkan tools, current ABI-compatible desktop package selection,
   package update/upgrade with ZFS boot environment support, and CachyOS
   guest installation script for Steam, Proton and Vulkan measurement tools.
@@ -237,7 +265,15 @@ results required before declaring the workstation production-ready.
 - [x] Exercise managed console/agent endpoint publication, explicit and
   automatic PCI agent ports, hard-link disk aliases, duplicate tap and UEFI
   variable reservations, read-only sharing, concurrent recovery and cleanup
-  with mocked host operations.
+  with mocked hardware.
+- [x] Cross-build the updated bhyve, USB tools, VMM, ACPI/power objects,
+  zzz, hccontrol and bhyve regression executables. Compile snapshot-enabled
+  xHCI and stage installer desktop assets.
+- [x] Run sanitizer-backed xHCI pending-transfer, event-ring backpressure,
+  DMA bounds and host USB cancellation/short-transfer tests. Exercise the
+  native shared-frame producer and reader, automatic viewer switching,
+  malformed frame rejection, profile USB handoff, sleep veto, guest shutdown
+  and workspace restart with synthetic devices and mocked power transitions.
 - [x] Test local UNIX RFB client framing, compression limits, resizing and
   input delivery during idle updates, guest-agent synchronization and
   shutdown errors, Qt viewer selection and Moonlight argument construction
@@ -252,9 +288,9 @@ results required before declaring the workstation production-ready.
   HDR/audio modes. Compare end-to-end input, capture, encode, transport,
   decode and presentation latency with direct GPU output.
 - [ ] Map the IVSHMEM BAR in real Linux and its matching FreeBSD host device,
-  verify bidirectional data integrity, reboot and BAR-remap behavior,
-  memory headroom and isolation from other guests. Measure throughput and
-  latency before selecting a shared-frame application protocol.
+  verify frame and probe data integrity, reboot and BAR-remap behavior,
+  memory headroom and isolation from other guests. Benchmark the latest-frame
+  protocol and compare GPU readback/capture/presentation with direct output.
 
 - [ ] Boot and install an amd64 desktop image from this source tree on actual
   FreeBSD hardware with the selected GPU driver and package repository.

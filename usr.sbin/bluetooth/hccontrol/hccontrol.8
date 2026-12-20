@@ -161,6 +161,15 @@ controllers.
 .It Cm LE_Scan
 Discover nearby LE advertising devices.
 The
+.Fl i
+and
+.Fl w
+options set the scan interval and window in units of 0.625 milliseconds.
+The window must be no greater than the interval.
+The
+.Fl D
+option allows duplicate advertising reports.
+The
 .Fl A
 option selects extended scanning and the coded PHY according to the
 controller's supported LE features, with legacy scanning for controllers

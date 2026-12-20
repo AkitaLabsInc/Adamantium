@@ -69,6 +69,9 @@ struct acpi_softc {
     enum power_stype	acpi_stype;
     int			acpi_sleep_disabled;
     sbintime_t		acpi_resume_sbt;	/* Uptime at last resume. */
+    uint64_t		acpi_sleep_successes;
+    uint64_t		acpi_sleep_failures;
+    uint64_t		acpi_sleep_bounces;
 
     /* Supported sleep states and types. */
     bool		acpi_supported_stypes[POWER_STYPE_COUNT];

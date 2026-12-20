@@ -421,6 +421,40 @@ The following USB device models are supported:
 .It Li tablet
 A USB tablet device which provides precise cursor synchronization
 when using VNC.
+.It Li hostusb
+An independently selected physical USB device with asynchronous control,
+bulk and interrupt transfers.
+Specify the
+.Va bus ,
+.Va address ,
+.Va vendor
+and
+.Va product
+settings under the slot node.
+An optional
+.Va serial
+is matched against the device string descriptor.
+Managed profiles also set
+.Va plugtime
+to verify the original device connection.
+The host must release the physical interface drivers before launch.
+The current backend supports the already active configuration, alternate
+setting zero and USB speeds through SuperSpeed.
+Isochronous endpoints and streams require PCI controller passthrough.
+.El
+.Ss HDA Audio Device Settings
+In addition to the playback and capture device paths, the HDA audio
+device accepts these optional settings:
+.Bl -column "buffer_periods" "Format" "Default"
+.It Sy Name Ta Sy Format Ta Sy Default Ta Sy Description
+.It Va period_frames Ta integer Ta Ta
+Requested OSS fragment duration in sample frames (16 to 4096).
+An absent value uses the sound driver's default geometry.
+.It Va buffer_periods Ta integer Ta 4 Ta
+Requested number of OSS fragments (2 to 32) when
+.Va period_frames
+is specified.
+The effective buffer geometry depends on the driver and sample format.
 .El
 .Ss Block Device Settings
 Block devices use the following settings to configure their backing store.
@@ -903,6 +937,9 @@ and cleared at startup.
 .It Sy Name Ta Sy Format Ta Sy Default Ta Sy Description
 .It Va size Ta string Ta 64M Ta
 A power-of-two memory size from 1M to 512M.
+.It Va viewer Ta bool Ta false Ta
+Allow a root-managed VM to grant the wheel group read access to its
+IVSHMEM device node for a local display viewer.
 .El
 .Ss VirtIO Console Device Settings
 The optional boolean

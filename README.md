@@ -11,12 +11,14 @@ the prepared-guest profile workflow.
 
 | Area | Implementation |
 | --- | --- |
-| GPU and devices | Journalled PCI ownership, selected PCIe link resets, Resizable BAR reporting, IOMMU large pages, interrupt placement and dedicated USB-controller assignment |
+| GPU and devices | Journalled PCI ownership, NVIDIA-aware reset readiness and error reporting, selected PCIe link resets, Resizable BAR reporting, IOMMU large pages, interrupt placement, dedicated USB-controller assignment and asynchronous single-device USB passthrough |
 | Guest performance | Modern VirtIO block, input, network and console, parallel storage queues, direct TAP reception, bounded netmap TX batching, physical-core placement and wired memory admission |
-| Guest display | Native VM Center with local RFB console, guest lifecycle controls, fullscreen input, hardware-stream settings for Moonlight/Sunshine, jail inventory and host metrics |
-| Shared memory | Optional IVSHMEM-compatible BAR backed by private VMM memory, allocated within host memory admission |
+| Guest display | Native VM Center with local RFB console, shared GPU capture, fullscreen display selection, hardware-stream settings for Moonlight/Sunshine, guest lifecycle controls, jail inventory and host metrics |
+| Shared memory | Private IVSHMEM BAR, latest-frame publication with checked sequence counters, Linux ScreenCast capture and native-versus-guest round-trip measurement, included in host memory admission |
 | Storage | ZFS snapshots and boot environments, read working-set learning and ARC warming, file-backed disk and firmware-variable locks, profile storage and network reservations |
-| Desktop | Plasma, dark interface, sudo, PipeWire, WirePlumber, Vulkan, GEOM Disk Manager, Wi-Fi recovery and Bluetooth LE discovery |
+| Desktop | Plasma, dark interface, sudo, PipeWire, WirePlumber, cancellable HDA playback/capture, configurable OSS buffers, Vulkan, GEOM Disk Manager, Wi-Fi and Bluetooth recovery and configurable LE discovery |
+| Power and recovery | Managed guest shutdown before host sleep, guarded workspace restart after wake, kernel transition counters and hibernation request integration |
+| Performance validation | Reproducible frame-time, input latency, shared-memory, fio and iperf3 comparisons with hardware and driver inventories |
 | Linux applications | LinuxBox with Linux ABI, Debian Linux jails, on-demand SSH/VM application launch and package-manager integration |
 | Communications | Independently assignable wireless and USB radio profiles, Wireshark, MeshCore, Meshtastic, Reticulum and Linux radio gateway integration |
 
@@ -25,6 +27,7 @@ the prepared-guest profile workflow.
 - [Desktop installation and workstation guide](usr.sbin/bsdinstall/desktop/README.md)
 - [Bhyve profiles, GPU streaming, shared memory and performance measurement](share/examples/bhyve/README.profile)
 - [Implementation and hardware acceptance checklist](usr.sbin/bsdinstall/desktop/TODO.md)
+- [Performance engineering research and measurement plan](usr.sbin/bsdinstall/desktop/PERFORMANCE.md)
 
 The source-built base and VMM are developed together. AMD64 cross-builds and
 synthetic protocol, queue and recovery tests cover the new implementation.

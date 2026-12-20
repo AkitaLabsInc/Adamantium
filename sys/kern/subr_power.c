@@ -51,6 +51,7 @@ static power_pm_fn_t	 power_pm_fn	= NULL;
 static void		*power_pm_arg	= NULL;
 static bool		 power_pm_supported[POWER_STYPE_COUNT] = {0};
 static struct task	 power_pm_task;
+static u_int		 power_pm_pending;
 
 static d_ioctl_t	 power_ioctl;
 
@@ -168,6 +169,17 @@ power_sysctl_stype(SYSCTL_HANDLER_ARGS)
 static SYSCTL_NODE(_kern, OID_AUTO, power, CTLFLAG_RW, 0,
     "Generic power management related sysctls");
 
+static int
+power_pending_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	int pending = atomic_load_acq_int(&power_pm_pending);
+
+	return (sysctl_handle_int(oidp, &pending, 0, req));
+}
+
+SYSCTL_PROC(_kern_power, OID_AUTO, request_pending,
+    CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_MPSAFE, 0, 0, power_pending_sysctl,
+    "I", "Power transition request queued or being dispatched");
 SYSCTL_PROC(_kern_power, OID_AUTO, supported_stype,
     CTLTYPE_STRING | CTLFLAG_RD, 0, 0, sysctl_supported_stypes, "A",
     "List supported sleep types");
@@ -187,6 +199,7 @@ power_pm_deferred_fn(void *arg, int pending)
 	enum power_stype stype = (intptr_t)arg;
 
 	power_pm_fn(POWER_CMD_SUSPEND, power_pm_arg, stype);
+	atomic_store_rel_int(&power_pm_pending, 0);
 }
 
 int
@@ -230,6 +243,7 @@ int
 power_pm_suspend(enum power_transition trans)
 {
 	enum power_stype	stype;
+	int error;
 
 	if (power_pm_fn == NULL)
 		return (ENXIO);
@@ -250,10 +264,17 @@ power_pm_suspend(enum power_transition trans)
 		return (EINVAL);
 	}
 
+	if (stype <= POWER_STYPE_AWAKE || stype >= POWER_STYPE_COUNT ||
+	    !power_pm_supported[stype])
+		return (EOPNOTSUPP);
+	/* A second caller must not overwrite a deferred task's context. */
+	if (!atomic_cmpset_int(&power_pm_pending, 0, 1))
+		return (EBUSY);
 	power_pm_task.ta_context = (void *)(intptr_t)stype;
-	taskqueue_enqueue(taskqueue_thread, &power_pm_task);
-
-	return (0);
+	error = taskqueue_enqueue(taskqueue_thread, &power_pm_task);
+	if (error != 0)
+		atomic_store_rel_int(&power_pm_pending, 0);
+	return (error);
 }
 
 /*

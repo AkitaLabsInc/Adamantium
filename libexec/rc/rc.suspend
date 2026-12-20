@@ -42,6 +42,16 @@ fi
 
 echo $$ 2> /dev/null > /var/run/rc.suspend.pid
 
+# An enabled suspend hook may veto a pending transition by writing its
+# reason here. Acknowledge exactly once, with an error, in that case.
+RC_SUSPEND_VETO=$(umask 077; mktemp /var/run/rc.suspend.veto.XXXXXX) || {
+	/bin/rm -f /var/run/rc.suspend.pid
+	/usr/sbin/acpiconf -k 16
+	exit 1
+}
+export RC_SUSPEND_VETO
+trap '/bin/rm -f "$RC_SUSPEND_VETO"' EXIT
+
 # If a device driver has problems suspending, try unloading it before
 # suspend and reloading it on resume.  Example:
 # kldunload usb
@@ -62,6 +72,12 @@ files=`rcorder ${rcorder_opts} /etc/rc.d/* ${local_rc} 2>/dev/null`
 for _rc_elem in $files; do
 	debug "run_rc_script $_rc_elem suspend"
 	run_rc_script $_rc_elem suspend
+	if [ -s "$RC_SUSPEND_VETO" ]; then
+		/usr/bin/logger -t "$subsystem" "suspend vetoed: $(cat "$RC_SUSPEND_VETO")"
+		/bin/rm -f /var/run/rc.suspend.pid
+		/usr/sbin/acpiconf -k 16
+		exit 1
+	fi
 done
 
 /usr/bin/logger -t $subsystem suspend at `/bin/date +'%Y%m%d %H:%M:%S'`

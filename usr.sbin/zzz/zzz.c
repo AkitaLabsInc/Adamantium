@@ -17,31 +17,39 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sysexits.h>
+#include <unistd.h>
 
 static void
 usage(void)
 {
-	(void)fprintf(stderr, "usage: zzz\n");
+	(void)fprintf(stderr, "usage: zzz [-H]\n");
 	exit(1);
 }
 
 int
 main(int argc, char *argv[])
 {
-	int powerfd;
-	enum power_transition trans;
+	int ch, powerfd;
+	enum power_transition trans = POWER_TRANSITION_SUSPEND;
 
-	(void)argv;
-	if (argc > 1)
+	while ((ch = getopt(argc, argv, "H")) != -1) {
+		switch (ch) {
+		case 'H':
+			trans = POWER_TRANSITION_HIBERNATE;
+			break;
+		default:
+			usage();
+		}
+	}
+	if (optind != argc)
 		usage();
 
 	powerfd = open(_PATH_DEVPOWER, O_RDWR);
 	if (powerfd < 0)
 		err(EX_OSFILE, "could not open power device");
 
-	trans = POWER_TRANSITION_SUSPEND;
 	if (ioctl(powerfd, PIOTRANSITION, &trans) != 0)
-		err(EX_IOERR, "could not request suspend transition");
+		err(EX_IOERR, "could not request power transition");
 
 	return (EXIT_SUCCESS);
 }

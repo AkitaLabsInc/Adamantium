@@ -27,7 +27,9 @@ DESKTOP=	desktop/setup.sh \
 		desktop/disks.py \
 		desktop/vmcenter.py \
 		desktop/rfbclient.py \
+		desktop/sharedframe.py \
 		desktop/vmagent.py \
+		desktop/vmsleep.py \
 		desktop/sudo-wheel.conf \
 		desktop/nvidia.conf \
 		desktop/pulse.conf \
@@ -42,6 +44,7 @@ DESKTOP=	desktop/setup.sh \
 		desktop/vmcenter.desktop \
 		desktop/updates.desktop \
 		desktop/README.md \
+		desktop/PERFORMANCE.md \
 		desktop/TODO.md
 
 _BRANCH!=	${MAKE} -C ${SRCTOP}/release -V BRANCH

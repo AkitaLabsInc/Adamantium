@@ -31,6 +31,7 @@
 
 #include <machine/atomic.h>
 
+#include <pthread.h>
 #include <time.h>
 
 #include "pci_hda.h"
@@ -105,6 +106,7 @@ struct hda_stream_desc {
 	uint8_t dir;
 	uint8_t run;
 	uint8_t stream;
+	uint64_t generation;
 
 	/* bp is the no. of bytes transferred in the current bdle */
 	uint32_t bp;
@@ -117,6 +119,10 @@ struct hda_stream_desc {
 
 struct hda_softc {
 	struct pci_devinst *pci_dev;
+	pthread_mutex_t mtx;
+	uint64_t next_generation;
+	unsigned period_frames;
+	unsigned periods;
 	uint32_t regs[HDA_LAST_OFFSET];
 
 	uint8_t lintr;
@@ -156,7 +162,7 @@ static struct hda_codec_class *hda_find_codec_class(const char *name);
 
 static int hda_send_command(struct hda_softc *sc, uint32_t verb);
 static int hda_notify_codecs(struct hda_softc *sc, uint8_t run,
-    uint8_t stream, uint8_t dir);
+    uint8_t stream, uint8_t dir, uint64_t generation);
 static void hda_reset(struct hda_softc *sc);
 static void hda_reset_regs(struct hda_softc *sc);
 static void hda_stream_reset(struct hda_softc *sc, uint8_t stream_ind);
@@ -200,7 +206,9 @@ static int hda_signal_state_change(struct hda_codec_inst *hci);
 static int hda_response(struct hda_codec_inst *hci, uint32_t response,
     uint8_t unsol);
 static int hda_transfer(struct hda_codec_inst *hci, uint8_t stream,
-    uint8_t dir, uint8_t *buf, size_t count);
+    uint8_t dir, uint8_t *buf, size_t count, uint64_t generation);
+static void hda_transfer_error(struct hda_codec_inst *hci, uint8_t stream,
+    uint8_t dir, uint64_t generation);
 
 static void hda_set_pib(struct hda_softc *sc, uint8_t stream_ind, uint32_t pib);
 static uint64_t hda_get_clock_ns(void);
@@ -265,6 +273,7 @@ static const struct hda_ops hops = {
 	.signal		= hda_signal_state_change,
 	.response	= hda_response,
 	.transfer	= hda_transfer,
+	.transfer_error	= hda_transfer_error,
 };
 
 static const struct pci_devemu pci_de_hda = {
@@ -318,7 +327,7 @@ hda_init(nvlist_t *nvl)
 {
 	struct hda_softc *sc = NULL;
 	struct hda_codec_class *codec = NULL;
-	const char *value;
+	const char *value, *errstr;
 	char *play;
 	char *rec;
 	int err;
@@ -331,6 +340,24 @@ hda_init(nvlist_t *nvl)
 	if (!sc)
 		return (NULL);
 
+	pthread_mutex_init(&sc->mtx, NULL);
+	value = get_config_value_node(nvl, "period_frames");
+	if (value != NULL) {
+		sc->period_frames = strtonum(value, 16, 4096, &errstr);
+		if (errstr != NULL) {
+			fprintf(stderr, "HDA: invalid period_frames\n");
+			goto fail;
+		}
+	}
+	value = get_config_value_node(nvl, "buffer_periods");
+	sc->periods = 4;
+	if (value != NULL) {
+		sc->periods = strtonum(value, 2, 32, &errstr);
+		if (errstr != NULL || sc->period_frames == 0) {
+			fprintf(stderr, "HDA: buffer_periods requires period_frames\n");
+			goto fail;
+		}
+	}
 	hda_reset_regs(sc);
 
 	/*
@@ -352,13 +379,21 @@ hda_init(nvlist_t *nvl)
 		DPRINTF("play: %s rec: %s", play, rec);
 		if (play != NULL || rec != NULL) {
 			err = hda_codec_constructor(sc, codec, play, rec);
-			assert(!err);
+			if (err != 0) {
+				free(play);
+				free(rec);
+				goto fail;
+			}
 		}
 		free(play);
 		free(rec);
 	}
 
 	return (sc);
+fail:
+	pthread_mutex_destroy(&sc->mtx);
+	free(sc);
+	return (NULL);
 }
 
 static void
@@ -439,18 +474,18 @@ hda_codec_constructor(struct hda_softc *sc, struct hda_codec_class *codec,
 		return (-1);
 
 	hci->hda = sc;
+	hci->period_frames = sc->period_frames;
+	hci->periods = sc->periods;
 	hci->hops = &hops;
 	hci->cad = sc->codecs_no;
 	hci->codec = codec;
 
-	sc->codecs[sc->codecs_no++] = hci;
-
-	if (!codec->init) {
-		DPRINTF("This codec does not implement the init function");
+	if (!codec->init || codec->init(hci, play, rec) != 0) {
+		free(hci);
 		return (-1);
 	}
-
-	return (codec->init(hci, play, rec));
+	sc->codecs[sc->codecs_no++] = hci;
+	return (0);
 }
 
 static struct hda_codec_class *
@@ -496,7 +531,7 @@ hda_send_command(struct hda_softc *sc, uint32_t verb)
 
 static int
 hda_notify_codecs(struct hda_softc *sc, uint8_t run, uint8_t stream,
-    uint8_t dir)
+    uint8_t dir, uint64_t generation)
 {
 	struct hda_codec_inst *hci = NULL;
 	struct hda_codec_class *codec = NULL;
@@ -512,7 +547,7 @@ hda_notify_codecs(struct hda_softc *sc, uint8_t run, uint8_t stream,
 		assert(codec);
 
 		if (codec->notify) {
-			err = codec->notify(hci, run, stream, dir);
+			err = codec->notify(hci, run, stream, dir, generation);
 			if (!err)
 				break;
 		}
@@ -528,6 +563,12 @@ hda_reset(struct hda_softc *sc)
 	struct hda_codec_inst *hci = NULL;
 	struct hda_codec_class *codec = NULL;
 
+	for (i = 0; i < HDA_IOSS_NO; i++)
+		if (sc->streams[i].run)
+			hda_stream_stop(sc, i);
+	memset(sc->streams, 0, sizeof(sc->streams));
+	memset(sc->stream_map, 0, sizeof(sc->stream_map));
+	sc->dma_pib_vaddr = NULL;
 	hda_reset_regs(sc);
 
 	/* Reset each codec */
@@ -582,9 +623,12 @@ hda_stream_reset(struct hda_softc *sc, uint8_t stream_ind)
 	DPRINTF("Reset the HDA stream: 0x%x", stream_ind);
 
 	/* Reset the Stream Descriptor registers */
-	memset(sc->regs + HDA_STREAM_REGS_BASE + off, 0, HDA_STREAM_REGS_LEN);
+	memset(sc->regs + HDA_STREAM_REGS_BASE + off, 0,
+	    HDA_STREAM_REGS_LEN * sizeof(*sc->regs));
 
-	/* Reset the Stream Descriptor */
+	/* Reset the Stream Descriptor after invalidating outstanding DMA. */
+	if (st->run)
+		hda_stream_stop(sc, stream_ind);
 	memset(st, 0, sizeof(*st));
 
 	hda_set_field_by_offset(sc, off + HDAC_SDSTS,
@@ -657,7 +701,7 @@ hda_stream_start(struct hda_softc *sc, uint8_t stream_ind)
 
 		bdle_paddr = bdle_addrl | (bdle_addrh << 32);
 		bdle_vaddr = hda_dma_get_vaddr(sc, bdle_paddr, bdle_sz);
-		if (!bdle_vaddr) {
+		if (!bdle_vaddr || (uintptr_t)bdle_vaddr % HDA_DMA_ACCESS_LEN != 0) {
 			DPRINTF("Fail to get the guest virtual address");
 			return (-1);
 		}
@@ -676,6 +720,8 @@ hda_stream_start(struct hda_softc *sc, uint8_t stream_ind)
 
 	DPRINTF("strm: 0x%x, dir: 0x%x", strm, dir);
 
+	if (strm == 0)
+		return (-1);
 	sc->stream_map[dir][strm] = stream_ind;
 	st->stream = strm;
 	st->dir = dir;
@@ -684,9 +730,10 @@ hda_stream_start(struct hda_softc *sc, uint8_t stream_ind)
 
 	hda_set_pib(sc, stream_ind, 0);
 
+	st->generation = ++sc->next_generation;
 	st->run = 1;
 
-	hda_notify_codecs(sc, 1, strm, dir);
+	hda_notify_codecs(sc, 1, strm, dir, st->generation);
 
 	return (0);
 }
@@ -700,9 +747,11 @@ hda_stream_stop(struct hda_softc *sc, uint8_t stream_ind)
 
 	DPRINTF("stream: 0x%x, strm: 0x%x, dir: 0x%x", stream_ind, strm, dir);
 
+	if (!st->run)
+		return (0);
 	st->run = 0;
 
-	hda_notify_codecs(sc, 0, strm, dir);
+	hda_notify_codecs(sc, 0, strm, dir, st->generation);
 
 	return (0);
 }
@@ -1135,7 +1184,7 @@ hda_response(struct hda_codec_inst *hci, uint32_t response, uint8_t unsol)
 
 static int
 hda_transfer(struct hda_codec_inst *hci, uint8_t stream, uint8_t dir,
-    uint8_t *buf, size_t count)
+    uint8_t *buf, size_t count, uint64_t generation)
 {
 	struct hda_softc *sc = NULL;
 	struct hda_stream_desc *st = NULL;
@@ -1159,21 +1208,21 @@ hda_transfer(struct hda_codec_inst *hci, uint8_t stream, uint8_t dir,
 
 	sc = hci->hda;
 
-	assert(stream < HDA_STREAM_TAGS_CNT);
+	if (stream >= HDA_STREAM_TAGS_CNT)
+		return (-1);
+	pthread_mutex_lock(&sc->mtx);
 	stream_ind = sc->stream_map[dir][stream];
-
-	if (!dir)
-		assert(stream_ind < HDA_ISS_NO);
-	else
-		assert(stream_ind >= HDA_ISS_NO && stream_ind < HDA_IOSS_NO);
-
-	st = &sc->streams[stream_ind];
-	if (!st->run) {
-		DPRINTF("Stream 0x%x stopped", stream);
+	if ((!dir && stream_ind >= HDA_ISS_NO) ||
+	    (dir && (stream_ind < HDA_ISS_NO || stream_ind >= HDA_IOSS_NO))) {
+		pthread_mutex_unlock(&sc->mtx);
 		return (-1);
 	}
 
-	assert(st->stream == stream);
+	st = &sc->streams[stream_ind];
+	if (!st->run || st->stream != stream || st->generation != generation) {
+		pthread_mutex_unlock(&sc->mtx);
+		return (-1);
+	}
 
 	off = hda_get_offset_stream(stream_ind);
 
@@ -1221,7 +1270,31 @@ hda_transfer(struct hda_codec_inst *hci, uint8_t stream, uint8_t dir,
 		hda_update_intr(sc);
 	}
 
+	pthread_mutex_unlock(&sc->mtx);
 	return (0);
+}
+
+static void
+hda_transfer_error(struct hda_codec_inst *hci, uint8_t stream, uint8_t dir,
+    uint64_t generation)
+{
+	struct hda_softc *sc = hci->hda;
+	struct hda_stream_desc *st;
+	uint8_t index;
+	uint32_t off;
+
+	pthread_mutex_lock(&sc->mtx);
+	index = sc->stream_map[dir][stream];
+	st = &sc->streams[index];
+	if (st->run && st->stream == stream && st->generation == generation) {
+		off = hda_get_offset_stream(index);
+		st->run = 0;
+		hda_set_field_by_offset(sc, off + HDAC_SDCTL0, HDAC_SDCTL_RUN, 0);
+		hda_set_field_by_offset(sc, off + HDAC_SDSTS,
+		    HDAC_SDSTS_FIFOE, HDAC_SDSTS_FIFOE);
+		hda_update_intr(sc);
+	}
+	pthread_mutex_unlock(&sc->mtx);
 }
 
 static void
@@ -1296,7 +1369,9 @@ pci_hda_write(struct pci_devinst *pi, int baridx, uint64_t offset, int size,
 
 	DPRINTF("offset: 0x%lx value: 0x%lx", offset, value);
 
+	pthread_mutex_lock(&sc->mtx);
 	err = hda_write(sc, offset, size, value);
+	pthread_mutex_unlock(&sc->mtx);
 	assert(!err);
 }
 
@@ -1310,7 +1385,9 @@ pci_hda_read(struct pci_devinst *pi, int baridx, uint64_t offset, int size)
 	assert(baridx == 0);
 	assert(size <= 4);
 
+	pthread_mutex_lock(&sc->mtx);
 	value = hda_read(sc, offset);
+	pthread_mutex_unlock(&sc->mtx);
 
 	DPRINTF("offset: 0x%lx value: 0x%lx", offset, value);
 

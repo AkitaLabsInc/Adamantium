@@ -1,0 +1,160 @@
+# SPDX-License-Identifier: BSD-2-Clause
+"""Read the latest complete GPU capture from a managed IVSHMEM region."""
+
+import ctypes
+from dataclasses import dataclass
+import os
+from pathlib import Path
+import stat
+import threading
+import time
+
+from rfbclient import Frame
+
+
+LIBRARY = "/usr/libexec/vmframe.so"
+VMM_IO = Path("/dev/vmm.io")
+
+
+class FrameInfo(ctypes.Structure):
+    _fields_ = [("epoch", ctypes.c_uint64), ("sequence", ctypes.c_uint64),
+                ("capture_ns", ctypes.c_uint64), ("width", ctypes.c_uint32),
+                ("height", ctypes.c_uint32)]
+
+
+@dataclass(frozen=True)
+class SharedStatus:
+    connected: bool
+    message: str
+    updates: int
+    wire_bytes: int
+    frame: Frame | None
+    dropped: int
+    age: float
+
+
+def region_size(value):
+    try:
+        size = int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+    if 1024 ** 2 <= size <= 512 * 1024 ** 2 and size & (size - 1) == 0:
+        return size
+    return 0
+
+
+def shared_endpoint(vm):
+    path = VMM_IO / (vm + ".ivshmem")
+    try:
+        info = path.lstat()
+        if (stat.S_ISCHR(info.st_mode) and info.st_uid == 0 and
+                not info.st_mode & 0o037):
+            return path
+    except OSError:
+        pass
+    return None
+
+
+def load_reader(path):
+    library = ctypes.CDLL(path, use_errno=True)
+    library.vmframe_open.argtypes = (ctypes.c_char_p, ctypes.c_size_t)
+    library.vmframe_open.restype = ctypes.c_void_p
+    library.vmframe_close.argtypes = (ctypes.c_void_p,)
+    library.vmframe_close.restype = None
+    library.vmframe_alive.argtypes = (ctypes.c_void_p,)
+    library.vmframe_alive.restype = ctypes.c_int
+    library.vmframe_read.argtypes = (ctypes.c_void_p, ctypes.POINTER(FrameInfo),
+                                     ctypes.c_void_p, ctypes.c_size_t)
+    library.vmframe_read.restype = ctypes.c_int
+    return library
+
+
+class SharedFrameSession(threading.Thread):
+    """One reader per display. The GUI only receives complete, owned frames."""
+
+    def __init__(self, path, size, library=LIBRARY):
+        super().__init__(name="bhyve-shared-display", daemon=True)
+        self.path = os.fsencode(path)
+        self.size = size
+        self.library = library
+        self._stopping = threading.Event()
+        self._lock = threading.Lock()
+        self._connected = False
+        self._message = "Waiting for the guest capture producer…"
+        self._latest = None
+        self._updates = self._bytes = self._dropped = 0
+        self._last_frame = 0.0
+
+    def snapshot(self):
+        with self._lock:
+            age = time.monotonic() - self._last_frame if self._last_frame else 0
+            result = SharedStatus(self._connected, self._message, self._updates,
+                                  self._bytes, self._latest, self._dropped, age)
+            self._latest = None
+            return result
+
+    def stop(self):
+        self._stopping.set()
+
+    def run(self):
+        reader = None
+        try:
+            library = load_reader(self.library)
+            reader = library.vmframe_open(self.path, self.size)
+            if not reader:
+                raise OSError(ctypes.get_errno(), "Could not map shared display")
+            info = FrameInfo()
+            epoch = sequence = 0
+            check_at = 0.0
+            while not self._stopping.is_set():
+                now = time.monotonic()
+                if now >= check_at:
+                    if not library.vmframe_alive(reader):
+                        raise OSError("Shared region was replaced or removed")
+                    check_at = now + 0.5
+                result = library.vmframe_read(reader, ctypes.byref(info), None, 0)
+                if result < 0:
+                    raise OSError(ctypes.get_errno(), "Invalid shared-frame protocol")
+                if result == 2:
+                    width, height = info.width, info.height
+                    # The native reader validates every offset before copying.
+                    # This independent bound also protects the Python allocator.
+                    if not 0 < width <= 3840 or not 0 < height <= 2160:
+                        raise OSError("Invalid shared image dimensions")
+                    pixels = bytearray(width * height * 4)
+                    target = (ctypes.c_ubyte * len(pixels)).from_buffer(pixels)
+                    result = library.vmframe_read(reader, ctypes.byref(info),
+                                                  target, len(pixels))
+                    if result < 0:
+                        raise OSError(ctypes.get_errno(), "Invalid shared-frame protocol")
+                    if result == 1:
+                        # A producer restart can change resolution between the
+                        # probe and copy. Use only the actual populated image.
+                        if len(pixels) != info.width * info.height * 4:
+                            del target
+                            del pixels[info.width * info.height * 4:]
+                        with self._lock:
+                            if epoch == info.epoch and info.sequence > sequence:
+                                self._dropped += info.sequence - sequence - 1
+                            elif epoch != info.epoch:
+                                self._dropped = 0
+                            if self._latest is not None:
+                                self._dropped += 1
+                            epoch, sequence = info.epoch, info.sequence
+                            self._latest = Frame(info.width, info.height, pixels)
+                            self._connected = True
+                            self._message = "Shared GPU display"
+                            self._last_frame = time.monotonic()
+                            self._updates += 1
+                            self._bytes += len(pixels)
+                        continue
+                self._stopping.wait(0.001 if self._connected else 0.010)
+        except (OSError, ValueError) as exc:
+            with self._lock:
+                self._message = str(exc)
+        finally:
+            if reader:
+                library.vmframe_close(reader)
+            with self._lock:
+                self._connected = False
+                self._latest = None

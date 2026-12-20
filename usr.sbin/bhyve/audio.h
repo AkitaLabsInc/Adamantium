@@ -31,6 +31,7 @@
 
 #include <sys/types.h>
 #include <sys/soundcard.h>
+#include <stdatomic.h>
 
 /*
  * Audio Player data structures
@@ -42,6 +43,7 @@ struct audio_params {
 	int channels;
 	int format;
 	int rate;
+	int frame_size;
 };
 
 /*
@@ -54,7 +56,9 @@ struct audio_params {
  * @dir - dir = 1 for write mode, dir = 0 for read mode
  * Returns NULL on error and the address of the audio player instance
  */
-struct audio *audio_init(const char *dev_name, uint8_t dir);
+struct audio *audio_init(const char *dev_name, uint8_t dir,
+    unsigned period_frames, unsigned periods);
+void audio_destroy(struct audio *aud);
 
 /*
  * audio_set_params - reset the sound device and set the audio params
@@ -71,7 +75,8 @@ int audio_set_params(struct audio *aud, struct audio_params *params);
  * @count - the number of bytes in buffer
  * Returns -1 on error and 0 on success
  */
-int audio_playback(struct audio *aud, const uint8_t *buf, size_t count);
+int audio_playback(struct audio *aud, const uint8_t *buf, size_t count,
+    const _Atomic uint64_t *active, uint64_t generation);
 
 /*
  * audio_record - records samples from the sound device using blocking
@@ -81,6 +86,7 @@ int audio_playback(struct audio *aud, const uint8_t *buf, size_t count);
  * @count - the number of bytes to capture in buffer
  * Returns -1 on error and 0 on success
  */
-int audio_record(struct audio *aud, uint8_t *buf, size_t count);
+int audio_record(struct audio *aud, uint8_t *buf, size_t count,
+    const _Atomic uint64_t *active, uint64_t generation);
 
 #endif  /* _AUDIO_EMUL_H_ */

@@ -1,0 +1,82 @@
+# Performance engineering for the FreeBSD bhyve workstation
+
+The target is a responsive FreeBSD host with CachyOS gaming, Fedora
+development, Debian services, Windows and OpenBSD guests. The guest owns its
+GPU drivers and gaming runtime. Measure the complete path from the physical
+input device through the guest, GPU, display and audio output.
+
+## Lessons from the reviewed projects
+
+| Project and technique | Application to this fork |
+| --- | --- |
+| [SRS](https://github.com/ossrs/srs) supports real-time media transports, including WebRTC and SRT. | Keep interactive display queues bounded and use frame-aware dropping when the consumer falls behind. The shared viewer reads the latest complete frame, with skip and age reporting. Maintain separate management and game/stream paths. |
+| [OvenMediaEngine](https://github.com/OvenMediaLabs/OvenMediaEngine) supports adaptive bitrate and low-delay WebRTC. | Reduce encode and decode stages where a local display permits it. Use Sunshine/Moonlight with measured codec, bitrate and decoder choices. Future remote display work can adapt bitrate to measured packet loss, queue delay and receiver capacity. |
+| [NetCoreServer](https://github.com/chronoxor/NetCoreServer) uses asynchronous socket communication across transports. | Keep a worker responsible for each I/O path and use bounded requests and cancellation. The physical USB worker, guest-agent socket and native console follow this pattern. Keep control messages on efficient local endpoints. |
+| [OpenHD](https://openhdfpv.org/general/features/) uses wireless packet telemetry and forward error correction to maintain real-time video. | For remote streaming or radio links, measure packet loss, signal strength and link capacity, and leave bandwidth headroom. FEC and adaptive bitrate belong in the stream transport. These techniques complement the Wi-Fi driver's native protocol and hardware capabilities. |
+| [PipeWire Guide](https://github.com/mikeroyal/PipeWire-Guide) connects professional real-time audio and capture workflows. | Expose per-device OSS period geometry, keep audio I/O cancellable and measure the active graph using [pw-top](https://pipewire.pages.freedesktop.org/pipewire/page_man_pw-top_1.html). Use [PipeWire node latency and quantum properties](https://pipewire.pages.freedesktop.org/pipewire/page_man_pipewire-props_7.html) to tune workloads while observing underruns. Use the desktop ScreenCast portal for guest capture. |
+| [Awesome Low Latency](https://github.com/penberg/awesome-low-latency) collects latency measurement and locality patterns. | Preserve core/SMT placement and cache locality, reduce shared locks and copies, and measure latency distributions at a fixed request schedule. The shared-memory probe records scheduled delay, actual round trip and missed deadlines, avoiding a misleading closed-loop benchmark. |
+| [cachegrand](https://github.com/danielealbano/cachegrand) explores high-throughput memory-oriented service and asynchronous I/O on modern hardware. | Keep VM I/O and cache accounting local to their workers where possible. Learn frequent reads and warm the ZFS ARC within admission and bandwidth budgets. Measure cache misses, ARC reclaim, storage latency and contention before increasing worker counts or introducing new caching mechanisms. |
+| [PC-Optimization-Hub](https://github.com/BoringBoredom/PC-Optimization-Hub) collects frame-time, input, audio and Windows scheduling measurement tools. | Use matching native and guest driver, display, polling and game settings. Capture frame-time tails, HID report timing, audio underruns and input-to-photon latency. Apply Windows-specific tuning inside a Windows guest when testing it. |
+| [FastBinaryEncoding](https://github.com/chronoxor/FastBinaryEncoding) defines binary layouts for efficient interprocess communication. | Use a fixed, versioned, little-endian frame header and naturally aligned counters. Validate sizes and sequence numbers in the native reader. This keeps high-rate display data in the shared region without JSON serialization. |
+| [Backhaul](https://github.com/Musixal/Backhaul) exposes reverse-tunnel transports, connection parameters and buffering controls. | Use direct host-to-guest TAP or physical NIC paths for latency-sensitive traffic. Remote access can use optional tunneling with bounded buffers, timeouts and measured RTT. Test queue buildup and head-of-line delay. |
+| [USBridge-Remote](https://github.com/USBridge-Technologies/USBridge-Remote) combines guest streaming and USB device forwarding. | Expose a single physical USB device through xHCI and its guest-native driver, with explicit ownership and recovery. The whole PCI controller is the path for the highest-end VR, isochronous and USB stream requirements. |
+| [ScaleCube Services](https://github.com/scalecube/scalecube-services) uses asynchronous service communication and reactive backpressure. | Bound outstanding work and recover each VM independently. The profile registry, guest-agent handoff and sleep journal preserve exclusive resources and restart intent even during failures. |
+| [Open-Local](https://github.com/alibaba/open-local) integrates local volumes, scheduling, snapshots, capacity and metrics. | Reserve storage and memory across concurrent guests, keep game data on local ZFS pools, and combine per-volume read working sets with ARC metrics. Benchmark raw zvol and file-backed storage under the same workload, including flush and discard behaviour. |
+
+## Highest-impact implementation paths
+
+- Direct physical GPU, USB controller and NIC assignment, with a separate
+  management link. Keep the GPU's allocated BARs, IOMMU mappings and interrupt
+  routing correct through repeated guest shutdowns and crash recovery.
+- Native xHCI single-device assignment where the device's currently active
+  configuration suffices. This removes a network-proxy hop for compatible
+  HID, bulk and interrupt devices. The USB backend copies between bounded
+  host buffers and guest DMA under controller ownership.
+- Local shared GPU display with the latest-frame IVSHMEM protocol, native Qt
+  presentation and no video encode/decode stage. Measure CPU readback and
+  copies at 1080p, 1440p and 4K. Physical display output and the accelerated
+  Sunshine/Moonlight stream remain available for comparison.
+- Guest CPU placement on physical cores with host reservations, wired memory
+  for DMA, bounded network batching and parallel VirtIO block I/O. Use the
+  existing ZFS ARC for coherent read caching, write ordering and eviction.
+  The per-VM hint table can learn hot regions while the host remains under
+  memory admission control.
+- Background workspace recovery after S3/suspend-to-idle, including
+  previously active Wi-Fi and Bluetooth controllers. Hibernation image saving
+  and EFI restoration are active upstream work. The managed sleep transaction
+  quiesces guest devices before a supported host transition.
+  [FreeBSD hibernation status](https://www.freebsd.org/status/report-2026-04-2026-06/).
+
+## Measurement protocol
+
+Use the supplied [vmbench and vmframe workflow](../../../share/examples/bhyve/README.profile)
+to keep the native Linux and bhyve results comparable. Record guest OS and
+kernel, bhyve/base revision, GPU/firmware and driver versions, CPU topology and
+pinning, memory configuration, storage dataset and cache state, display mode
+and resolution, input device and polling mode, and active host workloads.
+
+| Workload | Measures |
+| --- | --- |
+| CachyOS game on direct GPU, shared display and Moonlight | Frame time p50/p95/p99/p99.9 and maximum, sustained FPS, skipped/presented frames, capture/encode/decode timing |
+| HID and VR | Native versus guest report intervals, missed/late reports, external input-to-photon timing, headset compositor missed frames |
+| Shared memory | Fixed-rate request deadlines, miss rate, scheduled latency, actual round trip and frame copy bandwidth |
+| Audio | Actual OSS buffer geometry, PipeWire graph period/rate and ERR counters, recording dropouts, audio loopback RTT |
+| Guest NIC and wireless gateway | TCP throughput, UDP throughput/jitter/loss, RTT tails under simultaneous game and disk traffic, real negotiated radio capabilities |
+| ZFS and VM disk | fio per-job completion latency tails, IOPS, throughput, cold/warm launches, ARC hits, reclaim, host memory headroom, and concurrent guest effects |
+| Power and PCI/USB recovery | At least 100 controlled sleep/wake and guest power cycles, kernel counters, device inventories, agent readiness, recovery journal completion and restored driver identity |
+
+For native and guest comparisons, record identical workload settings. Report
+deadline misses alongside completed-sample percentiles, and preserve raw
+measurements. Do not combine per-job percentiles by averaging them. Compare
+native direct output with the virtual guest's direct output, then separately
+measure each viewer path. Input-to-photon, VR stability and hardware wake
+require measurements on the target physical machine.
+
+## Guest acceptance
+
+Run the matching workload and device inventory in CachyOS, Fedora, Debian
+and Windows 11 with their current supported drivers, and verify OpenBSD's
+supported virtual devices. Exercise UEFI boot, clean shutdown, reboot,
+network, disk, audio, guest-agent readiness, GPU driver startup and recovery,
+USB cancellation and hot removal, and concurrent guest operation. Maintain
+the hardware acceptance entries in [TODO.md](TODO.md).

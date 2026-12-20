@@ -63,6 +63,8 @@ struct hda_codec_class;
 
 struct hda_codec_inst {
 	uint8_t cad;
+	unsigned period_frames;
+	unsigned periods;
 	struct hda_codec_class *codec;
 	struct hda_softc *hda;
 	const struct hda_ops *hops;
@@ -76,7 +78,7 @@ struct hda_codec_class {
 	int (*reset)(struct hda_codec_inst *hci);
 	int (*command)(struct hda_codec_inst *hci, uint32_t cmd_data);
 	int (*notify)(struct hda_codec_inst *hci, uint8_t run, uint8_t stream,
-		uint8_t dir);
+		uint8_t dir, uint64_t generation);
 };
 
 struct hda_ops {
@@ -84,7 +86,9 @@ struct hda_ops {
 	int (*response)(struct hda_codec_inst *hci, uint32_t response,
 		uint8_t unsol);
 	int (*transfer)(struct hda_codec_inst *hci, uint8_t stream,
-		uint8_t dir, uint8_t *buf, size_t count);
+		uint8_t dir, uint8_t *buf, size_t count, uint64_t generation);
+	void (*transfer_error)(struct hda_codec_inst *hci, uint8_t stream,
+		uint8_t dir, uint64_t generation);
 };
 
 #define HDA_EMUL_SET(x)		DATA_SET(hda_codec_class_set, x)

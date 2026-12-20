@@ -99,6 +99,8 @@ static const struct config_option config_options[] = {
 	{ "pci.B.S.F.mtu", CONFIG_OPTION_INTEGER },
 	{ "pci.B.S.F.play", CONFIG_OPTION_STRING },
 	{ "pci.B.S.F.rec", CONFIG_OPTION_STRING },
+	{ "pci.B.S.F.period_frames", CONFIG_OPTION_INTEGER },
+	{ "pci.B.S.F.buffer_periods", CONFIG_OPTION_INTEGER },
 
 	{ "pci.B.S.F.serial", CONFIG_OPTION_STRING },
 	{ "pci.B.S.F.rfb", CONFIG_OPTION_STRING },
@@ -116,6 +118,12 @@ static const struct config_option config_options[] = {
 	{ "pci.B.S.F.target.N", CONFIG_OPTION_STRING },
 	{ "pci.B.S.F.iid", CONFIG_OPTION_INTEGER },
 	{ "pci.B.S.F.slot.N.device", CONFIG_OPTION_STRING },
+	{ "pci.B.S.F.slot.N.bus", CONFIG_OPTION_INTEGER },
+	{ "pci.B.S.F.slot.N.address", CONFIG_OPTION_INTEGER },
+	{ "pci.B.S.F.slot.N.vendor", CONFIG_OPTION_STRING },
+	{ "pci.B.S.F.slot.N.product", CONFIG_OPTION_STRING },
+	{ "pci.B.S.F.slot.N.serial", CONFIG_OPTION_STRING },
+	{ "pci.B.S.F.slot.N.plugtime", CONFIG_OPTION_INTEGER },
 };
 
 static const char *

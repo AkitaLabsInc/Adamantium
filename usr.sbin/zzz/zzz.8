@@ -14,6 +14,7 @@
 .Nd suspend the system
 .Sh SYNOPSIS
 .Nm
+.Op Fl H
 .Sh DESCRIPTION
 The
 .Nm
@@ -25,6 +26,12 @@ The specific sleep method used
 is determined by the
 .Va kern.power.suspend
 sysctl.
+.Pp
+The
+.Fl H
+option requests hibernation using the sleep type configured by
+.Va kern.power.hibernate .
+The kernel must support that sleep type.
 .Sh SEE ALSO
 .Xr acpi 4 ,
 .Xr acpiconf 8

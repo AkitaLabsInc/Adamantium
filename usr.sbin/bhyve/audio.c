@@ -36,6 +36,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
 #include <assert.h>
@@ -54,6 +55,8 @@ struct audio {
 	int fd;
 	uint8_t dir;
 	uint8_t inited;
+	unsigned period_frames;
+	unsigned periods;
 	char dev_name[64];
 };
 
@@ -67,17 +70,16 @@ struct audio {
  * @dir - dir = 1 for write mode, dir = 0 for read mode
  */
 struct audio *
-audio_init(const char *dev_name, uint8_t dir)
+audio_init(const char *dev_name, uint8_t dir, unsigned period_frames,
+    unsigned periods)
 {
 	struct audio *aud = NULL;
 #ifndef WITHOUT_CAPSICUM
 	cap_rights_t rights;
 	cap_ioctl_t cmds[] = {
 	    SNDCTL_DSP_RESET, SNDCTL_DSP_SETFMT, SNDCTL_DSP_CHANNELS,
-	    SNDCTL_DSP_SPEED,
-#ifdef DEBUG_HDA
+	    SNDCTL_DSP_SPEED, SNDCTL_DSP_SETFRAGMENT,
 	    SNDCTL_DSP_GETOSPACE, SNDCTL_DSP_GETISPACE,
-#endif
 	};
 #endif
 	size_t nlen;
@@ -98,8 +100,11 @@ audio_init(const char *dev_name, uint8_t dir)
 	}
 
 	aud->dir = dir;
+	aud->period_frames = period_frames;
+	aud->periods = periods;
 
-	aud->fd = open(aud->dev_name, aud->dir ? O_WRONLY : O_RDONLY, 0);
+	aud->fd = open(aud->dev_name,
+	    (aud->dir ? O_WRONLY : O_RDONLY) | O_NONBLOCK | O_CLOEXEC, 0);
 	if (aud->fd == -1) {
 		DPRINTF("Failed to open dev: %s, errno: %d",
 		    aud->dev_name, errno);
@@ -108,7 +113,7 @@ audio_init(const char *dev_name, uint8_t dir)
 	}
 
 #ifndef WITHOUT_CAPSICUM
-	cap_rights_init(&rights, CAP_IOCTL, CAP_READ, CAP_WRITE);
+	cap_rights_init(&rights, CAP_IOCTL, CAP_READ, CAP_WRITE, CAP_EVENT);
 	if (caph_rights_limit(aud->fd, &rights) == -1)
 		errx(EX_OSERR, "Unable to apply rights for sandbox");
 	if (caph_ioctls_limit(aud->fd, cmds, nitems(cmds)) == -1)
@@ -116,6 +121,15 @@ audio_init(const char *dev_name, uint8_t dir)
 #endif
 
 	return aud;
+}
+
+void
+audio_destroy(struct audio *aud)
+{
+	if (aud != NULL) {
+		close(aud->fd);
+		free(aud);
+	}
 }
 
 /*
@@ -129,9 +143,9 @@ audio_set_params(struct audio *aud, struct audio_params *params)
 	int audio_fd;
 	int format, channels, rate;
 	int err;
-#if DEBUG_HDA == 1
 	audio_buf_info info;
-#endif
+	unsigned bytes, shift;
+	int fragment;
 
 	assert(aud);
 	assert(params);
@@ -201,17 +215,55 @@ audio_set_params(struct audio *aud, struct audio_params *params)
 		return -1;
 	}
 
-#if DEBUG_HDA == 1
-	err = ioctl(audio_fd, aud->dir ? SNDCTL_DSP_GETOSPACE :
-	    SNDCTL_DSP_GETISPACE, &info);
-	if (err == -1) {
-		DPRINTF("Fail to get audio buf info errno: %d", errno);
-		return -1;
+	if (aud->period_frames != 0) {
+		bytes = aud->period_frames * params->frame_size;
+		for (shift = 4; shift < 16 && (1U << shift) < bytes; shift++)
+			;
+		fragment = (aud->periods << 16) | shift;
+		if (ioctl(audio_fd, SNDCTL_DSP_SETFRAGMENT, &fragment) == -1)
+			warn("HDA %s: cannot set requested OSS fragments", aud->dev_name);
+		if (ioctl(audio_fd, aud->dir ? SNDCTL_DSP_GETOSPACE :
+		    SNDCTL_DSP_GETISPACE, &info) == 0)
+			fprintf(stderr, "HDA %s: %d fragments of %d bytes (%.2f ms total at %d Hz)\n",
+			    aud->dev_name, info.fragstotal, info.fragsize,
+			    1000.0 * info.fragstotal * info.fragsize /
+			    (params->rate * params->frame_size), params->rate);
 	}
-	DPRINTF("fragstotal: 0x%x fragsize: 0x%x",
-	    info.fragstotal, info.fragsize);
-#endif
 	return 0;
+}
+
+/*
+ * OSS may return partial I/O or EAGAIN. Poll in short intervals so a
+ * guest stream stop/reset can cancel the transfer without waiting for a
+ * stalled sound device. A dead backend cannot spin or terminate the VM.
+ */
+static int
+audio_wait(struct audio *aud, const _Atomic uint64_t *active,
+    uint64_t generation)
+{
+	struct pollfd pfd = { .fd = aud->fd,
+	    .events = aud->dir ? POLLOUT : POLLIN };
+	int i, ready;
+
+	for (i = 0; i < 100; i++) {
+		if (atomic_load_explicit(active, memory_order_acquire) != generation) {
+			errno = ECANCELED;
+			return (-1);
+		}
+		ready = poll(&pfd, 1, 10);
+		if (ready > 0) {
+			if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+				errno = EIO;
+				return (-1);
+			}
+			if (pfd.revents & pfd.events)
+				return (0);
+		} else if (ready < 0 && errno != EINTR) {
+			return (-1);
+		}
+	}
+	errno = ETIMEDOUT;
+	return (-1);
 }
 
 /*
@@ -221,7 +273,8 @@ audio_set_params(struct audio *aud, struct audio_params *params)
  * @count - the number of bytes in buffer
  */
 int
-audio_playback(struct audio *aud, const uint8_t *buf, size_t count)
+audio_playback(struct audio *aud, const uint8_t *buf, size_t count,
+    const _Atomic uint64_t *active, uint64_t generation)
 {
 	ssize_t len;
 	size_t total;
@@ -234,13 +287,25 @@ audio_playback(struct audio *aud, const uint8_t *buf, size_t count)
 	audio_fd = aud->fd;
 	assert(audio_fd != -1);
 
-	for (total = 0; total < count; total += len) {
-		len = write(audio_fd, buf + total, count - total);
-		if (len < 0) {
-			DPRINTF("Fail to write to fd: %d, errno: %d",
-			    audio_fd, errno);
-			return -1;
+	for (total = 0; total < count;) {
+		if (atomic_load_explicit(active, memory_order_acquire) != generation) {
+			errno = ECANCELED;
+			return (-1);
 		}
+		len = write(audio_fd, buf + total, count - total);
+		if (len < 0 && errno == EINTR)
+			continue;
+		if (len < 0 && errno == EAGAIN) {
+			if (audio_wait(aud, active, generation) != 0)
+				return (-1);
+			continue;
+		}
+		if (len <= 0) {
+			if (len == 0)
+				errno = EIO;
+			return (-1);
+		}
+		total += len;
 	}
 
 	return 0;
@@ -255,7 +320,8 @@ audio_playback(struct audio *aud, const uint8_t *buf, size_t count)
  * Returns -1 on error and 0 on success
  */
 int
-audio_record(struct audio *aud, uint8_t *buf, size_t count)
+audio_record(struct audio *aud, uint8_t *buf, size_t count,
+    const _Atomic uint64_t *active, uint64_t generation)
 {
 	ssize_t len;
 	size_t total;
@@ -268,13 +334,25 @@ audio_record(struct audio *aud, uint8_t *buf, size_t count)
 	audio_fd = aud->fd;
 	assert(audio_fd != -1);
 
-	for (total = 0; total < count; total += len) {
-		len = read(audio_fd, buf + total, count - total);
-		if (len < 0) {
-			DPRINTF("Fail to write to fd: %d, errno: %d",
-			    audio_fd, errno);
-			return -1;
+	for (total = 0; total < count;) {
+		if (atomic_load_explicit(active, memory_order_acquire) != generation) {
+			errno = ECANCELED;
+			return (-1);
 		}
+		len = read(audio_fd, buf + total, count - total);
+		if (len < 0 && errno == EINTR)
+			continue;
+		if (len < 0 && errno == EAGAIN) {
+			if (audio_wait(aud, active, generation) != 0)
+				return (-1);
+			continue;
+		}
+		if (len <= 0) {
+			if (len == 0)
+				errno = EIO;
+			return (-1);
+		}
+		total += len;
 	}
 
 	return 0;

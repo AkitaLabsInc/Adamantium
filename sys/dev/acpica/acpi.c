@@ -198,6 +198,7 @@ static const char	*acpi_sstate_to_sname(int sstate);
 static int	acpi_suspend_state_sysctl(SYSCTL_HANDLER_ARGS);
 static int	acpi_sleep_state_sysctl(SYSCTL_HANDLER_ARGS);
 static int	acpi_stype_sysctl(SYSCTL_HANDLER_ARGS);
+static int	acpi_pending_stype_sysctl(SYSCTL_HANDLER_ARGS);
 static int	acpi_debug_objects_sysctl(SYSCTL_HANDLER_ARGS);
 static int	acpi_stype_to_sstate(const struct acpi_softc *const sc,
 		     const enum power_stype stype);
@@ -733,6 +734,7 @@ acpi_attach(device_t dev)
     /* Flag our initial states. */
     sc->acpi_enabled = TRUE;
     sc->acpi_stype = POWER_STYPE_AWAKE;
+    sc->acpi_next_stype = POWER_STYPE_AWAKE;
     sc->acpi_sleep_disabled = TRUE;
 
     /* Create the control device */
@@ -754,6 +756,20 @@ acpi_attach(device_t dev)
 	CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_MPSAFE,
 	sc, 0, acpi_supported_sleep_state_sysctl, "A",
 	"List supported ACPI sleep states.");
+    SYSCTL_ADD_PROC(&sc->acpi_sysctl_ctx, SYSCTL_CHILDREN(sc->acpi_sysctl_tree),
+	OID_AUTO, "pending_sleep_type",
+	CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_MPSAFE,
+	sc, 0, acpi_pending_stype_sysctl, "A",
+	"Pending sleep type, or awake when no transition is pending.");
+    SYSCTL_ADD_U64(&sc->acpi_sysctl_ctx, SYSCTL_CHILDREN(sc->acpi_sysctl_tree),
+	OID_AUTO, "sleep_successes", CTLFLAG_RD, &sc->acpi_sleep_successes, 0,
+	"Completed sleep/resume transitions.");
+    SYSCTL_ADD_U64(&sc->acpi_sysctl_ctx, SYSCTL_CHILDREN(sc->acpi_sysctl_tree),
+	OID_AUTO, "sleep_failures", CTLFLAG_RD, &sc->acpi_sleep_failures, 0,
+	"Failed sleep transitions.");
+    SYSCTL_ADD_U64(&sc->acpi_sysctl_ctx, SYSCTL_CHILDREN(sc->acpi_sysctl_tree),
+	OID_AUTO, "sleep_bounces", CTLFLAG_RD, &sc->acpi_sleep_bounces, 0,
+	"Completed diagnostic suspend bounces.");
     SYSCTL_ADD_PROC(&sc->acpi_sysctl_ctx, SYSCTL_CHILDREN(sc->acpi_sysctl_tree),
 	OID_AUTO, "power_button_state",
 	CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_MPSAFE,
@@ -3437,7 +3453,7 @@ acpi_ReqSleepState(struct acpi_softc *sc, enum power_stype stype)
 #if defined(__amd64__)
     ACPI_STATUS status;
 
-    if (stype < POWER_STYPE_AWAKE || stype >= POWER_STYPE_COUNT)
+    if (stype <= POWER_STYPE_AWAKE || stype >= POWER_STYPE_COUNT)
 	return (EINVAL);
     if (!sc->acpi_supported_stypes[stype])
 	return (EOPNOTSUPP);
@@ -3446,16 +3462,18 @@ acpi_ReqSleepState(struct acpi_softc *sc, enum power_stype stype)
      * If a reboot/shutdown/suspend request is already in progress or
      * suspend is blocked due to an upcoming shutdown, just return.
      */
-    if (rebooting || sc->acpi_next_stype != POWER_STYPE_AWAKE ||
-	suspend_blocked)
-	return (0);
-
-    /* Wait until sleep is enabled. */
-    while (sc->acpi_sleep_disabled) {
+    for (;;) {
+	ACPI_LOCK(acpi);
+	if (rebooting || sc->acpi_next_stype != POWER_STYPE_AWAKE ||
+	    suspend_blocked) {
+	    ACPI_UNLOCK(acpi);
+	    return (0);
+	}
+	if (!sc->acpi_sleep_disabled)
+	    break;
+	ACPI_UNLOCK(acpi);
 	AcpiOsSleep(1000);
     }
-
-    ACPI_LOCK(acpi);
 
     sc->acpi_next_stype = stype;
 
@@ -3740,6 +3758,7 @@ acpi_EnterSleepState(struct acpi_softc *sc, enum power_stype stype)
     ACPI_STATUS status;
     enum acpi_sleep_state slp_state;
     int acpi_sstate;
+    bool slept;
 
     ACPI_FUNCTION_TRACE_U32((char *)(uintptr_t)__func__, stype);
 
@@ -3852,6 +3871,7 @@ acpi_EnterSleepState(struct acpi_softc *sc, enum power_stype stype)
      * process.  This handles both the error and success cases.
      */
 backout:
+    slept = (slp_state & ACPI_SS_SLEPT) != 0;
     if ((slp_state & ACPI_SS_GPE_SET) != 0) {
 	acpi_wake_prep_walk(sc, stype);
 	sc->acpi_stype = POWER_STYPE_AWAKE;
@@ -3882,7 +3902,15 @@ backout:
 	acpi_enable_fixed_events(sc);
 	slp_state &= ~ACPI_SS_SLEPT;
     }
+    ACPI_LOCK(acpi);
     sc->acpi_next_stype = POWER_STYPE_AWAKE;
+    if (ACPI_FAILURE(status) || !slept)
+	sc->acpi_sleep_failures++;
+    else if (acpi_susp_bounce)
+	sc->acpi_sleep_bounces++;
+    else
+	sc->acpi_sleep_successes++;
+    ACPI_UNLOCK(acpi);
 
     if (ACPI_FAILURE(status))
 	device_printf(sc->acpi_dev, "Sleep state %s failed: %s\n",
@@ -4725,6 +4753,18 @@ acpi_sleep_state_sysctl(SYSCTL_HANDLER_ARGS)
 	    *state_field = new_sstate;
     }
     return (error);
+}
+
+static int
+acpi_pending_stype_sysctl(SYSCTL_HANDLER_ARGS)
+{
+    struct acpi_softc *sc = arg1;
+    char name[POWER_STYPE_NAME_LEN];
+
+    ACPI_LOCK(acpi);
+    strlcpy(name, power_stype_to_name(sc->acpi_next_stype), sizeof(name));
+    ACPI_UNLOCK(acpi);
+    return (sysctl_handle_string(oidp, name, sizeof(name), req));
 }
 
 static int

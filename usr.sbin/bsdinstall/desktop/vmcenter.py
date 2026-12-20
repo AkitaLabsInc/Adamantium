@@ -18,6 +18,7 @@ import time
 # supports running this component directly.
 sys.path.append("/usr/local/libexec/freebsd-desktop")
 from rfbclient import ConsoleSession
+from sharedframe import SharedFrameSession, region_size, shared_endpoint
 from vmagent import valid_name, VIEW_ROOT, VMM_ROOT
 
 from PyQt6.QtCore import QEvent, QProcess, QProcessEnvironment, QRectF, Qt, QTimer
@@ -429,6 +430,8 @@ class VMCenter(QMainWindow):
         self.guests = {}
         self.selected = None
         self.session = None
+        self.shared_probe = None
+        self.shared_retry_at = 0.0
         self.want_console = False
         self.retry_at = 0.0
         self.launches = {}
@@ -528,7 +531,7 @@ class VMCenter(QMainWindow):
         layout.addWidget(self.lifecycle)
 
         self.tabs = QTabWidget()
-        self.tabs.addTab(self.make_console_tab(), "Console")
+        self.tabs.addTab(self.make_console_tab(), "Display")
         self.tabs.addTab(self.make_stream_tab(), "GPU stream")
         self.tabs.addTab(self.make_details_tab(), "Details")
         self.tabs.currentChanged.connect(lambda _: self.canvas.release_input())
@@ -549,6 +552,9 @@ class VMCenter(QMainWindow):
         layout = QVBoxLayout(tab)
         layout.setContentsMargins(8, 8, 8, 8)
         tools = QHBoxLayout()
+        self.display_source = QComboBox()
+        self.display_source.currentIndexChanged.connect(self.change_display_source)
+        tools.addWidget(self.display_source)
         self.connect_button = button("Connect", self.toggle_console, "network-connect", True)
         self.fit_button = button("Actual size", self.toggle_fit, "zoom-original")
         self.full_button = button("Full screen", self.fullscreen, "view-fullscreen")
@@ -713,9 +719,34 @@ class VMCenter(QMainWindow):
             self.update_controls()
 
         guest = self.current_guest()
-        if self.want_console and guest and guest.endpoint and self.session is None:
-            if time.monotonic() >= self.retry_at:
+        if (self.want_console and guest and self.display_source.currentData() == "auto"
+                and not self.shared_mode and self.shared_probe is None
+                and guest.managed and guest.present and time.monotonic() >= self.shared_retry_at):
+            size = region_size(guest.settings.get("shared_size"))
+            endpoint = shared_endpoint(guest.vm)
+            if endpoint and size:
+                self.shared_probe = SharedFrameSession(endpoint, size)
+                self.shared_probe.start()
+        if self.want_console and guest and self.session is None and time.monotonic() >= self.retry_at:
+            if self.shared_mode and guest.managed and guest.present:
+                size = region_size(guest.settings.get("shared_size"))
+                endpoint = shared_endpoint(guest.vm)
+                if endpoint and size and guest.settings.get("shared_view") == "managed":
+                    self.open_shared_display(endpoint, size)
+            elif not self.shared_mode and guest.endpoint:
                 self.open_console(guest.endpoint)
+
+    @property
+    def shared_mode(self):
+        return (self.display_source.currentData() == "shared" or
+                isinstance(self.session, SharedFrameSession))
+
+    def change_display_source(self):
+        wanted = self.want_console
+        self.disconnect_console()
+        self.want_console = wanted
+        self.retry_at = 0.0
+        self.refresh()
 
     def select_guest(self, current, previous):
         self.disconnect_console()
@@ -725,10 +756,21 @@ class VMCenter(QMainWindow):
         self.stream_host.clear()
         self.stream_app.setText("Desktop")
         self.stream_status.clear()
+        self.display_source.blockSignals(True)
+        self.display_source.clear()
+        if (guest and guest.settings.get("console") == "managed" and
+                guest.settings.get("shared_view") == "managed"):
+            self.display_source.addItem("Auto display", "auto")
+        if guest and guest.settings.get("console") == "managed":
+            self.display_source.addItem("Firmware console", "console")
+        if guest and guest.settings.get("shared_view") == "managed":
+            self.display_source.addItem("Shared GPU display", "shared")
+        self.display_source.blockSignals(False)
+        self.display_source.setEnabled(self.display_source.count() > 1)
         if guest:
             self.stream_host.setEditText(guest.settings.get("stream_host", ""))
             self.stream_app.setText(guest.settings.get("stream_app", "Desktop"))
-            if guest.settings.get("console") == "managed":
+            if self.display_source.count():
                 self.want_console = True
                 self.tabs.setCurrentIndex(0)
             elif guest.settings.get("stream_host") or guest.settings.get("agent") == "managed":
@@ -766,15 +808,19 @@ class VMCenter(QMainWindow):
             self.stream_status.setText(
                 "Sunshine must be running in the guest desktop session."
                 if moonlight else "Install the FreeBSD moonlight-qt package to enable GPU streaming.")
-        console = bool(guest and guest.settings.get("console") == "managed")
+        console = bool(guest and guest.settings.get(
+            "shared_view" if self.shared_mode else "console") == "managed")
         self.connect_button.setEnabled(console)
         self.connect_button.setText("Disconnect" if self.want_console else "Connect")
-        self.cad_button.setEnabled(self.session is not None)
+        self.cad_button.setEnabled(self.session is not None and not self.shared_mode)
+        self.compression.setEnabled(not self.shared_mode and console)
         if not self.session:
             if not guest:
                 self.canvas.notice = "No VM selected"
             elif not console:
                 self.canvas.notice = "This profile has no emulated console. Use its GPU display or stream."
+            elif self.shared_mode and self.want_console:
+                self.canvas.notice = "Waiting for the shared GPU display…"
             elif self.want_console:
                 self.canvas.notice = "Waiting for the managed console…"
             else:
@@ -786,6 +832,7 @@ class VMCenter(QMainWindow):
             self.details.setText(
                 f"Profile  {guest.profile or 'Manual / active session'}\n"
                 f"Console  {guest.settings.get('console', 'off')}    "
+                f"Shared display  {guest.settings.get('shared_view', 'off')}    "
                 f"Agent  {guest.settings.get('agent', 'off')}    "
                 f"Host cores reserved  {guest.settings.get('host_cores', 'Manual')}\n"
                 f"Configured PCI devices  {devices}\n"
@@ -801,6 +848,19 @@ class VMCenter(QMainWindow):
         self.canvas.notice = "Connecting to console…"
         self.canvas.update()
         self.session.start()
+        self.display_timer.setInterval(16)
+        self.update_controls()
+
+    def open_shared_display(self, endpoint, size):
+        self.session = SharedFrameSession(endpoint, size)
+        # Physical passthrough HID or the GPU stream handles input; the
+        # shared frame device is opened read-only by this unprivileged GUI.
+        self.canvas.session = None
+        self.last_rates = (0, 0, time.monotonic())
+        self.canvas.notice = "Waiting for the guest capture producer…"
+        self.canvas.update()
+        self.display_timer.setInterval(4)
+        self.session.start()
         self.update_controls()
 
     def disconnect_console(self, clear=True):
@@ -809,7 +869,12 @@ class VMCenter(QMainWindow):
         if self.session is not None:
             self.session.stop()
             self.session = None
+        if self.shared_probe is not None:
+            self.shared_probe.stop()
+            self.shared_probe = None
+        self.shared_retry_at = 0.0
         self.canvas.session = None
+        self.display_timer.setInterval(16)
         self.console_status.setText("Disconnected")
         if clear:
             self.canvas.clear_frame()
@@ -830,12 +895,30 @@ class VMCenter(QMainWindow):
             self.refresh()
 
     def display_update(self):
+        if self.shared_probe is not None:
+            ready = self.shared_probe.snapshot()
+            if ready.frame is not None and self.shared_probe.is_alive():
+                self.canvas.release_input()
+                if self.session is not None:
+                    self.session.stop()
+                self.session = self.shared_probe
+                self.shared_probe = None
+                self.canvas.session = None
+                self.canvas.show_frame(ready.frame)
+                self.last_rates = (ready.updates, ready.wire_bytes, time.monotonic())
+                self.display_timer.setInterval(4)
+                self.update_controls()
+            elif not self.shared_probe.is_alive():
+                self.shared_probe = None
+                self.shared_retry_at = time.monotonic() + 2
         if self.session is None:
             return
         snapshot = self.session.snapshot()
         if snapshot.frame is not None:
             self.canvas.show_frame(snapshot.frame)
         notice = "" if snapshot.connected and not self.canvas.image.isNull() else snapshot.message
+        if self.shared_mode and snapshot.connected and snapshot.age > 2:
+            notice = "Waiting for the next captured frame…"
         if notice != self.canvas.notice:
             self.canvas.notice = notice
             self.canvas.update()
@@ -845,11 +928,15 @@ class VMCenter(QMainWindow):
             rate = (snapshot.updates - frames) / elapsed
             mbps = (snapshot.wire_bytes - bytes_) * 8 / elapsed / 1000000
             if snapshot.connected:
+                if self.shared_mode:
+                    transport = (f"{mbps / 8:.1f} MB/s shared   ·   "
+                                 f"{snapshot.dropped} skipped frames   ·   View only")
+                else:
+                    transport = (f"{mbps:.1f} Mb/s   ·   "
+                                 f"{'Zlib' if self.compression.isChecked() else 'Raw'}")
                 self.console_status.setText(
                     f"{self.canvas.image.width()} × {self.canvas.image.height()}   ·   "
-                    f"{rate:.1f} updates/s   ·   {mbps:.1f} Mb/s   ·   "
-                    f"{'Zlib' if self.compression.isChecked() else 'Raw'}"
-                )
+                    f"{rate:.1f} updates/s   ·   {transport}")
             self.last_rates = (snapshot.updates, snapshot.wire_bytes, time.monotonic())
         if not self.session.is_alive():
             self.canvas.release_input()

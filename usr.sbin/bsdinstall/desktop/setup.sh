@@ -175,7 +175,9 @@ install -m 0555 "$assets/linuxbox-create.sh" "$localbase/libexec/freebsd-desktop
 install -m 0555 "$assets/disks.py" "$localbase/bin/desktop-disks"
 install -m 0555 "$assets/vmcenter.py" "$localbase/bin/vmcenter"
 install -m 0444 "$assets/rfbclient.py" "$localbase/libexec/freebsd-desktop/rfbclient.py"
+install -m 0444 "$assets/sharedframe.py" "$localbase/libexec/freebsd-desktop/sharedframe.py"
 install -m 0555 "$assets/vmagent.py" "$localbase/libexec/freebsd-desktop/vmagent.py"
+install -m 0555 "$assets/vmsleep.py" "$localbase/libexec/freebsd-desktop/vmsleep.py"
 install -m 0555 "$assets/session.sh" "$localbase/libexec/freebsd-desktop/session"
 install -m 0555 "$assets/desktop-sleep.sh" "$localbase/etc/rc.d/desktop_sleep"
 for entry in disks bluetooth gaming vmcenter updates communications; do
@@ -200,6 +202,9 @@ if [ -r "$target/usr/share/examples/bhyve/vmprofile.sh" ]; then
 fi
 if [ -r "$target/usr/share/examples/bhyve/vmcache.py" ]; then
 	install -m 0555 "$target/usr/share/examples/bhyve/vmcache.py" "$localbase/sbin/vmcache"
+fi
+if [ -r "$target/usr/share/examples/bhyve/vmbench.py" ]; then
+	install -m 0555 "$target/usr/share/examples/bhyve/vmbench.py" "$localbase/bin/vmbench"
 fi
 
 in_target /usr/sbin/sysrc dbus_enable=YES linux_enable=YES \

@@ -258,14 +258,79 @@ An application can mmap the named host device and guest BAR with the
 configured length and a shared, synchronized buffer protocol.
 
 The device implements the plain, polling-style IVSHMEM memory interface.
-Applications own their synchronization, buffer format and capture pipeline.
 The memory is VM-private device RAM, with a host mapping for an authorized
-process. GPU DMA into the region, peer interrupts, cross-VM servers, and
-live VM checkpoints with external writers require further implementation.
-A Linux/Windows capture producer and a FreeBSD client using a compatible
-shared-frame protocol remain hardware integration work.
+process. To view the GPU-accelerated Linux desktop through VM Center, select
+a region such as 128M and add to the profile:
+
+    shared_view=managed
+
+The runner enables ivshmem.viewer and publishes the actual region length.
+The device node is readable by wheel and writable by root. The guest
+producer and viewer implement a versioned two-slot BGRA frame protocol with
+ordered publication and sequence validation. The viewer skips stale frames
+and displays the most recent complete image. GPU DMA into the region,
+peer interrupts, cross-VM servers and live checkpoints with external writers
+require additional engineering.
+
+Copy vmframe.c, vmframe.h and vmframe-capture.py from this examples directory
+into the Linux guest and build the publisher:
+
+    cc -O2 -std=c11 vmframe.c -o vmframe
+    lspci -nn -d 1af4:1110
+
+Locate BAR2 at /sys/bus/pci/devices/<guest-BDF>/resource2. Prefer resource2_wc
+when the guest exposes the write-combining mapping. Give only the desktop
+capture user write access to that specific BAR. Run the producer in the
+guest desktop session. On a ScreenCast-capable desktop install Python
+GObject, GStreamer, its video/app bindings and PipeWire plugin, and run:
+
+    python3 vmframe-capture.py "$BAR" 128 2560 1440 --fps 120 --publisher ./vmframe
+
+Select the monitor in the portal dialog, then select Shared GPU display in
+VM Center. For X11 an alternative capture pipeline is:
+
+    ffmpeg -f x11grab -framerate 60 -video_size 1920x1080 -i "$DISPLAY" \
+        -pix_fmt bgra -f rawvideo - | ./vmframe publish "$BAR" 128 1920 1080
+
+This path preserves the guest GPU acceleration and avoids video compression
+on the host/guest display connection. Capture readback, CPU copies, and Qt
+presentation contribute to its latency. Use direct physical input devices
+with the shared viewer. Sunshine/Moonlight provides integrated audio and
+remote HID, while a direct GPU display is available for latency comparison.
 
 Specification: https://www.qemu.org/docs/master/specs/ivshmem-spec.html
+
+Independent USB devices
+-----------------------
+
+Use the hostusb xHCI backend to assign a selected HID, Bluetooth adapter,
+or another suitable USB device without handing over the host controller.
+For example, after finding a device with usbconfig:
+
+    pci.0.8.0.device=xhci
+    pci.0.8.0.slot.1.device=hostusb
+    pci.0.8.0.slot.1.bus=1
+    pci.0.8.0.slot.1.address=5
+    pci.0.8.0.slot.1.vendor=0x1234
+    pci.0.8.0.slot.1.product=0x5678
+    #pci.0.8.0.slot.1.serial=actual-device-serial
+
+Substitute the actual device identity. The managed profile reserves the
+USB address, records its plug generation and original driver mask using
+vmusb, detaches the selected device's interface drivers, and restores them
+after shutdown or recovery. If the device disappears, the journal cannot
+reattach a replacement device at the same address. For manual bhyve use,
+release its native interface drivers before launch.
+
+The backend queues control, interrupt and bulk transfers asynchronously
+using native libusb. Guest buffers stay within xHCI ownership, and only
+bounded private buffers are held by the physical transfer worker. Endpoint
+stop/reset cancels pending physical submissions, and removal updates the
+virtual port. Current device support is through SuperSpeed with the active
+physical configuration and alternate setting zero. For VR headsets,
+isochronous audio/video, USB streams and devices requiring physical
+reenumeration or alternate setting changes, assign the whole PCI USB
+controller and use its native Linux driver.
 
 ZFS read working set
 --------------------
@@ -347,6 +412,47 @@ iperf3 against a known peer for storage and network testing. Measure cold
 and repeated game launches with cache warming enabled and disabled. Observe
 ZFS ARC pressure, host responsiveness and interrupts on the host with
 vmcache status, zpool iostat and vmstat -i.
+
+Use vmbench.py to keep comparable records of native and VM runs. Both
+records use the same workload and settings identifiers, with MangoHud
+frame-time CSV, latency_us CSV, fio JSON, iperf3 JSON or a vmframe probe:
+
+    python3 vmbench.py record --target native --workload game-test \
+        --settings '1440p 120Hz same driver and game build' \
+        --frametimes native.csv --output native.json
+    python3 vmbench.py record --target guest --workload game-test \
+        --settings '1440p 120Hz same driver and game build' \
+        --frametimes guest.csv --output guest.json
+    python3 vmbench.py compare native.json guest.json
+
+The same vmframe executable measures scheduled and actual round-trip
+latency with a single clock. Stop capture before using the probe region.
+For a guest probe, run the guest responder, then the root host requester:
+
+    # Linux guest (same region size as the profile)
+    ./vmframe pong "$BAR" 128
+    # FreeBSD host
+    sudo vmframe ping /dev/vmm.io/cachyos.ivshmem 128 30 1000 > guest-probe.json
+
+For a native reference on the same bare-metal Linux system create a scratch
+128 MiB file with truncate, run pong on that file and run ping against the
+same file from another process. Pin each process to matching physical cores
+when comparing CPU-placement settings. The probe counts missed deadlines
+and records p50, p95, p99, p99.9 and maximum scheduled and request-to-response
+latencies. It measures shared-memory IPC and scheduling, while an external
+input-to-photon test measures the complete display and device chain.
+
+Host sleep and workspace recovery
+---------------------------------
+
+With the desktop installation, sudo desktopctl sleep --guests verifies
+the agents for all running profiles, gracefully shuts them down, waits for
+the ownership journals to retire, and guards the registry while the host
+is sleeping. After wake the service restarts the recorded profiles.
+sleep-status and sleep-recover expose and retry an interrupted transaction.
+The same workflow is used with hibernate when the configured kernel sleep
+type is supported. The software hibernation kernel/EFI implementation
+continues upstream.
 
 Snapshots and hardware verification
 -----------------------------------

@@ -27,6 +27,19 @@ get_config_value_node(const nvlist_t *node __unused, const char *name)
 	return (NULL);
 }
 
+bool
+get_config_bool_node_default(const nvlist_t *node __unused,
+    const char *name __unused, bool value)
+{
+	return (value);
+}
+
+const char *
+vm_get_name(struct vmctx *ctx __unused)
+{
+	return ("ivshmem-test");
+}
+
 void *
 vm_create_devmem(struct vmctx *ctx __unused, int segid, const char *name,
     size_t len)

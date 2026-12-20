@@ -854,13 +854,14 @@ le_scan(int s, int argc, char *argv[])
 	void *enable;
 	int64_t deadline, now;
 	int ch, duration = 10, count = 1, printed = 0, n, result, stop_result;
+	int interval = 160, window = 80;
 	int enable_ocf, enable_size, saved_errno;
 	bool active = false, automatic = false, extended = false, coded = false;
-	bool verbose = false;
+	bool verbose = false, duplicates = false;
 
 	optreset = 1;
 	optind = 0;
-	while ((ch = getopt(argc, argv, "aAEcn:t:v")) != -1) {
+	while ((ch = getopt(argc, argv, "aAEcDi:n:t:vw:")) != -1) {
 		switch (ch) {
 		case 'a':
 			active = true;
@@ -873,6 +874,19 @@ le_scan(int s, int argc, char *argv[])
 			break;
 		case 'c':
 			coded = true;
+			break;
+		case 'D':
+			duplicates = true;
+			break;
+		case 'i':
+			interval = strtonum(optarg, 4, 65535, &errstr);
+			if (errstr != NULL)
+				return (USAGE);
+			break;
+		case 'w':
+			window = strtonum(optarg, 4, 65535, &errstr);
+			if (errstr != NULL)
+				return (USAGE);
 			break;
 		case 'n':
 			count = strtonum(optarg, 0, INT_MAX, &errstr);
@@ -891,7 +905,7 @@ le_scan(int s, int argc, char *argv[])
 			return (USAGE);
 		}
 	}
-	if (optind != argc || (coded && !extended) ||
+	if (optind != argc || window > interval || (coded && !extended) ||
 	    (automatic && (extended || coded)))
 		return (USAGE);
 	if (count == 0)
@@ -920,11 +934,13 @@ le_scan(int s, int argc, char *argv[])
 			return (FAILED);
 		}
 	}
+	if (!extended && interval > 0x4000)
+		return (USAGE);
 	if (extended) {
 		ext.scanning_phys = NG_HCI_LE_SCAN_PHY_1M;
 		ext.phys[0].scan_type = active;
-		ext.phys[0].scan_interval = htole16(160);
-		ext.phys[0].scan_window = htole16(80);
+		ext.phys[0].scan_interval = htole16(interval);
+		ext.phys[0].scan_window = htole16(window);
 		n = 1;
 		if (coded) {
 			ext.scanning_phys |= NG_HCI_LE_SCAN_PHY_CODED;
@@ -936,19 +952,19 @@ le_scan(int s, int argc, char *argv[])
 		    n * sizeof(ext.phys[0]));
 		enable_ocf = NG_HCI_OCF_LE_SET_EXT_SCAN_ENABLE;
 		ext_enable.enable = 1;
-		ext_enable.filter_duplicates = 1;
+		ext_enable.filter_duplicates = !duplicates;
 		ext_enable.duration = htole16(duration * 100);
 		enable = &ext_enable;
 		enable_size = sizeof(ext_enable);
 	} else {
 		legacy.le_scan_type = active;
-		legacy.le_scan_interval = htole16(160);
-		legacy.le_scan_window = htole16(80);
+		legacy.le_scan_interval = htole16(interval);
+		legacy.le_scan_window = htole16(window);
 		result = scan_command(s, NG_HCI_OCF_LE_SET_SCAN_PARAMETERS,
 		    &legacy, sizeof(legacy));
 		enable_ocf = NG_HCI_OCF_LE_SET_SCAN_ENABLE;
 		legacy_enable.le_scan_enable = 1;
-		legacy_enable.filter_duplicates = 1;
+		legacy_enable.filter_duplicates = !duplicates;
 		enable = &legacy_enable;
 		enable_size = sizeof(legacy_enable);
 	}
@@ -1575,8 +1591,9 @@ struct hci_command le_commands[] = {
   },
   {
 	  "le_scan",
-	  "le_scan [-a] [-A | -E [-c]] [-v] [-n reports] [-t seconds]\n"
-	  "Do an LE scan",
+	  "le_scan [-aD] [-A | -E [-c]] [-v] [-n reports] [-t seconds]\n"
+	  "        [-i interval] [-w window] (0.625 ms units)\n"
+	  "Do an LE scan; -D report duplicates",
 	  &le_scan
   },
   {

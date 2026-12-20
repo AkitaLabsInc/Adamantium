@@ -29,6 +29,9 @@
 
 #include <sys/cdefs.h>
 #include <pthread.h>
+#include <err.h>
+#include <errno.h>
+#include <stdbool.h>
 #include <pthread_np.h>
 #include <unistd.h>
 
@@ -137,29 +140,25 @@
  * HDA Audio Context data structures
  */
 
-typedef void (*transfer_func_t)(void *arg);
-typedef int (*setup_func_t)(void *arg);
-
 struct hda_audio_ctxt {
 	char name[64];
-	uint8_t run;
 	uint8_t started;
-	void *priv;
+	uint8_t dir;
+	uint8_t stream;
+	_Atomic uint64_t generation;
+	struct audio_params params;
+	struct hda_codec_inst *hci;
+	struct audio *aud;
 	pthread_t tid;
 	pthread_mutex_t mtx;
 	pthread_cond_t cond;
-	setup_func_t do_setup;
-	transfer_func_t do_transfer;
 };
-
-/*
- * HDA Audio Context module function declarations
- */
 
 static void *hda_audio_ctxt_thr(void *arg);
 static int hda_audio_ctxt_init(struct hda_audio_ctxt *actx, const char *tname,
-    transfer_func_t do_transfer, setup_func_t do_setup, void *priv);
-static int hda_audio_ctxt_start(struct hda_audio_ctxt *actx);
+    struct hda_codec_inst *hci, struct audio *aud, uint8_t dir);
+static int hda_audio_ctxt_start(struct hda_audio_ctxt *actx,
+    uint8_t stream, uint64_t generation, const struct audio_params *params);
 static int hda_audio_ctxt_stop(struct hda_audio_ctxt *actx);
 
 /*
@@ -172,7 +171,6 @@ typedef uint32_t (*verb_func_t)(struct hda_codec_softc *sc, uint16_t verb,
 				    uint16_t payload);
 
 struct hda_codec_stream {
-	uint8_t buf[HDA_CODEC_BUF_SIZE];
 	uint8_t channel;
 	uint16_t fmt;
 	uint8_t stream;
@@ -207,18 +205,14 @@ static int hda_codec_init(struct hda_codec_inst *hci, const char *play,
 static int hda_codec_reset(struct hda_codec_inst *hci);
 static int hda_codec_command(struct hda_codec_inst *hci, uint32_t cmd_data);
 static int hda_codec_notify(struct hda_codec_inst *hci, uint8_t run,
-    uint8_t stream, uint8_t dir);
+    uint8_t stream, uint8_t dir, uint64_t generation);
 
 static int hda_codec_parse_format(uint16_t fmt, struct audio_params *params);
 
 static uint32_t hda_codec_audio_output_nid(struct hda_codec_softc *sc,
     uint16_t verb, uint16_t payload);
-static void hda_codec_audio_output_do_transfer(void *arg);
-static int hda_codec_audio_output_do_setup(void *arg);
 static uint32_t hda_codec_audio_input_nid(struct hda_codec_softc *sc,
     uint16_t verb, uint16_t payload);
-static void hda_codec_audio_input_do_transfer(void *arg);
-static int hda_codec_audio_input_do_setup(void *arg);
 
 static uint32_t hda_codec_audio_inout_nid(struct hda_codec_stream *st,
     uint16_t verb, uint16_t payload);
@@ -393,7 +387,6 @@ hda_codec_init(struct hda_codec_inst *hci, const char *play,
 {
 	struct hda_codec_softc *sc = NULL;
 	struct hda_codec_stream *st = NULL;
-	int err;
 
 	if (!(play || rec))
 		return (-1);
@@ -418,46 +411,36 @@ hda_codec_init(struct hda_codec_inst *hci, const char *play,
 	sc->verb_handlers = hda_codec_verb_handlers;
 	DPRINTF("HDA Codec nodes: %d", sc->no_nodes);
 
-	/*
-	 * Initialize the Audio Output stream
-	 */
 	if (play) {
 		st = &sc->streams[HDA_CODEC_STREAM_OUTPUT];
-
-		err = hda_audio_ctxt_init(&st->actx, "hda-audio-output",
-			hda_codec_audio_output_do_transfer,
-			hda_codec_audio_output_do_setup, sc);
-		assert(!err);
-
-		st->aud = audio_init(play, 1);
-		if (!st->aud) {
-			DPRINTF("Fail to init the output audio player");
-			return (-1);
-		}
+		st->aud = audio_init(play, 1, hci->period_frames, hci->periods);
+		if (st->aud == NULL)
+			goto fail;
 	}
-
-	/*
-	 * Initialize the Audio Input stream
-	 */
 	if (rec) {
 		st = &sc->streams[HDA_CODEC_STREAM_INPUT];
-
-		err = hda_audio_ctxt_init(&st->actx, "hda-audio-input",
-			hda_codec_audio_input_do_transfer,
-			hda_codec_audio_input_do_setup, sc);
-		assert(!err);
-
-		st->aud = audio_init(rec, 0);
-		if (!st->aud) {
-			DPRINTF("Fail to init the input audio player");
-			return (-1);
-		}
+		st->aud = audio_init(rec, 0, hci->period_frames, hci->periods);
+		if (st->aud == NULL)
+			goto fail;
+	}
+	if (play) {
+		st = &sc->streams[HDA_CODEC_STREAM_OUTPUT];
+		hda_audio_ctxt_init(&st->actx, "hda-audio-output", hci, st->aud, 1);
+	}
+	if (rec) {
+		st = &sc->streams[HDA_CODEC_STREAM_INPUT];
+		hda_audio_ctxt_init(&st->actx, "hda-audio-input", hci, st->aud, 0);
 	}
 
 	sc->hci = hci;
 	hci->priv = sc;
 
 	return (0);
+fail:
+	audio_destroy(sc->streams[HDA_CODEC_STREAM_OUTPUT].aud);
+	audio_destroy(sc->streams[HDA_CODEC_STREAM_INPUT].aud);
+	free(sc);
+	return (-1);
 }
 
 static int
@@ -478,6 +461,7 @@ hda_codec_reset(struct hda_codec_inst *hci)
 
 	for (i = 0; i < HDA_CODEC_STREAMS_COUNT; i++) {
 		st = &sc->streams[i];
+		hda_audio_ctxt_stop(&st->actx);
 		st->left_gain = HDA_CODEC_AMP_NUMSTEPS;
 		st->right_gain = HDA_CODEC_AMP_NUMSTEPS;
 		st->left_mute = HDA_CODEC_SET_AMP_GAIN_MUTE_MUTE;
@@ -577,39 +561,20 @@ hda_codec_command(struct hda_codec_inst *hci, uint32_t cmd_data)
 
 static int
 hda_codec_notify(struct hda_codec_inst *hci, uint8_t run,
-    uint8_t stream, uint8_t dir)
+    uint8_t stream, uint8_t dir, uint64_t generation)
 {
-	struct hda_codec_softc *sc = NULL;
-	struct hda_codec_stream *st = NULL;
-	struct hda_audio_ctxt *actx = NULL;
-	int i;
-	int err;
+	struct hda_codec_softc *sc = hci->priv;
+	struct hda_codec_stream *st = &sc->streams[dir ?
+	    HDA_CODEC_STREAM_OUTPUT : HDA_CODEC_STREAM_INPUT];
+	struct audio_params params;
 
-	assert(hci);
-	assert(stream);
-
-	sc = (struct hda_codec_softc *)hci->priv;
-	assert(sc);
-
-	i = dir ? HDA_CODEC_STREAM_OUTPUT : HDA_CODEC_STREAM_INPUT;
-	st = &sc->streams[i];
-
-	DPRINTF("run: %d, stream: 0x%x, st->stream: 0x%x dir: %d",
-	    run, stream, st->stream, dir);
-
-	if (stream != st->stream) {
-		DPRINTF("Stream not found");
-		return (0);
-	}
-
-	actx = &st->actx;
-
-	if (run)
-		err = hda_audio_ctxt_start(actx);
-	else
-		err = hda_audio_ctxt_stop(actx);
-
-	return (err);
+	if (!st->actx.started || stream == 0 || stream != st->stream)
+		return (-1);
+	if (!run)
+		return (hda_audio_ctxt_stop(&st->actx));
+	if (hda_codec_parse_format(st->fmt, &params) != 0)
+		return (-1);
+	return (hda_audio_ctxt_start(&st->actx, stream, generation, &params));
 }
 
 static int
@@ -641,15 +606,17 @@ hda_codec_parse_format(uint16_t fmt, struct audio_params *params)
 	switch (fmt & HDA_CODEC_FMT_BITS_MASK) {
 	case HDA_CODEC_FMT_BITS_8:
 		params->format = AFMT_U8;
+		params->frame_size = 1;
 		break;
 	case HDA_CODEC_FMT_BITS_16:
 		params->format = AFMT_S16_LE;
+		params->frame_size = 2;
 		break;
 	case HDA_CODEC_FMT_BITS_24:
-		params->format = AFMT_S24_LE;
-		break;
+		/* HDA carries 24-bit samples in 32-bit containers. */
 	case HDA_CODEC_FMT_BITS_32:
 		params->format = AFMT_S32_LE;
+		params->frame_size = 4;
 		break;
 	default:
 		DPRINTF("Unknown format bits: 0x%x",
@@ -659,6 +626,7 @@ hda_codec_parse_format(uint16_t fmt, struct audio_params *params)
 
 	/* Compute the Number of Channels */
 	params->channels = (fmt & HDA_CODEC_FMT_CHAN_MASK) + 1;
+	params->frame_size *= params->channels;
 
 	return (0);
 }
@@ -675,55 +643,6 @@ hda_codec_audio_output_nid(struct hda_codec_softc *sc, uint16_t verb,
 	return (res);
 }
 
-static void
-hda_codec_audio_output_do_transfer(void *arg)
-{
-	const struct hda_ops *hops = NULL;
-	struct hda_codec_softc *sc = (struct hda_codec_softc *)arg;
-	struct hda_codec_inst *hci = NULL;
-	struct hda_codec_stream *st = NULL;
-	struct audio *aud = NULL;
-	int err;
-
-	hci = sc->hci;
-	assert(hci);
-
-	hops = hci->hops;
-	assert(hops);
-
-	st = &sc->streams[HDA_CODEC_STREAM_OUTPUT];
-	aud = st->aud;
-
-	err = hops->transfer(hci, st->stream, 1, st->buf, sizeof(st->buf));
-	if (err)
-		return;
-
-	err = audio_playback(aud, st->buf, sizeof(st->buf));
-	assert(!err);
-}
-
-static int
-hda_codec_audio_output_do_setup(void *arg)
-{
-	struct hda_codec_softc *sc = (struct hda_codec_softc *)arg;
-	struct hda_codec_stream *st = NULL;
-	struct audio *aud = NULL;
-	struct audio_params params;
-	int err;
-
-	st = &sc->streams[HDA_CODEC_STREAM_OUTPUT];
-	aud = st->aud;
-
-	err = hda_codec_parse_format(st->fmt, &params);
-	if (err)
-		return (-1);
-
-	DPRINTF("rate: %d, channels: %d, format: 0x%x",
-	    params.rate, params.channels, params.format);
-
-	return (audio_set_params(aud, &params));
-}
-
 static uint32_t
 hda_codec_audio_input_nid(struct hda_codec_softc *sc, uint16_t verb,
     uint16_t payload)
@@ -734,53 +653,6 @@ hda_codec_audio_input_nid(struct hda_codec_softc *sc, uint16_t verb,
 	res = hda_codec_audio_inout_nid(st, verb, payload);
 
 	return (res);
-}
-
-static void
-hda_codec_audio_input_do_transfer(void *arg)
-{
-	const struct hda_ops *hops = NULL;
-	struct hda_codec_softc *sc = (struct hda_codec_softc *)arg;
-	struct hda_codec_inst *hci = NULL;
-	struct hda_codec_stream *st = NULL;
-	struct audio *aud = NULL;
-	int err;
-
-	hci = sc->hci;
-	assert(hci);
-
-	hops = hci->hops;
-	assert(hops);
-
-	st = &sc->streams[HDA_CODEC_STREAM_INPUT];
-	aud = st->aud;
-
-	err = audio_record(aud, st->buf, sizeof(st->buf));
-	assert(!err);
-
-	hops->transfer(hci, st->stream, 0, st->buf, sizeof(st->buf));
-}
-
-static int
-hda_codec_audio_input_do_setup(void *arg)
-{
-	struct hda_codec_softc *sc = (struct hda_codec_softc *)arg;
-	struct hda_codec_stream *st = NULL;
-	struct audio *aud = NULL;
-	struct audio_params params;
-	int err;
-
-	st = &sc->streams[HDA_CODEC_STREAM_INPUT];
-	aud = st->aud;
-
-	err = hda_codec_parse_format(st->fmt, &params);
-	if (err)
-		return (-1);
-
-	DPRINTF("rate: %d, channels: %d, format: 0x%x",
-	    params.rate, params.channels, params.format);
-
-	return (audio_set_params(aud, &params));
 }
 
 static uint32_t
@@ -831,6 +703,8 @@ hda_codec_audio_inout_nid(struct hda_codec_stream *st, uint16_t verb,
 		res = (st->stream << 4) | st->channel;
 		break;
 	case HDA_CMD_VERB_SET_CONV_STREAM_CHAN:
+		if (st->stream != ((payload >> 4) & 0x0f))
+			hda_audio_ctxt_stop(&st->actx);
 		st->channel = payload & 0x0f;
 		st->stream = (payload >> 4) & 0x0f;
 		DPRINTF("st->channel: 0x%x st->stream: 0x%x",
@@ -863,87 +737,110 @@ static void *
 hda_audio_ctxt_thr(void *arg)
 {
 	struct hda_audio_ctxt *actx = arg;
+	struct audio_params params;
+	_Alignas(uint32_t) uint8_t buf[HDA_CODEC_BUF_SIZE];
+	uint64_t generation, configured = 0;
+	uint8_t stream;
+	size_t count;
+	int error;
 
-	DPRINTF("Start Thread: %s", actx->name);
-
-	pthread_mutex_lock(&actx->mtx);
-	while (1) {
-		while (!actx->run)
+	for (;;) {
+		pthread_mutex_lock(&actx->mtx);
+		while ((generation = atomic_load(&actx->generation)) == 0)
 			pthread_cond_wait(&actx->cond, &actx->mtx);
+		stream = actx->stream;
+		params = actx->params;
+		pthread_mutex_unlock(&actx->mtx);
 
-		actx->do_transfer(actx->priv);
+		error = 0;
+		if (generation != configured) {
+			error = audio_set_params(actx->aud, &params);
+			if (error == 0)
+				configured = generation;
+		}
+		/* DMA operates on dwords, OSS on complete sample frames. */
+		count = sizeof(buf) - sizeof(buf) % params.frame_size;
+		while (count % sizeof(uint32_t) != 0)
+			count -= params.frame_size;
+		if (error == 0 && atomic_load(&actx->generation) == generation) {
+			if (actx->dir) {
+				error = actx->hci->hops->transfer(actx->hci,
+				    stream, 1, buf, count, generation);
+				if (error == 0)
+					error = audio_playback(actx->aud, buf, count,
+					    &actx->generation, generation);
+			} else {
+				error = audio_record(actx->aud, buf, count,
+				    &actx->generation, generation);
+				if (error == 0)
+					error = actx->hci->hops->transfer(actx->hci,
+					    stream, 0, buf, count, generation);
+			}
+		}
+		if (error != 0) {
+			bool failed;
+
+			pthread_mutex_lock(&actx->mtx);
+			failed = atomic_load(&actx->generation) == generation;
+			if (failed) {
+				atomic_store(&actx->generation, 0);
+			}
+			pthread_mutex_unlock(&actx->mtx);
+			if (failed) {
+				warnx("%s: audio stream stopped after backend or DMA error",
+				    actx->name);
+				actx->hci->hops->transfer_error(actx->hci, stream,
+				    actx->dir, generation);
+			}
+		}
 	}
-	pthread_mutex_unlock(&actx->mtx);
-
-	pthread_exit(NULL);
 	return (NULL);
 }
 
 static int
 hda_audio_ctxt_init(struct hda_audio_ctxt *actx, const char *tname,
-    transfer_func_t do_transfer, setup_func_t do_setup, void *priv)
+    struct hda_codec_inst *hci, struct audio *aud, uint8_t dir)
 {
-	int err;
-
-	assert(actx);
-	assert(tname);
-	assert(do_transfer);
-	assert(do_setup);
-	assert(priv);
+	int error;
 
 	memset(actx, 0, sizeof(*actx));
-
-	actx->run = 0;
-	actx->do_transfer = do_transfer;
-	actx->do_setup = do_setup;
-	actx->priv = priv;
-	if (strlen(tname) < sizeof(actx->name))
-		memcpy(actx->name, tname, strlen(tname) + 1);
-	else
-		strcpy(actx->name, "unknown");
-
-	err = pthread_mutex_init(&actx->mtx, NULL);
-	assert(!err);
-
-	err = pthread_cond_init(&actx->cond, NULL);
-	assert(!err);
-
-	err = pthread_create(&actx->tid, NULL, hda_audio_ctxt_thr, actx);
-	assert(!err);
-
+	atomic_init(&actx->generation, 0);
+	actx->hci = hci;
+	actx->aud = aud;
+	actx->dir = dir;
+	snprintf(actx->name, sizeof(actx->name), "%s", tname);
+	error = pthread_mutex_init(&actx->mtx, NULL);
+	if (error == 0)
+		error = pthread_cond_init(&actx->cond, NULL);
+	if (error == 0)
+		error = pthread_create(&actx->tid, NULL, hda_audio_ctxt_thr, actx);
+	if (error != 0)
+		errc(1, error, "cannot create HDA audio worker");
 	pthread_set_name_np(actx->tid, tname);
-
 	actx->started = 1;
-
 	return (0);
 }
 
 static int
-hda_audio_ctxt_start(struct hda_audio_ctxt *actx)
+hda_audio_ctxt_start(struct hda_audio_ctxt *actx, uint8_t stream,
+    uint64_t generation, const struct audio_params *params)
 {
-	int err = 0;
-
-	assert(actx);
-	assert(actx->started);
-
-	/* The stream is supposed to be stopped */
-	if (actx->run)
-		return (-1);
-
 	pthread_mutex_lock(&actx->mtx);
-	err = (* actx->do_setup)(actx->priv);
-	if (!err) {
-		actx->run = 1;
-		pthread_cond_signal(&actx->cond);
-	}
+	actx->stream = stream;
+	actx->params = *params;
+	atomic_store(&actx->generation, generation);
+	pthread_cond_signal(&actx->cond);
 	pthread_mutex_unlock(&actx->mtx);
-
-	return (err);
+	return (0);
 }
 
 static int
 hda_audio_ctxt_stop(struct hda_audio_ctxt *actx)
 {
-	actx->run = 0;
+	if (actx->started) {
+		pthread_mutex_lock(&actx->mtx);
+		atomic_store(&actx->generation, 0);
+		pthread_mutex_unlock(&actx->mtx);
+	}
 	return (0);
 }

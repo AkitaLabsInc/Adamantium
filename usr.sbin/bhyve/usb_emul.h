@@ -52,7 +52,7 @@ struct usb_devemu {
 	int	ue_usbspeed;	/* usb device speed */
 
 	/* instance creation */
-	void	*(*ue_probe)(struct usb_hci *hci, nvlist_t *nvl);
+	void	*(*ue_probe)(struct usb_hci *hci, const nvlist_t *nvl);
 	int	(*ue_init)(void *sc);
 
 	/* handlers */
@@ -62,6 +62,8 @@ struct usb_devemu {
 	int	(*ue_reset)(void *sc);
 	int	(*ue_remove)(void *sc);
 	int	(*ue_stop)(void *sc);
+	/* Cancel a submitted transfer without retaining guest DMA pointers. */
+	void	(*ue_cancel)(void *sc, int endpoint);
 	int	(*ue_snapshot)(void *scarg, struct vm_snapshot_meta *meta);
 };
 #define	USB_EMUL_SET(x)		DATA_SET(usb_emu_set, x)
@@ -113,6 +115,12 @@ struct usb_data_xfer {
 	int	ndata;				/* # of data items */
 	int	head;
 	int	tail;
+	int	completion;
+	int	completed;
+	uint32_t completed_bytes;
+	uint32_t residual;
+	int	short_reported;
+	int	short_seen;
 	pthread_mutex_t mtx;
 };
 
@@ -141,6 +149,10 @@ enum USB_ERRCODE {
 			memset((x)->data, 0, sizeof((x)->data));	\
 			(x)->ndata = 0;					\
 			(x)->head = (x)->tail = 0;			\
+			(x)->completed = 0;				\
+			(x)->completed_bytes = (x)->residual = 0;	\
+			(x)->short_reported = 0;			\
+			(x)->short_seen = 0;				\
 		} while (0)
 
 #define	USB_DATA_XFER_LOCK(x)	do {					\

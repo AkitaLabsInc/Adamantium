@@ -295,7 +295,7 @@ umouse_event(uint8_t button, int x, int y, void *arg)
 }
 
 static void *
-umouse_probe(struct usb_hci *hci, nvlist_t *nvl __unused)
+umouse_probe(struct usb_hci *hci, const nvlist_t *nvl __unused)
 {
 	struct umouse_softc *sc;
 
@@ -363,6 +363,8 @@ umouse_request(void *scarg, struct usb_data_xfer *xfer)
 	value = UGETW(xfer->ureq->wValue);
 	index = UGETW(xfer->ureq->wIndex);
 	len = UGETW(xfer->ureq->wLength);
+	if (data != NULL && len > data->blen)
+		len = data->blen;
 
 	DPRINTF(("umouse_request: port %d, type 0x%x, req 0x%x, val 0x%x, "
 	         "idx 0x%x, len %u",
@@ -757,9 +759,11 @@ umouse_data_handler(void *scarg, struct usb_data_xfer *xfer, int dir,
 			sc->newdata = 0;
 
 			data->processed = 1;
-			data->bdone += 6;
-			memcpy(udata, &sc->um_report, 6);
-			data->blen = len - 6;
+			int transferred = len < 6 ? len : 6;
+
+			data->bdone += transferred;
+			memcpy(udata, &sc->um_report, transferred);
+			data->blen = len - transferred;
 			if (data->blen > 0)
 				err = USB_ERR_SHORT_XFER;
 		}

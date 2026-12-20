@@ -226,6 +226,59 @@ class AgentTests(PeerTest):
 
 
 class ViewerTests(unittest.TestCase):
+    def test_automatic_shared_display(self):
+        from unittest.mock import patch
+        from rfbclient import Frame, Status
+        from sharedframe import SharedStatus
+        from vmcenter import QApplication, Guest, VMCenter
+
+        class Console:
+            def __init__(self, *args):
+                self.stopped = False
+
+            def start(self):
+                pass
+
+            def stop(self):
+                self.stopped = True
+
+            def snapshot(self):
+                return Status(True, "", 0, 0, None)
+
+            def is_alive(self):
+                return not self.stopped
+
+        class Shared(Console):
+            def __init__(self, *args):
+                super().__init__()
+                self.frame = Frame(2, 2, b"\x00\x00\xff\xff" * 4)
+
+            def snapshot(self):
+                frame, self.frame = self.frame, None
+                return SharedStatus(True, "", 1, 16, frame, 0, 0)
+
+        class Window(VMCenter):
+            def refresh_metrics(self):
+                pass
+
+        app = QApplication.instance() or QApplication([])
+        guest = Guest("profile/gaming", "cachyos", "gaming",
+                      {"console": "managed", "shared_view": "managed",
+                       "shared_size": str(64 * 1024 ** 2)}, (), (), True,
+                      "running", True, Path("/tmp/console.sock"))
+        with patch("vmcenter.ConsoleSession", Console), patch("vmcenter.SharedFrameSession", Shared), \
+                patch("vmcenter.shared_endpoint", return_value=Path("/tmp/shared")):
+            window = Window("gaming", discovery=lambda: [guest])
+            firmware = window.session
+            self.assertIsInstance(firmware, Console)
+            self.assertFalse(window.shared_mode)
+            window.display_update()
+            self.assertTrue(firmware.stopped)
+            self.assertTrue(window.shared_mode)
+            self.assertEqual(window.canvas.image.width(), 2)
+            self.assertFalse(window.cad_button.isEnabled())
+            window.close()
+
     def test_stream_arguments(self):
         from vmcenter import stream_args
         args = stream_args("192.168.50.10", "Desktop", "3840x2160", 120, 100,

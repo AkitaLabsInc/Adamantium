@@ -1,12 +1,26 @@
 PACKAGE=	tests
 
+.include <src.opts.mk>
+
 ATF_TESTS_SH+=	bhyve_test
 
 PLAIN_TESTS_C+=	virtio_pci_test block_if_test netmap_tx_test ivshmem_test
+PLAIN_TESTS_C+=	xhci_transfer_test
+SRCS.xhci_transfer_test=	xhci_transfer_test.c usb_emul.c
+CFLAGS.xhci_transfer_test=	-I${SRCTOP}/usr.sbin/bhyve -I${SRCTOP}/sys \
+	-I${SRCTOP}/sys/dev/usb/controller -ffunction-sections -fdata-sections
+LDFLAGS.xhci_transfer_test=	-Wl,--gc-sections
+LIBADD.xhci_transfer_test=	pthread
 SRCS.netmap_tx_test=	netmap_tx_test.c iov.c
 CFLAGS.netmap_tx_test=	-I${SRCTOP}/usr.sbin/bhyve -I${SRCTOP}/sys
 CFLAGS.ivshmem_test=	-I${SRCTOP}/usr.sbin/bhyve -I${SRCTOP}/sys
 LIBADD.ivshmem_test=	util
+.if ${MK_USB} != "no"
+PLAIN_TESTS_C+=	usb_host_test
+SRCS.usb_host_test=	usb_host_test.c usb_emul.c
+CFLAGS.usb_host_test=	-I${SRCTOP}/usr.sbin/bhyve -I${SRCTOP}/sys
+LIBADD.usb_host_test=	usb pthread nv
+.endif
 .if ${MACHINE_CPUARCH} == "amd64"
 PLAIN_TESTS_C+=	rfb_test
 CFLAGS.rfb_test=	-I${SRCTOP}/usr.sbin/bhyve -I${SRCTOP}/sys \

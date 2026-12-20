@@ -93,6 +93,8 @@ struct pptdev {
 	struct vm	*vm;			/* owner of this device */
 	bool		resetting;		/* reset in progress */
 	bool		suspended;
+	int		reset_error;		/* failed reset requires recovery */
+	int		reset_method;		/* most recent reset mechanism */
 	int		irq_cpu;		/* -1 selects normal interrupt routing */
 	TAILQ_ENTRY(pptdev)	next;
 	SLIST_ENTRY(pptdev)	vm_next;
@@ -129,6 +131,23 @@ SYSCTL_INT(_hw_vmm_ppt, OID_AUTO, devices, CTLFLAG_RD, &num_pptdevs, 0,
 
 static TAILQ_HEAD(, pptdev) pptdev_list = TAILQ_HEAD_INITIALIZER(pptdev_list);
 
+enum {
+	PPT_RESET_NONE,
+	PPT_RESET_FLR,
+	PPT_RESET_POWER,
+	PPT_RESET_RESUME,
+};
+
+static int ppt_wait_for_config(device_t dev);
+
+static bool
+ppt_config_ready(device_t dev)
+{
+	return (pci_read_config(dev, PCIR_VENDOR, 2) == pci_get_vendor(dev) &&
+	    pci_read_config(dev, PCIR_DEVICE, 2) == pci_get_device(dev) &&
+	    pci_read_config(dev, PCIR_COMMAND, 2) != 0xffff);
+}
+
 static int
 ppt_vm_sysctl(SYSCTL_HANDLER_ARGS)
 {
@@ -149,9 +168,22 @@ ppt_available_sysctl(SYSCTL_HANDLER_ARGS)
 	int available;
 
 	PPT_LOCK();
-	available = ppt->vm == NULL && !ppt->resetting && !ppt->suspended;
+	available = ppt->vm == NULL && !ppt->resetting && !ppt->suspended &&
+	    ppt->reset_error == 0 && ppt_config_ready(ppt->dev);
 	PPT_UNLOCK();
 	return (sysctl_handle_int(oidp, &available, 0, req));
+}
+
+static int
+ppt_reset_status_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	struct pptdev *ppt = arg1;
+	int value;
+
+	PPT_LOCK();
+	value = arg2 == 0 ? ppt->reset_error : ppt->reset_method;
+	PPT_UNLOCK();
+	return (sysctl_handle_int(oidp, &value, 0, req));
 }
 
 static int
@@ -251,6 +283,8 @@ ppt_attach(device_t dev)
 	TAILQ_INSERT_TAIL(&pptdev_list, ppt, next);
 	ppt->dev = dev;
 	ppt->irq_cpu = -1;
+	ppt->reset_error = 0;
+	ppt->reset_method = PPT_RESET_NONE;
 	PPT_UNLOCK();
 	SYSCTL_ADD_PROC(device_get_sysctl_ctx(dev),
 	    SYSCTL_CHILDREN(device_get_sysctl_tree(dev)), OID_AUTO, "vm",
@@ -264,6 +298,14 @@ ppt_attach(device_t dev)
 	    SYSCTL_CHILDREN(device_get_sysctl_tree(dev)), OID_AUTO, "irq_cpu",
 	    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, ppt, 0,
 	    ppt_irq_cpu_sysctl, "I", "Host CPU for MSI/MSI-X (-1 for automatic)");
+	SYSCTL_ADD_PROC(device_get_sysctl_ctx(dev),
+	    SYSCTL_CHILDREN(device_get_sysctl_tree(dev)), OID_AUTO, "reset_error",
+	    CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_MPSAFE, ppt, 0,
+	    ppt_reset_status_sysctl, "I", "Last reset or resume error");
+	SYSCTL_ADD_PROC(device_get_sysctl_ctx(dev),
+	    SYSCTL_CHILDREN(device_get_sysctl_tree(dev)), OID_AUTO, "reset_method",
+	    CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_MPSAFE, ppt, 1,
+	    ppt_reset_status_sysctl, "I", "Last reset (0=none, 1=FLR, 2=power, 3=resume)");
 
 	if (bootverbose)
 		device_printf(dev, "attached\n");
@@ -277,7 +319,7 @@ ppt_stop_dma(device_t dev)
 {
 	uint16_t cmd;
 
-	if (pci_read_config(dev, PCIR_VENDOR, 2) != pci_get_vendor(dev))
+	if (!ppt_config_ready(dev))
 		return (ENXIO);
 	cmd = pci_read_config(dev, PCIR_COMMAND, 2);
 	if (cmd == 0xffff)
@@ -287,7 +329,7 @@ ppt_stop_dma(device_t dev)
 	pci_write_config(dev, PCIR_COMMAND, cmd, 2);
 	cmd = pci_read_config(dev, PCIR_COMMAND, 2);
 	if (cmd == 0xffff || (cmd & PCIM_CMD_BUSMASTEREN) != 0 ||
-	    pci_read_config(dev, PCIR_VENDOR, 2) != pci_get_vendor(dev))
+	    !ppt_config_ready(dev))
 		return (EIO);
 	return (0);
 }
@@ -303,6 +345,10 @@ ppt_detach(device_t dev)
 
 	PPT_LOCK();
 	if (ppt->vm != NULL || ppt->resetting) {
+		error = EBUSY;
+		goto out;
+	}
+	if (ppt->reset_error != 0 || ppt->suspended) {
 		error = EBUSY;
 		goto out;
 	}
@@ -335,9 +381,16 @@ ppt_suspend(device_t dev)
 	if (ppt->vm != NULL || ppt->resetting)
 		error = EBUSY;
 	else {
-		/* Keep ppt attached and leave DMA isolated during the reset. */
-		(void)ppt_stop_dma(dev);
-		ppt->suspended = true;
+		/*
+		 * An idle function with inaccessible configuration may need
+		 * an upstream link reset. It is outside every DMA domain.
+		 * A responsive function that fails to disable DMA is unsafe.
+		 */
+		error = ppt_stop_dma(dev);
+		if (error == ENXIO)
+			error = 0;
+		if (error == 0)
+			ppt->suspended = true;
 	}
 	PPT_UNLOCK();
 	return (error);
@@ -350,12 +403,21 @@ ppt_resume(device_t dev)
 	int error;
 
 	PPT_LOCK();
-	if (ppt->vm != NULL || ppt->resetting)
-		error = EBUSY;
-	else {
-		error = ppt_stop_dma(dev);
-		ppt->suspended = error != 0;
+	if (ppt->vm != NULL || ppt->resetting) {
+		PPT_UNLOCK();
+		return (EBUSY);
 	}
+	ppt->resetting = true;
+	PPT_UNLOCK();
+	error = ppt_wait_for_config(dev);
+	if (error == 0)
+		error = ppt_stop_dma(dev);
+	PPT_LOCK();
+	ppt->suspended = error != 0;
+	ppt->reset_error = error;
+	ppt->reset_method = PPT_RESET_RESUME;
+	ppt->resetting = false;
+	wakeup(ppt);
 	PPT_UNLOCK();
 	return (error);
 }
@@ -551,50 +613,82 @@ ppt_is_mmio(struct vm *vm, vm_paddr_t gpa)
 
 /*
  * Wait for config space to become accessible before restoring PCI state.
- * A conventional reset can take up to a second to complete.
+ * Give NVIDIA functions additional time to return from a reset or a
+ * power transition. Check both IDs and the command register: a vendor
+ * response alone does not mean that configuration is usable.
  */
 static int
 ppt_wait_for_config(device_t dev)
 {
-	int ms;
+	int ms, timeout;
 
-	for (ms = 0; pci_read_config(dev, PCIR_VENDOR, 2) !=
-	    pci_get_vendor(dev); ms += 10) {
-		if (ms >= 1000)
+	timeout = pci_get_vendor(dev) == 0x10de ? 5000 : 1000;
+	for (ms = 0; !ppt_config_ready(dev); ms += 10) {
+		if (ms >= timeout)
 			return (ETIMEDOUT);
 		pause_sbt("pptrdy", mstosbt(10), 0, 0);
 	}
 	return (0);
 }
 
+/*
+ * Devices with no PM capability can still be usable with a prior bus
+ * reset or driver-managed initialization. Report the actual mechanism
+ * used, and verify both transitions when the capability is present.
+ */
 static int
-ppt_pci_reset(device_t dev)
+ppt_power_reset(device_t dev, int *method)
 {
-	uint16_t cmd;
-	int error;
+	int cap, error;
 
+	if (pci_find_cap(dev, PCIY_PMG, &cap) != 0)
+		return (0);
+	*method = PPT_RESET_POWER;
+	error = pci_set_powerstate(dev, PCI_POWERSTATE_D0);
+	if (error == 0)
+		error = ppt_wait_for_config(dev);
+	if (error != 0)
+		return (error);
+	error = pci_set_powerstate(dev, PCI_POWERSTATE_D3);
+	if (error == 0 && (!ppt_config_ready(dev) ||
+	    pci_get_powerstate(dev) != PCI_POWERSTATE_D3))
+		error = EIO;
+	/* Always try to return the isolated function to D0. */
+	if (pci_set_powerstate(dev, PCI_POWERSTATE_D0) != 0 && error == 0)
+		error = EIO;
+	if (error == 0)
+		error = ppt_wait_for_config(dev);
+	if (error == 0 && pci_get_powerstate(dev) != PCI_POWERSTATE_D0)
+		error = EIO;
+	return (error);
+}
+
+static int
+ppt_pci_reset(device_t dev, int *method)
+{
+	int error, ready;
+
+	*method = PPT_RESET_NONE;
 	error = ppt_wait_for_config(dev);
 	if (error != 0)
 		return (error);
-	cmd = pci_read_config(dev, PCIR_COMMAND, 2);
-	if (cmd == 0xffff)
-		return (EIO);
 	/* All guest interrupt resources have been released at this point. */
-	cmd |= PCIM_CMD_INTxDIS;
-	cmd &= ~(PCIM_CMD_PORTEN | PCIM_CMD_MEMEN | PCIM_CMD_BUSMASTEREN);
-	pci_write_config(dev, PCIR_COMMAND, cmd, 2);
+	error = ppt_stop_dma(dev);
+	if (error != 0)
+		return (error);
 	pci_save_state(dev);
-	if (!pcie_flr(dev,
+	if (pcie_flr(dev,
 	    max(pcie_get_max_completion_timeout(dev) / 1000, 10), true))
-		pci_power_reset(dev);
+		*method = PPT_RESET_FLR;
+	else
+		error = ppt_power_reset(dev, method);
 
-	error = ppt_wait_for_config(dev);
-	if (error == 0) {
+	ready = ppt_wait_for_config(dev);
+	if (ready == 0) {
 		pci_restore_state(dev);
-		if (pci_read_config(dev, PCIR_COMMAND, 2) == 0xffff)
-			error = EIO;
+		ready = ppt_stop_dma(dev);
 	}
-	return (error);
+	return (error != 0 ? error : ready);
 }
 
 static uint16_t
@@ -617,7 +711,7 @@ int
 ppt_assign_device(struct vm *vm, int bus, int slot, int func)
 {
 	struct pptdev *ppt;
-	int error;
+	int error, method;
 	uint16_t cmd;
 
 	PPT_LOCK();
@@ -625,16 +719,23 @@ ppt_assign_device(struct vm *vm, int bus, int slot, int func)
 	error = ppt_find(NULL, bus, slot, func, &ppt);
 	if (error != 0)
 		goto out_locked;
+	if (ppt->reset_error != 0) {
+		error = ppt->reset_error;
+		goto out_locked;
+	}
 
 	ppt->resetting = true;
 	ppt->vm = vm;
 
 	/* Release the lock to allow for longer reset cycles */
 	PPT_UNLOCK();
-	error = ppt_pci_reset(ppt->dev);
+	error = ppt_pci_reset(ppt->dev, &method);
 	PPT_LOCK();
+	ppt->reset_method = method;
+	ppt->reset_error = error;
 	if (error != 0) {
-		device_printf(ppt->dev, "config space unavailable after reset\n");
+		device_printf(ppt->dev, "reset failed (%d), recover link before reuse\n",
+		    error);
 		goto out_reset;
 	}
 	cmd = pci_read_config(ppt->dev, PCIR_COMMAND, 2);
@@ -664,7 +765,7 @@ int
 ppt_unassign_device(struct vm *vm, int bus, int slot, int func)
 {
 	struct pptdev *ppt;
-	int error, reset_error;
+	int error, reset_error, method;
 	uint16_t cmd;
 
 	PPT_LOCK();
@@ -686,10 +787,13 @@ ppt_unassign_device(struct vm *vm, int bus, int slot, int func)
 	ppt_teardown_msi(ppt);
 	ppt_teardown_msix(ppt);
 	/* ppt_pci_reset gates decode only after the MSI-X table teardown. */
-	reset_error = ppt_pci_reset(ppt->dev);
+	reset_error = ppt_pci_reset(ppt->dev, &method);
 	if (reset_error != 0)
-		device_printf(ppt->dev, "config space unavailable after reset\n");
+		device_printf(ppt->dev, "reset failed (%d), recover link before reuse\n",
+		    reset_error);
 	PPT_LOCK();
+	ppt->reset_method = method;
+	ppt->reset_error = reset_error;
 
 	error = iommu_remove_device(vm_iommu_domain(vm), ppt->dev,
 	    pci_get_rid(ppt->dev));

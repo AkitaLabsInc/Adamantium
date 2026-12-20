@@ -53,7 +53,7 @@ read_profile()
 {
 	vm_name= config= devices= resets= snapshots= jails= prepare= restore= host_cores=
 	cache_warm= irq_cpus=
-	console=off agent=off stream_host= stream_app=Desktop
+	console=off agent=off shared_view=off stream_host= stream_app=Desktop
 	while IFS= read -r line || [ -n "$line" ]; do
 		value=${line#*=}
 		case "$line" in
@@ -63,6 +63,10 @@ read_profile()
 		console=*)
 			case "$value" in managed|off) console=$value ;;
 			*) die "invalid console mode: $value" ;; esac
+			;;
+		shared_view=*)
+			case "$value" in managed|off) shared_view=$value ;;
+			*) die "invalid shared view mode: $value" ;; esac
 			;;
 		agent=*)
 			case "$value" in managed|off) agent=$value ;;
@@ -235,6 +239,7 @@ record_for()
 reset_link()
 {
 	local device="$1" action="$2" prefix members path bus member record
+	local attempt ready current
 	prefix=${device%:*}
 	prefix=${prefix%:*}:
 	path=$(devinfo -p "$device") || return 1
@@ -266,19 +271,42 @@ reset_link()
 	say "Resetting PCIe link on $bus ($members)"
 	# Keep the devices attached to ppt and DMA-isolated through the link reset.
 	devctl reset "$bus" || return 1
-	for member in $members; do
-		record=$(record_for "$member") || return 1
-		set -- $record
-		[ "$(pciconf -r "$member" 0)" = "$2" ] &&
-		    driver_is "$member" ppt && ppt_available "$member" || return 1
+	# Link training, configuration readiness and driver resume are separate.
+	# Wait for every function, including GPU audio/USB companions.
+	attempt=0
+	while [ "$attempt" -lt 50 ]; do
+		current=$(pciconf -l | awk -v prefix="$prefix" '
+		    { split($1, a, "@"); sub(/:$/, "", a[2]);
+		      if (index(a[2], prefix) == 1) print a[2] }')
+		[ "$current" = "$members" ] || {
+			say "PCIe topology changed during reset of $bus"
+			return 1
+		}
+		ready=1
+		for member in $members; do
+			record=$(record_for "$member") || return 1
+			set -- $record
+			identity_matches "$member" "$2" check &&
+			    driver_is "$member" ppt && ppt_available "$member" ||
+			    ready=0
+		done
+		[ "$ready" -eq 0 ] || return 0
+		attempt=$((attempt + 1))
+		sleep 0.1
 	done
+	say "PCIe functions on $bus did not recover; ownership journal retained"
+	return 1
 }
 
 reset_links()
 {
-	local device action="$1"
+	local device action="$1" prefix seen=
 	for device in $resets; do
+		prefix=${device%:*}
+		prefix=${prefix%:*}:
+		case " $seen " in *" $prefix "*) continue ;; esac
 		reset_link "$device" "$action" || return 1
+		seen="$seen $prefix"
 	done
 }
 
@@ -384,7 +412,9 @@ configure_view()
 {
 	view_dir="$view_root/$vm_name"
 	view_enabled=
-	if [ "$console" = off ] && [ "$agent" = off ] && [ -z "$stream_host" ]; then
+	shared_size=0
+	if [ "$console" = off ] && [ "$agent" = off ] &&
+	    [ "$shared_view" = off ] && [ -z "$stream_host" ]; then
 		return 0
 	fi
 	view_enabled=1
@@ -393,7 +423,8 @@ configure_view()
 	    die "managed view directory already exists: $view_dir"
 
 	config_dump=$(printf '%s\n' "$config_dump" | awk -F= \
-	    -v dir="$view_dir" -v console="$console" -v agent="$agent" '
+	    -v dir="$view_dir" -v console="$console" -v agent="$agent" \
+	    -v shared="$shared_view" '
 		function setting(k) { return k in cfg ? cfg[k] : ""; }
 		index($0, "=") > 0 && $0 !~ /^#/ {
 		    key = $1; value = substr($0, index($0,"=")+1);
@@ -411,11 +442,29 @@ configure_view()
 		        if (setting(key ".device") == "fbuf") {
 		            fb = key; frames++;
 		        }
+		        if (setting(key ".device") == "ivshmem") {
+		            region = key; regions++;
+		        }
 		        if (setting(key ".device") == "virtio-console")
 		            for (i = 0; i < 16; i++)
 		                if (setting(key ".port." i ".name") == "org.qemu.guest_agent.0") {
 		                    qga = key ".port." i; agents++;
 		                }
+		    }
+		    if (shared == "managed") {
+		        if (regions != 1) exit 1;
+		        size = toupper(setting(region ".size"));
+		        if (size == "") size = "64M";
+		        sub(/B$/, "", size);
+		        if (size ~ /^[0-9]+M$/)
+		            size = substr(size, 1, length(size)-1) * 1048576;
+		        else if (size ~ /^[0-9]+K$/)
+		            size = substr(size, 1, length(size)-1) * 1024;
+		        else if (size !~ /^[0-9]+$/) exit 1;
+		        for (nbytes = 1048576; nbytes < size && nbytes < 536870912; nbytes *= 2) {}
+		        if (nbytes != size) exit 1;
+		        cfg[region ".size"] = sprintf("%.0f", nbytes);
+		        cfg[region ".viewer"] = "true";
 		    }
 		    if (console == "managed") {
 		        if (frames != 1 || ((fb ".password") in cfg)) exit 1;
@@ -445,7 +494,15 @@ configure_view()
 		        if (key in cfg) { print key "=" cfg[key]; delete cfg[key]; }
 		    }
 		    for (key in cfg) print key "=" cfg[key];
-		}') || die "managed console needs one passwordless fbuf and managed agent needs an available PCI slot or one named port"
+		}') || die "invalid managed display or agent configuration (check fbuf, ivshmem and virtio-console settings)"
+	if [ "$shared_view" = managed ]; then
+		shared_size=$(printf '%s\n' "$config_dump" | awk -F= '
+		    $2 == "ivshmem" && $1 ~ /\.device$/ {
+		        region = $1; sub(/\.device$/, "", region);
+		    }
+		    { cfg[$1] = $2 }
+		    END { print cfg[region ".size"] }')
+	fi
 }
 
 publish_view()
@@ -508,9 +565,15 @@ profile_resources()
 	        if (key ~ /^pci\.[0-9]+\.[0-9]+\.[0-9]+\.device$/) {
 	            sub(/\.device$/, "", key); devices[key] = 1;
 	        }
+	        if (key ~ /^pci\.[0-9]+\.[0-9]+\.[0-9]+\.slot\.[0-9]+\.device$/ &&
+	            cfg[key] == "hostusb") {
+	            sub(/\.device$/, "", key); usb[key] = 1;
+	        }
 	    }
 	    END {
 	        add("file", "w", cfg["bootvars"]);
+	        for (dev in usb)
+	            add("usb", "w", cfg[dev ".bus"] "." cfg[dev ".address"]);
 	        for (dev in devices) {
 	            type = cfg[dev ".device"];
 	            if (type == "virtio-blk" || type == "nvme") {
@@ -554,7 +617,7 @@ profile_resources()
 		access=${line%%"$tab"*}
 		path=${line#*"$tab"}
 		case "$kind" in
-		net|rfb|netgraph-socket)
+		net|rfb|netgraph-socket|usb)
 			printf '%s\t%s:%s\n' "$access" "$kind" "$path"
 			continue
 			;;
@@ -578,6 +641,83 @@ profile_resources()
 $entries
 EOF
 )
+
+# vmusb checks the physical plug generation in the same open handle used
+# to detach or reattach host drivers. Record intent before either operation.
+prepare_usb()
+{
+	local slots slot entry bus address vendor product serial record key
+	usb_records=
+	slots=$(printf '%s\n' "$config_dump" | awk -F= '
+	    /^pci\.[0-9]+\.[0-9]+\.[0-9]+\.slot\.[0-9]+\.device=hostusb$/ {
+	        sub(/\.device$/, "", $1); print $1
+	    }')
+	[ -n "$slots" ] || return 0
+	command -v vmusb >/dev/null 2>&1 || die "hostusb requires vmusb"
+	for slot in $slots; do
+		entry=$(printf '%s\n' "$config_dump" | awk -F= -v slot="$slot" '
+		    index($1, slot ".") == 1 {
+		        cfg[substr($1, length(slot)+2)] = substr($0, index($0,"=")+1)
+		    }
+		    END {
+		        if (cfg["bus"] == "" || cfg["address"] == "" ||
+		            cfg["vendor"] == "" || cfg["product"] == "") exit 1;
+		        print cfg["bus"], cfg["address"], cfg["vendor"], cfg["product"];
+		    }') || die "hostusb requires bus, address, vendor and product"
+		set -- $entry
+		[ "$#" -eq 4 ] || die "invalid hostusb selector"
+		serial=$(printf '%s\n' "$config_dump" |
+		    awk -F= -v key="$slot.serial" '$1 == key { print substr($0,index($0,"=")+1) }')
+		record=$(vmusb plan "$1" "$2" "$3" "$4" "$serial") ||
+		    die "cannot plan hostusb ownership for $slot"
+		set -- $record
+		[ "$#" -eq 7 ] || die "invalid vmusb ownership record"
+		for key in "$@"; do
+			case "$key" in ''|*[!0-9]*) die "invalid vmusb identity" ;; esac
+		done
+		# Normalize selectors for cross-profile conflicts and give bhyve
+		# the exact generation verified before detaching any driver.
+		config_dump=$(printf '%s\n' "$config_dump" | awk -F= -v slot="$slot" \
+		    -v bus="$1" -v addr="$2" -v plugtime="$5" '
+		    $1 == slot ".bus" { print $1 "=" bus; next }
+		    $1 == slot ".address" { print $1 "=" addr; next }
+		    $1 == slot ".plugtime" { next }
+		    { print }
+		    END { print slot ".plugtime=" plugtime }')
+		usb_records="${usb_records}${record}
+"
+	done
+}
+
+claim_usb()
+{
+	local record
+	while IFS= read -r record; do
+		[ -n "$record" ] || continue
+		set -- $record
+		touch "$active/usb-$1.$2" || die "cannot record USB ownership"
+		vmusb detach "$@" || die "cannot detach host USB drivers on ugen$1.$2"
+	done < "$active/usb"
+}
+
+return_usb()
+{
+	local record status failed=0
+	[ -f "$active/usb" ] || return 0
+	while IFS= read -r record; do
+		[ -n "$record" ] || continue
+		set -- $record
+		[ -f "$active/usb-$1.$2" ] || continue
+		status=0
+		vmusb restore "$@" || status=$?
+		case "$status" in
+		0|69)	# Success or the original plug generation no longer exists.
+			rm -f "$active/usb-$1.$2" || failed=1 ;;
+		*) say "Cannot restore USB drivers on ugen$1.$2"; failed=1 ;;
+		esac
+	done < "$active/usb"
+	return "$failed"
+}
 
 prepare_resources()
 {
@@ -609,6 +749,7 @@ preflight()
 	    die "a readable UEFI boot ROM is required for monitor mode"
 	configure_view
 	plan_cpus
+	prepare_usb
 	prepare_resources
 	selected=$(printf '%s\n' "$config_dump" | awk -F= '
 	    $1 ~ /^pci\.[0-9]+\.[0-9]+\.[0-9]+\.(device|bus|slot|func|pptdev)$/ {
@@ -798,6 +939,7 @@ recover_session()
 	fi
 	publish_view recovering || :
 	stop_jails || failed=1
+	return_usb || failed=1
 	if [ -f "$active/needs-reset" ]; then
 		records=$(cat "$active/devices") || return 1
 		resets=$(cat "$active/resets") || return 1
@@ -819,7 +961,8 @@ recover_session()
 	    "$completed/active/devices" "$completed/active/resets" \
 	    "$completed/active/jails" "$completed/active/restore" \
 	    "$completed/active/hooks" "$completed/active/view" \
-	    "$completed/active/resources"
+	    "$completed/active/resources" "$completed/active/profile-path" \
+	    "$completed/active/usb"
 	rmdir "$completed/active" "$completed"
 }
 
@@ -970,9 +1113,13 @@ fi
 [ -c /dev/vmmctl ] || die "load the vmm kernel module first"
 action=$1
 read_profile "$2"
+profile_path=$(realpath "$2") || die "cannot resolve profile path"
 
 lock_vm
 lock_shared
+if [ "$action" = run ] && [ -e "$runtime/sleep.guard" ]; then
+	die "host sleep transaction is active; run desktopctl sleep-status"
+fi
 [ ! -d "$guest_dir/active" ] && [ "$vm_name" != "$(shared_vm)" ] ||
     die "previous VM profile requires recovery"
 active="$guest_dir/active"
@@ -991,6 +1138,8 @@ printf '%s\n' "$vm_name" > "$staging/vm" &&
     printf '%s\n' "$resets" > "$staging/resets" &&
     printf '%s\n' $jails > "$staging/jails" &&
     printf '%s\n' "$restore" > "$staging/restore" &&
+    printf '%s\n' "$profile_path" > "$staging/profile-path" &&
+    printf '%s' "$usb_records" > "$staging/usb" &&
     printf '%s\n' "$resources" > "$staging/resources" ||
     die "cannot record session"
 if [ -n "$prepare$restore" ]; then
@@ -1000,8 +1149,8 @@ if [ -n "$view_enabled" ]; then
 	profile_name=${2##*/}
 	profile_name=${profile_name%.profile}
 	valid_name "$profile_name" || profile_name="$vm_name"
-	printf 'vm=%s\nprofile=%s\nconsole=%s\nagent=%s\nstream_host=%s\nstream_app=%s\n' \
-	    "$vm_name" "$profile_name" "$console" "$agent" "$stream_host" "$stream_app" \
+	printf 'vm=%s\nprofile=%s\nconsole=%s\nagent=%s\nshared_view=%s\nshared_size=%s\nstream_host=%s\nstream_app=%s\n' \
+	    "$vm_name" "$profile_name" "$console" "$agent" "$shared_view" "$shared_size" "$stream_host" "$stream_app" \
 	    > "$staging/view" || die "cannot record managed view settings"
 fi
 mv "$staging" "$active" || die "cannot publish session"
@@ -1026,6 +1175,7 @@ if [ -n "$restore" ]; then
 fi
 [ -z "$prepare" ] || "$prepare" 8>&- 9>&- || die "prepare hook failed"
 claim_devices
+claim_usb
 configure_irqs
 start_jails
 
