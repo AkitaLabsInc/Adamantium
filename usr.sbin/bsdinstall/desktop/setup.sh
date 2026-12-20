@@ -1,0 +1,198 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-2-Clause
+# Install the desktop profile into an installed FreeBSD root.
+set -eu
+PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin
+export PATH
+umask 022
+
+fail()
+{
+	echo "desktop setup: $*" >&2
+	exit 1
+}
+
+[ "$(id -u)" -eq 0 ] && [ "$(uname -s)" = FreeBSD ] ||
+    fail 'run as root on FreeBSD'
+[ "$#" -ge 1 ] && [ "$#" -le 2 ] || fail 'usage: setup.sh root [auto|nvidia|intel|amd|radeon|none]'
+case "$1" in
+/*) target=${1%/} ;;
+*) fail 'target must be an absolute path' ;;
+esac
+[ -x "$target/bin/sh" ] && [ -f "$target/etc/passwd" ] || fail 'target is not an installed system'
+assets=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+graphics=${2:-auto}
+case "$graphics" in
+auto|nvidia|intel|amd|radeon|none) ;;
+*) fail 'invalid graphics driver choice' ;;
+esac
+
+in_target()
+{
+	chroot "${target:-/}" "$@"
+}
+
+install_packages()
+{
+	ASSUME_ALWAYS_YES=yes in_target /usr/sbin/pkg install -y "$@"
+}
+
+# The administrator group policy is password-authenticated. Keep an existing
+# local policy and validate the complete sudoers configuration.
+install_sudo()
+{
+	install_packages sudo
+	sudoers="$target/usr/local/etc/sudoers"
+	dir="$target/usr/local/etc/sudoers.d"
+	install -d -m 0750 "$dir"
+	[ -f "$sudoers" ] || fail 'sudoers is unavailable'
+	if ! grep -Eq '^[[:space:]]*([@#]includedir)[[:space:]]+/usr/local/etc/sudoers.d([[:space:]]|$)' "$sudoers"; then
+		candidate=$(mktemp "$sudoers.XXXXXX")
+		cat "$sudoers" > "$candidate"
+		printf '\n@includedir /usr/local/etc/sudoers.d\n' >> "$candidate"
+		chmod 0440 "$candidate"
+		if ! in_target /usr/local/sbin/visudo -c -f "${candidate#"$target"}"; then
+			rm -f "$candidate"
+			fail 'sudoers validation failed'
+		fi
+		mv -f "$candidate" "$sudoers"
+	fi
+	if [ ! -e "$dir/90-desktop-wheel" ]; then
+		install -m 0440 "$assets/sudo-wheel.conf" "$dir/90-desktop-wheel"
+		if ! in_target /usr/local/sbin/visudo -c; then
+			rm -f "$dir/90-desktop-wheel"
+			fail 'sudoers validation failed'
+		fi
+	else
+		in_target /usr/local/sbin/visudo -c
+	fi
+}
+
+if ! in_target /usr/sbin/pkg -N >/dev/null 2>&1; then
+	ASSUME_ALWAYS_YES=yes in_target /usr/sbin/pkg bootstrap -y
+fi
+install_sudo
+
+# Select the current packages from the configured ports repositories.  The
+# default repository on CURRENT already tracks Latest.
+arch=$(in_target /usr/bin/uname -m)
+plasma=plasma6
+if in_target /usr/sbin/pkg info -e plasma6lts-plasma >/dev/null 2>&1 ||
+    [ "$arch" = aarch64 ]; then
+	plasma=plasma6lts
+fi
+set -- "$plasma-plasma" konsole dolphin sddm xorg xwayland dbus "$plasma-ksshaskpass" \
+    pipewire wireplumber pulseaudio wifimgr vulkan-loader vulkan-tools mesa-dri python3 \
+    debootstrap xauth "$plasma-xdg-desktop-portal-kde"
+if ! in_target /usr/sbin/pkg info -e pipewire-spa-oss >/dev/null 2>&1; then
+	set -- "$@" pipewire-spa-oss-ng
+fi
+case "$arch" in
+amd64|aarch64)
+	if ! in_target /usr/sbin/pkg info -g -e 'linux_base-*' >/dev/null 2>&1; then
+		set -- "$@" linux_base-rl9
+	fi
+	;;
+esac
+install_packages "$@"
+# Use the default Python flavor from the installed interpreter.
+qt_package=$(in_target /usr/local/bin/python3 -c \
+    'import sys; print("py%d%d-qt6-pyqt" % sys.version_info[:2])')
+install_packages "$qt_package"
+in_target /usr/local/bin/python3 -c 'from PyQt6 import QtWidgets'
+
+extra_failed=0
+case "$arch" in
+amd64)
+	# Package builders may temporarily miss a gaming dependency. Continue
+	# configuring the desktop and report the incomplete component.
+	install_packages bhyve-firmware || extra_failed=1
+	install_packages linux-steam-utils wine-proton || extra_failed=1
+	if [ -f "$target/boot/kernel/vmm.ko" ]; then
+		install -d -m 0755 "$target/boot/loader.conf.d"
+		printf 'vmm_load="YES"\n' > "$target/boot/loader.conf.d/desktop-vmm.conf"
+	fi
+	;;
+esac
+
+# Driver packages use the normal ports/kmods ABI selection. An administrator
+# may select an older supported driver manually on older hardware.
+if [ "$graphics" = auto ]; then
+	graphics=$(pciconf -l 2>/dev/null | awk '
+	    /class=0x03/ && /vendor=0x10de/ { nvidia = 1 }
+	    /class=0x03/ && /vendor=0x8086/ { intel = 1 }
+	    /class=0x03/ && /vendor=0x1002/ { amd = 1 }
+	    END { if (intel) print "intel"; if (amd) print "amd";
+	          if (nvidia) print "nvidia"; }')
+fi
+for driver in $graphics; do
+	case "$driver" in
+	nvidia)
+		if ! install_packages nvidia-drm-kmod; then
+			extra_failed=1
+			continue
+		fi
+		in_target /usr/sbin/sysrc 'kld_list+=nvidia-drm'
+		if [ "$arch" = amd64 ]; then
+			install_packages linux-nvidia-libs || extra_failed=1
+		fi
+		install -d -m 0755 "$target/boot/loader.conf.d"
+		install -m 0644 "$assets/nvidia.conf" "$target/boot/loader.conf.d/desktop-nvidia.conf"
+		;;
+	intel|amd|radeon)
+		if ! install_packages drm-kmod; then
+			extra_failed=1
+			continue
+		fi
+		case "$driver" in
+		intel) module=i915kms ;;
+		amd) module=amdgpu ;;
+		radeon) module=radeonkms ;;
+		esac
+		in_target /usr/sbin/sysrc "kld_list+=$module"
+		;;
+	none) ;;
+	esac
+done
+
+# The tools are local desktop components managed by this install profile.
+localbase="$target/usr/local"
+install -d -m 0755 "$localbase/libexec/freebsd-desktop" "$localbase/sbin" \
+    "$localbase/bin" "$localbase/etc/rc.d" "$localbase/etc/xdg/autostart" \
+    "$localbase/etc/xdg" "$localbase/etc/pulse/client.conf.d" \
+    "$localbase/etc/sddm.conf.d" "$localbase/share/applications"
+install -m 0555 "$assets/desktopctl.sh" "$localbase/sbin/desktopctl"
+install -m 0555 "$assets/linuxbox.py" "$localbase/bin/linuxbox"
+install -m 0555 "$assets/linuxbox-create.sh" "$localbase/libexec/freebsd-desktop/linuxbox-create"
+install -m 0555 "$assets/disks.py" "$localbase/bin/desktop-disks"
+install -m 0555 "$assets/session.sh" "$localbase/libexec/freebsd-desktop/session"
+install -m 0555 "$assets/desktop-sleep.sh" "$localbase/etc/rc.d/desktop_sleep"
+for entry in disks bluetooth gaming updates; do
+	install -m 0644 "$assets/$entry.desktop" "$localbase/share/applications/freebsd-$entry.desktop"
+done
+install -m 0644 "$assets/session.desktop" "$localbase/etc/xdg/autostart/freebsd-desktop.desktop"
+install -m 0644 "$assets/pulse.conf" "$localbase/etc/pulse/client.conf.d/90-desktop.conf"
+install -m 0644 "$assets/sddm.conf" "$localbase/etc/sddm.conf.d/90-desktop.conf"
+if [ ! -e "$localbase/etc/xdg/kdeglobals" ]; then
+	install -m 0644 "$assets/kdeglobals" "$localbase/etc/xdg/kdeglobals"
+fi
+for toolkit in gtk-3.0 gtk-4.0; do
+	install -d -m 0755 "$localbase/etc/$toolkit"
+	if [ ! -e "$localbase/etc/$toolkit/settings.ini" ]; then
+		install -m 0644 "$assets/gtk-settings.ini" "$localbase/etc/$toolkit/settings.ini"
+	fi
+done
+
+if [ -r "$target/usr/share/examples/bhyve/vmprofile.sh" ]; then
+	install -m 0555 "$target/usr/share/examples/bhyve/vmprofile.sh" "$localbase/sbin/vmprofile"
+	install -d -m 0755 "$target/etc/bhyve"
+fi
+
+in_target /usr/sbin/sysrc dbus_enable=YES linux_enable=YES \
+    hcsecd_enable=YES sdpd_enable=YES bthidd_enable=YES desktop_sleep_enable=YES
+# On bare metal, set up login only after all required packages and tools exist.
+in_target /usr/sbin/sysrc sddm_enable=YES
+if [ "$extra_failed" -ne 0 ]; then
+	fail 'desktop installed with incomplete graphics, firmware or gaming packages. Retry the profile'
+fi
+printf 'Desktop profile installed. The display manager starts at the next boot.\n'

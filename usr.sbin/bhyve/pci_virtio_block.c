@@ -50,6 +50,7 @@
 
 #include "bhyverun.h"
 #include "config.h"
+#include "config_schema.h"
 #include "debug.h"
 #include "pci_emul.h"
 #include "virtio.h"
@@ -65,6 +66,20 @@ _Static_assert(VTBLK_RINGSZ <= BLOCKIF_RING_MAX, "Each ring entry must be able t
 #define	VTBLK_S_UNSUPP	2
 
 #define	VTBLK_BLK_ID_BYTES	20 + 1
+
+static const struct config_option vtblk_config_options[] = {
+	{ "modern", CONFIG_OPTION_BOOL },
+	{ "num_queues", CONFIG_OPTION_INTEGER },
+	{ "serial", CONFIG_OPTION_STRING },
+};
+
+static const struct config_option_set vtblk_config_option_set = {
+	.prefix = "pci.B.S.F.",
+	.base = &blockif_config_option_set,
+	.options = vtblk_config_options,
+	.count = nitems(vtblk_config_options),
+};
+CONFIG_OPTION_SET(vtblk_config_option_set);
 
 /* Capability bits */
 #define	VTBLK_F_BARRIER		(1 << 0)	/* Does host support barriers? */
@@ -165,8 +180,11 @@ static int pci_vtblk_debug;
 struct pci_vtblk_ioreq {
 	struct blockif_req		io_req;
 	struct pci_vtblk_softc		*io_sc;
+	struct vqueue_info		*io_vq;
 	uint8_t				*io_status;
 	uint16_t			io_idx;
+	uint32_t			io_read_len;
+	bool				io_pending;
 };
 
 struct virtio_blk_discard_write_zeroes {
@@ -184,12 +202,14 @@ struct virtio_blk_discard_write_zeroes {
 struct pci_vtblk_softc {
 	struct virtio_softc vbsc_vs;
 	pthread_mutex_t vsc_mtx;
-	struct vqueue_info vbsc_vq;
+	pthread_cond_t vbsc_idle;
+	unsigned int vbsc_pending;
+	struct vqueue_info *vbsc_vqs;
 	struct vtblk_config vbsc_cfg;
 	struct virtio_consts vbsc_consts;
 	struct blockif_ctxt *bc;
 	char vbsc_ident[VTBLK_BLK_ID_BYTES];
-	struct pci_vtblk_ioreq vbsc_ios[VTBLK_RINGSZ];
+	struct pci_vtblk_ioreq *vbsc_ios;
 };
 
 static void pci_vtblk_reset(void *);
@@ -225,14 +245,15 @@ pci_vtblk_reset(void *vsc)
 	struct pci_vtblk_softc *sc = vsc;
 
 	DPRINTF(("vtblk: device reset requested !"));
+	/* The driver may reuse all of its DMA buffers once reset completes. */
+	while (sc->vbsc_pending != 0)
+		pthread_cond_wait(&sc->vbsc_idle, &sc->vsc_mtx);
 	vi_reset_dev(&sc->vbsc_vs);
 }
 
 static void
-pci_vtblk_done_locked(struct pci_vtblk_ioreq *io, int err)
+pci_vtblk_done_locked(struct pci_vtblk_ioreq *io, int err, uint32_t written)
 {
-	struct pci_vtblk_softc *sc = io->io_sc;
-
 	/* convert errno into a virtio block error return */
 	if (err == EOPNOTSUPP || err == ENOSYS)
 		*io->io_status = VTBLK_S_UNSUPP;
@@ -243,10 +264,9 @@ pci_vtblk_done_locked(struct pci_vtblk_ioreq *io, int err)
 
 	/*
 	 * Return the descriptor back to the host.
-	 * We wrote 1 byte (our status) to host.
+	 * Include the device-written data and status byte in the used length.
 	 */
-	vq_relchain(&sc->vbsc_vq, io->io_idx, 1);
-	vq_endchains(&sc->vbsc_vq, 0);
+	vq_relchain(io->io_vq, io->io_idx, written + 1);
 }
 
 #ifdef BHYVE_SNAPSHOT
@@ -288,147 +308,207 @@ pci_vtblk_done(struct blockif_req *br, int err)
 {
 	struct pci_vtblk_ioreq *io = br->br_param;
 	struct pci_vtblk_softc *sc = io->io_sc;
+	uint32_t written;
 
 	pthread_mutex_lock(&sc->vsc_mtx);
-	pci_vtblk_done_locked(io, err);
+	assert(io->io_pending);
+	if (!sc->vbsc_vs.vs_resetting) {
+		written = 0;
+		if (io->io_read_len != 0 && br->br_resid >= 0 &&
+		    br->br_resid <= io->io_read_len)
+			written = io->io_read_len - br->br_resid;
+		if (err == 0 && br->br_resid != 0)
+			err = EIO;
+		pci_vtblk_done_locked(io, err, written);
+		vq_endchains(io->io_vq, 0);
+	}
+	io->io_pending = false;
+	if (--sc->vbsc_pending == 0)
+		pthread_cond_signal(&sc->vbsc_idle);
 	pthread_mutex_unlock(&sc->vsc_mtx);
 }
 
-static void
+static bool
+pci_vtblk_range_valid(struct pci_vtblk_softc *sc, uint64_t sector,
+    size_t length)
+{
+	uint64_t capacity, offset;
+	uint32_t sectsz;
+
+	capacity = sc->vbsc_cfg.vbc_capacity;
+	sectsz = sc->vbsc_cfg.vbc_blk_size;
+	if (sectsz == 0 || capacity > OFF_MAX / VTBLK_BSIZE ||
+	    sector > capacity || length > (capacity - sector) * VTBLK_BSIZE)
+		return (false);
+	offset = sector * VTBLK_BSIZE;
+	return (offset % sectsz == 0 && length % sectsz == 0);
+}
+
+static bool
 pci_vtblk_proc(struct pci_vtblk_softc *sc, struct vqueue_info *vq)
 {
-	struct virtio_blk_hdr *vbh;
+	struct virtio_blk_hdr vbh;
 	struct pci_vtblk_ioreq *io;
-	int i, n;
-	int err;
-	ssize_t iolen;
-	int writeop, type;
+	struct virtio_blk_discard_write_zeroes discard;
+	struct blockif_req *br;
 	struct vi_req req;
 	struct iovec iov[BLOCKIF_IOV_MAX + 2];
-	struct virtio_blk_discard_write_zeroes *discard;
+	size_t copied, len, iolen, readable, writable;
+	uint8_t *status;
+	int i, n, err;
 
-	n = vq_getchain(vq, iov, BLOCKIF_IOV_MAX + 2, &req);
+	n = vq_getchain(vq, iov, nitems(iov), &req);
+	if (n == 0)
+		return (false);
+	if (n < 2 || n > (int)nitems(iov) || req.readable == 0 ||
+	    req.writable == 0 || req.readable + req.writable != n)
+		goto malformed;
 
-	/*
-	 * The first descriptor will be the read-only fixed header,
-	 * and the last is for status (hence +2 above and below).
-	 * The remaining iov's are the actual data I/O vectors.
-	 *
-	 * XXX - note - this fails on crash dump, which does a
-	 * VIRTIO_BLK_T_FLUSH with a zero transfer length
-	 */
-	assert(n >= 2 && n <= BLOCKIF_IOV_MAX + 2);
+	io = &sc->vbsc_ios[vq->vq_num * VTBLK_RINGSZ + req.idx];
+	if (io->io_pending)
+		goto malformed;
 
-	io = &sc->vbsc_ios[req.idx];
-	assert(req.readable != 0);
-	assert(iov[0].iov_len == sizeof(struct virtio_blk_hdr));
-	vbh = (struct virtio_blk_hdr *)iov[0].iov_base;
-	memcpy(&io->io_req.br_iov, &iov[1], sizeof(struct iovec) * (n - 2));
-	io->io_req.br_iovcnt = n - 2;
-	io->io_req.br_offset = vbh->vbh_sector * VTBLK_BSIZE;
-	io->io_status = (uint8_t *)iov[--n].iov_base;
-	assert(req.writable != 0);
-	assert(iov[n].iov_len == 1);
-
-	/*
-	 * XXX
-	 * The guest should not be setting the BARRIER flag because
-	 * we don't advertise the capability.
-	 */
-	type = vbh->vbh_type & ~VBH_FLAG_BARRIER;
-	writeop = (type == VBH_OP_WRITE || type == VBH_OP_DISCARD);
-	/*
-	 * - Write op implies read-only descriptor
-	 * - Read/ident op implies write-only descriptor
-	 *
-	 * By taking away either the read-only fixed header or the write-only
-	 * status iovec, the following condition should hold true.
-	 */
-	assert(n == (writeop ? req.readable : req.writable));
-
-	iolen = 0;
-	for (i = 1; i < n; i++) {
-		iolen += iov[i].iov_len;
+	/* The header and trailing status may share descriptors with data. */
+	copied = 0;
+	for (i = 0; i < req.readable && copied < sizeof(vbh); i++) {
+		len = MIN(iov[i].iov_len, sizeof(vbh) - copied);
+		memcpy((uint8_t *)&vbh + copied, iov[i].iov_base, len);
+		iov[i].iov_base = (uint8_t *)iov[i].iov_base + len;
+		iov[i].iov_len -= len;
+		copied += len;
 	}
-	io->io_req.br_resid = iolen;
+	if (copied != sizeof(vbh))
+		goto malformed;
+	for (i = n - 1; i >= req.readable; i--) {
+		if (iov[i].iov_len != 0)
+			break;
+	}
+	if (i < req.readable)
+		goto malformed;
+	status = (uint8_t *)iov[i].iov_base + --iov[i].iov_len;
 
-	DPRINTF(("virtio-block: %s op, %zd bytes, %d segs, offset %ld",
-		 writeop ? "write/discard" : "read/ident", iolen, i - 1,
-		 io->io_req.br_offset));
+	io->io_status = status;
+	io->io_read_len = 0;
+	br = &io->io_req;
+	br->br_iovcnt = 0;
+	br->br_offset = 0;
+	br->br_resid = 0;
+	readable = writable = iolen = 0;
+	for (i = 0; i < n; i++) {
+		len = iov[i].iov_len;
+		if (len == 0)
+			continue;
+		if (br->br_iovcnt == BLOCKIF_IOV_MAX || len > UINT32_MAX - 1 - iolen)
+			goto invalid;
+		br->br_iov[br->br_iovcnt++] = iov[i];
+		iolen += len;
+		if (i < req.readable)
+			readable += len;
+		else
+			writable += len;
+	}
+	br->br_resid = iolen;
 
-	switch (type) {
+	switch (vbh.vbh_type) {
 	case VBH_OP_READ:
-		err = blockif_read(sc->bc, &io->io_req);
-		break;
 	case VBH_OP_WRITE:
-		err = blockif_write(sc->bc, &io->io_req);
+		if ((vbh.vbh_type == VBH_OP_READ ? readable : writable) != 0 ||
+		    !pci_vtblk_range_valid(sc, vbh.vbh_sector, iolen))
+			goto invalid;
+		br->br_offset = vbh.vbh_sector * VTBLK_BSIZE;
+		if (vbh.vbh_type == VBH_OP_READ) {
+			io->io_read_len = iolen;
+			err = blockif_read(sc->bc, br);
+		} else {
+			err = blockif_write(sc->bc, br);
+		}
 		break;
 	case VBH_OP_DISCARD:
-		/*
-		 * We currently only support a single request, if the guest
-		 * has submitted a request that doesn't conform to the
-		 * requirements, we return a error.
-		 */
-		if (iov[1].iov_len != sizeof (*discard)) {
-			pci_vtblk_done_locked(io, EINVAL);
-			return;
+		if (writable != 0 || readable != sizeof(discard))
+			goto invalid;
+		copied = 0;
+		for (i = 0; i < br->br_iovcnt; i++) {
+			memcpy((uint8_t *)&discard + copied, br->br_iov[i].iov_base,
+			    br->br_iov[i].iov_len);
+			copied += br->br_iov[i].iov_len;
 		}
-
-		/* The segments to discard are provided rather than data */
-		discard = (struct virtio_blk_discard_write_zeroes *)
-		    iov[1].iov_base;
-
-		/*
-		 * virtio v1.1 5.2.6.2:
-		 * The device MUST set the status byte to VIRTIO_BLK_S_UNSUPP
-		 * for discard and write zeroes commands if any unknown flag is
-		 * set. Furthermore, the device MUST set the status byte to
-		 * VIRTIO_BLK_S_UNSUPP for discard commands if the unmap flag
-		 * is set.
-		 *
-		 * Currently there are no known flags for a DISCARD request.
-		 */
-		if (discard->flags.unmap != 0 || discard->flags.reserved != 0) {
-			pci_vtblk_done_locked(io, ENOTSUP);
-			return;
+		if (discard.flags.unmap != 0 || discard.flags.reserved != 0) {
+			pci_vtblk_done_locked(io, EOPNOTSUPP, 0);
+			return (true);
 		}
-
-		/* Make sure the request doesn't exceed our size limit */
-		if (discard->num_sectors > VTBLK_MAX_DISCARD_SECT) {
-			pci_vtblk_done_locked(io, EINVAL);
-			return;
-		}
-
-		io->io_req.br_offset = discard->sector * VTBLK_BSIZE;
-		io->io_req.br_resid = discard->num_sectors * VTBLK_BSIZE;
-		err = blockif_delete(sc->bc, &io->io_req);
+		if (discard.num_sectors > VTBLK_MAX_DISCARD_SECT ||
+		    !pci_vtblk_range_valid(sc, discard.sector,
+		    discard.num_sectors * VTBLK_BSIZE))
+			goto invalid;
+		br->br_offset = discard.sector * VTBLK_BSIZE;
+		br->br_resid = discard.num_sectors * VTBLK_BSIZE;
+		br->br_iovcnt = 0;
+		err = blockif_delete(sc->bc, br);
 		break;
 	case VBH_OP_FLUSH:
 	case VBH_OP_FLUSH_OUT:
-		err = blockif_flush(sc->bc, &io->io_req);
+		if (iolen != 0)
+			goto invalid;
+		err = blockif_flush(sc->bc, br);
 		break;
 	case VBH_OP_IDENT:
-		/* Assume a single buffer */
-		/* S/n equal to buffer is not zero-terminated. */
-		memset(iov[1].iov_base, 0, iov[1].iov_len);
-		strncpy(iov[1].iov_base, sc->vbsc_ident,
-		    MIN(iov[1].iov_len, sizeof(sc->vbsc_ident)));
-		pci_vtblk_done_locked(io, 0);
-		return;
+		if (readable != 0 || writable < VTBLK_BLK_ID_BYTES - 1)
+			goto invalid;
+		copied = 0;
+		for (i = 0; i < br->br_iovcnt && copied < VTBLK_BLK_ID_BYTES - 1;
+		    i++) {
+			len = MIN(br->br_iov[i].iov_len, VTBLK_BLK_ID_BYTES - 1 - copied);
+			memcpy(br->br_iov[i].iov_base, sc->vbsc_ident + copied, len);
+			copied += len;
+		}
+		pci_vtblk_done_locked(io, 0, copied);
+		return (true);
 	default:
-		pci_vtblk_done_locked(io, EOPNOTSUPP);
-		return;
+		pci_vtblk_done_locked(io, EOPNOTSUPP, 0);
+		return (true);
 	}
-	assert(err == 0);
+	if (err != 0) {
+		pci_vtblk_done_locked(io, err, 0);
+		return (true);
+	}
+	io->io_pending = true;
+	sc->vbsc_pending++;
+	return (true);
+
+invalid:
+	pci_vtblk_done_locked(io, EINVAL, 0);
+	return (true);
+malformed:
+	WPRINTF(("vtblk: malformed or busy descriptor on queue %u", vq->vq_num));
+	vi_needs_reset(&sc->vbsc_vs);
+	return (false);
 }
 
 static void
 pci_vtblk_notify(void *vsc, struct vqueue_info *vq)
 {
 	struct pci_vtblk_softc *sc = vsc;
+	struct virtio_softc *vs = &sc->vbsc_vs;
+	bool event_idx;
 
-	while (vq_has_descs(vq))
-		pci_vtblk_proc(sc, vq);
+	if (vq->vq_num != 0 && (vs->vs_negotiated_caps & VTBLK_F_MQ) == 0) {
+		vi_needs_reset(vs);
+		return;
+	}
+	event_idx = (vs->vs_negotiated_caps & VIRTIO_RING_F_EVENT_IDX) != 0;
+	do {
+		if (event_idx)
+			atomic_store_rel_16(&VQ_AVAIL_EVENT_IDX(vq), vq->vq_last_avail - 1);
+		while (vq_has_descs(vq)) {
+			if (!pci_vtblk_proc(sc, vq))
+				return;
+		}
+		if (event_idx) {
+			atomic_store_rel_16(&VQ_AVAIL_EVENT_IDX(vq), vq->vq_last_avail);
+			atomic_thread_fence_seq_cst();
+		}
+	} while (vq_has_descs(vq));
+	vq_endchains(vq, 1);
 }
 
 static void
@@ -439,9 +519,12 @@ pci_vtblk_resized(struct blockif_ctxt *bctxt __unused, void *arg,
 
 	sc = arg;
 
+	pthread_mutex_lock(&sc->vsc_mtx);
 	sc->vbsc_cfg.vbc_capacity = new_size / VTBLK_BSIZE; /* 512-byte units */
+	sc->vbsc_vs.vs_config_generation++;
 	vi_interrupt(&sc->vbsc_vs, VIRTIO_PCI_ISR_CONFIG,
 	    sc->vbsc_vs.vs_msix_cfg_idx);
+	pthread_mutex_unlock(&sc->vsc_mtx);
 }
 
 static int
@@ -449,18 +532,31 @@ pci_vtblk_init(struct pci_devinst *pi, nvlist_t *nvl)
 {
 	char bident[sizeof("XXX:XXX")];
 	struct blockif_ctxt *bctxt;
-	const char *path, *serial;
+	const char *path, *serial, *value, *errstr;
 	MD5_CTX mdctx;
 	u_char digest[16];
 	struct pci_vtblk_softc *sc;
 	off_t size;
-	int i, sectsz, sts, sto;
+	unsigned int queues, i;
+	int sectsz, sts, sto;
+	bool modern;
+
+	queues = 1;
+	value = get_config_value_node(nvl, "num_queues");
+	if (value != NULL) {
+		queues = strtonum(value, 1, BLOCKIF_MAX_QUEUES, &errstr);
+		if (errstr != NULL) {
+			EPRINTLN("virtio-blk: invalid number of queues: %s", value);
+			return (1);
+		}
+	}
+	modern = get_config_bool_node_default(nvl, "modern", queues > 1);
 
 	/*
 	 * The supplied backing file has to exist
 	 */
 	snprintf(bident, sizeof(bident), "%u:%u", pi->pi_slot, pi->pi_func);
-	bctxt = blockif_open(nvl, bident);
+	bctxt = blockif_open_queues(nvl, bident, queues);
 	if (bctxt == NULL) {
 		perror("Could not open backing file");
 		return (1);
@@ -468,6 +564,7 @@ pci_vtblk_init(struct pci_devinst *pi, nvlist_t *nvl)
 
 	if (blockif_add_boot_device(pi, bctxt)) {
 		perror("Invalid boot device");
+		blockif_close(bctxt);
 		return (1);
 	}
 
@@ -476,27 +573,48 @@ pci_vtblk_init(struct pci_devinst *pi, nvlist_t *nvl)
 	blockif_psectsz(bctxt, &sts, &sto);
 
 	sc = calloc(1, sizeof(struct pci_vtblk_softc));
+	if (sc == NULL) {
+		blockif_close(bctxt);
+		return (1);
+	}
 	sc->bc = bctxt;
-	for (i = 0; i < VTBLK_RINGSZ; i++) {
+	sc->vbsc_vqs = calloc(queues, sizeof(*sc->vbsc_vqs));
+	sc->vbsc_ios = calloc(queues * VTBLK_RINGSZ, sizeof(*sc->vbsc_ios));
+	if (sc->vbsc_vqs == NULL || sc->vbsc_ios == NULL)
+		goto fail;
+	for (i = 0; i < queues * VTBLK_RINGSZ; i++) {
 		struct pci_vtblk_ioreq *io = &sc->vbsc_ios[i];
 		io->io_req.br_callback = pci_vtblk_done;
 		io->io_req.br_param = io;
 		io->io_sc = sc;
-		io->io_idx = i;
+		io->io_vq = &sc->vbsc_vqs[i / VTBLK_RINGSZ];
+		io->io_idx = i % VTBLK_RINGSZ;
 	}
 
 	bcopy(&vtblk_vi_consts, &sc->vbsc_consts, sizeof (vtblk_vi_consts));
 	if (blockif_candelete(sc->bc))
 		sc->vbsc_consts.vc_hv_caps |= VTBLK_F_DISCARD;
+	sc->vbsc_consts.vc_nvq = queues;
+	if (queues > 1)
+		sc->vbsc_consts.vc_hv_caps |= VTBLK_F_MQ;
+	if (modern) {
+		sc->vbsc_consts.vc_hv_caps |= VIRTIO_F_VERSION_1 |
+		    VIRTIO_RING_F_EVENT_IDX;
+		if (blockif_is_ro(sc->bc))
+			sc->vbsc_consts.vc_hv_caps |= VTBLK_F_RO;
+	}
 
-	pthread_mutex_init(&sc->vsc_mtx, NULL);
+	if (pthread_mutex_init(&sc->vsc_mtx, NULL) != 0)
+		goto fail;
+	if (pthread_cond_init(&sc->vbsc_idle, NULL) != 0)
+		goto fail_mutex;
 
 	/* init virtio softc and virtqueues */
-	vi_softc_linkup(&sc->vbsc_vs, &sc->vbsc_consts, sc, pi, &sc->vbsc_vq);
+	vi_softc_linkup(&sc->vbsc_vs, &sc->vbsc_consts, sc, pi, sc->vbsc_vqs);
 	sc->vbsc_vs.vs_mtx = &sc->vsc_mtx;
 
-	sc->vbsc_vq.vq_qsize = VTBLK_RINGSZ;
-	/* sc->vbsc_vq.vq_notify = we have no per-queue notify */
+	for (i = 0; i < queues; i++)
+		sc->vbsc_vqs[i].vq_qsize = VTBLK_RINGSZ;
 
 	/*
 	 * If an explicit identifier is not given, create an
@@ -540,6 +658,8 @@ pci_vtblk_init(struct pci_devinst *pi, nvlist_t *nvl)
 	sc->vbsc_cfg.vbc_topology.min_io_size = 0;
 	sc->vbsc_cfg.vbc_topology.opt_io_size = 0;
 	sc->vbsc_cfg.vbc_writeback = 0;
+	if (queues > 1 || modern)
+		sc->vbsc_cfg.num_queues = queues;
 	sc->vbsc_cfg.max_discard_sectors = VTBLK_MAX_DISCARD_SECT;
 	sc->vbsc_cfg.max_discard_seg = VTBLK_MAX_DISCARD_SEG;
 	sc->vbsc_cfg.discard_sector_alignment = MAX(sectsz, sts) / VTBLK_BSIZE;
@@ -549,20 +669,37 @@ pci_vtblk_init(struct pci_devinst *pi, nvlist_t *nvl)
 	 * have the device, class, and subdev_0 as fields in
 	 * the virtio constants structure.
 	 */
-	pci_set_cfgdata16(pi, PCIR_DEVICE, VIRTIO_DEV_BLOCK);
+	pci_set_cfgdata16(pi, PCIR_DEVICE,
+	    modern ? VIRTIO_DEV_BLOCK_MODERN : VIRTIO_DEV_BLOCK);
 	pci_set_cfgdata16(pi, PCIR_VENDOR, VIRTIO_VENDOR);
 	pci_set_cfgdata8(pi, PCIR_CLASS, PCIC_STORAGE);
-	pci_set_cfgdata16(pi, PCIR_SUBDEV_0, VIRTIO_ID_BLOCK);
+	pci_set_cfgdata16(pi, PCIR_SUBDEV_0,
+	    modern ? VIRTIO_DEV_BLOCK_MODERN : VIRTIO_ID_BLOCK);
 	pci_set_cfgdata16(pi, PCIR_SUBVEND_0, VIRTIO_VENDOR);
+	if (modern)
+		pci_set_cfgdata8(pi, PCIR_REVID, 1);
 
-	if (vi_intr_init(&sc->vbsc_vs, 1, fbsdrun_virtio_msix())) {
-		blockif_close(sc->bc);
-		free(sc);
-		return (1);
+	if (vi_intr_init(&sc->vbsc_vs, 1, fbsdrun_virtio_msix()))
+		goto fail_cond;
+	if (modern) {
+		if (vi_set_modern_bar(&sc->vbsc_vs, 0) != 0)
+			goto fail_cond;
+	} else {
+		vi_set_io_bar(&sc->vbsc_vs, 0);
 	}
-	vi_set_io_bar(&sc->vbsc_vs, 0);
 	blockif_register_resize_callback(sc->bc, pci_vtblk_resized, sc);
 	return (0);
+
+fail_cond:
+	pthread_cond_destroy(&sc->vbsc_idle);
+fail_mutex:
+	pthread_mutex_destroy(&sc->vsc_mtx);
+fail:
+	blockif_close(sc->bc);
+	free(sc->vbsc_vqs);
+	free(sc->vbsc_ios);
+	free(sc);
+	return (1);
 }
 
 static int
@@ -590,6 +727,8 @@ static const struct pci_devemu pci_de_vblk = {
 	.pe_emu =	"virtio-blk",
 	.pe_init =	pci_vtblk_init,
 	.pe_legacy_config = blockif_legacy_config,
+	.pe_cfgread = vi_pci_modern_cfgread,
+	.pe_cfgwrite = vi_pci_modern_cfgwrite,
 	.pe_barwrite =	vi_pci_write,
 	.pe_barread =	vi_pci_read,
 #ifdef BHYVE_SNAPSHOT

@@ -93,21 +93,18 @@ vi_needs_reset(struct virtio_softc *vs)
 		vi_interrupt(vs, VIRTIO_PCI_ISR_CONFIG, vs->vs_msix_cfg_idx);
 }
 
-static void
-vi_modern_vq_enable(struct virtio_softc *vs, struct vqueue_info *vq)
+bool
+vi_modern_vq_map(struct virtio_softc *vs, struct vqueue_info *vq)
 {
 	struct vmctx *ctx = vs->vs_pi->pi_vmctx;
 	size_t avail_size, desc_size, used_size;
 
-	if (vq_ring_ready(vq))
-		return;
-	if ((vs->vs_status & VIRTIO_CONFIG_S_FEATURES_OK) == 0 ||
-	    vq->vq_qsize == 0 ||
+	if (vq->vq_qsize == 0 ||
 	    !powerof2(vq->vq_qsize) || vq->vq_qsize > vq->vq_maxsize ||
 	    vq->vq_desc_gpa % VRING_DESC_ALIGN_SIZE != 0 ||
 	    vq->vq_avail_gpa % VRING_AVAIL_ALIGN_SIZE != 0 ||
 	    vq->vq_used_gpa % VRING_USED_ALIGN_SIZE != 0)
-		goto invalid;
+		return (false);
 
 	desc_size = vq->vq_qsize * sizeof(struct vring_desc);
 	avail_size = sizeof(struct vring_avail) + vq->vq_qsize * sizeof(uint16_t);
@@ -121,7 +118,16 @@ vi_modern_vq_enable(struct virtio_softc *vs, struct vqueue_info *vq)
 	vq->vq_desc = paddr_guest2host(ctx, vq->vq_desc_gpa, desc_size);
 	vq->vq_avail = paddr_guest2host(ctx, vq->vq_avail_gpa, avail_size);
 	vq->vq_used = paddr_guest2host(ctx, vq->vq_used_gpa, used_size);
-	if (vq->vq_desc == NULL || vq->vq_avail == NULL || vq->vq_used == NULL)
+	return (vq->vq_desc != NULL && vq->vq_avail != NULL && vq->vq_used != NULL);
+}
+
+static void
+vi_modern_vq_enable(struct virtio_softc *vs, struct vqueue_info *vq)
+{
+	if (vq_ring_ready(vq))
+		return;
+	if ((vs->vs_status & VIRTIO_CONFIG_S_FEATURES_OK) == 0 ||
+	    !vi_modern_vq_map(vs, vq))
 		goto invalid;
 
 	vq->vq_last_avail = 0;
@@ -154,6 +160,7 @@ vi_modern_common_read(struct virtio_softc *vs, uint64_t offset, int size)
 	cfg.msix_config = vs->vs_msix_cfg_idx;
 	cfg.num_queues = vs->vs_vc->vc_nvq;
 	cfg.device_status = vs->vs_status;
+	cfg.config_generation = vs->vs_config_generation;
 	cfg.queue_select = vs->vs_curq;
 	cfg.queue_msix_vector = VIRTIO_MSI_NO_VECTOR;
 	if (vs->vs_curq < vs->vs_vc->vc_nvq) {
@@ -179,8 +186,7 @@ vi_modern_set_status(struct virtio_softc *vs, uint8_t status)
 	struct virtio_consts *vc = vs->vs_vc;
 
 	if (status == 0) {
-		vs->vs_status = 0;
-		vc->vc_reset(vs);
+		vi_request_reset(vs);
 		return;
 	}
 	/* The driver only adds status bits until it resets the device. */
@@ -352,6 +358,10 @@ vi_pci_modern_write(struct pci_devinst *pi, int baridx, uint64_t offset,
 	value &= (UINT64_C(1) << (8 * size)) - 1;
 
 	VS_LOCK(vs);
+	if (vs->vs_resetting) {
+		VS_UNLOCK(vs);
+		return;
+	}
 	if (offset < sizeof(struct virtio_pci_common_cfg) &&
 	    (uint64_t)size <= sizeof(struct virtio_pci_common_cfg) - offset) {
 		vi_modern_common_write(vs, offset, size, value);
@@ -397,7 +407,7 @@ vi_pci_modern_cfgread(struct pci_devinst *pi, int offset, int bytes,
 	struct virtio_softc *vs = pi->pi_arg;
 	uint32_t baroff, length;
 
-	if (offset != vs->vs_pci_cfg_capoff +
+	if (vs->vs_pci_cfg_capoff == 0 || offset != vs->vs_pci_cfg_capoff +
 	    offsetof(struct virtio_pci_cfg_cap, pci_cfg_data))
 		return (1);
 	*value = UINT32_MAX;
@@ -415,6 +425,8 @@ vi_pci_modern_cfgwrite(struct pci_devinst *pi, int offset, int bytes,
 	uint32_t baroff, length;
 	int i;
 
+	if (vs->vs_pci_cfg_capoff == 0)
+		return (1);
 	if (rel == VIRTIO_PCI_CAP_BAR) {
 		pci_set_cfgdata8(pi, offset, value);
 		return (0);

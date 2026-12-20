@@ -30,6 +30,7 @@
 #include <sys/kernel.h>
 #include <sys/systm.h>
 #include <sys/malloc.h>
+#include <sys/sysctl.h>
 
 #include <vm/vm.h>
 #include <vm/pmap.h>
@@ -112,6 +113,11 @@ struct domain {
 
 static SLIST_HEAD(, domain) domhead;
 
+static int vtd_superpages = 1;
+SYSCTL_DECL(_hw_vmm_iommu);
+SYSCTL_INT(_hw_vmm_iommu, OID_AUTO, intel_superpages, CTLFLAG_RDTUN,
+    &vtd_superpages, 0, "Allow Intel IOMMU 2 MiB and 1 GiB leaf mappings");
+
 #define	DRHD_MAX_UNITS	16
 static ACPI_DMAR_HARDWARE_UNIT	*drhds[DRHD_MAX_UNITS];
 static int			drhd_num;
@@ -168,7 +174,7 @@ domain_id(void)
 	}
 
 	if (id >= max_domains)
-		panic("domain ids exhausted");
+		return (0);
 
 	return (id);
 }
@@ -510,113 +516,116 @@ vtd_remove_device(void *arg, device_t dev __unused, uint16_t rid)
 	return (0);
 }
 
-#define	CREATE_MAPPING	0
-#define	REMOVE_MAPPING	1
-
-static uint64_t
-vtd_update_mapping(void *arg, vm_paddr_t gpa, vm_paddr_t hpa, uint64_t len,
-		   int remove)
+/*
+ * Mapping changes are made while a domain has no assigned devices.  The
+ * caller invalidates the IOTLB before releasing a domain or enabling DMA.
+ */
+static bool
+vtd_mapping_valid(struct domain *dom, vm_paddr_t gpa, uint64_t len)
 {
-	struct domain *dom;
-	int i, spshift, ptpshift, ptpindex, nlevels;
-	uint64_t spsize, *ptp;
 
-	dom = arg;
-	ptpindex = 0;
-	ptpshift = 0;
-
-	KASSERT(gpa + len > gpa, ("%s: invalid gpa range %#lx/%#lx", __func__,
-	    gpa, len));
-	KASSERT(gpa + len <= dom->maxaddr, ("%s: gpa range %#lx/%#lx beyond "
-	    "domain maxaddr %#lx", __func__, gpa, len, dom->maxaddr));
-
-	if (gpa & PAGE_MASK)
-		panic("vtd_create_mapping: unaligned gpa 0x%0lx", gpa);
-
-	if (hpa & PAGE_MASK)
-		panic("vtd_create_mapping: unaligned hpa 0x%0lx", hpa);
-
-	if (len & PAGE_MASK)
-		panic("vtd_create_mapping: unaligned len 0x%0lx", len);
-
-	/*
-	 * Compute the size of the mapping that we can accommodate.
-	 *
-	 * This is based on three factors:
-	 * - supported super page size
-	 * - alignment of the region starting at 'gpa' and 'hpa'
-	 * - length of the region 'len'
-	 */
-	spshift = 48;
-	for (i = 3; i >= 0; i--) {
-		spsize = 1UL << spshift;
-		if ((dom->spsmask & (1 << i)) != 0 &&
-		    (gpa & (spsize - 1)) == 0 &&
-		    (hpa & (spsize - 1)) == 0 &&
-		    (len >= spsize)) {
-			break;
-		}
-		spshift -= 9;
-	}
-
-	ptp = dom->ptp;
-	nlevels = dom->pt_levels;
-	while (--nlevels >= 0) {
-		ptpshift = 12 + nlevels * 9;
-		ptpindex = (gpa >> ptpshift) & 0x1FF;
-
-		/* We have reached the leaf mapping */
-		if (spshift >= ptpshift) {
-			break;
-		}
-
-		/*
-		 * We are working on a non-leaf page table page.
-		 *
-		 * Create a downstream page table page if necessary and point
-		 * to it from the current page table.
-		 */
-		if (ptp[ptpindex] == 0) {
-			void *nlp = malloc(PAGE_SIZE, M_VTD, M_WAITOK | M_ZERO);
-			ptp[ptpindex] = vtophys(nlp)| VTD_PTE_RD | VTD_PTE_WR;
-		}
-
-		ptp = PHYS_TO_DMAP(ptp[ptpindex] & VTD_PTE_ADDR_M);
-	}
-
-	if ((gpa & ((1UL << ptpshift) - 1)) != 0)
-		panic("gpa 0x%lx and ptpshift %d mismatch", gpa, ptpshift);
-
-	/*
-	 * Update the 'gpa' -> 'hpa' mapping
-	 */
-	if (remove) {
-		ptp[ptpindex] = 0;
-	} else {
-		ptp[ptpindex] = hpa | VTD_PTE_RD | VTD_PTE_WR;
-
-		if (nlevels > 0)
-			ptp[ptpindex] |= VTD_PTE_SUPERPAGE;
-	}
-
-	return (1UL << ptpshift);
+	return (len != 0 && (gpa & PAGE_MASK) == 0 && (len & PAGE_MASK) == 0 &&
+	    gpa < dom->maxaddr && len <= dom->maxaddr - gpa);
 }
 
 static int
 vtd_create_mapping(void *arg, vm_paddr_t gpa, vm_paddr_t hpa, uint64_t len,
     uint64_t *res_len)
 {
+	struct domain *dom = arg;
+	uint64_t *ptp, *entry, psize;
+	int level, shift;
 
-	*res_len = vtd_update_mapping(arg, gpa, hpa, len, CREATE_MAPPING);
-	return (0);
+	if (!vtd_mapping_valid(dom, gpa, len) || (hpa & PAGE_MASK) != 0 ||
+	    hpa > (VTD_PTE_ADDR_M | PAGE_MASK) ||
+	    len - 1 > (VTD_PTE_ADDR_M | PAGE_MASK) - hpa)
+		return (EINVAL);
+
+	ptp = dom->ptp;
+	for (level = dom->pt_levels; level > 0; level--) {
+		shift = PAGE_SHIFT + (level - 1) * 9;
+		psize = 1ULL << shift;
+		entry = &ptp[(gpa >> shift) & 0x1ff];
+		if (level == 1 || (level <= 3 &&
+		    (dom->spsmask & (1 << (level - 2))) != 0 &&
+		    *entry == 0 && (gpa & (psize - 1)) == 0 &&
+		    (hpa & (psize - 1)) == 0 && len >= psize)) {
+			if (*entry != 0)
+				return (EEXIST);
+			*entry = hpa | VTD_PTE_RD | VTD_PTE_WR;
+			if (level > 1)
+				*entry |= VTD_PTE_SUPERPAGE;
+			*res_len = psize;
+			return (0);
+		}
+		if ((*entry & VTD_PTE_SUPERPAGE) != 0)
+			return (EEXIST);
+		if (*entry == 0) {
+			ptp = malloc(PAGE_SIZE, M_VTD, M_WAITOK | M_ZERO);
+			*entry = vtophys(ptp) | VTD_PTE_RD | VTD_PTE_WR;
+		} else {
+			ptp = PHYS_TO_DMAP(*entry & VTD_PTE_ADDR_M);
+		}
+	}
+	__unreachable();
+}
+
+/* Split a partially removed superpage into mappings of the next smaller size. */
+static uint64_t *
+vtd_demote_mapping(uint64_t *entry, int shift)
+{
+	uint64_t *ptp, hpa, flags, psize, leaf_flags;
+	int i;
+
+	KASSERT((*entry & VTD_PTE_SUPERPAGE) != 0,
+	    ("%s: mapping is not a superpage", __func__));
+	ptp = malloc(PAGE_SIZE, M_VTD, M_WAITOK | M_ZERO);
+	hpa = *entry & VTD_PTE_ADDR_M;
+	flags = *entry & (VTD_PTE_RD | VTD_PTE_WR);
+	shift -= 9;
+	psize = 1ULL << shift;
+	leaf_flags = flags;
+	if (shift > PAGE_SHIFT)
+		leaf_flags |= VTD_PTE_SUPERPAGE;
+	for (i = 0; i < NPTEPG; i++)
+		ptp[i] = (hpa + i * psize) | leaf_flags;
+	atomic_store_rel_64(entry, vtophys(ptp) | flags);
+	return (ptp);
 }
 
 static int
 vtd_remove_mapping(void *arg, vm_paddr_t gpa, uint64_t len, uint64_t *res_len)
 {
+	struct domain *dom = arg;
+	uint64_t *ptp, *entry, psize, offset;
+	int level, shift;
 
-	*res_len = vtd_update_mapping(arg, gpa, 0, len, REMOVE_MAPPING);
-	return (0);
+	if (!vtd_mapping_valid(dom, gpa, len))
+		return (EINVAL);
+
+	ptp = dom->ptp;
+	for (level = dom->pt_levels; level > 0; level--) {
+		shift = PAGE_SHIFT + (level - 1) * 9;
+		psize = 1ULL << shift;
+		offset = gpa & (psize - 1);
+		entry = &ptp[(gpa >> shift) & 0x1ff];
+		/* A hole needs no page table allocation. */
+		if (*entry == 0) {
+			*res_len = MIN(len, psize - offset);
+			return (0);
+		}
+		if (level == 1 || (*entry & VTD_PTE_SUPERPAGE) != 0) {
+			if (offset == 0 && len >= psize) {
+				*entry = 0;
+				*res_len = psize;
+				return (0);
+			}
+			ptp = vtd_demote_mapping(entry, shift);
+		} else {
+			ptp = PHYS_TO_DMAP(*entry & VTD_PTE_ADDR_M);
+		}
+	}
+	__unreachable();
 }
 
 static int
@@ -640,29 +649,18 @@ static void *
 vtd_create_domain(vm_paddr_t maxaddr)
 {
 	struct domain *dom;
-	vm_paddr_t addr;
-	int tmp, i, gaw, agaw, sagaw, res, pt_levels, addrwidth;
+	u_int id;
+	int tmp, i, gaw, sagaw, pt_levels, addrwidth;
 	struct vtdmap *vtdmap;
 
 	if (drhd_num <= 0)
 		panic("vtd_create_domain: no dma remapping hardware available");
 
-	/*
-	 * Calculate AGAW.
-	 * Section 3.4.2 "Adjusted Guest Address Width", Architecture Spec.
-	 */
-	addr = 0;
-	for (gaw = 0; addr < maxaddr; gaw++)
-		addr = 1ULL << gaw;
+	if (maxaddr == 0 || (maxaddr & PAGE_MASK) != 0)
+		return (NULL);
 
-	res = (gaw - 12) % 9;
-	if (res == 0)
-		agaw = gaw;
-	else
-		agaw = gaw + 9 - res;
-
-	if (agaw > 64)
-		agaw = 64;
+	/* Number of address bits required for the exclusive upper bound. */
+	gaw = flsll(maxaddr - 1);
 
 	/*
 	 * Select the smallest Supported AGAW and the corresponding number
@@ -680,7 +678,7 @@ vtd_create_domain(vm_paddr_t maxaddr)
 	}
 
 	for (i = 0; i < 5; i++) {
-		if ((tmp & (1 << i)) != 0 && sagaw >= agaw)
+		if ((tmp & (1 << i)) != 0 && sagaw >= gaw)
 			break;
 		pt_levels++;
 		addrwidth++;
@@ -690,41 +688,32 @@ vtd_create_domain(vm_paddr_t maxaddr)
 	}
 
 	if (i >= 5) {
-		panic("vtd_create_domain: SAGAW 0x%x does not support AGAW %d",
-		      tmp, agaw);
+		printf("vtd_create_domain: SAGAW 0x%x does not support GAW %d\n",
+		    tmp, gaw);
+		return (NULL);
 	}
 
+	id = domain_id();
+	if (id == 0)
+		return (NULL);
 	dom = malloc(sizeof(struct domain), M_VTD, M_ZERO | M_WAITOK);
 	dom->pt_levels = pt_levels;
 	dom->addrwidth = addrwidth;
-	dom->id = domain_id();
+	dom->id = id;
 	dom->maxaddr = maxaddr;
 	dom->ptp = malloc(PAGE_SIZE, M_VTD, M_ZERO | M_WAITOK);
 	if ((uintptr_t)dom->ptp & PAGE_MASK)
 		panic("vtd_create_domain: ptp (%p) not page aligned", dom->ptp);
 
-#ifdef notyet
-	/*
-	 * XXX superpage mappings for the iommu do not work correctly.
-	 *
-	 * By default all physical memory is mapped into the host_domain.
-	 * When a VM is allocated wired memory the pages belonging to it
-	 * are removed from the host_domain and added to the vm's domain.
-	 *
-	 * If the page being removed was mapped using a superpage mapping
-	 * in the host_domain then we need to demote the mapping before
-	 * removing the page.
-	 *
-	 * There is not any code to deal with the demotion at the moment
-	 * so we disable superpage mappings altogether.
-	 */
-	dom->spsmask = ~0;
+	/* Use the large page sizes supported by every remapping unit. */
+	dom->spsmask = vtd_superpages ? 0x3 : 0;
 	for (i = 0; i < drhd_num; i++) {
 		vtdmap = vtdmaps[i];
-		/* take most compatible value */
 		dom->spsmask &= VTD_CAP_SPS(vtdmap->cap);
 	}
-#endif
+	/* Demoting a 1 GiB mapping requires support for 2 MiB pages. */
+	if ((dom->spsmask & 1) == 0)
+		dom->spsmask = 0;
 
 	SLIST_INSERT_HEAD(&domhead, dom, next);
 

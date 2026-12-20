@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Desktop Updates
+Comment=Check and update installed desktop packages
+Exec=/usr/local/bin/konsole --hold -e /usr/local/bin/sudo /usr/local/sbin/desktopctl upgrade
+Icon=system-software-update
+Categories=System;
+Terminal=false

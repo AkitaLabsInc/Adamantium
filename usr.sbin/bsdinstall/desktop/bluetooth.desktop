@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Bluetooth Devices
+Comment=Discover and pair Bluetooth devices
+Exec=/usr/local/bin/konsole --hold -e /usr/local/bin/sudo /usr/sbin/bluetooth-config scan
+Icon=preferences-system-bluetooth
+Categories=Settings;HardwareSettings;
+Terminal=false

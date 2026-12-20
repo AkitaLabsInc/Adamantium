@@ -350,12 +350,20 @@ print_hid_device(hid_device_p d, FILE *f)
 	/* XXX FIXME hack! */
 
 	struct report_desc	*desc = (struct report_desc *) d->desc;
+	const unsigned char	*name;
 	uint32_t		 i;
 
 	fprintf(f,
 "device {\n"					\
 "	bdaddr			%s;\n"		\
-"	name			\"%s\";\n"	\
+"	name			\"", bt_ntoa(&d->bdaddr, NULL));
+	/* Remote names must fit on one quoted configuration line. */
+	name = (const unsigned char *)((d->name != NULL && d->name[0] != '\0') ?
+	    d->name : NAMELESS_DEVICE);
+	for (; *name != '\0'; name++)
+		fputc(*name < 0x20 || *name == 0x7f || *name == '"' ||
+		    *name == '\\' ? '_' : *name, f);
+	fprintf(f, "\";\n"
 "	vendor_id		0x%04x;\n"	\
 "	product_id		0x%04x;\n"	\
 "	version			0x%04x;\n"	\
@@ -365,8 +373,6 @@ print_hid_device(hid_device_p d, FILE *f)
 "	battery_power		%s;\n"		\
 "	normally_connectable	%s;\n"		\
 "	hid_descriptor		{",
-		bt_ntoa(&d->bdaddr, NULL),
-		(d->name != NULL)? d->name : NAMELESS_DEVICE,
 		d->vendor_id, d->product_id, d->version,
 		d->control_psm, d->interrupt_psm,
                 d->reconnect_initiate? "true" : "false",

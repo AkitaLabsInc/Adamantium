@@ -287,6 +287,21 @@ executes
 inside the
 .Ev BSDINSTALL_CHROOT
 to install any needed and available firmware for the new system.
+.It Cm desktop Op Ar graphics
+Install the desktop profile into
+.Ev BSDINSTALL_CHROOT
+using its configured package repositories.
+The profile installs Plasma, SDDM, sudo, PipeWire, desktop applications,
+and Linux and virtual machine integration tools.
+The optional graphics selection is one of
+.Cm auto , nvidia , intel , amd , radeon ,
+or
+.Cm none .
+Set
+.Ev BSDINSTALL_CHROOT
+to
+.Pa /
+to configure the running system.
 .It Cm rootpass
 Interactively invokes
 .Xr passwd 1
@@ -392,6 +407,18 @@ Default:
 Path to a log file for the installation.
 Default:
 .Dq Pa $TMPDIR/bsdinstall_log
+.It Ev BSDINSTALL_DESKTOP_PROFILE
+Select
+.Cm desktop
+or
+.Cm base
+for the
+.Cm auto
+target.
+When unset, interactive amd64 and aarch64 installations offer the desktop
+profile as the default selection.
+Installations skipping final configuration use the base profile unless this
+variable is explicitly set.
 .It Ev BSDINSTALL_SKIP_FIRMWARE
 If not empty, the
 .Cm auto

@@ -180,6 +180,8 @@
             ..
         ..
         bsdinstall
+            desktop
+            ..
         ..
         dwatch
         ..

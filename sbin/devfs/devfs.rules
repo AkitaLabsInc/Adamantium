@@ -82,6 +82,9 @@ add path stderr unhide
 add include $devfsrules_hide_all
 add include $devfsrules_unhide_basic
 add include $devfsrules_unhide_login
+# Linux ABI provides a non-openable mountpoint for a private /dev/shm.
+add path shm unhide
+add path 'shm/.mountpoint' unhide
 add path fuse unhide
 add path zfs unhide
 

@@ -223,6 +223,21 @@ local function select_components(components, options)
 	for component in output:gmatch("[^\n]+") do
 		table.insert(selected, component)
 	end
+	-- The desktop profile needs the normal base system, including bhyve,
+	-- Linux compatibility tools, Bluetooth and the installer assets.
+	if not options.jail and os.getenv("BSDINSTALL_DESKTOP_PROFILE") == "desktop" then
+		assert(components["base"], "The desktop profile requires the base package set")
+		local have_base = false
+		for _, component in ipairs(selected) do
+			if component == "base" then
+				have_base = true
+				break
+			end
+		end
+		if not have_base then
+			table.insert(selected, "base")
+		end
+	end
 
 	return selected
 end

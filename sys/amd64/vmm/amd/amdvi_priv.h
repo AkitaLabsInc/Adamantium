@@ -352,6 +352,7 @@ struct ivhd_dev_cfg {
 
 struct amdvi_domain {
 	uint64_t *ptp;			/* Highest level page table */
+	uint64_t maxaddr;		/* Exclusive guest address limit */
 	int	ptp_level;		/* Level of page tables */
 	u_int	id;			/* Domain id */
 	SLIST_ENTRY (amdvi_domain) next;

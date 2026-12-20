@@ -3627,7 +3627,13 @@ bus_generic_suspend_child(device_t dev, device_t child)
 int
 bus_generic_resume_child(device_t dev, device_t child)
 {
-	DEVICE_RESUME(child);
+	int error;
+
+	error = DEVICE_RESUME(child);
+	if (error != 0) {
+		device_printf(child, "DEVICE_RESUME failed: %d\n", error);
+		return (error);
+	}
 	child->flags &= ~DF_SUSPENDED;
 
 	return (0);

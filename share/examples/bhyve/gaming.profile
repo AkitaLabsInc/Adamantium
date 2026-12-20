@@ -3,6 +3,9 @@
 vm=cachyos
 config=/vm/cachyos/bhyve.conf
 
+# Keep two physical cores (including SMT siblings) free of guest vCPU pins.
+host_cores=2
+
 # Detach HDMI/DisplayPort audio before the GPU, and restore the GPU first.
 device=pci0:2:0:1 hdac
 device=pci0:2:0:0 vgapci

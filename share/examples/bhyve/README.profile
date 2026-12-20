@@ -48,6 +48,19 @@ already reserved device.  The optional prepare and restore values name
 executables that release host device users, switch the monitor, or restore
 the desktop.  A restore executable should be safe to retry.
 
+The optional host_cores setting selects whole physical CPU groups using the
+host's scheduling topology, maps each guest core's virtual threads to hardware
+siblings and leaves the specified number of physical cores outside the guest
+vCPU placement.  The normal host scheduler may still schedule other work on
+the selected CPUs.  Omit host_cores to configure vcpu.N.cpuset manually.
+The sample configuration also requests 4 GiB of host memory headroom and uses
+modern VirtIO block with eight request queues.  memory.host_reserve checks
+free, inactive and evictable ZFS ARC memory at guest startup, helping reject a
+VM allocation that would cause memory pressure.  Cooperating root launches
+serialize this check and their memory setup, including wiring for passthrough
+guests.  The kernel manages subsequent reclaim and concurrent workloads.
+Use fewer I/O queues/threads or sequential=true for rotational storage.
+
 These commands check the configuration and launch the guest as root.
 
     /usr/local/sbin/vmprofile check /etc/bhyve/gaming.profile
@@ -64,12 +77,18 @@ interrupts restoration, run recover after the VM has shut down.
     /usr/local/sbin/vmprofile recover
 
 A persistent recovery record under /var/run/bhyve-profile identifies devices,
-their original drivers, and resources started by the profile.  A single
-profile runner may hold this lock at a time.  Other VMs and jails can run
-independently when they use different hardware.  Create other named profiles
-with their own bhyve configurations, snapshots, and jails for development or
-GPU compute.  Any listed jail that was already running remains running after
-the profile ends.
+their original drivers, and resources started by the profile.  Profiles
+that change shared hardware, start jails, or invoke host hooks retain the
+exclusive shared-resource lock.  Other profiles have independent per-VM
+locks and journals, so a development VM can run alongside a gaming VM.
+Use development.conf and development.profile as a starting point for Fedora
+or Debian.  Give each VM its own disk, writable firmware variables, network
+endpoint and console port.  A VM with PCI passthrough always uses wired
+memory.  Other profiles honor their configuration's memory.wired setting.
+Any listed jail that was already running remains running after the profile
+ends.  Recover a specific guest journal using its VM name.
+
+    /usr/local/sbin/vmprofile recover fedora
 
 Device reset and input
 ----------------------

@@ -1,0 +1,345 @@
+#!/usr/local/bin/python3
+# SPDX-License-Identifier: BSD-2-Clause
+"""Run Linux applications through the host ABI, named jails, or SSH guests."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+
+
+CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "linuxbox"
+DATA = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
+SUDO = "/usr/local/bin/sudo"
+JEXEC = "/usr/sbin/jexec"
+SSH = "/usr/bin/ssh"
+CREATE = "/usr/local/libexec/freebsd-desktop/linuxbox-create"
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*\Z")
+USER = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*\Z")
+LOCAL_TYPES = (".pkg.tar.zst", ".pkg.tar.xz", ".pkg.tar.gz", ".deb", ".rpm")
+
+
+def valid_name(value):
+    if not isinstance(value, str) or not NAME.fullmatch(value):
+        raise ValueError(f"Invalid name {value!r}")
+    return value
+
+
+def profile_path(name):
+    return CONFIG / "profiles" / (valid_name(name) + ".json")
+
+
+def write_file(path, content, mode=0o600, *, exclusive=False):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as output:
+            output.write(content)
+        os.chmod(temporary, mode)
+        if exclusive:
+            os.link(temporary, path)
+        else:
+            os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def validate_profile(profile):
+    if not isinstance(profile, dict):
+        raise ValueError("Invalid LinuxBox profile")
+    if profile["backend"] not in ("jail", "vm"):
+        raise ValueError("Invalid LinuxBox backend")
+    valid_name(profile["target"])
+    if profile["backend"] == "jail" and profile["target"].isdigit():
+        raise ValueError("A LinuxBox profile requires a persistent jail name")
+    user = profile["user"]
+    if not isinstance(user, str) or user == "root" or not USER.fullmatch(user):
+        raise ValueError("A normal guest user is required")
+    if profile["manager"] not in ("apt", "dnf", "pacman"):
+        raise ValueError("Invalid guest package manager")
+    if profile.get("display", "none") not in ("none", "x11"):
+        raise ValueError("Invalid display mode")
+    if profile.get("start_profile"):
+        if profile["backend"] != "vm":
+            raise ValueError("Automatic VM startup requires a VM backend")
+        valid_name(profile["start_profile"])
+    return profile
+
+
+def read_profile(name):
+    if name == "native":
+        return {"backend": "native", "target": "/compat/linux", "manager": "pkg"}
+    return validate_profile(json.loads(profile_path(name).read_text()))
+
+
+def save_profile(name, profile):
+    if name == "native" or profile_path(name).exists():
+        raise ValueError(f"Profile {name!r} already exists")
+    validate_profile(profile)
+    write_file(profile_path(name), json.dumps(profile, indent=2) + "\n", exclusive=True)
+
+
+def privileged(argv):
+    if os.geteuid() == 0:
+        return argv
+    # A terminal uses sudo's normal password prompt. A desktop shortcut can
+    # use the installed KDE askpass helper, without passing any passwords.
+    prefix = [SUDO]
+    if not os.isatty(0):
+        helper = Path("/usr/local/bin/ksshaskpass")
+        if helper.is_file():
+            os.environ.setdefault("SUDO_ASKPASS", str(helper))
+            prefix.append("-A")
+    return [*prefix, "--", *argv]
+
+
+def ensure_jail(profile):
+    name = profile["target"]
+    probe = ["/usr/sbin/jls", "-j", name, "jid"]
+    result = subprocess.run(probe,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if result.returncode != 0:
+        subprocess.run(privileged(["/usr/sbin/service", "jail", "onestart", name]))
+        subprocess.run(probe, stdout=subprocess.DEVNULL, check=True)
+
+
+def ensure_vm(profile):
+    start = profile.get("start_profile")
+    if not start:
+        return
+    destination = profile["user"] + "@" + profile["target"]
+    probe = [SSH, "-x", "-o", "BatchMode=yes", "-o", "ConnectTimeout=2",
+             "-o", "ConnectionAttempts=1", destination, "true"]
+
+    def ready():
+        try:
+            return subprocess.run(probe, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  timeout=5).returncode == 0
+        except subprocess.TimeoutExpired:
+            return False
+
+    if ready():
+        return
+    subprocess.run(privileged(["/usr/local/sbin/desktopctl", "vm-start", start]), check=True)
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        if ready():
+            return
+        time.sleep(2)
+    raise ValueError(f"Guest {start} did not become reachable using its SSH key. "
+                     f"See /var/log/freebsd-desktop-vms/{start}.log")
+
+
+def command(profile, argv, *, root=False, gui=False, tty=False):
+    backend = profile["backend"]
+    if backend == "jail":
+        args = [JEXEC, "-l",
+                "-e", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"]
+        environment = []
+        if gui and profile.get("display") == "x11":
+            display = os.environ.get("DISPLAY")
+            authority = profile.get("xauthority")
+            if not display or not authority:
+                raise ValueError("The jail requires a shared X11 socket and an Xauthority path")
+            environment += ["DISPLAY=" + display, "XAUTHORITY=" + authority]
+        if not root:
+            # Linux userlands use their own passwd database. Resolve the account
+            # and its supplementary groups inside the jail with Linux runuser.
+            argv = ["/usr/sbin/runuser", "-u", profile["user"], "--", "/usr/bin/env",
+                    *environment, "/bin/sh", "-c",
+                    'test "$(id -u)" -ne 0 && cd "$HOME" && exec "$@"', "linuxbox", *argv]
+        return privileged([*args, profile["target"], *argv])
+    if backend == "vm":
+        args = [SSH, "-X" if gui and profile.get("display") == "x11" else "-x"]
+        if tty:
+            args.append("-t")
+        remote = ["sudo", "--", *argv] if root else argv
+        return [*args, profile["user"] + "@" + profile["target"], shlex.join(remote)]
+    if root:
+        return privileged(argv)
+    app = Path(argv[0])
+    if not app.is_absolute():
+        prefix = Path(profile["target"])
+        for directory in ("usr/local/bin", "usr/bin", "bin"):
+            candidate = prefix / directory / app
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                app = candidate
+                break
+        else:
+            raise ValueError(f"Linux executable {argv[0]!r} is unavailable in {prefix}")
+    return [str(app), *argv[1:]]
+
+
+def run_application(name, argv):
+    if not argv:
+        raise ValueError("Specify an application")
+    profile = read_profile(name)
+    if profile["backend"] == "native" and os.geteuid() == 0:
+        raise ValueError("Run desktop applications as a normal user")
+    if profile["backend"] == "jail":
+        ensure_jail(profile)
+    elif profile["backend"] == "vm":
+        ensure_vm(profile)
+    args = command(profile, argv, gui=True, tty=sys.stdin.isatty() and not profile.get("display") == "x11")
+    os.execv(args[0], args)
+
+
+def package_command(manager, items, local=False):
+    if manager == "apt":
+        return ["/usr/bin/apt-get", "install", "--", *items]
+    if manager == "dnf":
+        return ["/usr/bin/dnf", "install", "--", *items]
+    if manager == "pacman":
+        return ["/usr/bin/pacman", "-U" if local else "-S", "--", *items]
+    return ["/usr/sbin/pkg", "install", "--", *items]
+
+
+def local_type(path):
+    return next((kind for kind in LOCAL_TYPES if str(path).endswith(kind)), None)
+
+
+def install(name, packages):
+    profile = read_profile(name)
+    manager = profile["manager"]
+    repository, local = [], []
+    for package in packages:
+        kind = local_type(package)
+        if kind:
+            path = Path(package).expanduser()
+            if not path.is_file():
+                raise ValueError(f"Local package {path} does not exist")
+            local.append((path, kind))
+        else:
+            repository.append(package)
+    if local and manager == "pkg":
+        raise ValueError("Install Linux distribution packages in a jail or VM profile")
+    if local and any({"apt": ".deb", "dnf": ".rpm"}.get(manager, kind) != kind
+                     or (manager == "pacman" and not kind.startswith(".pkg.tar."))
+                     for _, kind in local):
+        raise ValueError("Package format does not match the guest package manager")
+
+    if profile["backend"] == "jail":
+        ensure_jail(profile)
+    elif profile["backend"] == "vm":
+        ensure_vm(profile)
+
+    if repository:
+        subprocess.run(command(profile, package_command(manager, repository),
+                               root=True, tty=sys.stdin.isatty()), check=True)
+    if not local:
+        return
+
+    # Transfer local archives using the guest user's private temporary directory.
+    # The remote command is constructed from separately quoted arguments.
+    temp = subprocess.check_output(command(profile, ["mktemp", "-d", "/tmp/linuxbox.XXXXXXXX"]),
+                                   text=True).strip()
+    if not re.fullmatch(r"/tmp/linuxbox\.[A-Za-z0-9]+", temp):
+        raise ValueError("The guest returned an unexpected temporary directory")
+    try:
+        files = []
+        for index, (path, kind) in enumerate(local):
+            destination = f"{temp}/package-{index}{kind}"
+            with path.open("rb") as source:
+                subprocess.run(command(profile, ["/bin/sh", "-c", 'umask 077; cat > "$1"',
+                                                  "linuxbox-copy", destination]), stdin=source, check=True)
+            files.append(destination)
+        subprocess.run(command(profile, package_command(manager, files, local=True),
+                               root=True, tty=sys.stdin.isatty()), check=True)
+    finally:
+        subprocess.run(command(profile, ["/bin/rm", "-rf", "--", temp]), check=False)
+
+
+def export_application(args):
+    read_profile(args.profile)
+    valid_name(args.launcher)
+    if not args.command:
+        raise ValueError("Specify an application")
+    launch = CONFIG / "launchers" / (args.launcher + ".json")
+    entry = DATA / "applications" / ("linuxbox-" + args.launcher + ".desktop")
+    name = args.title.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")
+    write_file(launch, json.dumps({"profile": args.profile, "argv": args.command}, indent=2) + "\n")
+    write_file(entry, f"[Desktop Entry]\nType=Application\nName={name}\n"
+                      f"Exec=/usr/local/bin/linuxbox launch {args.launcher}\n"
+                      "Icon=application-x-executable\nCategories=Utility;\nTerminal=false\n", 0o644)
+    print(entry)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    add = commands.add_parser("add", help="register a prepared jail or SSH guest")
+    add.add_argument("name")
+    add.add_argument("backend", choices=["jail", "vm"])
+    add.add_argument("target", help="jail name or SSH host alias")
+    add.add_argument("--user", required=True)
+    add.add_argument("--manager", choices=["apt", "dnf", "pacman"], required=True)
+    add.add_argument("--display", choices=["none", "x11"], default="none")
+    add.add_argument("--xauthority", help="Xauthority file inside a jail with a shared X11 socket")
+    add.add_argument("--start-profile", type=valid_name, help="start a prepared bhyve profile on demand")
+    create = commands.add_parser("create", help="bootstrap a Debian Linux jail")
+    create.add_argument("name")
+    create.add_argument("--suite", default="stable")
+    for action in ("run", "install"):
+        sub = commands.add_parser(action)
+        sub.add_argument("profile")
+        sub.add_argument("command", nargs=argparse.REMAINDER)
+    export = commands.add_parser("export", help="add an application menu shortcut")
+    export.add_argument("profile")
+    export.add_argument("launcher")
+    export.add_argument("title")
+    export.add_argument("command", nargs=argparse.REMAINDER)
+    launch = commands.add_parser("launch")
+    launch.add_argument("launcher")
+    commands.add_parser("list")
+    args = parser.parse_args()
+
+    if args.action == "add":
+        if args.start_profile and args.backend != "vm":
+            raise ValueError("Automatic VM startup requires a VM backend")
+        save_profile(args.name, {key: getattr(args, key) for key in
+                                ("backend", "target", "user", "manager", "display", "xauthority", "start_profile")})
+    elif args.action == "create":
+        valid_name(args.name)
+        if "." in args.name or args.name.isdigit():
+            raise ValueError("A new jail name may contain letters, digits, underscores or hyphens and must contain a non-digit")
+        if args.name == "native" or profile_path(args.name).exists():
+            raise ValueError("Profile already exists")
+        user = pwd.getpwuid(os.getuid())
+        subprocess.run(privileged([CREATE, args.name, user.pw_name, str(user.pw_uid), args.suite]), check=True)
+        profile = {"backend": "jail", "target": args.name, "user": user.pw_name,
+                   "manager": "apt", "display": "none"}
+        save_profile(args.name, profile)
+        ensure_jail(profile)
+    elif args.action == "run":
+        run_application(args.profile, args.command)
+    elif args.action == "install":
+        if not args.command:
+            raise ValueError("Specify at least one package")
+        install(args.profile, args.command)
+    elif args.action == "export":
+        export_application(args)
+    elif args.action == "launch":
+        path = CONFIG / "launchers" / (valid_name(args.launcher) + ".json")
+        saved = json.loads(path.read_text())
+        run_application(saved["profile"], saved["argv"])
+    elif args.action == "list":
+        print("native\tLinux ABI")
+        for path in sorted((CONFIG / "profiles").glob("*.json")):
+            profile = read_profile(path.stem)
+            print(f"{path.stem}\t{profile['backend']}\t{profile['target']}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+        print(f"linuxbox: {error}", file=sys.stderr)
+        sys.exit(1)

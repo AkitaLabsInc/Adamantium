@@ -956,19 +956,30 @@ amdvi_cleanup(void)
 	/* Nothing. */
 }
 
-static uint16_t
+static int
 amdvi_domainId(void)
 {
+	struct amdvi_domain *dom;
+	uint32_t id, count;
 
-	/*
-	 * If we hit maximum domain limit, rollover leaving host
-	 * domain(0).
-	 * XXX: make sure that this domain is not used.
-	 */
-	if (amdvi_dom_id == AMDVI_MAX_DOMAIN)
+	/* Domain zero is reserved for the host, created before guest domains. */
+	if (SLIST_EMPTY(&dom_head)) {
 		amdvi_dom_id = 1;
-
-	return ((uint16_t)amdvi_dom_id++);
+		return (0);
+	}
+	/* Never reuse an ID belonging to a live domain, including after wrap. */
+	for (count = 1; count < AMDVI_MAX_DOMAIN; count++) {
+		if (amdvi_dom_id == 0 || amdvi_dom_id >= AMDVI_MAX_DOMAIN)
+			amdvi_dom_id = 1;
+		id = amdvi_dom_id++;
+		SLIST_FOREACH(dom, &dom_head, next) {
+			if (dom->id == id)
+				break;
+		}
+		if (dom == NULL)
+			return (id);
+	}
+	return (-1);
 }
 
 static void
@@ -997,10 +1008,22 @@ static void *
 amdvi_create_domain(vm_paddr_t maxaddr)
 {
 	struct amdvi_domain *dom;
+	int width, id;
 
+	if (amdvi_ptp_level < 1 || amdvi_ptp_level > 6 ||
+	    maxaddr == 0 || (maxaddr & PAGE_MASK) != 0)
+		return (NULL);
+
+	id = amdvi_domainId();
+	if (id < 0)
+		return (NULL);
+	width = PAGE_SHIFT + 9 * amdvi_ptp_level;
+	if ((id || amdvi_host_ptp) && width < 64 &&
+	    maxaddr > (1ULL << width))
+		return (NULL);
 	dom = malloc(sizeof(struct amdvi_domain), M_AMDVI, M_ZERO | M_WAITOK);
-	dom->id = amdvi_domainId();
-	//dom->maxaddr = maxaddr;
+	dom->id = id;
+	dom->maxaddr = maxaddr;
 #ifdef AMDVI_DEBUG_CMD
 	printf("Created domain #%d\n", dom->id);
 #endif
@@ -1052,10 +1075,9 @@ amdvi_destroy_domain(void *arg)
 #ifdef AMDVI_DEBUG_CMD
 	printf("Destroying domain %d\n", domain->id);
 #endif
+	amdvi_do_inv_domain(domain->id, false);
 	if (domain->ptp)
 		amdvi_free_ptp(domain->ptp, domain->ptp_level);
-
-	amdvi_do_inv_domain(domain->id, false);
 	SLIST_REMOVE(&dom_head, domain, amdvi_domain, next);
 	free(domain, M_AMDVI);
 }
@@ -1080,11 +1102,13 @@ amdvi_set_pt(uint64_t *pt, int level, vm_paddr_t gpa,
 		printf("HPA is not size aligned.\n");
 		return (0);
 	}
-	shift = PML4SHIFT;
+	shift = PAGE_SHIFT + (level - 1) * PT_SHIFT;
 	while ((shift > PAGE_SHIFT) && (pg_size < (1UL << shift))) {
 		index = (gpa >> shift) & PT_INDEX_MASK;
 
-		if ((pt[index] == 0) && create) {
+		if (pt[index] == 0) {
+			if (!create)
+				return (pg_size);
 			page = malloc(PAGE_SIZE, M_AMDVI, M_WAITOK | M_ZERO);
 			pa = vtophys(page);
 			pt[index] = pa | AMDVI_PT_PRESENT | AMDVI_PT_RW |
@@ -1106,6 +1130,8 @@ amdvi_set_pt(uint64_t *pt, int level, vm_paddr_t gpa,
 	index = (gpa >> shift) & PT_INDEX_MASK;
 
 	if (create) {
+		if (pt[index] != 0)
+			return (0);
 		pt[index] = hpa | AMDVI_PT_RW | AMDVI_PT_PRESENT;
 	} else
 		pt[index] = 0;
@@ -1146,6 +1172,14 @@ amdvi_update_mapping(struct amdvi_domain *domain, vm_paddr_t gpa,
 	return (mapped);
 }
 
+static bool
+amdvi_mapping_valid(struct amdvi_domain *domain, vm_paddr_t gpa, uint64_t len)
+{
+
+	return (len != 0 && (gpa & PAGE_MASK) == 0 && (len & PAGE_MASK) == 0 &&
+	    gpa < domain->maxaddr && len <= domain->maxaddr - gpa);
+}
+
 static int
 amdvi_create_mapping(void *arg, vm_paddr_t gpa, vm_paddr_t hpa,
     uint64_t len, uint64_t *res_len)
@@ -1153,6 +1187,10 @@ amdvi_create_mapping(void *arg, vm_paddr_t gpa, vm_paddr_t hpa,
 	struct amdvi_domain *domain;
 
 	domain = (struct amdvi_domain *)arg;
+	if (!amdvi_mapping_valid(domain, gpa, len) || (hpa & PAGE_MASK) != 0 ||
+	    hpa > (AMDVI_PT_MASK | PAGE_MASK) ||
+	    len - 1 > (AMDVI_PT_MASK | PAGE_MASK) - hpa)
+		return (EINVAL);
 
 	if (domain->id && !domain->ptp) {
 		printf("ptp is NULL");
@@ -1176,6 +1214,8 @@ amdvi_remove_mapping(void *arg, vm_paddr_t gpa, uint64_t len, uint64_t *res_len)
 	struct amdvi_domain *domain;
 
 	domain = (struct amdvi_domain *)arg;
+	if (!amdvi_mapping_valid(domain, gpa, len))
+		return (EINVAL);
 	/*
 	 * If host domain is created w/o page table, skip IOMMU page
 	 * table set-up.

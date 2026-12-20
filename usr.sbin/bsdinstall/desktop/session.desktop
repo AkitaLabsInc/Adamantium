@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Desktop audio and appearance
+Exec=/usr/local/libexec/freebsd-desktop/session
+Terminal=false
+NoDisplay=true

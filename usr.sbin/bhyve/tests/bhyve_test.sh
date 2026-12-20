@@ -75,7 +75,9 @@ check_o_list_body()
 
 	# Check the base schema, a linker-set extension,
 	# and an option-set inheritance
-	for option in memory.size pci.B.S.F.maxq pci.B.S.F.path; do
+	for option in memory.size memory.host_reserve config.validate \
+	    pci.B.S.F.maxq pci.B.S.F.path pci.B.S.F.modern \
+	    pci.B.S.F.num_queues pci.B.S.F.io_threads; do
 		atf_check grep -Fxq "${option}" options
 	done
 
@@ -124,10 +126,30 @@ check_config_dump_sanity_body()
 	atf_check diff -u config.sorted config.2.sorted
 }
 
+atf_test_case check_config_validate
+check_config_validate_head()
+{
+	atf_set "descr" "Validate VM resource configuration without creating a guest"
+	atf_set "require.progs" "bhyve"
+}
+
+check_config_validate_body()
+{
+	atf_check -s exit:1 -o save:config \
+	    bhyve -o config.dump=true -o config.validate=true \
+	    -o memory.size=128M -o memory.host_reserve=0 \
+	    -c sockets=1,cores=2,threads=1 test-validate
+	atf_check grep -Fxq "name=test-validate" config
+	atf_check -s exit:64 -e match:"Invalid host memory reserve" \
+	    bhyve -o config.dump=true -o config.validate=true \
+	    -o memory.host_reserve=invalid test-validate
+}
+
 atf_init_test_cases()
 {
 	atf_add_test_case check_s_list
 	atf_add_test_case check_l_list
 	atf_add_test_case check_o_list
 	atf_add_test_case check_config_dump_sanity
+	atf_add_test_case check_config_validate
 }

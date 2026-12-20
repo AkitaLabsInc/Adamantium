@@ -30,6 +30,7 @@
 #define	_BHYVE_VIRTIO_H_
 
 #include <machine/atomic.h>
+#include <pthread_np.h>
 
 #include <dev/virtio/virtio.h>
 #include <dev/virtio/virtio_ring.h>
@@ -144,7 +145,7 @@
  * that indicates the (hypervisor's) queue size.  Or, if reading it
  * produces zero, the hypervisor does not have a corresponding
  * queue.  (The number of possible queues depends on the virtual
- * device.  The block device has just one; the network device
+ * device.  The block device may have multiple; the network device
  * provides either two -- 0 = receive, 1 = transmit -- or three,
  * with 2 = control.)
  *
@@ -168,6 +169,7 @@
 #define	VIRTIO_VENDOR		0x1AF4
 #define	VIRTIO_DEV_NET		0x1000
 #define	VIRTIO_DEV_BLOCK	0x1001
+#define	VIRTIO_DEV_BLOCK_MODERN	0x1042
 #define	VIRTIO_DEV_CONSOLE	0x1003
 #define	VIRTIO_DEV_SCSI		0x1004
 #define	VIRTIO_DEV_RANDOM	0x1005
@@ -251,6 +253,8 @@ struct virtio_softc {
 	uint32_t vs_driver_feature_select;
 	int	vs_modern_bar;
 	int	vs_pci_cfg_capoff;
+	uint8_t vs_config_generation;
+	bool	vs_resetting;
 };
 
 #define	VS_LOCK(vs)							\
@@ -361,7 +365,7 @@ static inline bool
 vi_driver_ready(struct virtio_softc *vs)
 {
 
-	return ((vs->vs_status & (VIRTIO_CONFIG_STATUS_DRIVER_OK |
+	return (!vs->vs_resetting && (vs->vs_status & (VIRTIO_CONFIG_STATUS_DRIVER_OK |
 	    VIRTIO_CONFIG_STATUS_FAILED | VIRTIO_CONFIG_S_NEEDS_RESET)) ==
 	    VIRTIO_CONFIG_STATUS_DRIVER_OK);
 }
@@ -373,15 +377,21 @@ vi_driver_ready(struct virtio_softc *vs)
 static inline void
 vi_interrupt(struct virtio_softc *vs, uint8_t isr, uint16_t msix_idx)
 {
+	bool lock;
 
 	if (pci_msix_enabled(vs->vs_pi))
 		pci_generate_msix(vs->vs_pi, msix_idx);
 	else {
-		VS_LOCK(vs);
+		/* A queue callback may already hold the device mutex. */
+		lock = vs->vs_mtx != NULL &&
+		    !pthread_mutex_isowned_np(vs->vs_mtx);
+		if (lock)
+			VS_LOCK(vs);
 		vs->vs_isr |= isr;
 		pci_generate_msi(vs->vs_pi, 0);
 		pci_lintr_assert(vs->vs_pi);
-		VS_UNLOCK(vs);
+		if (lock)
+			VS_UNLOCK(vs);
 	}
 }
 
@@ -434,8 +444,10 @@ void	vi_softc_linkup(struct virtio_softc *vs, struct virtio_consts *vc,
 			struct vqueue_info *queues);
 int	vi_intr_init(struct virtio_softc *vs, int barnum, int use_msix);
 void	vi_reset_dev(struct virtio_softc *);
+void	vi_request_reset(struct virtio_softc *);
 void	vi_set_io_bar(struct virtio_softc *, int);
 int	vi_set_modern_bar(struct virtio_softc *, int);
+bool	vi_modern_vq_map(struct virtio_softc *, struct vqueue_info *);
 void	vi_needs_reset(struct virtio_softc *);
 
 int	vq_getchain(struct vqueue_info *vq, struct iovec *iov, int niov,

@@ -691,6 +691,16 @@ if not explicitly specified.
 Disable emulation of guest trim requests via
 .Dv DIOCGDELETE
 requests.
+.It Cm io_threads= Ns Ar num
+Number of host I/O workers per backing store, from 1 to 32 (default 8).
+.It Cm sequential= Ns Ar bool
+Serialize adjacent I/O requests to assist backing store prefetch.
+Defaults to true except with multi-queue VirtIO block.
+.It Cm num_queues= Ns Ar num
+For VirtIO block, expose 1 to 16 request queues (default 1).
+.It Cm modern= Ns Ar bool
+For VirtIO block, use the VirtIO 1.x PCI transport.
+Defaults to true for multiple queues and false otherwise.
 .It Li bootindex= Ns Ar index
 Add the device to the boot order at
 .Ar index .

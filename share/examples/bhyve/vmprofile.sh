@@ -8,7 +8,8 @@ umask 077
 set -f
 
 runtime=/var/run/bhyve-profile
-active=$runtime/active
+shared_active=$runtime/active
+active=$shared_active
 vmmdev=/dev/vmm
 
 say()
@@ -25,7 +26,8 @@ die()
 usage()
 {
 	say "usage: vmprofile.sh check|run profile-file"
-	say "       vmprofile.sh status|recover"
+	say "       vmprofile.sh status"
+	say "       vmprofile.sh recover [vm-name]"
 	exit 1
 }
 
@@ -48,13 +50,19 @@ valid_bdf()
 
 read_profile()
 {
-	vm_name= config= devices= resets= snapshots= jails= prepare= restore=
+	vm_name= config= devices= resets= snapshots= jails= prepare= restore= host_cores=
 	while IFS= read -r line || [ -n "$line" ]; do
 		value=${line#*=}
 		case "$line" in
 		''|\#*) continue ;;
 		vm=*) vm_name=$value ;;
 		config=*) config=$value ;;
+		host_cores=*)
+			case "$value" in
+			''|0|0*|*[!0-9]*) die "invalid host_cores: $value" ;;
+			esac
+			host_cores=$value
+			;;
 		device=*)
 			set -- $value
 			[ "$#" -eq 2 ] && valid_bdf "$1" && valid_name "$2" ||
@@ -227,13 +235,93 @@ reset_links()
 	done
 }
 
+# Use the kernel's scheduling topology to keep SMT siblings together.
+# Refuse incomplete or inconsistent topology information and manual pins.
+plan_cpus()
+{
+	local guest topology allowed physical logical pins
+	[ -n "$host_cores" ] || return 0
+	guest=$(printf '%s\n' "$config_dump" | awk -F= '
+	    /^vcpu\.[0-9]+\.cpuset=/ { manual = 1 }
+	    /^(cpus|sockets|cores|threads)=/ { cfg[$1] = $2 }
+	    END {
+	        for (key in cfg)
+	            if (cfg[key] !~ /^[1-9][0-9]*$/ || cfg[key] > 65535) exit 1;
+	        cores = cfg["cores"] ? cfg["cores"] : 1;
+	        threads = cfg["threads"] ? cfg["threads"] : 1;
+	        sockets = cfg["sockets"] ? cfg["sockets"] :
+	            (cfg["cpus"] ? cfg["cpus"] : 1);
+	        cpus = cores * sockets * threads;
+	        if (manual || cpus > 65535 || (cfg["cpus"] && cfg["cpus"] != cpus)) exit 1;
+	        print cpus, threads;
+	    }') || die "host_cores requires a valid topology with no manual vCPU pins"
+	set -- $guest
+	topology=$(sysctl -n kern.sched.topology_spec) || die "cannot read CPU topology"
+	physical=$(sysctl -n kern.smp.cores) || die "cannot read physical core count"
+	logical=$(sysctl -n kern.smp.cpus) || die "cannot read logical CPU count"
+	allowed=$(cpuset -g -p $$ | awk '/ mask: / {
+	    sub(/^.* mask: /, ""); gsub(/[[:space:]]/, ""); print; exit }')
+	pins=$(printf '%s\n' "$topology" | awk -v allowed="$allowed" \
+	    -v physical="$physical" -v logical="$logical" -v reserve="$host_cores" \
+	    -v cpus="$1" -v threads="$2" '
+	    function addcore(list,    n, i, ids, complete) {
+	        n = split(list, ids, ","); complete = 1;
+	        for (i = 1; i <= n; i++) {
+	            if (ids[i] !~ /^(0|[1-9][0-9]*)$/ || seen[ids[i]]++) bad = 1;
+	            if (!(ids[i] in allowed_cpu)) complete = 0;
+	            found_cpus++;
+	        }
+	        found_cores++;
+	        if (complete) { groups[++eligible] = list; widths[eligible] = n; }
+	    }
+	    BEGIN {
+	        n = split(allowed, ids, ",");
+	        for (i = 1; i <= n; i++) allowed_cpu[ids[i]] = 1;
+	    }
+	    /<group[[:space:]]/ {
+	        if (depth) children[depth] = 1;
+	        depth++; children[depth] = smt[depth] = 0; masks[depth] = "";
+	    }
+	    /<cpu count=/ {
+	        line = $0; sub(/^.*<cpu[^>]*>/, "", line);
+	        sub(/<\/cpu>.*/, "", line); gsub(/[[:space:]]/, "", line);
+	        masks[depth] = line;
+	    }
+	    /<flag name="(HTT|SMT|THREAD)"/ { smt[depth] = 1 }
+	    /<\/group>/ {
+	        if (!children[depth]) {
+	            if (smt[depth]) addcore(masks[depth]);
+	            else {
+	                n = split(masks[depth], ids, ",");
+	                for (i = 1; i <= n; i++) addcore(ids[i]);
+	            }
+	        }
+	        depth--;
+	    }
+	    END {
+	        if (bad || depth != 0 || found_cores != physical || found_cpus != logical ||
+	            eligible < reserve + cpus / threads) exit 1;
+	        vcpu = 0;
+	        for (g = reserve + 1; g <= eligible && vcpu < cpus; g++) {
+	            if (widths[g] < threads) continue;
+	            split(groups[g], ids, ",");
+	            for (i = 1; i <= threads; i++) print "vcpu." vcpu++ ".cpuset=" ids[i];
+	        }
+	        if (vcpu != cpus) exit 1;
+	    }') || die "cannot reserve $host_cores host cores and map $1 vCPUs; use manual pins"
+	config_dump="$config_dump
+$pins"
+	say "CPU placement (leaving $host_cores physical cores for host work):"
+	say "$pins"
+}
+
 preflight()
 {
 	local entry device driver id selected expected firmware
 	[ ! -e "$vmmdev/$vm_name" ] || die "VM $vm_name already exists"
 	# Use the same expanded config for validation and every guest boot.
-	config_dump=$(bhyve -k "$config" -M -S -o monitor.no_reboot=true \
-	    -o config.dump=true "$vm_name")
+	config_dump=$(bhyve -k "$config" -M $wire -o monitor.no_reboot=true \
+	    -o config.dump=true -o config.validate=true "$vm_name")
 	[ "$?" -eq 1 ] && [ -n "$config_dump" ] ||
 	    die "could not dump bhyve configuration"
 	printf '%s\n' "$config_dump" | grep -Fxq "name=$vm_name" ||
@@ -241,6 +329,7 @@ preflight()
 	firmware=$(printf '%s\n' "$config_dump" | sed -n 's/^bootrom=//p')
 	[ -n "$firmware" ] && [ -r "$firmware" ] ||
 	    die "a readable UEFI boot ROM is required for monitor mode"
+	plan_cpus
 	selected=$(printf '%s\n' "$config_dump" | awk -F= '
 	    $1 ~ /^pci\.[0-9]+\.[0-9]+\.[0-9]+\.(device|bus|slot|func|pptdev)$/ {
 	        split($1, a, "."); key = a[2] "." a[3] "." a[4];
@@ -362,7 +451,8 @@ start_jails()
 	for name in $jails; do
 		jls -j "$name" jid >/dev/null 2>&1 && continue
 		touch "$active/jail-$name" || die "cannot record jail"
-		jail -c "$name" 9>&- || die "cannot start jail $name"
+		service jail onestart "$name" 8>&- 9>&- || die "cannot start jail $name"
+		jls -j "$name" jid >/dev/null 2>&1 || die "jail $name did not start"
 	done
 }
 
@@ -374,9 +464,12 @@ stop_jails()
 	    return 1
 	for name in $reverse; do
 		[ -f "$active/jail-$name" ] || continue
-		if jls -j "$name" jid >/dev/null 2>&1 && ! jail -r "$name" 9>&-; then
-			failed=1
-			continue
+		if jls -j "$name" jid >/dev/null 2>&1; then
+			if ! service jail onestop "$name" 8>&- 9>&- ||
+			    jls -j "$name" jid >/dev/null 2>&1; then
+				failed=1
+				continue
+			fi
 		fi
 		rm -f "$active/jail-$name" || failed=1
 	done
@@ -403,13 +496,13 @@ recover_session()
 	return_devices || return 1
 	if [ -f "$active/needs-restore" ]; then
 		IFS= read -r hook < "$active/restore" || return 1
-		"$hook" 9>&- || return 1
+		"$hook" 8>&- 9>&- || return 1
 		rm -f "$active/needs-restore" || return 1
 	fi
 	[ "$failed" -eq 0 ] || return 1
 	# Retire the entire journal atomically after all recovery actions succeed.
 	completed=$(mktemp -d "$runtime/completed.XXXXXX") || return 1
-	mv "$active" "$completed" || return 1
+	mv "$active" "$completed/active" || return 1
 	rm -f "$completed/active/vm" "$completed/active/config" \
 	    "$completed/active/devices" "$completed/active/resets" \
 	    "$completed/active/jails" "$completed/active/restore"
@@ -422,10 +515,30 @@ on_exit()
 	trap - EXIT
 	trap '' HUP INT TERM
 	if ! recover_session; then
-		say "Device recovery incomplete; run vmprofile.sh recover"
+		say "Recovery incomplete. Run vmprofile.sh recover $vm_name"
 		exit 1
 	fi
 	exit "$status"
+}
+
+lock_shared()
+{
+	exec 9> "$runtime/lock"
+	lockf -t 0 9 || die "another profile owns the shared host resources"
+}
+
+lock_vm()
+{
+	valid_name "$vm_name" || die "invalid VM name"
+	guest_dir="$runtime/guests/$vm_name"
+	mkdir -p "$guest_dir" || die "cannot create VM state directory"
+	exec 8> "$guest_dir/lock"
+	lockf -t 0 8 || die "VM profile $vm_name is already running"
+}
+
+shared_vm()
+{
+	cat "$shared_active/vm" 2>/dev/null
 }
 
 [ "$(id -u)" -eq 0 ] || die "run as root"
@@ -435,35 +548,66 @@ on_exit()
 case "${1:-}" in
 status)
 	[ "$#" -eq 1 ] || usage
-	if [ -f "$active/vm" ]; then
-		read -r vm_name < "$active/vm"
+	found=
+	# The per-VM directories contain administrator-validated names.
+	set +f
+	for journal in "$shared_active" "$runtime"/guests/*/active; do
+		[ -f "$journal/vm" ] || continue
+		read -r vm_name < "$journal/vm" || continue
+		valid_name "$vm_name" || continue
+		found=1
 		if [ -e "$vmmdev/$vm_name" ]; then
 			say "$vm_name: VM present"
 		else
-			say "$vm_name: setup or device recovery pending"
+			say "$vm_name: setup or recovery pending"
 		fi
-	else
-		say "No active VM profile"
-	fi
+	done
+	[ -n "$found" ] || say "No active VM profile"
 	exit 0
 	;;
 check|run) [ "$#" -eq 2 ] && [ -r "$2" ] || usage ;;
-recover) [ "$#" -eq 1 ] || usage ;;
+recover) [ "$#" -le 2 ] || usage ;;
 *) usage ;;
 esac
 
 mkdir -p "$runtime" || die "cannot create $runtime"
-exec 9> "$runtime/lock"
-lockf -t 0 9 || die "another VM profile is active"
 
 if [ "$1" = recover ]; then
-	recover_session || die "device recovery incomplete"
+	if [ "$#" -eq 1 ]; then
+		lock_shared
+		[ -d "$shared_active" ] || exit 0
+		vm_name=$(shared_vm) || die "cannot read shared recovery journal"
+		lock_vm
+	else
+		vm_name=$2
+		lock_vm
+		if [ "$vm_name" = "$(shared_vm)" ]; then
+			lock_shared
+		else
+			active="$guest_dir/active"
+		fi
+	fi
+	recover_session || die "recovery incomplete"
 	exit 0
 fi
-[ ! -d "$active" ] || die "previous profile requires recovery"
 [ -c /dev/vmmctl ] || die "load the vmm kernel module first"
 action=$1
 read_profile "$2"
+
+# Only profiles changing shared host resources need the global lock. Ordinary
+# guests can run concurrently, each with its own lock and recovery journal.
+if [ -n "$devices$resets$jails$prepare$restore" ]; then
+	lock_shared
+	[ ! -d "$shared_active" ] || die "previous shared profile requires recovery"
+fi
+lock_vm
+[ ! -d "$guest_dir/active" ] && [ "$vm_name" != "$(shared_vm)" ] ||
+    die "previous VM profile requires recovery"
+if [ -z "$devices$resets$jails$prepare$restore" ]; then
+	active="$guest_dir/active"
+fi
+wire=
+[ -z "$devices" ] || wire=-S
 preflight
 say "Profile $vm_name passed preflight"
 [ "$action" = run ] || exit 0
@@ -486,7 +630,7 @@ take_snapshots
 if [ -n "$restore" ]; then
 	touch "$active/needs-restore" || die "cannot record restore hook"
 fi
-[ -z "$prepare" ] || "$prepare" 9>&- || die "prepare hook failed"
+[ -z "$prepare" ] || "$prepare" 8>&- 9>&- || die "prepare hook failed"
 claim_devices
 start_jails
 
@@ -498,7 +642,7 @@ while :; do
 		touch "$active/needs-reset" || die "cannot record reset intent"
 		reset_links reset || die "PCIe link reset failed"
 	fi
-	bhyve -k "$active/config" -M -S -o monitor.no_reboot=true \
+	bhyve -k "$active/config" -M $wire -o monitor.no_reboot=true \
 	    -o config.dump=false "$vm_name"
 	status=$?
 	[ ! -e "$vmmdev/$vm_name" ] || die "VM context still exists"

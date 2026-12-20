@@ -5315,6 +5315,7 @@ pci_resume_child(device_t dev, device_t child)
 {
 	struct pci_devinfo *dinfo;
 	struct resource_list_entry *rle;
+	int error;
 
 	if (pci_do_power_resume)
 		pci_set_power_child(dev, child, PCI_POWERSTATE_D0);
@@ -5325,7 +5326,9 @@ pci_resume_child(device_t dev, device_t child)
 	if (!device_is_attached(child))
 		pci_cfg_save(child, dinfo, 1);
 
-	bus_generic_resume_child(dev, child);
+	error = bus_generic_resume_child(dev, child);
+	if (error != 0)
+		return (error);
 
 	/*
 	 * Allow interrupts only after fully resuming the driver and hardware.

@@ -53,6 +53,7 @@ extern const struct config_option_set blockif_config_option_set;
  */
 #define	BLOCKIF_IOV_MAX		128	/* not practical to be IOV_MAX */
 #define	BLOCKIF_RING_MAX	128
+#define	BLOCKIF_MAX_QUEUES	16
 
 struct blockif_req {
 	int		br_iovcnt;
@@ -71,6 +72,8 @@ typedef void blockif_resize_cb(struct blockif_ctxt *, void *, size_t);
 int	blockif_legacy_config(nvlist_t *nvl, const char *opts);
 int 	blockif_add_boot_device(struct pci_devinst *const pi, struct blockif_ctxt *const bc);
 struct blockif_ctxt *blockif_open(nvlist_t *nvl, const char *ident);
+struct blockif_ctxt *blockif_open_queues(nvlist_t *nvl, const char *ident,
+    unsigned int queues);
 int	blockif_register_resize_callback(struct blockif_ctxt *bc,
     blockif_resize_cb *cb, void *cb_arg);
 off_t	blockif_size(struct blockif_ctxt *bc);

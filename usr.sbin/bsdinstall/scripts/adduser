@@ -33,4 +33,10 @@ echo "$OSNAME Installer"
 echo "========================"
 echo "Add Users"
 echo
-chroot $BSDINSTALL_CHROOT adduser 2>&1
+if [ "${BSDINSTALL_DESKTOP_PROFILE:-base}" = desktop ]; then
+	echo "Desktop account defaults include wheel (administration) and video."
+	echo "For a regular desktop account, enter video as the additional group."
+	chroot "$BSDINSTALL_CHROOT" adduser -G "wheel video" 2>&1
+else
+	chroot "$BSDINSTALL_CHROOT" adduser 2>&1
+fi

@@ -19,6 +19,9 @@ static int input_ioctl(int, unsigned long, ...);
 #define ioctl input_ioctl
 #include "../pci_virtio_input.c"
 #undef ioctl
+#undef DPRINTF
+#undef WPRINTF
+#include "../pci_virtio_block.c"
 
 /* Guest RAM, PCI config space, and interrupts for the transport tests. */
 static _Alignas(16) uint8_t guest_mem[0x10000];
@@ -156,6 +159,108 @@ get_config_value_node(const nvlist_t *nvl __unused, const char *name __unused)
 {
 
 	return (NULL);
+}
+
+bool
+get_config_bool_node_default(const nvlist_t *nvl __unused,
+    const char *name __unused, bool def)
+{
+	return (def);
+}
+
+/* The block frontend test controls completion order in both virtqueues. */
+const struct config_option_set blockif_config_option_set = { 0 };
+static struct blockif_req *submitted[4];
+static int nsubmitted;
+
+int
+blockif_read(struct blockif_ctxt *bc __unused, struct blockif_req *req)
+{
+	assert(nsubmitted < (int)nitems(submitted));
+	submitted[nsubmitted++] = req;
+	return (0);
+}
+
+int
+blockif_write(struct blockif_ctxt *bc, struct blockif_req *req)
+{
+	return (blockif_read(bc, req));
+}
+
+int
+blockif_delete(struct blockif_ctxt *bc, struct blockif_req *req)
+{
+	return (blockif_read(bc, req));
+}
+
+int
+blockif_flush(struct blockif_ctxt *bc, struct blockif_req *req)
+{
+	return (blockif_read(bc, req));
+}
+
+int
+blockif_legacy_config(nvlist_t *nvl __unused, const char *opts __unused)
+{
+	return (0);
+}
+
+struct blockif_ctxt *
+blockif_open_queues(nvlist_t *nvl __unused, const char *ident __unused,
+    unsigned int queues __unused)
+{
+	return (NULL);
+}
+
+int
+blockif_add_boot_device(struct pci_devinst *const pi __unused,
+    struct blockif_ctxt *const bc __unused)
+{
+	return (0);
+}
+
+int
+blockif_close(struct blockif_ctxt *bc __unused)
+{
+	return (0);
+}
+
+off_t
+blockif_size(struct blockif_ctxt *bc __unused)
+{
+	return (0);
+}
+
+int
+blockif_sectsz(struct blockif_ctxt *bc __unused)
+{
+	return (512);
+}
+
+void
+blockif_psectsz(struct blockif_ctxt *bc __unused, int *size, int *off)
+{
+	*size = 512;
+	*off = 0;
+}
+
+int
+blockif_candelete(struct blockif_ctxt *bc __unused)
+{
+	return (1);
+}
+
+int
+blockif_is_ro(struct blockif_ctxt *bc __unused)
+{
+	return (0);
+}
+
+int
+blockif_register_resize_callback(struct blockif_ctxt *bc __unused,
+    blockif_resize_cb *cb __unused, void *arg __unused)
+{
+	return (0);
 }
 
 void
@@ -443,6 +548,165 @@ test_report_reset(void)
 	assert(vq->vq_used->idx == 2);
 }
 
+static struct pci_vtblk_softc blk;
+static struct vqueue_info blk_queues[2];
+static struct pci_vtblk_ioreq blk_ios[2 * VTBLK_RINGSZ];
+
+static void
+block_fixture(void)
+{
+	unsigned int i;
+
+	memset(&pi, 0, sizeof(pi));
+	memset(&blk, 0, sizeof(blk));
+	memset(blk_queues, 0, sizeof(blk_queues));
+	memset(blk_ios, 0, sizeof(blk_ios));
+	memset(guest_mem, 0, sizeof(guest_mem));
+	nsubmitted = 0;
+	blk.vbsc_vqs = blk_queues;
+	blk.vbsc_ios = blk_ios;
+	blk.vbsc_consts = vtblk_vi_consts;
+	blk.vbsc_consts.vc_nvq = nitems(blk_queues);
+	blk.vbsc_consts.vc_hv_caps |= VTBLK_F_MQ | VIRTIO_F_VERSION_1 |
+	    VIRTIO_RING_F_EVENT_IDX;
+	blk.vbsc_cfg.vbc_blk_size = 512;
+	blk.vbsc_cfg.vbc_capacity = 16;
+	assert(pthread_mutex_init(&blk.vsc_mtx, NULL) == 0);
+	assert(pthread_cond_init(&blk.vbsc_idle, NULL) == 0);
+	vi_softc_linkup(&blk.vbsc_vs, &blk.vbsc_consts, &blk, &pi, blk_queues);
+	blk.vbsc_vs.vs_mtx = &blk.vsc_mtx;
+	for (i = 0; i < nitems(blk_ios); i++) {
+		blk_ios[i].io_sc = &blk;
+		blk_ios[i].io_vq = &blk_queues[i / VTBLK_RINGSZ];
+		blk_ios[i].io_idx = i % VTBLK_RINGSZ;
+		blk_ios[i].io_req.br_param = &blk_ios[i];
+		blk_ios[i].io_req.br_callback = pci_vtblk_done;
+	}
+	for (i = 0; i < nitems(blk_queues); i++)
+		blk_queues[i].vq_qsize = VTBLK_RINGSZ;
+	assert(vi_intr_init(&blk.vbsc_vs, 1, 1) == 0);
+	assert(vi_set_modern_bar(&blk.vbsc_vs, 0) == 0);
+	common = pci_get_cfgdata32(&pi, find_cap(VIRTIO_PCI_CAP_COMMON_CFG) +
+	    VIRTIO_PCI_CAP_OFFSET);
+	notify = pci_get_cfgdata32(&pi, find_cap(VIRTIO_PCI_CAP_NOTIFY_CFG) +
+	    VIRTIO_PCI_CAP_OFFSET);
+	reg_write(VIRTIO_PCI_COMMON_GFSELECT, 4, 0);
+	reg_write(VIRTIO_PCI_COMMON_GF, 4, VTBLK_F_MQ | VIRTIO_RING_F_EVENT_IDX);
+	negotiate();
+	for (i = 0; i < nitems(blk_queues); i++) {
+		reg_write(VIRTIO_PCI_COMMON_Q_SELECT, 2, i);
+		reg_write(VIRTIO_PCI_COMMON_Q_SIZE, 2, 8);
+		reg_write(VIRTIO_PCI_COMMON_Q_DESCLO, 4, 0x1000 + i * 0x3000);
+		reg_write(VIRTIO_PCI_COMMON_Q_AVAILLO, 4, 0x2000 + i * 0x3000);
+		reg_write(VIRTIO_PCI_COMMON_Q_USEDLO, 4, 0x3000 + i * 0x3000);
+		reg_write(VIRTIO_PCI_COMMON_Q_ENABLE, 2, 1);
+		assert(vq_ring_ready(&blk_queues[i]));
+	}
+	reg_write(VIRTIO_PCI_COMMON_STATUS, 1, VIRTIO_CONFIG_STATUS_DRIVER_OK);
+}
+
+static void
+block_fixture_done(void)
+{
+	assert(blk.vbsc_pending == 0);
+	reg_write(VIRTIO_PCI_COMMON_STATUS, 1, 0);
+	pthread_cond_destroy(&blk.vbsc_idle);
+	pthread_mutex_destroy(&blk.vsc_mtx);
+}
+
+static void
+post_block_read(struct vqueue_info *vq, uint64_t sector)
+{
+	struct virtio_blk_hdr header = { .vbh_type = VBH_OP_READ,
+	    .vbh_sector = sector };
+
+	memcpy(guest_mem + 0x8000, &header, sizeof(header));
+	/* Split the header, and put the status at the end of the data buffer. */
+	vq->vq_desc[0] = (struct vring_desc){ .addr = 0x8000, .len = 8,
+	    .flags = VRING_DESC_F_NEXT, .next = 1 };
+	vq->vq_desc[1] = (struct vring_desc){ .addr = 0x8008, .len = 8,
+	    .flags = VRING_DESC_F_NEXT, .next = 2 };
+	vq->vq_desc[2] = (struct vring_desc){ .addr = 0x9000, .len = 513,
+	    .flags = VRING_DESC_F_WRITE };
+	vq->vq_avail->ring[0] = 0;
+	vq->vq_avail->idx = 1;
+	vi_pci_write(&pi, 0, notify, 2, vq->vq_num);
+}
+
+static void
+test_block_queues(void)
+{
+	struct vqueue_info *vq = &blk_queues[1];
+	struct virtio_blk_hdr header = { .vbh_type = VBH_OP_WRITE, .vbh_sector = 3 };
+
+	block_fixture();
+	post_block_read(&blk_queues[0], 2);
+	/* The two queues use the same descriptor index, independently. */
+	memcpy(guest_mem + 0xa000, &header, sizeof(header));
+	vq->vq_desc[0] = (struct vring_desc){ .addr = 0xa000,
+	    .len = sizeof(header) + 512, .flags = VRING_DESC_F_NEXT, .next = 1 };
+	vq->vq_desc[1] = (struct vring_desc){ .addr = 0xb000, .len = 1,
+	    .flags = VRING_DESC_F_WRITE };
+	vq->vq_avail->ring[0] = 0;
+	vq->vq_avail->idx = 1;
+	vi_pci_write(&pi, 0, notify, 2, 1);
+	assert(nsubmitted == 2 && submitted[0] != submitted[1]);
+	assert(submitted[0]->br_iovcnt == 1 && submitted[0]->br_offset == 1024);
+	assert(submitted[1]->br_iovcnt == 1 && submitted[1]->br_offset == 1536);
+	assert(submitted[0]->br_iov[0].iov_len == 512);
+	assert(submitted[1]->br_iov[0].iov_base == guest_mem + 0xa000 + sizeof(header));
+	/* A short read must return an I/O error and its actual used length. */
+	submitted[1]->br_resid = 0;
+	submitted[1]->br_callback(submitted[1], 0);
+	submitted[0]->br_resid = 128;
+	submitted[0]->br_callback(submitted[0], 0);
+	assert(vq->vq_used->idx == 1 && vq->vq_used->ring[0].len == 1);
+	assert(blk_queues[0].vq_used->idx == 1 && blk_queues[0].vq_used->ring[0].len == 385);
+	assert(guest_mem[0xb000] == VTBLK_S_OK && guest_mem[0x9200] == VTBLK_S_IOERR);
+	block_fixture_done();
+}
+
+static void *
+reset_block(void *arg __unused)
+{
+	reg_write(VIRTIO_PCI_COMMON_STATUS, 1, 0);
+	return (NULL);
+}
+
+static void
+test_block_reset(void)
+{
+	pthread_t resetter;
+	bool resetting = false;
+	int i;
+
+	block_fixture();
+	post_block_read(&blk_queues[0], 1);
+	assert(nsubmitted == 1 && blk.vbsc_pending == 1);
+	assert(pthread_create(&resetter, NULL, reset_block, NULL) == 0);
+	for (i = 0; i < 5000 && !resetting; i++) {
+		pthread_mutex_lock(&blk.vsc_mtx);
+		resetting = blk.vbsc_vs.vs_resetting;
+		pthread_mutex_unlock(&blk.vsc_mtx);
+		if (!resetting)
+			usleep(1000);
+	}
+	assert(resetting);
+	assert(reg_read(VIRTIO_PCI_COMMON_STATUS, 1) != 0);
+	submitted[0]->br_resid = 0;
+	submitted[0]->br_callback(submitted[0], 0);
+	assert(pthread_join(resetter, NULL) == 0);
+	assert(reg_read(VIRTIO_PCI_COMMON_STATUS, 1) == 0);
+	assert(!vq_ring_ready(&blk_queues[0]));
+	assert(blk_queues[0].vq_used->idx == 0);
+	block_fixture_done();
+
+	block_fixture();
+	post_block_read(&blk_queues[0], UINT64_MAX);
+	assert(nsubmitted == 0 && guest_mem[0x9200] == VTBLK_S_IOERR);
+	block_fixture_done();
+}
+
 int
 main(void)
 {
@@ -451,6 +715,8 @@ main(void)
 	test_abs_config();
 	test_reports();
 	test_report_reset();
-	puts("VirtIO PCI transport and input tests passed");
+	test_block_queues();
+	test_block_reset();
+	puts("VirtIO PCI transport, input and block tests passed");
 	return (0);
 }

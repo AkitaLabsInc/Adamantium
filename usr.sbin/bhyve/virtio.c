@@ -122,11 +122,20 @@ vi_reset_dev(struct virtio_softc *vs)
 	vs->vs_device_feature_select = 0;
 	vs->vs_driver_feature_select = 0;
 	vs->vs_curq = 0;
-	/* vs->vs_status = 0; -- redundant */
 	if (vs->vs_isr)
 		pci_lintr_deassert(vs->vs_pi);
 	vs->vs_isr = 0;
 	vs->vs_msix_cfg_idx = VIRTIO_MSI_NO_VECTOR;
+}
+
+/* A device may drop its mutex while waiting for outstanding I/O to drain. */
+void
+vi_request_reset(struct virtio_softc *vs)
+{
+	vs->vs_resetting = true;
+	vs->vs_vc->vc_reset(DEV_SOFTC(vs));
+	vs->vs_status = 0;
+	vs->vs_resetting = false;
 }
 
 /*
@@ -226,7 +235,7 @@ vi_vq_init(struct virtio_softc *vs, uint32_t pfn)
  * Helper inline for vq_getchain(): record the i'th "real"
  * descriptor.
  */
-static inline void
+static inline bool
 _vq_record(int i, struct vring_desc *vd, struct vmctx *ctx, struct iovec *iov,
     int n_iov, struct vi_req *reqp)
 {
@@ -234,7 +243,7 @@ _vq_record(int i, struct vring_desc *vd, struct vmctx *ctx, struct iovec *iov,
 	uint64_t addr;
 
 	if (i >= n_iov)
-		return;
+		return (true);
 	len = atomic_load_32(&vd->len);
 	addr = atomic_load_64(&vd->addr);
 	iov[i].iov_len = len;
@@ -242,12 +251,15 @@ _vq_record(int i, struct vring_desc *vd, struct vmctx *ctx, struct iovec *iov,
 	if (iov[i].iov_base == NULL) {
 		WPRINTF(("%s: invalid guest address 0x%lx len %u\n",
 		    __func__, addr, len));
-		return;
+		return (false);
 	}
-	if ((vd->flags & VRING_DESC_F_WRITE) == 0)
+	if ((vd->flags & VRING_DESC_F_WRITE) == 0) {
+		if (reqp->writable != 0)
+			return (false);
 		reqp->readable++;
-	else
+	} else
 		reqp->writable++;
+	return (true);
 }
 #define	VQ_MAX_DESCRIPTORS	512	/* see below */
 
@@ -348,7 +360,8 @@ vq_getchain(struct vqueue_info *vq, struct iovec *iov, int niov,
 		}
 		vdir = &vq->vq_desc[next];
 		if ((vdir->flags & VRING_DESC_F_INDIRECT) == 0) {
-			_vq_record(i, vdir, ctx, iov, niov, &req);
+			if (!_vq_record(i, vdir, ctx, iov, niov, &req))
+				return (-1);
 			i++;
 		} else if ((vs->vs_negotiated_caps &
 		    VIRTIO_RING_F_INDIRECT_DESC) == 0) {
@@ -392,7 +405,8 @@ vq_getchain(struct vqueue_info *vq, struct iovec *iov, int niov,
 					    name);
 					return (-1);
 				}
-				_vq_record(i, vp, ctx, iov, niov, &req);
+				if (!_vq_record(i, vp, ctx, iov, niov, &req))
+					return (-1);
 				if (++i > VQ_MAX_DESCRIPTORS)
 					goto loopy;
 				if ((vp->flags & VRING_DESC_F_NEXT) == 0)
@@ -598,6 +612,8 @@ vi_pci_read(struct pci_devinst *pi, int baridx, uint64_t offset, int size)
 	uint32_t value;
 	int error;
 
+	if ((vs->vs_vc->vc_hv_caps & VIRTIO_F_VERSION_1) != 0)
+		return (vi_pci_modern_read(pi, baridx, offset, size));
 	if (vs->vs_flags & VIRTIO_USE_MSIX) {
 		if (baridx == pci_msix_table_bar(pi) ||
 		    baridx == pci_msix_pba_bar(pi)) {
@@ -718,6 +734,10 @@ vi_pci_write(struct pci_devinst *pi, int baridx, uint64_t offset, int size,
 	uint32_t newoff;
 	int error;
 
+	if ((vs->vs_vc->vc_hv_caps & VIRTIO_F_VERSION_1) != 0) {
+		vi_pci_modern_write(pi, baridx, offset, size, value);
+		return;
+	}
 	if (vs->vs_flags & VIRTIO_USE_MSIX) {
 		if (baridx == pci_msix_table_bar(pi) ||
 		    baridx == pci_msix_pba_bar(pi)) {
@@ -734,6 +754,8 @@ vi_pci_write(struct pci_devinst *pi, int baridx, uint64_t offset, int size,
 
 	vc = vs->vs_vc;
 	name = vc->vc_name;
+	if (vs->vs_resetting)
+		goto done;
 
 	if (size != 1 && size != 2 && size != 4)
 		goto bad;
@@ -805,7 +827,8 @@ bad:
 			goto done;
 		}
 		vq = &vs->vs_queues[value];
-		if (!vq_ring_ready(vq))
+		if (!vq_ring_ready(vq) ||
+		    (vs->vs_status & VIRTIO_CONFIG_S_NEEDS_RESET) != 0)
 			goto done;
 		if (vq->vq_notify)
 			(*vq->vq_notify)(DEV_SOFTC(vs), vq);
@@ -817,9 +840,10 @@ bad:
 				name, (int)value);
 		break;
 	case VIRTIO_PCI_STATUS:
-		vs->vs_status = value;
 		if (value == 0)
-			(*vc->vc_reset)(DEV_SOFTC(vs));
+			vi_request_reset(vs);
+		else
+			vs->vs_status = value;
 		break;
 	case VIRTIO_MSI_CONFIG_VECTOR:
 		vs->vs_msix_cfg_idx = value;
@@ -879,14 +903,23 @@ static int
 vi_pci_snapshot_softc(struct virtio_softc *vs, struct vm_snapshot_meta *meta)
 {
 	uint32_t negotiated_caps;
+	bool modern;
 	int ret;
 
 	/* Preserve the existing snapshot layout for legacy devices. */
+	modern = (vs->vs_vc->vc_hv_caps & VIRTIO_F_VERSION_1) != 0;
 	negotiated_caps = vs->vs_negotiated_caps;
 	SNAPSHOT_VAR_OR_LEAVE(vs->vs_flags, meta, ret, done);
-	SNAPSHOT_VAR_OR_LEAVE(negotiated_caps, meta, ret, done);
-	if (meta->op == VM_SNAPSHOT_RESTORE)
-		vs->vs_negotiated_caps = negotiated_caps;
+	if (modern) {
+		SNAPSHOT_VAR_OR_LEAVE(vs->vs_negotiated_caps, meta, ret, done);
+		SNAPSHOT_VAR_OR_LEAVE(vs->vs_device_feature_select, meta, ret, done);
+		SNAPSHOT_VAR_OR_LEAVE(vs->vs_driver_feature_select, meta, ret, done);
+		SNAPSHOT_VAR_OR_LEAVE(vs->vs_config_generation, meta, ret, done);
+	} else {
+		SNAPSHOT_VAR_OR_LEAVE(negotiated_caps, meta, ret, done);
+		if (meta->op == VM_SNAPSHOT_RESTORE)
+			vs->vs_negotiated_caps = negotiated_caps;
+	}
 	SNAPSHOT_VAR_OR_LEAVE(vs->vs_curq, meta, ret, done);
 	SNAPSHOT_VAR_OR_LEAVE(vs->vs_status, meta, ret, done);
 	SNAPSHOT_VAR_OR_LEAVE(vs->vs_isr, meta, ret, done);
@@ -918,15 +951,26 @@ vi_pci_snapshot_queues(struct virtio_softc *vs, struct vm_snapshot_meta *meta)
 	struct vqueue_info *vq;
 	struct vmctx *ctx;
 	uint64_t addr_size;
+	bool modern;
 
 	ctx = vs->vs_pi->pi_vmctx;
 	vc = vs->vs_vc;
+	modern = (vc->vc_hv_caps & VIRTIO_F_VERSION_1) != 0;
 
 	/* Save virtio queue info */
 	for (i = 0; i < vc->vc_nvq; i++) {
 		vq = &vs->vs_queues[i];
 
-		SNAPSHOT_VAR_CMP_OR_LEAVE(vq->vq_qsize, meta, ret, done);
+		if (modern) {
+			SNAPSHOT_VAR_OR_LEAVE(vq->vq_qsize, meta, ret, done);
+			if (vq->vq_qsize == 0 || !powerof2(vq->vq_qsize) ||
+			    vq->vq_qsize > vq->vq_maxsize) {
+				ret = EINVAL;
+				goto done;
+			}
+		} else {
+			SNAPSHOT_VAR_CMP_OR_LEAVE(vq->vq_qsize, meta, ret, done);
+		}
 		SNAPSHOT_VAR_CMP_OR_LEAVE(vq->vq_num, meta, ret, done);
 
 		SNAPSHOT_VAR_OR_LEAVE(vq->vq_flags, meta, ret, done);
@@ -936,6 +980,18 @@ vi_pci_snapshot_queues(struct virtio_softc *vs, struct vm_snapshot_meta *meta)
 		SNAPSHOT_VAR_OR_LEAVE(vq->vq_msix_idx, meta, ret, done);
 
 		SNAPSHOT_VAR_OR_LEAVE(vq->vq_pfn, meta, ret, done);
+		if (modern) {
+			SNAPSHOT_VAR_OR_LEAVE(vq->vq_desc_gpa, meta, ret, done);
+			SNAPSHOT_VAR_OR_LEAVE(vq->vq_avail_gpa, meta, ret, done);
+			SNAPSHOT_VAR_OR_LEAVE(vq->vq_used_gpa, meta, ret, done);
+			/* These separately mapped rings are already in guest RAM. */
+			if (meta->op == VM_SNAPSHOT_RESTORE && vq_ring_ready(vq) &&
+			    !vi_modern_vq_map(vs, vq)) {
+				ret = EFAULT;
+				goto done;
+			}
+			continue;
+		}
 
 		if (!vq_ring_ready(vq))
 			continue;

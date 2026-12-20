@@ -3576,7 +3576,7 @@ enum acpi_sleep_state {
     ACPI_SS_SLEPT	= 1 << 3,
 };
 
-static void
+static ACPI_STATUS
 do_standby(struct acpi_softc *sc, enum acpi_sleep_state *slp_state,
     register_t rflags)
 {
@@ -3588,12 +3588,13 @@ do_standby(struct acpi_softc *sc, enum acpi_sleep_state *slp_state,
     if (ACPI_FAILURE(status)) {
 	device_printf(sc->acpi_dev, "AcpiEnterSleepState failed - %s\n",
 	    AcpiFormatException(status));
-	return;
+	return (status);
     }
     *slp_state |= ACPI_SS_SLEPT;
+    return (AE_OK);
 }
 
-static void
+static ACPI_STATUS
 do_sleep(struct acpi_softc *sc, enum acpi_sleep_state *slp_state,
     register_t rflags, int state)
 {
@@ -3645,13 +3646,16 @@ do_sleep(struct acpi_softc *sc, enum acpi_sleep_state *slp_state,
 
     AcpiLeaveSleepStatePrep(state);
 
-    if (sleep_result == -1)
-	return;
+    if (sleep_result != 1) {
+	device_printf(sc->acpi_dev, "Unable to enter sleep state S%d\n", state);
+	return (AE_ERROR);
+    }
 
     /* Re-enable ACPI hardware on wakeup from sleep state 4. */
     if (state == ACPI_STATE_S4)
 	AcpiEnable();
     *slp_state |= ACPI_SS_SLEPT;
+    return (AE_OK);
 }
 
 #if defined(__amd64__)
@@ -3825,11 +3829,11 @@ acpi_EnterSleepState(struct acpi_softc *sc, enum power_stype stype)
     intr = intr_disable();
     switch (stype) {
     case POWER_STYPE_STANDBY:
-	do_standby(sc, &slp_state, intr);
+	status = do_standby(sc, &slp_state, intr);
 	break;
     case POWER_STYPE_FW_SUSPEND:
     case POWER_STYPE_FW_HIBERNATE:
-	do_sleep(sc, &slp_state, intr, acpi_sstate);
+	status = do_sleep(sc, &slp_state, intr, acpi_sstate);
 	break;
     case POWER_STYPE_SUSPEND_TO_IDLE:
 #if defined(__amd64__)
@@ -3879,6 +3883,10 @@ backout:
 	slp_state &= ~ACPI_SS_SLEPT;
     }
     sc->acpi_next_stype = POWER_STYPE_AWAKE;
+
+    if (ACPI_FAILURE(status))
+	device_printf(sc->acpi_dev, "Sleep state %s failed: %s\n",
+	    power_stype_to_name(stype), AcpiFormatException(status));
 
     MPASS(slp_state == ACPI_SS_NONE);
 

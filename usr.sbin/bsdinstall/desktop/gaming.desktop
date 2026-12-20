@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Gaming VM
+Comment=Run the configured gaming profile
+Exec=/usr/local/bin/konsole --hold -e /usr/local/bin/sudo /usr/local/sbin/desktopctl vm gaming
+Icon=applications-games
+Categories=Game;
+Terminal=false

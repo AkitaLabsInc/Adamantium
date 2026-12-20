@@ -5,6 +5,7 @@ SCRIPTS=auto \
 	bootconfig \
 	checksum \
 	config \
+	desktop \
 	docsinstall \
 	entropy \
 	fetchmissingdists \

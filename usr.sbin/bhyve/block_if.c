@@ -66,7 +66,7 @@
 #define BLOCKIF_SIG	0xb109b109
 
 #define BLOCKIF_NUMTHR	8
-#define BLOCKIF_MAXREQ	(BLOCKIF_RING_MAX + BLOCKIF_NUMTHR)
+#define BLOCKIF_MAXTHR	32
 
 static const struct config_option blockif_config_options[] = {
 	{ "path", CONFIG_OPTION_STRING },
@@ -77,6 +77,8 @@ static const struct config_option blockif_config_options[] = {
 	{ "ro", CONFIG_OPTION_BOOL },
 	{ "sectorsize", CONFIG_OPTION_STRING },
 	{ "bootindex", CONFIG_OPTION_INTEGER },
+	{ "io_threads", CONFIG_OPTION_INTEGER },
+	{ "sequential", CONFIG_OPTION_BOOL },
 };
 
 const struct config_option_set blockif_config_option_set = {
@@ -93,7 +95,6 @@ enum blockop {
 
 enum blockstat {
 	BST_FREE,
-	BST_BLOCK,
 	BST_PEND,
 	BST_BUSY,
 	BST_DONE
@@ -103,9 +104,12 @@ struct blockif_elem {
 	TAILQ_ENTRY(blockif_elem) be_link;
 	struct blockif_req  *be_req;
 	enum blockop	     be_op;
-	enum blockstat	     be_status;
+	u_int		     be_status;
 	pthread_t            be_tid;
-	off_t		     be_block;
+	off_t		     be_start;
+	off_t		     be_end;
+	uint64_t	     be_sequence;
+	unsigned int	     be_dependencies;
 };
 
 struct blockif_ctxt {
@@ -121,7 +125,11 @@ struct blockif_ctxt {
 	int			bc_psectoff;
 	int			bc_closing;
 	int			bc_paused;
-	pthread_t		bc_btid[BLOCKIF_NUMTHR];
+	bool			bc_sequential;
+	int			bc_nthreads;
+	int			bc_nreqs;
+	uint64_t		bc_sequence;
+	pthread_t		bc_btid[BLOCKIF_MAXTHR];
 	pthread_mutex_t		bc_mtx;
 	pthread_cond_t		bc_cond;
 	pthread_cond_t		bc_work_done_cond;
@@ -133,8 +141,8 @@ struct blockif_ctxt {
 	TAILQ_HEAD(, blockif_elem) bc_freeq;
 	TAILQ_HEAD(, blockif_elem) bc_pendq;
 	TAILQ_HEAD(, blockif_elem) bc_busyq;
-	struct blockif_elem	bc_reqs[BLOCKIF_MAXREQ];
 	int			bc_bootindex;
+	struct blockif_elem	bc_reqs[];
 };
 
 static pthread_once_t blockif_once = PTHREAD_ONCE_INIT;
@@ -148,13 +156,11 @@ struct blockif_sig_elem {
 
 static struct blockif_sig_elem *blockif_bse_head;
 
-static int
+static void
 blockif_enqueue(struct blockif_ctxt *bc, struct blockif_req *breq,
 		enum blockop op)
 {
-	struct blockif_elem *be, *tbe;
-	off_t off;
-	int i;
+	struct blockif_elem *be, *prev;
 
 	be = TAILQ_FIRST(&bc->bc_freeq);
 	assert(be != NULL);
@@ -162,34 +168,27 @@ blockif_enqueue(struct blockif_ctxt *bc, struct blockif_req *breq,
 	TAILQ_REMOVE(&bc->bc_freeq, be, be_link);
 	be->be_req = breq;
 	be->be_op = op;
-	switch (op) {
-	case BOP_READ:
-	case BOP_WRITE:
-	case BOP_DELETE:
-		off = breq->br_offset;
-		for (i = 0; i < breq->br_iovcnt; i++)
-			off += breq->br_iov[i].iov_len;
-		break;
-	default:
-		off = OFF_MAX;
-	}
-	be->be_block = off;
-	TAILQ_FOREACH(tbe, &bc->bc_pendq, be_link) {
-		if (tbe->be_block == breq->br_offset)
-			break;
-	}
-	if (tbe == NULL) {
-		TAILQ_FOREACH(tbe, &bc->bc_busyq, be_link) {
-			if (tbe->be_block == breq->br_offset)
-				break;
+	be->be_sequence = bc->bc_sequence++;
+	be->be_dependencies = 0;
+	/* The caller may reuse its request as soon as its callback finishes. */
+	be->be_start = breq->br_offset;
+	be->be_end = OFF_MAX;
+	if (op != BOP_FLUSH && breq->br_offset >= 0 && breq->br_resid >= 0 &&
+	    breq->br_resid <= OFF_MAX - breq->br_offset)
+		be->be_end = breq->br_offset + breq->br_resid;
+	/* Keep contiguous requests ordered for backing stores with prefetch. */
+	if (bc->bc_sequential && op != BOP_FLUSH) {
+		TAILQ_FOREACH(prev, &bc->bc_pendq, be_link) {
+			if (prev->be_op != BOP_FLUSH && prev->be_end == be->be_start)
+				be->be_dependencies++;
+		}
+		TAILQ_FOREACH(prev, &bc->bc_busyq, be_link) {
+			if (prev->be_op != BOP_FLUSH && prev->be_end == be->be_start)
+				be->be_dependencies++;
 		}
 	}
-	if (tbe == NULL)
-		be->be_status = BST_PEND;
-	else
-		be->be_status = BST_BLOCK;
+	be->be_status = BST_PEND;
 	TAILQ_INSERT_TAIL(&bc->bc_pendq, be, be_link);
-	return (be->be_status == BST_PEND);
 }
 
 static int
@@ -197,10 +196,19 @@ blockif_dequeue(struct blockif_ctxt *bc, pthread_t t, struct blockif_elem **bep)
 {
 	struct blockif_elem *be;
 
+	/* A flush is a barrier across every frontend queue on this disk. */
+	be = TAILQ_FIRST(&bc->bc_busyq);
+	if (be != NULL && be->be_op == BOP_FLUSH)
+		return (0);
 	TAILQ_FOREACH(be, &bc->bc_pendq, be_link) {
-		if (be->be_status == BST_PEND)
+		if (be->be_op == BOP_FLUSH) {
+			if (be != TAILQ_FIRST(&bc->bc_pendq) ||
+			    !TAILQ_EMPTY(&bc->bc_busyq))
+				return (0);
 			break;
-		assert(be->be_status == BST_BLOCK);
+		}
+		if (be->be_dependencies == 0)
+			break;
 	}
 	if (be == NULL)
 		return (0);
@@ -215,20 +223,31 @@ blockif_dequeue(struct blockif_ctxt *bc, pthread_t t, struct blockif_elem **bep)
 static void
 blockif_complete(struct blockif_ctxt *bc, struct blockif_elem *be)
 {
-	struct blockif_elem *tbe;
+	struct blockif_elem *next;
+	bool wake;
 
 	if (be->be_status == BST_DONE || be->be_status == BST_BUSY)
 		TAILQ_REMOVE(&bc->bc_busyq, be, be_link);
 	else
 		TAILQ_REMOVE(&bc->bc_pendq, be, be_link);
-	TAILQ_FOREACH(tbe, &bc->bc_pendq, be_link) {
-		if (tbe->be_req->br_offset == be->be_block)
-			tbe->be_status = BST_PEND;
+	wake = be->be_op == BOP_FLUSH;
+	if (bc->bc_sequential && be->be_op != BOP_FLUSH) {
+		TAILQ_FOREACH(next, &bc->bc_pendq, be_link) {
+			/* Only requests enqueued after this one can depend on it. */
+			if (next->be_sequence - be->be_sequence >= (UINT64_C(1) << 63) ||
+			    next->be_op == BOP_FLUSH || next->be_start != be->be_end)
+				continue;
+			assert(next->be_dependencies != 0);
+			if (--next->be_dependencies == 0)
+				wake = true;
+		}
 	}
 	be->be_tid = 0;
 	be->be_status = BST_FREE;
 	be->be_req = NULL;
 	TAILQ_INSERT_TAIL(&bc->bc_freeq, be, be_link);
+	if (wake && !TAILQ_EMPTY(&bc->bc_pendq))
+		pthread_cond_broadcast(&bc->bc_cond);
 }
 
 static int
@@ -256,6 +275,15 @@ blockif_proc(struct blockif_ctxt *bc, struct blockif_elem *be, uint8_t *buf)
 	br = be->be_req;
 	assert(br->br_resid >= 0);
 
+	if (be->be_op == BOP_FLUSH && bc->bc_rdonly) {
+		err = 0;
+		goto done;
+	}
+	if (bc->bc_isgeom && br->br_iovcnt > 1 && buf == NULL &&
+	    (be->be_op == BOP_READ || be->be_op == BOP_WRITE)) {
+		err = ENOMEM;
+		goto done;
+	}
 	if (br->br_iovcnt <= 1)
 		buf = NULL;
 	err = 0;
@@ -274,8 +302,8 @@ blockif_proc(struct blockif_ctxt *bc, struct blockif_elem *be, uint8_t *buf)
 		while (br->br_resid > 0) {
 			len = MIN(br->br_resid, MAXPHYS);
 			n = pread(bc->bc_fd, buf, len, br->br_offset + off);
-			if (n < 0) {
-				err = errno;
+			if (n <= 0) {
+				err = n < 0 ? errno : EIO;
 				break;
 			}
 			len = (size_t)n;
@@ -331,8 +359,10 @@ blockif_proc(struct blockif_ctxt *bc, struct blockif_elem *be, uint8_t *buf)
 			} while (boff < len);
 
 			n = pwrite(bc->bc_fd, buf, len, br->br_offset + off);
-			if (n < 0) {
-				err = errno;
+			if (n != (ssize_t)len) {
+				if (n > 0)
+					br->br_resid -= n;
+				err = n < 0 ? errno : EIO;
 				break;
 			}
 			off += n;
@@ -359,9 +389,15 @@ blockif_proc(struct blockif_ctxt *bc, struct blockif_elem *be, uint8_t *buf)
 			range.r_len = br->br_resid;
 
 			while (range.r_len > 0) {
+				off_t previous = range.r_len;
+
 				if (fspacectl(bc->bc_fd, SPACECTL_DEALLOC,
 				    &range, 0, &range) != 0) {
 					err = errno;
+					break;
+				}
+				if (range.r_len >= previous) {
+					err = EIO;
 					break;
 				}
 			}
@@ -374,7 +410,9 @@ blockif_proc(struct blockif_ctxt *bc, struct blockif_elem *be, uint8_t *buf)
 		break;
 	}
 
-	be->be_status = BST_DONE;
+done:
+	/* blockif_cancel() may be waiting with both the backend and device locks. */
+	atomic_store_rel_int(&be->be_status, BST_DONE);
 
 	(*br->br_callback)(br, err);
 }
@@ -492,9 +530,15 @@ blockif_add_boot_device(struct pci_devinst *const pi,
 struct blockif_ctxt *
 blockif_open(nvlist_t *nvl, const char *ident)
 {
+	return (blockif_open_queues(nvl, ident, 1));
+}
+
+struct blockif_ctxt *
+blockif_open_queues(nvlist_t *nvl, const char *ident, unsigned int queues)
+{
 	char tname[MAXCOMLEN + 1];
 	char name[MAXPATHLEN];
-	const char *path, *pssval, *ssval, *bootindex_val;
+	const char *path, *pssval, *ssval, *bootindex_val, *threads_val, *errstr;
 	char *cp;
 	struct blockif_ctxt *bc;
 	struct stat sbuf;
@@ -504,6 +548,7 @@ blockif_open(nvlist_t *nvl, const char *ident)
 	int ro, candelete, geom, ssopt, pssopt;
 	int nodelete;
 	int bootindex;
+	int nthreads, nreqs;
 
 #ifndef WITHOUT_CAPSICUM
 	cap_rights_t rights;
@@ -519,6 +564,22 @@ blockif_open(nvlist_t *nvl, const char *ident)
 	ro = 0;
 	nodelete = 0;
 	bootindex = -1;
+	nthreads = BLOCKIF_NUMTHR;
+
+	if (queues == 0 || queues > BLOCKIF_MAX_QUEUES) {
+		errno = EINVAL;
+		goto err;
+	}
+	threads_val = get_config_value_node(nvl, "io_threads");
+	if (threads_val != NULL) {
+		nthreads = strtonum(threads_val, 1, BLOCKIF_MAXTHR, &errstr);
+		if (errstr != NULL) {
+			EPRINTLN("Invalid number of block I/O threads: %s", threads_val);
+			errno = EINVAL;
+			goto err;
+		}
+	}
+	nreqs = queues * BLOCKIF_RING_MAX + nthreads;
 
 	if (get_config_bool_node_default(nvl, "nocache", false))
 		extra |= O_DIRECT;
@@ -615,7 +676,8 @@ blockif_open(nvlist_t *nvl, const char *ident)
 	} else {
 		psectsz = sbuf.st_blksize;
 		/* Avoid fallback implementation */
-		candelete = fpathconf(fd, _PC_DEALLOC_PRESENT) == 1;
+		candelete = nodelete == 0 &&
+		    fpathconf(fd, _PC_DEALLOC_PRESENT) == 1;
 	}
 
 #ifndef WITHOUT_CAPSICUM
@@ -652,7 +714,7 @@ blockif_open(nvlist_t *nvl, const char *ident)
 		psectoff = 0;
 	}
 
-	bc = calloc(1, sizeof(struct blockif_ctxt));
+	bc = calloc(1, sizeof(*bc) + nreqs * sizeof(bc->bc_reqs[0]));
 	if (bc == NULL) {
 		perror("calloc");
 		goto err;
@@ -668,6 +730,9 @@ blockif_open(nvlist_t *nvl, const char *ident)
 	bc->bc_sectsz = sectsz;
 	bc->bc_psectsz = psectsz;
 	bc->bc_psectoff = psectoff;
+	bc->bc_sequential = get_config_bool_node_default(nvl, "sequential",
+	    queues == 1);
+	bc->bc_nreqs = nreqs;
 	if (pthread_mutex_init(&bc->bc_mtx, NULL) != 0)
 		goto err;
 	if (pthread_cond_init(&bc->bc_cond, NULL) != 0)
@@ -679,16 +744,17 @@ blockif_open(nvlist_t *nvl, const char *ident)
 	TAILQ_INIT(&bc->bc_pendq);
 	TAILQ_INIT(&bc->bc_busyq);
 	bc->bc_bootindex = bootindex;
-	for (i = 0; i < BLOCKIF_MAXREQ; i++) {
+	for (i = 0; i < nreqs; i++) {
 		bc->bc_reqs[i].be_status = BST_FREE;
 		TAILQ_INSERT_HEAD(&bc->bc_freeq, &bc->bc_reqs[i], be_link);
 	}
 
-	for (i = 0; i < BLOCKIF_NUMTHR; i++) {
+	for (i = 0; i < nthreads; i++) {
 		if (pthread_create(&bc->bc_btid[i], NULL, blockif_thr, bc) != 0) {
 			bc->bc_btid[i] = NULL;
 			goto err;
 		}
+		bc->bc_nthreads++;
 		snprintf(tname, sizeof(tname), "blk-%s-%d", ident, i);
 		pthread_set_name_np(bc->bc_btid[i], tname);
 	}
@@ -702,9 +768,8 @@ err:
 			bc->bc_closing = 1;
 			pthread_mutex_unlock(&bc->bc_mtx);
 			pthread_cond_broadcast(&bc->bc_cond);
-			for (i = 0; i < BLOCKIF_NUMTHR; i++)
-				if (bc->bc_btid[i] != NULL)
-					pthread_join(bc->bc_btid[i], &jval);
+			for (i = 0; i < bc->bc_nthreads; i++)
+				pthread_join(bc->bc_btid[i], &jval);
 			pthread_cond_destroy(&bc->bc_cond);
 		}
 		if (bc->bc_mtx != NULL)
@@ -739,11 +804,14 @@ blockif_resized(int fd, enum ev_type type __unused, void *arg)
 
 	bc = arg;
 	pthread_mutex_lock(&bc->bc_mtx);
-	if (mediasize != bc->bc_size) {
-		bc->bc_size = mediasize;
-		bc->bc_resize_cb(bc, bc->bc_resize_cb_arg, bc->bc_size);
+	if (mediasize == bc->bc_size) {
+		pthread_mutex_unlock(&bc->bc_mtx);
+		return;
 	}
+	bc->bc_size = mediasize;
 	pthread_mutex_unlock(&bc->bc_mtx);
+	/* Frontends may hold their device lock while submitting requests. */
+	bc->bc_resize_cb(bc, bc->bc_resize_cb_arg, mediasize);
 }
 
 int
@@ -801,8 +869,8 @@ blockif_request(struct blockif_ctxt *bc, struct blockif_req *breq,
 		 * Enqueue and inform the block i/o thread
 		 * that there is work available
 		 */
-		if (blockif_enqueue(bc, breq, op))
-			pthread_cond_signal(&bc->bc_cond);
+		blockif_enqueue(bc, breq, op);
+		pthread_cond_signal(&bc->bc_cond);
 	} else {
 		/*
 		 * Callers are not allowed to enqueue more than
@@ -868,6 +936,7 @@ blockif_cancel(struct blockif_ctxt *bc, struct blockif_req *breq)
 		 * Found it.
 		 */
 		blockif_complete(bc, be);
+		pthread_cond_broadcast(&bc->bc_cond);
 		pthread_mutex_unlock(&bc->bc_mtx);
 
 		return (0);
@@ -894,7 +963,7 @@ blockif_cancel(struct blockif_ctxt *bc, struct blockif_req *breq)
 	 */
 	pthread_mutex_init(&bse.bse_mtx, NULL);
 	pthread_cond_init(&bse.bse_cond, NULL);
-	while (be->be_status == BST_BUSY) {
+	while (atomic_load_acq_int(&be->be_status) == BST_BUSY) {
 		struct blockif_sig_elem *old_head;
 
 		bse.bse_pending = 1;
@@ -942,7 +1011,7 @@ blockif_close(struct blockif_ctxt *bc)
 		mevent_delete(bc->bc_resize_event);
 	pthread_mutex_unlock(&bc->bc_mtx);
 	pthread_cond_broadcast(&bc->bc_cond);
-	for (i = 0; i < BLOCKIF_NUMTHR; i++)
+	for (i = 0; i < bc->bc_nthreads; i++)
 		pthread_join(bc->bc_btid[i], &jval);
 
 	/* XXX Cancel queued i/o's ??? */
@@ -1038,7 +1107,7 @@ int
 blockif_queuesz(struct blockif_ctxt *bc)
 {
 	assert(bc->bc_magic == BLOCKIF_SIG);
-	return (BLOCKIF_MAXREQ - 1);
+	return (bc->bc_nreqs - 1);
 }
 
 int

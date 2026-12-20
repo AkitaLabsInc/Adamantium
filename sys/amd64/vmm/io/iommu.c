@@ -218,7 +218,12 @@ iommu_init(void)
 	 * Create 1:1 mappings from '0' to 'maxaddr' for devices assigned to
 	 * the host
 	 */
-	iommu_create_mapping(host_domain, 0, 0, maxaddr);
+	error = iommu_create_mapping(host_domain, 0, 0, maxaddr);
+	if (error != 0) {
+		printf("iommu_init: unable to map host domain, error %d\n", error);
+		iommu_cleanup_int(false);
+		return;
+	}
 
 	add_tag = EVENTHANDLER_REGISTER(pci_add_device, iommu_pci_add, NULL, 0);
 	delete_tag = EVENTHANDLER_REGISTER(pci_delete_device, iommu_pci_delete,
@@ -336,6 +341,8 @@ iommu_create_mapping(void *dom, vm_paddr_t gpa, vm_paddr_t hpa, size_t len)
 			/* XXXKIB rollback */
 			return (error);
 		}
+		if (mapped == 0 || mapped > remaining || (mapped & PAGE_MASK) != 0)
+			return (EIO);
 	}
 	return (0);
 }
@@ -353,6 +360,8 @@ iommu_remove_mapping(void *dom, vm_paddr_t gpa, size_t len)
 			/* XXXKIB ? */
 			return (error);
 		}
+		if (unmapped == 0 || unmapped > remaining || (unmapped & PAGE_MASK) != 0)
+			return (EIO);
 	}
 	return (0);
 }

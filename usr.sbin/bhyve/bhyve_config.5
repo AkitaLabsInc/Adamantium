@@ -121,6 +121,19 @@ The value must be formatted as described in
 .Xr expand_number 3 .
 .It Va memory.wired Ta bool Ta false Ta
 Wire guest memory.
+.It Va memory.host_reserve Ta string Ta none Ta
+Estimated free and reclaimable physical host memory to retain after allocating
+guest memory, formatted as described in
+.Xr expand_number 3 .
+Admission considers free and inactive pages and evictable ZFS ARC above its
+minimum target, when available.
+Root invocations with a nonzero reserve serialize the check and memory setup
+using an advisory lock on
+.Pa /var/run/bhyve-memory.lock .
+Wired guests complete their physical memory allocation before releasing the
+lock.
+This is an estimate of headroom at startup, with subsequent allocations
+managed by the kernel.
 .It Va bootrom Ta path Ta Ta
 Path to a boot ROM.
 During initialization of the guest, the contents of this file are copied into
@@ -180,6 +193,11 @@ then
 .Xr bhyve 8
 will write all of its configuration variables to stdout and exit.
 No VM will be started.
+.It Va config.validate Ta bool Ta false Ta
+When
+.Va config.dump
+is enabled, validate configured CPU and memory parameters and check host
+memory headroom before dumping the configuration.
 .It Va bios.vendor Ta string Ta BHYVE Ta
 This value is used for the guest's System Management BIOS System Information structure.
 .It Va bios.version Ta string Ta 14.0 Ta
@@ -418,6 +436,29 @@ Disable writes to the backing file.
 Specify the logical and physical sector size of the emulated disk.
 If the physical size is not specified,
 it is equal to the logical size.
+.It io_threads Ta integer Ta 8 Ta
+Number of host I/O workers per backing store, from 1 to 32.
+.It sequential Ta bool Ta varies Ta
+Serialize consecutive I/O requests to assist prefetch on the backing store.
+Defaults to true for a single request queue and false for multi-queue
+VirtIO block.
+.El
+.Ss VirtIO Block Device Settings
+In addition to block device settings, the following settings can be used
+with the
+.Li virtio-blk
+device model:
+.Bl -column "num_queues" "integer" "Default"
+.It Sy Name Ta Sy Format Ta Sy Default Ta Sy Description
+.It Va num_queues Ta integer Ta 1 Ta
+Number of request queues, from 1 to 16.
+Queue completions use individual MSI-X vectors when enabled.
+.It Va modern Ta bool Ta varies Ta
+Use the VirtIO 1.x PCI transport with split virtqueues and event-index
+interrupt suppression.
+Defaults to true when multiple request queues are requested and false
+otherwise.
+The guest firmware and driver must support modern VirtIO PCI when enabled.
 .El
 .Ss Network Backend Settings
 Network devices use the following settings to configure their backend.

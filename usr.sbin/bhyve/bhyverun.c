@@ -27,6 +27,7 @@
  */
 
 #include <sys/types.h>
+#include <sys/param.h>
 #ifndef WITHOUT_CAPSICUM
 #include <sys/capsicum.h>
 #endif
@@ -34,6 +35,7 @@
 #include <sys/domainset.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/sysctl.h>
 #ifdef BHYVE_SNAPSHOT
 #include <sys/stat.h>
 #endif
@@ -330,6 +332,83 @@ calc_mem_affinity(size_t vm_memsize)
 			guest_domains[i].size = vm_memsize / guest_ndomains;
 		}
 	}
+}
+
+static uint32_t
+host_vm_counter(const char *name)
+{
+	uint32_t value;
+	size_t len = sizeof(value);
+
+	if (sysctlbyname(name, &value, &len, NULL, 0) == -1 || len != sizeof(value))
+		errx(EX_OSERR, "Unable to read host VM counter %s", name);
+	return (value);
+}
+
+static uint64_t
+host_arc_counter(const char *name)
+{
+	char mib[128];
+	uint64_t value;
+	size_t len = sizeof(value);
+
+	snprintf(mib, sizeof(mib), "kstat.zfs.misc.arcstats.%s", name);
+	if (sysctlbyname(mib, &value, &len, NULL, 0) == -1 || len != sizeof(value))
+		return (0);
+	return (value);
+}
+
+/* Admission check before allocating a guest that could displace the host. */
+static int
+check_host_memory(bool serialize)
+{
+	const char *value;
+	uint64_t reserve, needed, available, arc_size, arc_min, evictable;
+	uint32_t pagesize;
+	int fd, i;
+
+	value = get_config_value("memory.host_reserve");
+	if (value == NULL)
+		return (-1);
+	if (expand_number(value, &reserve) != 0)
+		errx(EX_USAGE, "Invalid host memory reserve '%s'", value);
+	if (reserve == 0)
+		return (-1);
+	/* Serialize cooperating root launches through guest memory setup. */
+	fd = -1;
+	if (serialize && geteuid() == 0) {
+		fd = flopen("/var/run/bhyve-memory.lock",
+		    O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+		if (fd == -1)
+			err(EX_OSERR, "Unable to acquire host memory admission lock");
+	}
+	needed = reserve;
+	for (i = 0; i < guest_ndomains; i++) {
+		if (guest_domains[i].size > UINT64_MAX - needed)
+			errx(EX_USAGE, "Guest memory and host reserve exceed addressable memory");
+		needed += guest_domains[i].size;
+	}
+	pagesize = host_vm_counter("vm.stats.vm.v_page_size");
+	available = ((uint64_t)host_vm_counter("vm.stats.vm.v_free_count") +
+	    host_vm_counter("vm.stats.vm.v_inactive_count")) * pagesize;
+	/* Account for evictable ZFS cache above ARC's minimum target. */
+	arc_size = host_arc_counter("size");
+	arc_min = host_arc_counter("c_min");
+	if (arc_min != 0 && arc_size > arc_min) {
+		evictable = host_arc_counter("mru_evictable_data") +
+		    host_arc_counter("mru_evictable_metadata") +
+		    host_arc_counter("mfu_evictable_data") +
+		    host_arc_counter("mfu_evictable_metadata");
+		available += MIN(evictable, arc_size - arc_min);
+	}
+	available = MIN(available,
+	    (uint64_t)host_vm_counter("vm.stats.vm.v_page_count") * pagesize);
+	if (needed > available)
+		errx(EX_TEMPFAIL, "Guest and host reserve require %ju MiB. "
+		    "Estimated free and reclaimable host memory is %ju MiB",
+		    (uintmax_t)(needed / (1024 * 1024)),
+		    (uintmax_t)(available / (1024 * 1024)));
+	return (fd);
 }
 
 /*
@@ -877,7 +956,7 @@ int
 main(int argc, char *argv[])
 {
 	int error, status;
-	int max_vcpus, memflags;
+	int admission_fd, max_vcpus, memflags;
 	struct vcpu *bsp;
 	struct vmctx *ctx;
 	size_t memsize;
@@ -915,7 +994,8 @@ main(int argc, char *argv[])
 	if (vmname == NULL)
 		bhyve_usage(1);
 
-	if (get_config_bool_default("config.dump", false)) {
+	if (get_config_bool_default("config.dump", false) &&
+	    !get_config_bool_default("config.validate", false)) {
 		dump_config();
 		exit(BHYVE_EXIT_POWEROFF);
 	}
@@ -927,8 +1007,6 @@ main(int argc, char *argv[])
 	error = vm_parse_memsize(value, &memsize);
 	if (error)
 		errx(EX_USAGE, "invalid memsize '%s'", value);
-
-	ctx = do_open(vmname);
 
 #ifdef BHYVE_SNAPSHOT
 	if (restore_file != NULL) {
@@ -944,6 +1022,13 @@ main(int argc, char *argv[])
 #endif
 
 	calc_mem_affinity(memsize);
+	if (get_config_bool_default("config.dump", false)) {
+		(void)check_host_memory(false);
+		dump_config();
+		exit(BHYVE_EXIT_POWEROFF);
+	}
+	admission_fd = check_host_memory(true);
+	ctx = do_open(vmname);
 	memflags = 0;
 	if (get_config_bool_default("memory.wired", false))
 		memflags |= VM_MEM_F_WIRED;
@@ -956,6 +1041,8 @@ main(int argc, char *argv[])
 		fprintf(stderr, "Unable to setup memory (%d)\n", errno);
 		exit(BHYVE_EXIT_ERROR);
 	}
+	if (admission_fd != -1)
+		close(admission_fd);
 
 	set_vcpu_affinities();
 	init_mem(guest_ncpus);

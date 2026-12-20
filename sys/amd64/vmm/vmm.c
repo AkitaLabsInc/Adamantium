@@ -474,7 +474,7 @@ static int
 vm_iommu_map(struct vm *vm)
 {
 	pmap_t pmap;
-	vm_paddr_t gpa, hpa;
+	vm_paddr_t gpa, hpa, start, phys_start;
 	struct vm_mem_map *mm;
 	int error, i;
 
@@ -493,7 +493,9 @@ vm_iommu_map(struct vm *vm)
 			continue;
 		mm->flags |= VM_MEMMAP_F_IOMMU;
 
-		for (gpa = mm->gpa; gpa < mm->gpa + mm->len; gpa += PAGE_SIZE) {
+		start = mm->gpa;
+		phys_start = pmap_extract(pmap, start);
+		for (gpa = start; gpa < mm->gpa + mm->len; gpa += PAGE_SIZE) {
 			hpa = pmap_extract(pmap, gpa);
 
 			/*
@@ -512,10 +514,19 @@ vm_iommu_map(struct vm *vm)
 			    ("vm_iommu_map: vm %p gpa %jx hpa %jx not wired",
 			    vm, (uintmax_t)gpa, (uintmax_t)hpa));
 
-			error = iommu_create_mapping(vm->iommu, gpa, hpa, PAGE_SIZE);
-			if (error != 0)
-				return (error);
+			/* Coalesce contiguous wired pages into a single DMA range. */
+			if (hpa != phys_start + (gpa - start)) {
+				error = iommu_create_mapping(vm->iommu, start, phys_start,
+				    gpa - start);
+				if (error != 0)
+					return (error);
+				start = gpa;
+				phys_start = hpa;
+			}
 		}
+		error = iommu_create_mapping(vm->iommu, start, phys_start, gpa - start);
+		if (error != 0)
+			return (error);
 	}
 
 	error = iommu_invalidate_tlb(iommu_host_domain());
@@ -549,10 +560,10 @@ vm_iommu_unmap(struct vm *vm)
 			    vmspace_pmap(vm_vmspace(vm)), gpa))),
 			    ("vm_iommu_unmap: vm %p gpa %jx not wired",
 			    vm, (uintmax_t)gpa));
-			error1 = iommu_remove_mapping(vm->iommu, gpa, PAGE_SIZE);
-			if (error == 0)
-				error = error1;
 		}
+		error1 = iommu_remove_mapping(vm->iommu, mm->gpa, mm->len);
+		if (error == 0)
+			error = error1;
 	}
 
 	/*

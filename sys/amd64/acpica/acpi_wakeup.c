@@ -300,7 +300,7 @@ acpi_wakeup_machdep(struct acpi_softc *sc, int state, int sleep_result,
 		mca_resume();
 		if (vmm_resume_p != NULL)
 			vmm_resume_p();
-		intr_resume(/*suspend_cancelled*/false);
+		intr_resume(/*suspend_cancelled*/sleep_result != 1);
 
 		hw_ibrs_recalculate(true);
 		amd64_syscall_ret_flush_l1d_recalc();

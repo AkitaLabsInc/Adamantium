@@ -14,6 +14,28 @@ UPDATE_DEPENDFILE= no
 
 FILESDIR=	${SHAREDIR}/bsdinstall
 FILES=		FreeBSD-base.conf
+FILESGROUPS=	FILES DESKTOP
+DESKTOPDIR=	${SHAREDIR}/bsdinstall/desktop
+DESKTOP=	desktop/setup.sh \
+		desktop/desktopctl.sh \
+		desktop/desktop-sleep.sh \
+		desktop/session.sh \
+		desktop/linuxbox.py \
+		desktop/linuxbox-create.sh \
+		desktop/disks.py \
+		desktop/sudo-wheel.conf \
+		desktop/nvidia.conf \
+		desktop/pulse.conf \
+		desktop/sddm.conf \
+		desktop/kdeglobals \
+		desktop/gtk-settings.ini \
+		desktop/session.desktop \
+		desktop/disks.desktop \
+		desktop/bluetooth.desktop \
+		desktop/gaming.desktop \
+		desktop/updates.desktop \
+		desktop/README.md \
+		desktop/TODO.md
 
 _BRANCH!=	${MAKE} -C ${SRCTOP}/release -V BRANCH
 BRANCH?=	${_BRANCH:C/-p[0-9]+$//}

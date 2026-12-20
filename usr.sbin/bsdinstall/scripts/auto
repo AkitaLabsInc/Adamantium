@@ -197,6 +197,28 @@ trap true SIGINT	# This section is optional
 trap error SIGINT	# Catch cntrl-C here
 if [ -z "$BSDINSTALL_SKIP_HOSTNAME" ]; then bsdinstall hostname || error "Set hostname failed"; fi
 
+# The desktop profile is the default for interactive workstation installs.
+# Automated installations can explicitly select desktop or base.
+if [ -z "${BSDINSTALL_DESKTOP_PROFILE:-}" ] && [ -z "$BSDINSTALL_SKIP_FINALCONFIG" ]; then
+	case "$(uname -m)" in
+	amd64|aarch64)
+		exec 5>&1
+		BSDINSTALL_DESKTOP_PROFILE=$(bsddialog --backtitle "$OSNAME Installer" \
+		    --title "System Profile" --default-item desktop --menu \
+		    "Choose the installed system profile. The desktop profile installs packages and requires a working network connection." 0 0 0 \
+		    desktop "Plasma desktop, sudo, audio, applications, VM tools" \
+		    base "Base system" 2>&1 1>&5) || BSDINSTALL_DESKTOP_PROFILE=base
+		exec 5>&-
+		;;
+	*) BSDINSTALL_DESKTOP_PROFILE=base ;;
+	esac
+fi
+export BSDINSTALL_DESKTOP_PROFILE
+case "${BSDINSTALL_DESKTOP_PROFILE:-base}" in
+desktop|base) ;;
+*) error "Invalid BSDINSTALL_DESKTOP_PROFILE" ;;
+esac
+
 if [ -f /usr/freebsd-packages/repos/FreeBSD-base-offline.conf ]; then
 	HAVE_BASE_PACKAGES=yes
 	PKGBASE_DEFAULT_BUTTON=--default-no
@@ -464,6 +486,15 @@ fi
 
 trap error SIGINT	# SIGINT is bad again
 bsdinstall config  || error "Failed to save config"
+
+if [ "$BSDINSTALL_DESKTOP_PROFILE" = desktop ]; then
+	while ! bsdinstall desktop; do
+		[ -z "$BSDINSTALL_SKIP_FINALCONFIG" ] || error "Desktop package setup failed"
+		bsddialog --backtitle "$OSNAME Installer" --title "Desktop Profile" \
+		    --default-no --yesno \
+		    "Desktop package setup did not finish. Retry now? You can also finish setting up the profile after boot." 0 0 || break
+	done
+fi
 
 if [ ! -z "$BSDINSTALL_FETCHDEST" ]; then
 	rm -rf "$BSDINSTALL_FETCHDEST"
