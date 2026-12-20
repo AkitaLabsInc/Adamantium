@@ -117,6 +117,7 @@ device		cpufreq
 
 # Bus support.
 device		acpi
+options 	HIBERNATE_IMAGE		# Software hibernation image engine
 device		smbios
 options 	IOMMU
 device		pci

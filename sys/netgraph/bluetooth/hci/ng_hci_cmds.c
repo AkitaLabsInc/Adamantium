@@ -831,6 +831,7 @@ process_le_params(ng_hci_unit_p unit, u_int16_t ocf,
 	case NG_HCI_OCF_LE_WRITE_SUGGESTED_DATA_LENGTH_V2:
 	case NG_HCI_OCF_LE_READ_PHY:
 	case NG_HCI_OCF_LE_SET_DEFAULT_PHY:
+	case NG_HCI_OCF_LE_SET_HDT_DEFAULT_PARAMETERS:
 	case NG_HCI_OCF_LE_SET_DATA_LENGTH:
 	case NG_HCI_OCF_LE_SET_DATA_LENGTH_V2:
 	case NG_HCI_OCF_LE_READ_LOCAL_SUPPORTED_FEATURES:
@@ -866,6 +867,7 @@ process_le_params(ng_hci_unit_p unit, u_int16_t ocf,
 	case NG_HCI_OCF_LE_CREATE_CONNECTION:
 	case NG_HCI_OCF_LE_CONNECTION_UPDATE:
 	case NG_HCI_OCF_LE_READ_REMOTE_USED_FEATURES:
+	case NG_HCI_OCF_LE_READ_ALL_REMOTE_FEATURES:
 	case NG_HCI_OCF_LE_START_ENCRYPTION:
 
 	default:
@@ -898,6 +900,7 @@ process_le_status(ng_hci_unit_p unit,ng_hci_command_status_ep *ep,
 	case NG_HCI_OCF_LE_CONNECTION_UPDATE:
 	case NG_HCI_OCF_LE_SET_PHY:
 	case NG_HCI_OCF_LE_READ_REMOTE_USED_FEATURES:
+	case NG_HCI_OCF_LE_READ_ALL_REMOTE_FEATURES:
 	case NG_HCI_OCF_LE_START_ENCRYPTION:
 
 		/* These do not need post processing */

@@ -46,6 +46,9 @@
 #include <dev_net.h>
 #include <net.h>
 #include <machine/_inttypes.h>
+#if defined(__amd64__)
+#include <machine/hibernate_image.h>
+#endif
 
 #include <efi.h>
 #include <efilib.h>
@@ -1933,6 +1936,173 @@ command_fwsetup(int argc __unused, char *argv[] __unused)
 }
 
 COMMAND_SET(memmap, "memmap", "print memory map", command_memmap);
+
+#if defined(__amd64__)
+static int
+hibernate_file_read(void *arg, uint64_t offset, void *buf, size_t length)
+{
+	int fd = *(int *)arg;
+	uint8_t *p = buf;
+	ssize_t n;
+
+	if (offset > INT64_MAX || lseek(fd, (off_t)offset, SEEK_SET) != (off_t)offset)
+		return (EIO);
+	while (length != 0) {
+		n = read(fd, p, length);
+		if (n <= 0)
+			return (EIO);
+		p += n;
+		length -= n;
+	}
+	return (0);
+}
+
+static uint64_t
+hibernate_hardware_signature(void)
+{
+	ACPI_TABLE_FADT *fadt;
+	ACPI_TABLE_FACS *facs;
+	uint64_t addr;
+
+	fadt = acpi_find_table(ACPI_SIG_FADT);
+	if (fadt == NULL || fadt->Header.Length < offsetof(ACPI_TABLE_FADT, Facs) + sizeof(fadt->Facs))
+		return (0);
+	addr = fadt->Facs;
+	if (fadt->Header.Length >= offsetof(ACPI_TABLE_FADT, XFacs) + sizeof(fadt->XFacs) &&
+	    fadt->XFacs != 0)
+		addr = fadt->XFacs;
+	if (addr == 0)
+		return (0);
+	facs = acpi_map_sdt(addr);
+	if (memcmp(facs->Signature, ACPI_SIG_FACS, 4) != 0 ||
+	    facs->Length < offsetof(ACPI_TABLE_FACS, HardwareSignature) + sizeof(facs->HardwareSignature))
+		return (0);
+	return (facs->HardwareSignature);
+}
+
+static int
+hibernate_check_firmware(const struct hibernate_image *image, uint64_t *staging)
+{
+	EFI_MEMORY_DESCRIPTOR *map, *entry;
+	struct hibernate_memory_range *ranges;
+	UINTN size = 0, capacity, key, dsz;
+	UINT32 version;
+	EFI_STATUS status;
+	size_t count, used = 0;
+	int error;
+
+	status = BS->GetMemoryMap(&size, NULL, &key, &dsz, &version);
+	if (status != EFI_BUFFER_TOO_SMALL || dsz < sizeof(*entry) ||
+	    size > 16 * 1024 * 1024 || dsz > 4096)
+		return (EIO);
+	capacity = size + 64 * dsz;
+	map = malloc(capacity);
+	ranges = calloc(capacity / sizeof(*entry), sizeof(*ranges));
+	if (map == NULL || ranges == NULL) {
+		error = ENOMEM;
+		goto out;
+	}
+	size = capacity;
+	status = BS->GetMemoryMap(&size, map, &key, &dsz, &version);
+	if (EFI_ERROR(status) || dsz < sizeof(*entry) || size > capacity || size % dsz != 0) {
+		error = EIO;
+		goto out;
+	}
+	count = size / dsz;
+	for (size_t i = 0; i < count; i++) {
+		entry = (EFI_MEMORY_DESCRIPTOR *)((uint8_t *)map + i * dsz);
+		if (entry->NumberOfPages == 0)
+			continue;
+		if (entry->NumberOfPages > UINT64_MAX / HIBERNATE_IMAGE_PAGE_SIZE) {
+			error = EINVAL;
+			goto out;
+		}
+		ranges[used].paddr = entry->PhysicalStart;
+		ranges[used].length = entry->NumberOfPages * HIBERNATE_IMAGE_PAGE_SIZE;
+		switch (entry->Type) {
+		case EfiConventionalMemory:
+			ranges[used].kind = HIBERNATE_MEMORY_FREE;
+			break;
+		case EfiLoaderCode:
+		case EfiLoaderData:
+		case EfiBootServicesCode:
+		case EfiBootServicesData:
+			ranges[used].kind = HIBERNATE_MEMORY_STAGING;
+			break;
+		default:
+			ranges[used].kind = HIBERNATE_MEMORY_RESERVED;
+			break;
+		}
+		used++;
+	}
+	error = hibernate_image_check_memory(image, ranges, used, staging);
+out:
+	free(ranges);
+	free(map);
+	return (error);
+}
+
+COMMAND_SET(hibernate_check, "hibernate_check", "validate a software hibernation image",
+    command_hibernate_check);
+
+static int
+command_hibernate_check(int argc, char *argv[])
+{
+	struct hibernate_image_commit commit;
+	struct hibernate_image *image = NULL;
+	struct hibernate_image_io io = { .read = hibernate_file_read };
+	struct stat st;
+	void *scratch = NULL;
+	uint64_t staging, sig;
+	int fd, error;
+
+	if (argc != 2) {
+		command_errmsg = "usage: hibernate_check <image-file>";
+		return (CMD_ERROR);
+	}
+	fd = open(argv[1], O_RDONLY);
+	if (fd < 0) {
+		command_errmsg = "cannot open hibernation image";
+		return (CMD_ERROR);
+	}
+	io.arg = &fd;
+	if (fstat(fd, &st) != 0 || st.st_size < (off_t)HIBERNATE_IMAGE_OFFSET ||
+	    hibernate_file_read(&fd, 0, &commit, sizeof(commit)) != 0) {
+		error = EIO;
+		goto out;
+	}
+	io.size = st.st_size;
+	io.block_size = commit.block_size;
+	image = malloc(sizeof(*image));
+	scratch = malloc(128 * 1024);
+	if (image == NULL || scratch == NULL) {
+		error = ENOMEM;
+		goto out;
+	}
+	error = hibernate_image_verify(&io, image, scratch, 128 * 1024);
+	if (error != 0)
+		goto out;
+	sig = hibernate_hardware_signature();
+	if (sig != image->hardware_signature) {
+		printf("Hibernation hardware signature mismatch\n");
+		error = ENXIO;
+		goto out;
+	}
+	error = hibernate_check_firmware(image, &staging);
+	if (error == 0)
+		printf("Hibernation image verified: %ju bytes, %u RAM segments, %ju staging pages\n",
+		    (uintmax_t)image->image_length, image->nsegments, (uintmax_t)staging);
+out:
+	free(scratch);
+	free(image);
+	close(fd);
+	if (error != 0) {
+		printf("Hibernation preflight failed (%d)\n", error);
+		return (CMD_ERROR);
+	}
+	return (CMD_OK);
+}
+#endif
 
 static int
 command_memmap(int argc __unused, char *argv[] __unused)

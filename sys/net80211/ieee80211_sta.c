@@ -1517,6 +1517,10 @@ sta_recv_mgmt(struct ieee80211_node *ni, struct mbuf *m0, int subtype,
 				    IEEE80211_SCAN_FAIL_STATUS);
 				return;
 			}
+			if (ieee80211_eht_update_operation(ni, scan.ies, scan.ies_len) == ENOTSUP) {
+				ieee80211_new_state(vap, IEEE80211_S_SCAN, IEEE80211_SCAN_FAIL_STATUS);
+				return;
+			}
 			if (scan.htcap != NULL && scan.htinfo != NULL &&
 			    (vap->iv_flags_ht & IEEE80211_FHT_HT)) {
 				/* XXX state changes? */
@@ -1751,9 +1755,9 @@ sta_recv_mgmt(struct ieee80211_node *ni, struct mbuf *m0, int subtype,
 	case IEEE80211_FC0_SUBTYPE_REASSOC_RESP: {
 		uint16_t capinfo, associd;
 		uint16_t status;
-		const uint8_t *hecap, *heoper;
-		size_t hecap_len, heoper_len;
-		bool he_bad;
+		const uint8_t *hecap, *heoper, *ehtcap, *ehtoper;
+		size_t hecap_len, heoper_len, ehtcap_len, ehtoper_len;
+		bool he_bad, eht_bad;
 
 		if (vap->iv_state != IEEE80211_S_ASSOC) {
 			vap->iv_stats.is_rx_mgtdiscard++;
@@ -1798,6 +1802,9 @@ sta_recv_mgmt(struct ieee80211_node *ni, struct mbuf *m0, int subtype,
 		hecap = heoper = NULL;
 		hecap_len = heoper_len = 0;
 		he_bad = false;
+		ehtcap = ehtoper = NULL;
+		ehtcap_len = ehtoper_len = 0;
+		eht_bad = false;
 		while (efrm - frm > 1) {
 			IEEE80211_VERIFY_LENGTH(efrm - frm, frm[1] + 2, return);
 			switch (*frm) {
@@ -1845,6 +1852,14 @@ sta_recv_mgmt(struct ieee80211_node *ni, struct mbuf *m0, int subtype,
 					he_bad |= heoper != NULL;
 					heoper = frm;
 					heoper_len = frm[1] + 2;
+				} else if (frm[2] == IEEE80211_ELEMID_EXT_EHT_CAPA) {
+					eht_bad |= ehtcap != NULL;
+					ehtcap = frm;
+					ehtcap_len = frm[1] + 2;
+				} else if (frm[2] == IEEE80211_ELEMID_EXT_EHT_OPER) {
+					eht_bad |= ehtoper != NULL;
+					ehtoper = frm;
+					ehtoper_len = frm[1] + 2;
 				}
 				break;
 			case IEEE80211_ELEMID_VHT_CAP:
@@ -1926,7 +1941,9 @@ sta_recv_mgmt(struct ieee80211_node *ni, struct mbuf *m0, int subtype,
 
 		if ((he_bad && ieee80211_he_was_advertised(ni)) ||
 		    ieee80211_he_accept_response(ni, hecap,
-		    hecap_len, heoper, heoper_len) != 0) {
+		    hecap_len, heoper, heoper_len) != 0 ||
+		    ieee80211_eht_accept_response(ni, hecap, hecap_len, ehtcap,
+		    ehtcap_len, ehtoper, ehtoper_len, eht_bad) != 0) {
 			ieee80211_he_node_cleanup(ni);
 			ieee80211_new_state(vap, IEEE80211_S_SCAN,
 			    IEEE80211_SCAN_FAIL_STATUS);

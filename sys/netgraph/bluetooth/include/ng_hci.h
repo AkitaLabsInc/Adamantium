@@ -1598,6 +1598,7 @@ typedef ng_hci_status_rp	ng_hci_le_set_event_mask_rp;
 #define NG_HCI_LE_EVENT_MASK_LINK_UPDATES (NG_HCI_LEEVMSK_DATA_LENGTH_CHG | \
 	NG_HCI_LEEVMSK_PHY_UPD_COMPL | (1ULL << 56))
 #define NG_HCI_LE_EVENT_MASK_ENH_CONN (NG_HCI_LEEVMSK_ENH_CONN_COMPL | (1ULL << 40))
+#define NG_HCI_LE_EVENT_MASK_EXT_FEATURES (1ULL << 42)
 #define NG_HCI_LE_FEATURE_CODED_PHY	(1ULL << 11)
 #define NG_HCI_LE_FEATURE_EXT_ADV	(1ULL << 12)
 
@@ -1921,11 +1922,25 @@ typedef struct {
 
 #define NG_HCI_OCF_LE_READ_ALL_LOCAL_SUPPORTED_FEATURES	0x0087
 #define NG_HCI_LE_ALL_FEATURES_SIZE	248
+#define NG_HCI_LE_MAX_FEATURE_PAGE	10
 typedef struct {
 	uint8_t status;
 	uint8_t max_page;
 	uint8_t features[NG_HCI_LE_ALL_FEATURES_SIZE];
 } __attribute__((packed)) ng_hci_le_read_all_local_features_rp;
+
+#define NG_HCI_OCF_LE_READ_ALL_REMOTE_FEATURES		0x0088
+typedef struct {
+	uint16_t connection_handle;
+	uint8_t pages_requested;
+} __attribute__((packed)) ng_hci_le_read_all_remote_features_cp;
+
+#define NG_HCI_OCF_LE_SET_HDT_DEFAULT_PARAMETERS		0x00bc
+typedef struct {
+	uint8_t preferred_mic_length;
+	uint8_t preferred_packet_format;
+	uint16_t preferred_acl_rates;
+} __attribute__((packed)) ng_hci_le_set_hdt_default_parameters_cp;
 
 #define NG_HCI_OCF_LE_READ_SUPPORTED_STATES		0x001c
 /*No command parameter*/
@@ -2281,6 +2296,15 @@ typedef struct {
 	u_int16_t 	connection_handle;
 	u_int8_t	features[NG_HCI_FEATURES_SIZE];
 }__attribute__((packed)) ng_hci_le_read_remote_features_ep;
+
+#define NG_HCI_LEEV_READ_ALL_REMOTE_FEATURES_COMPL 0x2b
+typedef struct {
+	uint8_t status;
+	uint16_t connection_handle;
+	uint8_t max_remote_page;
+	uint8_t max_valid_page;
+	uint8_t features[NG_HCI_LE_ALL_FEATURES_SIZE];
+} __attribute__((packed)) ng_hci_le_read_all_remote_features_ep;
 
 #define NG_HCI_LEEV_LONG_TERM_KEY_REQUEST 0x05
 typedef struct {

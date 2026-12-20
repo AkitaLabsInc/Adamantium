@@ -191,9 +191,17 @@ virglrenderer package, set `pci.0.12.0.renderer=virgl` and select the host's
 DRM render node with `pci.0.12.0.rendernode=/dev/dri/renderD128`. The
 unprivileged helper implements VirGL contexts, direct guest-backed resources,
 3D transfers and completion fences. VM Center uses the same scanout viewer.
-Venus host-visible GPU memory mapping remains open. The dedicated PCI GPU
-provides the gaming, VR and GPU-compute path.
+Experimental Venus Vulkan mode is available with `renderer=venus`, a
+Venus-enabled virglrenderer and its render server, plus a compatible host
+Vulkan driver. Set `host_visible=4G` and `resource_memory=2G` in the GPU device
+configuration for an initial sparse aperture and allocation budget. Shared
+DMA-BUF and SHM resources are mapped into guest physical memory and removed on
+unref, reset and BAR changes. Install the guest Mesa Venus ICD and use
+`vulkaninfo --summary` to verify driver negotiation. Full physical FreeBSD
+guest Vulkan and high-refresh display validation remain pending. The dedicated
+PCI GPU provides the gaming, VR and GPU-compute path.
 [VirtIO GPU specification](https://docs.oasis-open.org/virtio/virtio/v1.3/virtio-v1.3.html),
+[Mesa Venus host requirements](https://docs.mesa3d.org/drivers/venus.html),
 [QEMU GPU backends](https://www.qemu.org/docs/master/system/devices/virtio-gpu.html).
 
 The guest-agent port is named `org.qemu.guest_agent.0`. Install the guest's
@@ -354,9 +362,15 @@ and the native `bluetooth-config` pairing utility. The Bluetooth Devices
 menu item opens the pairing utility in a terminal.
 
 `sudo desktopctl hibernate [--guests]` requests the hibernation sleep type
-configured in `kern.power.hibernate` through `zzz -H`. On the current base
-kernel this requires S4BIOS support. The software image writer and EFI
-restoration are under upstream development for amd64 UEFI systems.
+configured in `kern.power.hibernate` through `zzz -H`. The power request
+currently requires S4BIOS support. The amd64 software image engine now reserves
+low-memory trampoline pages, excludes those pages from saved RAM, writes the
+upstream ELF image format to dedicated storage and commits a SHA-256 integrity
+record after flushing the complete image. The EFI loader's `hibernate_check
+<image-file>` command verifies the committed image, ACPI hardware signature,
+target firmware memory ranges and staging-page capacity. The command performs
+read-only preflight. Coordinated device/DMA freeze, dedicated storage selection,
+the restore trampoline and complete CPU/device restoration remain open.
 [FreeBSD hibernation project status](https://freebsdfoundation.github.io/proj-laptop/quarterly-updates/2026-Q3/).
 
 Disk Manager reads GEOM's XML topology without requiring administrator access.
@@ -465,8 +479,10 @@ and the host's negotiated mode are distinct measurements. The driver inventory
 now includes exact kHz frequencies, HT/VHT/HE/EHT capability flags and 320 MHz
 support. EHT/EML wire fields and HE/EHT rate calculations have been corrected.
 
-Experimental 5 GHz HE station association supports an initial 20/40/80 MHz
-path on drivers that register HE capabilities. For an rtw89 test adapter,
+Experimental HE station association supports 20/40 MHz on 2.4 GHz and
+20/40/80 MHz on 5 GHz on drivers that register HE capabilities. EHT station
+negotiation can also be enabled for a single unpunctured link up to 80 MHz.
+For an rtw89 test adapter,
 configure the following tunables before attaching the driver and enable HE
 on the WLAN interface before association.
 
@@ -475,16 +491,23 @@ on the WLAN interface before association.
 compat.linuxkpi.rtw89_support_ht="1"
 compat.linuxkpi.rtw89_support_vht="1"
 compat.linuxkpi.rtw89_support_he="1"
+# Optional on EHT-capable rtw89 hardware
+compat.linuxkpi.rtw89_support_eht="1"
 # After boot, on the test interface
 sudo ifconfig wlan0 he
+# Enable experimental EHT negotiation where supported
+sudo ifconfig wlan0 eht
 ifconfig wlan0 list sta
 desktopctl wifi capabilities wlan0
 ```
 
-The station listing includes an HE tag after successful negotiation. This
-experimental implementation integrates Denis Lemire's HE station series with
-the current source tree. Broader 2.4 GHz HE, 6 GHz/6E, EHT/MLO and native
-HaLow association still require channel, regulatory, driver and protocol work.
+The station listing reports HE and EHT after successful negotiation. LinuxKPI
+validates channel geometry in kHz, checks constituent channels against driver
+regulatory flags, validates 6 GHz channel grids, 80/160/320 MHz EHT puncturing
+patterns and advertised 320 MHz capabilities, and handles narrow 1/2/4/8/16 MHz
+S1G channel definitions, including a 2 MHz primary sibling lookup. Native
+6 GHz association, wider and punctured EHT operation, MLO and a native HaLow
+driver/association path still require work and radio validation.
 [FreeBSD wireless status](https://www.freebsd.org/status/report-2026-07-2026-09/lkpi-wireless/),
 [experimental HE station work](https://lists.freebsd.org/archives/freebsd-wireless/2026-November/004526.html),
 [integrated HE source revision](https://github.com/denislemire/freebsd-src/tree/d9d1261fa59b697a5ef22600b4774c3b0698e839).
@@ -499,6 +522,7 @@ desktopctl ble-status ubt0hci
 hccontrol -n ubt0hci read_local_version_information
 hccontrol -n ubt0hci le_read_local_supported_features
 hccontrol -n ubt0hci le_read_all_local_supported_features
+sudo hccontrol -n ubt0hci le_read_all_remote_features 0
 hccontrol -n ubt0hci le_read_buffer_size -v 2
 hccontrol -n ubt0hci le_read_maximum_data_length
 hccontrol -n ubt0hci le_read_maximum_data_length hdt
@@ -530,8 +554,28 @@ include `le_set_phy 0 2m`, `le_connection_update 0 6 12 0 100` and
 `hdt` PHY family in the data-length command. `le_watch_link 0 30` records
 negotiated PHY, connection intervals and payload changes. Enhanced connection
 complete events preserve the controller-reported identity and timing fields.
-Native GATT, SMP, HID, LE Audio and full Bluetooth 7.0 HDT data-path
-integration remain engineering and hardware-validation work.
+On a Core 7.0 HDT-capable controller, `le_set_hdt_defaults 128 auto 0x7`
+sets the default 128-bit MIC, automatic packet format and preferred HDT2/3/4
+rates for future connections. Use `le_set_phy 0 hdt --hdt-rates 0x7
+--hdt-mic 128 --hdt-format auto` for a connected device. The expanded remote
+feature command correlates the completion event with the selected connection
+and reports only valid feature pages.
+The native `btgatt` client uses the LE ATT fixed L2CAP channel. It negotiates
+the MTU, discovers primary services and characteristics, reads long attribute
+values, confirms indications and sends acknowledged writes. Select `-r` for
+a random device address, `-a` for a local adapter, and `-e` to require an
+encrypted connection.
+
+```sh
+btgatt 01:23:45:67:89:ab services
+btgatt -r 01:23:45:67:89:ab characteristics
+btgatt -e 01:23:45:67:89:ab read 0x0025
+```
+
+Complete native GATT server and pairing/bonding through SMP, HID over GATT,
+LE Audio and the Bluetooth 7.0 HDT and encryption data paths remain engineering
+and hardware-validation work. The client and Core 7.0 command encoding have
+passed synthetic peer tests on a booted FreeBSD kernel.
 [Bluetooth Core 7.0](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core_v7.0/out/en/index-en.html).
 
 The included radio gateway profile binds dedicated PCI or USB hardware to a

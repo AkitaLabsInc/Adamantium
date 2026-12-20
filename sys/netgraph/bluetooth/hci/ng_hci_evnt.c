@@ -630,6 +630,12 @@ le_event(ng_hci_unit_p unit, struct mbuf *event)
 	case NG_HCI_LEEV_DATA_LENGTH_CHANGE_V2:
 		expected = sizeof(ng_hci_le_data_length_change_ep_v2);
 		break;
+	case NG_HCI_LEEV_READ_REMOTE_FEATURES_COMPL:
+		expected = sizeof(ng_hci_le_read_remote_features_ep);
+		break;
+	case NG_HCI_LEEV_READ_ALL_REMOTE_FEATURES_COMPL:
+		expected = sizeof(ng_hci_le_read_all_remote_features_ep);
+		break;
 	default:
 		NG_FREE_M(event);
 		return (0);

@@ -119,6 +119,7 @@
  */
 struct ieee80211vap;
 struct net80211_he_cap;
+struct net80211_eht_cap;
 typedef void (*ieee80211vap_attach)(struct ieee80211vap *);
 
 struct ieee80211_appie {
@@ -412,7 +413,13 @@ struct ieee80211com {
 				    struct net80211_he_cap *);
 		uint64_t	ic_he_spare;
 	};
-	uint64_t		ic_spare[6];
+	union {
+		int		(*ic_get_ehtcap)(struct ieee80211vap *,
+				    const struct ieee80211_channel *,
+				    struct net80211_eht_cap *);
+		uint64_t	ic_eht_spare;
+	};
+	uint64_t		ic_spare[5];
 };
 
 struct ieee80211_aclator;
@@ -734,13 +741,14 @@ MALLOC_DECLARE(M_80211_VAP);
 #define	IEEE80211_FEXT_NO_NULLDATA	0x04000000	/* CONF: don't originate NULL data frames from net80211 */
 
 #define	IEEE80211_FEXT_HE	0x08000000	/* CONF: enable HE STA */
+#define	IEEE80211_FEXT_EHT	0x10000000	/* CONF: enable EHT STA */
 
 #define	IEEE80211_FEXT_BITS \
 	"\20\2INACT\3SCANWAIT\4BGSCAN\5WPS\6TSN\7SCANREQ\10RESUME" \
 	"\0114ADDR\12NONEPR_PR\13SWBMISS\14DFS\15DOTD\16STATEWAIT\17REINIT" \
 	"\20BPF\21WDSLEGACY\22PROBECHAN\23UNIQMAC\24SCAN_OFFLOAD\25SEQNO_OFFLOAD" \
 	    "\26FRAG_OFFLOAD\27VHT" \
-	"\30QUIET_IE\31UAPSD\32AMPDU_OFFLOAD\33NO_NULLDATA\34HE"
+	"\30QUIET_IE\31UAPSD\32AMPDU_OFFLOAD\33NO_NULLDATA\34HE\35EHT"
 
 /* ic_flags_ht/iv_flags_ht */
 #define	IEEE80211_FHT_NONHT_PR	 0x00000001	/* STATUS: non-HT sta present */

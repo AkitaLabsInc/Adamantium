@@ -60,11 +60,40 @@ int	ieee80211_parse_heoper(const uint8_t *, size_t,
 #endif
 
 #define	IEEE80211_HE_CAP_IE_MAX	57
+#define	IEEE80211_EHT_CAP_IE_MAX	55
+#define	IEEE80211_EHT_PPE_MAX	32
+
+/* Normalized EHT capabilities, with compact MCS/NSS and PPE fields. */
+struct net80211_eht_cap {
+	uint8_t mac[2];
+	uint8_t phy[9];
+	uint8_t mcs[9];
+	uint8_t ppe[IEEE80211_EHT_PPE_MAX];
+	uint8_t mcs_len;
+	uint8_t ppe_len;
+};
+
+struct net80211_eht_operation {
+	uint8_t basic[4];
+	uint8_t width, center0, center1;
+	uint16_t punctured;
+	bool has_info;
+};
+
+size_t ieee80211_eht_mcs_size(uint8_t, uint8_t, bool);
+size_t ieee80211_eht_ppe_size(const uint8_t *);
+bool ieee80211_eht_puncturing_valid(unsigned int, uint16_t);
+int ieee80211_parse_ehtcap(const uint8_t *, size_t, uint8_t, bool,
+    struct net80211_eht_cap *);
+int ieee80211_parse_ehtoper(const uint8_t *, size_t, struct net80211_eht_operation *);
+int ieee80211_encode_ehtcap(const struct net80211_eht_cap *, uint8_t *, size_t, size_t *);
 
 struct ieee80211_he_state {
 	struct net80211_he_cap local;
 	struct net80211_he_cap peer;
 	struct ieee80211_he_operation oper;
+	struct net80211_eht_cap eht_local, eht_peer;
+	bool eht_advertised, eht_negotiated;
 	uint16_t freq;
 	bool advertised;
 	bool negotiated;
@@ -95,6 +124,10 @@ int	ieee80211_he_prepare_request(struct ieee80211_node *, uint8_t *,
 	    size_t, size_t *);
 int	ieee80211_he_accept_response(struct ieee80211_node *,
 	    const uint8_t *, size_t, const uint8_t *, size_t);
+int	ieee80211_eht_prepare_request(struct ieee80211_node *, uint8_t *, size_t, size_t *);
+int	ieee80211_eht_accept_response(struct ieee80211_node *, const uint8_t *, size_t,
+	    const uint8_t *, size_t, const uint8_t *, size_t, bool);
+int	ieee80211_eht_update_operation(struct ieee80211_node *, const uint8_t *, size_t);
 #endif
 
 #endif /* _NET80211_IEEE80211_HE_H_ */

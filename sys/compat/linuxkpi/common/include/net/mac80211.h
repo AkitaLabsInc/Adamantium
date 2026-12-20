@@ -754,6 +754,7 @@ struct ieee80211_sta {
 	uint16_t				aid;
 	bool					wme;
 	bool					mlo;
+	struct ieee80211_sta_s1g_cap		s1g_cap;
 	uint8_t					max_sp;
 	uint8_t					uapsd_queues;
 	uint16_t				valid_links;

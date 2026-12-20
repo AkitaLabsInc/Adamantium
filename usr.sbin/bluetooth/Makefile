@@ -4,6 +4,7 @@
 
 SUBDIR= \
 	bluetooth-config \
+	btgatt \
 	btpand \
 	hccontrol \
 	hcsecd \

@@ -394,7 +394,7 @@ Plain IVSHMEM-compatible shared memory.
 .It Li virtio-console
 VirtIO console interface.
 .It Li virtio-gpu
-Modern VirtIO PCI graphics device with an optional VirGL renderer.
+Modern VirtIO PCI graphics device with optional VirGL and Venus rendering.
 .It Li virtio-input
 VirtIO input interface.
 .It Li virtio-net
@@ -969,27 +969,36 @@ The optional VirGL renderer runs in a separate unprivileged process and
 uses the installed virglrenderer library and DRM render node for OpenGL
 acceleration.
 Guest resource backing is mapped directly into the renderer.
+The experimental Venus mode exposes Vulkan contexts, resource blobs and a
+prefetchable host-visible PCI memory region backed by exported renderer memory.
 The host accounts for the scanout, command staging and resource memory
 budget during memory admission.
-Live snapshots and Venus Vulkan resource blobs require further support.
+Live GPU snapshots and full physical Venus guest validation remain outstanding.
 .Bl -column "resource_memory" "Format" "Default"
 .It Sy Name Ta Sy Format Ta Sy Default Ta Sy Description
 .It Va size Ta string Ta 64M Ta
 A power-of-two scanout region from 1M to 512M.
 .It Va resource_memory Ta string Ta 256M Ta
-Resource memory budget from 16M to 1G.
+Resource memory budget from 16M to 1G for 2D and VirGL.
+Venus defaults to 2G and supports budgets up to 16G.
 The 2D renderer preallocates its pool;
 the VirGL renderer allocates resources on demand within the budget.
 .It Va renderer Ta string Ta 2d Ta
 Select
-.Li 2d
-or
-.Li virgl .
-VirGL requires a supported host graphics driver and the
+.Li 2d ,
+.Li virgl ,
+or experimental
+.Li venus .
+Accelerated modes require a supported host graphics driver and the
 .Li virglrenderer
 package.
+.It Va host_visible Ta string Ta 4G Ta
+Sparse host-visible PCI aperture for Venus, a power of two from 64M to 16G.
+The resource budget accounts for the allocations mapped within it.
+This option requires
+.Li renderer=venus .
 .It Va rendernode Ta string Ta /dev/dri/renderD128 Ta
-Absolute path of the DRM render node used for VirGL.
+Absolute path of the DRM render node used for accelerated rendering.
 .It Va width Ta integer Ta 1920 Ta
 Preferred scanout width from 1 to 3840 pixels.
 .It Va height Ta integer Ta 1080 Ta

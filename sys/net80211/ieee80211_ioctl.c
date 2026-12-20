@@ -1273,6 +1273,9 @@ ieee80211_ioctl_get80211(struct ieee80211vap *vap, u_long cmd,
 	case IEEE80211_IOC_HECONF:
 		ireq->i_val = !!(vap->iv_flags_ext & IEEE80211_FEXT_HE);
 		break;
+	case IEEE80211_IOC_EHTCONF:
+		ireq->i_val = !!(vap->iv_flags_ext & IEEE80211_FEXT_EHT);
+		break;
 	case IEEE80211_IOC_VHTCONF:
 		ireq->i_val = vap->iv_vht_flags & IEEE80211_FVHT_MASK;
 		break;
@@ -3698,7 +3701,21 @@ skip:
 		if (ireq->i_val != 0)
 			vap->iv_flags_ext |= IEEE80211_FEXT_HE;
 		else
-			vap->iv_flags_ext &= ~IEEE80211_FEXT_HE;
+			vap->iv_flags_ext &= ~(IEEE80211_FEXT_HE | IEEE80211_FEXT_EHT);
+		error = ENETRESET;
+		break;
+	case IEEE80211_IOC_EHTCONF:
+		if (ireq->i_val != 0 && ireq->i_val != 1)
+			return (EINVAL);
+		if (ireq->i_val != 0 && (vap->iv_opmode != IEEE80211_M_STA ||
+		    ic->ic_get_ehtcap == NULL || ic->ic_get_hecap == NULL))
+			return (EOPNOTSUPP);
+		if (!!(vap->iv_flags_ext & IEEE80211_FEXT_EHT) == ireq->i_val)
+			break;
+		if (ireq->i_val != 0)
+			vap->iv_flags_ext |= IEEE80211_FEXT_EHT | IEEE80211_FEXT_HE;
+		else
+			vap->iv_flags_ext &= ~IEEE80211_FEXT_EHT;
 		error = ENETRESET;
 		break;
 

@@ -10,6 +10,7 @@
 #include <sys/uio.h>
 
 #include <dev/virtio/gpu/virtio_gpu.h>
+#include <dev/virtio/pci/virtio_pci_modern_var.h>
 #include <dev/virtio/virtio_ids.h>
 #include <dev/vmm/vmm_mem.h>
 
@@ -57,6 +58,9 @@
 #define GPU_RESOURCE_MAX	(1024 * 1024 * 1024UL)
 #define GPU_SCANOUT_DEFAULT	(64 * 1024 * 1024UL)
 #define GPU_CURSOR_DIM		64
+#define GPU_HOST_VISIBLE_BAR	4
+#define GPU_HOST_VISIBLE_DEFAULT (4ULL * 1024 * 1024 * 1024)
+#define GPU_HOST_VISIBLE_MIN	(64 * 1024 * 1024UL)
 #define NS_PER_SECOND		UINT64_C(1000000000)
 
 static const struct config_option gpu_config_options[] = {
@@ -68,6 +72,7 @@ static const struct config_option gpu_config_options[] = {
 	{ "fps", CONFIG_OPTION_INTEGER },
 	{ "renderer", CONFIG_OPTION_STRING },
 	{ "rendernode", CONFIG_OPTION_STRING },
+	{ "host_visible", CONFIG_OPTION_STRING },
 };
 static const struct config_option_set gpu_config_option_set = {
 	.prefix = "pci.B.S.F.",
@@ -80,6 +85,7 @@ static struct {
 	size_t region_size;
 	size_t resource_size;
 	size_t image_size;
+	size_t host_visible;
 	uint32_t width;
 	uint32_t height;
 	unsigned int fps;
@@ -202,8 +208,6 @@ pci_virtio_gpu_configure(void)
 				    GPU_SCANOUT_DEFAULT, VMFRAME_MIN_SIZE, VMFRAME_MAX_SIZE);
 				if (!powerof2(gpu_options.region_size))
 					errx(EX_USAGE, "virtio-gpu: size must be a power of two");
-				gpu_options.resource_size = parse_size(nvl, "resource_memory",
-				    GPU_RESOURCE_DEFAULT, GPU_RESOURCE_MIN, GPU_RESOURCE_MAX);
 				gpu_options.width = parse_number(nvl, "width", 1920,
 				    VMFRAME_MAX_WIDTH);
 				gpu_options.height = parse_number(nvl, "height", 1080,
@@ -213,11 +217,22 @@ pci_virtio_gpu_configure(void)
 				    "viewer", false);
 				renderer = get_config_value_node(nvl, "renderer");
 				if (renderer != NULL) {
-					if (strcmp(renderer, "virgl") == 0)
+					if (strcmp(renderer, "venus") == 0) {
+						gpu_options.virgl = true;
+						gpu_options.host_visible = parse_size(nvl, "host_visible",
+						    GPU_HOST_VISIBLE_DEFAULT, GPU_HOST_VISIBLE_MIN, GPU_RENDER_MAX_MEMORY);
+						if (!powerof2(gpu_options.host_visible))
+							errx(EX_USAGE, "virtio-gpu: host_visible must be a power of two");
+					} else if (strcmp(renderer, "virgl") == 0)
 						gpu_options.virgl = true;
 					else if (strcmp(renderer, "2d") != 0)
-						errx(EX_USAGE, "virtio-gpu: renderer must be 2d or virgl");
+						errx(EX_USAGE, "virtio-gpu: renderer must be 2d, virgl or venus");
 				}
+				if (gpu_options.host_visible == 0 && get_config_value_node(nvl, "host_visible") != NULL)
+					errx(EX_USAGE, "virtio-gpu: host_visible requires renderer=venus");
+				gpu_options.resource_size = parse_size(nvl, "resource_memory",
+				    gpu_options.host_visible != 0 ? 2ULL * 1024 * 1024 * 1024 : GPU_RESOURCE_DEFAULT,
+				    GPU_RESOURCE_MIN, gpu_options.host_visible != 0 ? GPU_RENDER_MAX_MEMORY : GPU_RESOURCE_MAX);
 				gpu_options.rendernode = get_config_value_node(nvl, "rendernode");
 				if (gpu_options.rendernode == NULL)
 					gpu_options.rendernode = "/dev/dri/renderD128";
@@ -801,6 +816,9 @@ gpu_request(struct pci_gpu_softc *sc, bool cursor_queue, const struct iovec *iov
 		if (negotiated && (sc->vs.vs_negotiated_caps &
 		    (UINT64_C(1) << VIRTIO_GPU_F_CONTEXT_INIT)) != 0)
 			features = GPU_RENDER_CONTEXT_INIT;
+		if (negotiated && (sc->vs.vs_negotiated_caps &
+		    (UINT64_C(1) << VIRTIO_GPU_F_RESOURCE_BLOB)) != 0)
+			features |= GPU_RENDER_BLOB;
 		if (negotiated || (request.hdr.ctx_id == 0 && (cursor_queue ||
 		    request.hdr.type < VIRTIO_GPU_CMD_GET_CAPSET_INFO))) {
 			if (gpu_renderer_command(sc->renderer, cursor_queue ? GPU_CURSORQ :
@@ -973,6 +991,54 @@ static struct virtio_consts gpu_vi_consts = {
 };
 
 static int
+gpu_host_visible_init(struct pci_devinst *pi)
+{
+	struct virtio_pci_cap64 cap = {0};
+
+	cap.cap.cap_vndr = PCIY_VENDOR;
+	cap.cap.cap_len = sizeof(cap);
+	cap.cap.cfg_type = VIRTIO_PCI_CAP_SHARED_MEMORY_CFG;
+	cap.cap.bar = GPU_HOST_VISIBLE_BAR;
+	cap.cap.padding[0] = VIRTIO_GPU_SHM_ID_HOST_VISIBLE;
+	cap.cap.length = (uint32_t)gpu_options.host_visible;
+	cap.length_hi = (uint64_t)gpu_options.host_visible >> 32;
+	pci_emul_alloc_bar(pi, GPU_HOST_VISIBLE_BAR, PCIBAR_MEM64, gpu_options.host_visible);
+	pi->pi_bar[GPU_HOST_VISIBLE_BAR].lobits |= PCIM_BAR_MEM_PREFETCH;
+	pci_set_cfgdata32(pi, PCIR_BAR(GPU_HOST_VISIBLE_BAR), pi->pi_bar[GPU_HOST_VISIBLE_BAR].lobits);
+	return (pci_emul_add_capability(pi, (u_char *)&cap, sizeof(cap)));
+}
+
+static void
+gpu_baraddr(struct pci_devinst *pi, int baridx, int enabled, uint64_t address)
+{
+	struct pci_gpu_softc *sc = pi->pi_arg;
+
+	if (baridx != GPU_HOST_VISIBLE_BAR || gpu_options.host_visible == 0)
+		return;
+	pthread_mutex_lock(&sc->mtx);
+	if (gpu_renderer_baraddr(sc->renderer, enabled != 0, address) != 0) {
+		warn("virtio-gpu: host-visible BAR relocation");
+		vi_needs_reset(&sc->vs);
+	}
+	pthread_mutex_unlock(&sc->mtx);
+}
+
+static uint64_t
+gpu_barread(struct pci_devinst *pi, int baridx, uint64_t offset, int size)
+{
+	if (baridx == GPU_HOST_VISIBLE_BAR)
+		return (UINT64_MAX);
+	return (vi_pci_modern_read(pi, baridx, offset, size));
+}
+
+static void
+gpu_barwrite(struct pci_devinst *pi, int baridx, uint64_t offset, int size, uint64_t value)
+{
+	if (baridx != GPU_HOST_VISIBLE_BAR)
+		vi_pci_modern_write(pi, baridx, offset, size, value);
+}
+
+static int
 pci_gpu_init(struct pci_devinst *pi, nvlist_t *nvl __unused)
 {
 	struct pci_gpu_softc *sc;
@@ -992,15 +1058,18 @@ pci_gpu_init(struct pci_devinst *pi, nvlist_t *nvl __unused)
 	if (gpu_options.virgl) {
 		sc->renderer = gpu_renderer_start(pi->pi_vmctx, gpu_options.rendernode,
 		    gpu_options.stagefd, gpu_options.stage, gpu_options.region_size,
-		    gpu_options.resource_size, gpu_options.width, gpu_options.height, gpu_options.fps);
+		    gpu_options.resource_size, gpu_options.width, gpu_options.height, gpu_options.fps,
+		    gpu_options.host_visible);
 		if (sc->renderer == NULL) {
 			error = errno;
-			warn("virtio-gpu: cannot start VirGL renderer");
+			warn("virtio-gpu: cannot start accelerated renderer");
 			goto free_sc;
 		}
 		gpu_vi_consts.vc_hv_caps |= UINT64_C(1) << VIRTIO_GPU_F_VIRGL;
 		if ((gpu_renderer_features(sc->renderer) & GPU_RENDER_CONTEXT_INIT) != 0)
 			gpu_vi_consts.vc_hv_caps |= UINT64_C(1) << VIRTIO_GPU_F_CONTEXT_INIT;
+		if ((gpu_renderer_features(sc->renderer) & GPU_RENDER_BLOB) != 0)
+			gpu_vi_consts.vc_hv_caps |= UINT64_C(1) << VIRTIO_GPU_F_RESOURCE_BLOB;
 	} else {
 		sc->image = gpu_options.pool + gpu_options.resource_size;
 		do {
@@ -1036,7 +1105,8 @@ pci_gpu_init(struct pci_devinst *pi, nvlist_t *nvl __unused)
 	pci_set_cfgdata16(pi, PCIR_SUBVEND_0, VIRTIO_VENDOR);
 	pci_set_cfgdata16(pi, PCIR_SUBDEV_0, VIRTIO_ID_GPU);
 	if (vi_intr_init(&sc->vs, 1, fbsdrun_virtio_msix()) != 0 ||
-	    vi_set_modern_bar(&sc->vs, 0) != 0) {
+	    vi_set_modern_bar(&sc->vs, 0) != 0 ||
+	    (gpu_options.host_visible != 0 && gpu_host_visible_init(pi) != 0)) {
 		error = EINVAL;
 		goto free_cv;
 	}
@@ -1064,7 +1134,8 @@ static const struct pci_devemu pci_de_gpu = {
 	.pe_init = pci_gpu_init,
 	.pe_cfgread = vi_pci_modern_cfgread,
 	.pe_cfgwrite = vi_pci_modern_cfgwrite,
-	.pe_barread = vi_pci_modern_read,
-	.pe_barwrite = vi_pci_modern_write,
+	.pe_barread = gpu_barread,
+	.pe_barwrite = gpu_barwrite,
+	.pe_baraddr = gpu_baraddr,
 };
 PCI_EMUL_SET(pci_de_gpu);

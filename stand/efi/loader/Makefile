@@ -39,6 +39,9 @@ SRCS=	autoload.c \
 SRCS+= acpi_detect.c
 .PATH: ${EFISRC}/acpica
 CFLAGS+=	-I${EFISRC}/acpica/include
+.if ${__arch} == "amd64"
+SRCS+=	hibernate_image.c
+.endif
 
 CFLAGS+=	-I${.CURDIR}/../loader
 .if ${MK_LOADER_ZFS} != "no"
@@ -158,6 +161,10 @@ LDADD=		${LDR_INTERP32} ${LIBEFI32} ${LIBSA32}
 .else
 DPADD=		${LDR_INTERP} ${LIBEFI} ${LIBSAFDT} ${LIBEFI_FDT} ${LIBSA} ${LDSCRIPT}
 LDADD=		${LDR_INTERP} ${LIBEFI} ${LIBSAFDT} ${LIBEFI_FDT} ${LIBSA}
+.endif
+
+.if ${__arch} == "amd64"
+.PATH: ${SYSDIR}/amd64/amd64
 .endif
 
 .include <bsd.prog.mk>

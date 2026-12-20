@@ -129,6 +129,7 @@
 #define	IEEE80211_NODE_LDPC	0x200000	/* LDPC enabled */
 #define	IEEE80211_NODE_UAPSD	0x400000	/* UAPSD enabled */
 #define	IEEE80211_NODE_HE	0x800000	/* HE negotiated */
+#define	IEEE80211_NODE_EHT	0x1000000	/* EHT negotiated */
 #endif
 
 /* XXX should also figure out where to put these for k/u-space sharing. */
@@ -1983,6 +1984,12 @@ set80211heconf(if_ctx *ctx, const char *val __unused, int d)
 {
 
 	set80211(ctx, IEEE80211_IOC_HECONF, d, 0, NULL);
+}
+
+static void
+set80211ehtconf(if_ctx *ctx, const char *val __unused, int d)
+{
+	set80211(ctx, IEEE80211_IOC_EHTCONF, d, 0, NULL);
 }
 
 static void
@@ -4418,6 +4425,8 @@ list_stations(if_ctx *ctx)
 		printmimo(&si->isi_mimo);
 		if (si->isi_state & IEEE80211_NODE_HE)
 			printf(" HE");
+		if (si->isi_state & IEEE80211_NODE_EHT)
+			printf(" EHT");
 		printf("\n");
 		cp += si->isi_len, len -= si->isi_len;
 	} while (len >= (int)sizeof(struct ieee80211req_sta_info));
@@ -5918,6 +5927,12 @@ end:
 		else if (verbose)
 			LINE_CHECK("-he");
 	}
+	if (get80211val(ctx, IEEE80211_IOC_EHTCONF, &val) != -1) {
+		if (val)
+			LINE_CHECK("eht");
+		else if (verbose)
+			LINE_CHECK("-eht");
+	}
 
 	if (get80211val(ctx, IEEE80211_IOC_WME, &wme) != -1) {
 		if (wme)
@@ -6511,6 +6526,8 @@ static struct cmd ieee80211_cmds[] = {
 	DEF_CMD("-ht",		0,	set80211htconf),
 	DEF_CMD("he",		1,	set80211heconf),
 	DEF_CMD("-he",		0,	set80211heconf),
+	DEF_CMD("eht",		1,	set80211ehtconf),
+	DEF_CMD("-eht",		0,	set80211ehtconf),
 	DEF_CMD("vht",		IEEE80211_FVHT_VHT,		set80211vhtconf),
 	DEF_CMD("-vht",		-IEEE80211_FVHT_VHT,		set80211vhtconf),
 	DEF_CMD("vht40",	IEEE80211_FVHT_USEVHT40,	set80211vhtconf),

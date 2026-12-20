@@ -436,7 +436,9 @@ vm_map_user_mem(struct vm *vm, struct thread *td, vm_paddr_t gpa,
 	if ((obj->flags & OBJ_DEAD) != 0 || obj->backing_object != NULL ||
 	    (obj->type != OBJT_SWAP && obj->type != OBJT_PHYS &&
 	    obj->type != OBJT_DEVICE && obj->type != OBJT_MGTDEVICE &&
-	    obj->type != OBJT_SG) || offset < entry->offset ||
+	    obj->type != OBJT_SG &&
+	    (obj->flags & (OBJ_POSIXSHM | OBJ_SWAP)) != (OBJ_POSIXSHM | OBJ_SWAP)) ||
+	    offset < entry->offset ||
 	    (offset & PAGE_MASK) != 0 || offset + len < offset ||
 	    OFF_TO_IDX(offset + len) > obj->size) {
 		VM_OBJECT_RUNLOCK(obj);

@@ -34,6 +34,7 @@
 #define VIRGL_RENDERER_USE_SURFACELESS (1 << 3)
 #define VIRGL_RENDERER_USE_EXTERNAL_BLOB (1 << 5)
 #define VIRGL_RENDERER_VENUS (1 << 6)
+#define VIRGL_RENDERER_RENDER_SERVER (1 << 9)
 #define VIRGL_RES_BIND_RENDER_TARGET (1 << 1)
 #define VIRGL_RES_BIND_SAMPLER_VIEW (1 << 3)
 #define VIRGL_RES_BIND_SCANOUT (1 << 18)
@@ -93,6 +94,7 @@ struct virgl_api {
 	int (*context_create_with_flags)(uint32_t, uint32_t, uint32_t, const char *);
 	int (*context_create_fence)(uint32_t, uint32_t, uint32_t, uint64_t);
 	void (*context_poll)(uint32_t);
+	int (*context_get_poll_fd)(uint32_t);
 	void (*context_destroy)(uint32_t);
 	int (*resource_create)(struct virgl_renderer_resource_create_args *, struct iovec *, uint32_t);
 	int (*resource_create_blob)(const struct virgl_renderer_resource_create_blob_args *);

@@ -1,0 +1,106 @@
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+#include <sys/param.h>
+#include <sys/kernel.h>
+#include <sys/module.h>
+#include <sys/systm.h>
+
+#include <net/cfg80211.h>
+
+#define CHECK(expr) do { \
+	if (!(expr)) { \
+		printf("chandef_test: %s failed at line %d\n", #expr, __LINE__); \
+		return (EINVAL); \
+	} \
+} while (0)
+
+static int
+test_channels(void)
+{
+	static struct wiphy wiphy;
+	struct linuxkpi_ieee80211_channel channels[16] = {0};
+	struct ieee80211_sband_iftype_data iftype = {0};
+	struct ieee80211_supported_band band = {
+	    .band = NL80211_BAND_6GHZ, .channels = channels,
+	    .n_channels = nitems(channels), .iftype_data = &iftype,
+	    .n_iftype_data = 1 };
+	struct cfg80211_chan_def cd = { .chan = &channels[3],
+	    .width = NL80211_CHAN_WIDTH_320, .center_freq1 = 6105 };
+	struct cfg80211_chan_def other;
+
+	for (unsigned int i = 0; i < nitems(channels); i++) {
+		channels[i].center_freq = 5955 + i * 20;
+		channels[i].band = NL80211_BAND_6GHZ;
+	}
+	wiphy.bands[NL80211_BAND_6GHZ] = &band;
+	CHECK(cfg80211_chandef_valid(&cd));
+	CHECK(!cfg80211_chandef_usable(&wiphy, &cd, 0));
+	iftype.eht_cap.has_eht = true;
+	iftype.eht_cap.eht_cap_elem.phy_cap_info[0] = IEEE80211_EHT_PHY_CAP0_320MHZ_IN_6GHZ;
+	CHECK(cfg80211_chandef_usable(&wiphy, &cd, 0));
+	cd.punctured = 0xf000;
+	CHECK(cfg80211_chandef_valid(&cd));
+	cd.punctured = 0xc;
+	CHECK(!cfg80211_chandef_valid(&cd));
+	cd.punctured = 0x100;
+	CHECK(!cfg80211_chandef_valid(&cd));
+	cd.punctured = 0;
+	cd.center_freq1 = 6125;
+	CHECK(!cfg80211_chandef_valid(&cd));
+	cd.center_freq1 = 6105;
+	channels[10].flags = IEEE80211_CHAN_NO_320MHZ;
+	CHECK(!cfg80211_chandef_usable(&wiphy, &cd, 0));
+	channels[10].flags = IEEE80211_CHAN_NO_IR;
+	CHECK(!cfg80211_chandef_usable(&wiphy, &cd, IEEE80211_CHAN_NO_IR));
+	CHECK(cfg80211_chandef_usable(&wiphy, &cd, 0));
+	wiphy.bands[NL80211_BAND_6GHZ] = NULL;
+
+	band.band = NL80211_BAND_S1GHZ;
+	band.n_channels = 4;
+	wiphy.bands[NL80211_BAND_S1GHZ] = &band;
+	for (int i = 0; i < band.n_channels; i++) {
+		channels[i].center_freq = 915 + i;
+		channels[i].freq_offset = 250;
+		channels[i].band = NL80211_BAND_S1GHZ;
+	}
+	cd = (struct cfg80211_chan_def){ .chan = &channels[1],
+	    .width = NL80211_CHAN_WIDTH_4, .center_freq1 = 916,
+	    .freq1_offset = 750, .s1g_primary_2mhz = true };
+	CHECK(cfg80211_chandef_valid(&cd));
+	CHECK(cfg80211_s1g_get_primary_sibling(&wiphy, &cd) == &channels[0]);
+	CHECK(cfg80211_chandef_usable(&wiphy, &cd, 0));
+	other = cd;
+	CHECK(cfg80211_chandef_identical(&cd, &other));
+	other.freq1_offset--;
+	CHECK(!cfg80211_chandef_identical(&cd, &other));
+	CHECK(!cfg80211_chandef_valid(&other));
+	channels[0].flags = IEEE80211_CHAN_S1G_NO_PRIMARY;
+	CHECK(!cfg80211_chandef_usable(&wiphy, &cd, 0));
+	channels[0].flags = 0;
+	channels[2].flags = IEEE80211_CHAN_NO_4MHZ;
+	CHECK(!cfg80211_chandef_usable(&wiphy, &cd, 0));
+	wiphy.bands[NL80211_BAND_S1GHZ] = NULL;
+	printf("LinuxKPI EHT 320 MHz, puncturing, regulatory and fractional S1G channel checks passed\n");
+	return (0);
+}
+
+static int
+chandef_modevent(module_t mod __unused, int type, void *arg __unused)
+{
+	switch (type) {
+	case MOD_LOAD:
+		return (test_channels());
+	case MOD_UNLOAD:
+		return (0);
+	default:
+		return (EOPNOTSUPP);
+	}
+}
+
+static moduledata_t chandef_test = {
+	"chandef_test", chandef_modevent, NULL
+};
+DECLARE_MODULE(chandef_test, chandef_test, SI_SUB_DRIVERS, SI_ORDER_ANY);
+MODULE_DEPEND(chandef_test, linuxkpi_wlan, 1, 1, 1);
+MODULE_VERSION(chandef_test, 1);

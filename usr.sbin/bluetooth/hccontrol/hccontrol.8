@@ -177,6 +177,21 @@ Request PHY preferences for an established connection and wait for the
 negotiated transmit and receive PHY.
 The choices are the same as for
 .Cm LE_Set_Default_PHY .
+For the HDT PHY, use
+.Fl -hdt-rates Ar mask ,
+.Fl -hdt-mic Ar 64|128 ,
+and
+.Fl -hdt-format Ar auto|0|1
+to select preferred ACL rates, MIC length, and packet format.
+The rate mask uses bits zero through four for HDT2, HDT3, HDT4, HDT6,
+and HDT7.5 respectively, and defaults to 7.
+.It Cm LE_Set_HDT_Defaults Ar mic_length Ar format Ar rate_mask
+Configure the default HDT MIC length, packet format, and ACL rate preferences
+on a supporting Bluetooth 7.0 controller.
+Use a MIC length of 64 or 128 bits and a packet format of
+.Cm auto , 0 ,
+or
+.Cm 1 .
 .It Cm LE_Connection_Update Ar handle Ar min_interval Ar max_interval Ar latency Ar timeout
 Request connection timing and wait for the controller's completion event.
 Intervals use 1.25 ms units, latency counts connection events, and the
@@ -249,6 +264,10 @@ extended advertising, scanning and connection command sets.
 .It Cm LE_Connect
 .It Cm LE_Read_Channel_Map
 .It Cm LE_Read_Remote_Features
+.It Cm LE_Read_All_Remote_Features Ar connection_handle Op Ar highest_page
+Query the remote controller's extended feature pages for an established
+connection and wait for the matching completion event.
+The default requests all ten extended pages on supporting controllers.
 .It Cm LE_Rand
 .El
 .Pp
@@ -294,7 +313,8 @@ hccontrol -n ubt0hci le_set_advertising_enable enable
 .Xr bluetooth 3 ,
 .Xr netgraph 3 ,
 .Xr netgraph 4 ,
-.Xr ng_hci 4
+.Xr ng_hci 4 ,
+.Xr btgatt 8
 .Sh AUTHORS
 .An Maksim Yevmenkin Aq Mt m_evmenkin@yahoo.com
 .Sh BUGS

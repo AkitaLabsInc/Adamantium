@@ -1701,7 +1701,18 @@ reports configuration; use
 .Cm list sta
 to inspect negotiated HE state.
 .It Fl he
-Disable High Efficiency negotiation.
+Disable High Efficiency and Extremely High Throughput negotiation.
+.It Cm eht
+Enable experimental Extremely High Throughput (802.11be) station negotiation
+on an HE-capable driver and channel.
+The initial implementation supports a single unpunctured link up to 80 MHz
+in the 2.4 and 5 GHz bands.
+Enabling this option also enables HE negotiation.
+Use
+.Cm list sta
+to inspect the negotiated EHT state.
+.It Fl eht
+Disable Extremely High Throughput negotiation.
 .It Cm ht
 Enable use of High Throughput (HT) when using 802.11n (default).
 The 802.11n specification includes mechanisms for operation

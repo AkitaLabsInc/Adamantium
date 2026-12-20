@@ -2702,7 +2702,8 @@ ieee80211_send_mgmt(struct ieee80211_node *ni, int type, int arg)
 	struct mbuf *m;
 	uint8_t *frm;
 	uint8_t he_ie[IEEE80211_HE_CAP_IE_MAX];
-	size_t he_len;
+	uint8_t eht_ie[IEEE80211_EHT_CAP_IE_MAX];
+	size_t he_len, eht_len;
 	uint16_t capinfo;
 	int has_challenge, is_shared_key, ret, status;
 
@@ -2821,8 +2822,11 @@ ieee80211_send_mgmt(struct ieee80211_node *ni, int type, int arg)
 		 *	[tlv] AppIE's (optional)
 		 */
 		he_len = 0;
+		eht_len = 0;
 		(void)ieee80211_he_prepare_request(ni, he_ie,
 		    sizeof(he_ie), &he_len);
+		if (he_len != 0)
+			(void)ieee80211_eht_prepare_request(ni, eht_ie, sizeof(eht_ie), &eht_len);
 		m = ieee80211_getmgtframe(&frm,
 			 ic->ic_headroom + sizeof(struct ieee80211_frame),
 			 sizeof(uint16_t)
@@ -2836,7 +2840,7 @@ ieee80211_send_mgmt(struct ieee80211_node *ni, int type, int arg)
 		       + sizeof(struct ieee80211_wme_info)
 		       + sizeof(struct ieee80211_ie_htcap)
 		       + 2 + sizeof(struct ieee80211_vht_cap)
-		       + he_len
+		       + he_len + eht_len
 		       + 4 + sizeof(struct ieee80211_ie_htcap)
 #ifdef IEEE80211_SUPPORT_SUPERG
 		       + sizeof(struct ieee80211_ath_ie)
@@ -2913,6 +2917,10 @@ ieee80211_send_mgmt(struct ieee80211_node *ni, int type, int arg)
 			memcpy(frm, he_ie, he_len);
 			frm += he_len;
 			ieee80211_he_request_advertised(ni);
+		}
+		if (eht_len != 0) {
+			memcpy(frm, eht_ie, eht_len);
+			frm += eht_len;
 		}
 
 		frm = ieee80211_add_wpa(frm, vap);

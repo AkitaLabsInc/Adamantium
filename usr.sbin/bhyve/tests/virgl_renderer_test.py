@@ -3,6 +3,7 @@
 """Exercise the renderer's real VirtIO command, fence and scanout protocol."""
 
 import argparse
+import array
 import fcntl
 import mmap
 import os
@@ -17,10 +18,10 @@ OUTPUT = 64 * 1024
 REGION = 1024 ** 2
 MEMORY = 16 * 1024 ** 2
 HEADER = struct.Struct("<IIQIB3x")
-REPLY = struct.Struct("<QIIiI")
+REPLY = struct.Struct("<QIIiIQII")
 
 
-def run(helper, render_node):
+def run(helper, render_node, venus=False):
     with (tempfile.TemporaryFile() as memory,
           tempfile.TemporaryFile() as stage_file,
           tempfile.TemporaryFile() as scanout_file,
@@ -50,15 +51,19 @@ def run(helper, render_node):
             for fd in passed:
                 os.close(fd)
             try:
-                init = struct.pack("<6I2Q", 2, 1, 64, 64, 120, 0, REGION, 64 * 1024 ** 2)
+                init = struct.pack("<6I2Q", 3, 1, 64, 64, 120, 4 if venus else 0,
+                                   REGION, 64 * 1024 ** 2)
                 init += struct.pack("<2Q", 0, MEMORY) + bytes(15 * 16)
                 parent.sendall(init)
-                seq, length, capsets, error, features = REPLY.unpack(parent.recv(REPLY.size))
-                assert (seq, length, error) == (0, 0, 0) and 1 <= capsets <= 2
+                seq, length, capsets, error, features, size, fd_type, reserved = REPLY.unpack(
+                    parent.recv(REPLY.size))
+                assert (seq, length, error, size, fd_type, reserved) == (0, 0, 0, 0, 0, 0)
+                assert 1 <= capsets <= (3 if venus else 2)
+                assert not venus or features & 7 == 7
                 sequence = 0
 
                 def command(kind, payload=b"", context=0, fence=True, expect=0x1100,
-                            queue=0, ring=None, negotiated=features):
+                            queue=0, ring=None, negotiated=features & 3, export=False):
                     nonlocal sequence
                     sequence += 1
                     flags = int(fence) | (2 if ring is not None else 0)
@@ -66,26 +71,43 @@ def run(helper, render_node):
                     stage[:len(request)] = request
                     parent.sendall(struct.pack("<Q6I", sequence, 1, len(request), OUTPUT,
                                                queue, negotiated, 0))
-                    reply_seq, length, _, error, _ = REPLY.unpack(parent.recv(REPLY.size))
-                    assert reply_seq == sequence and error == 0, (hex(kind), reply_seq, error)
+                    packet, ancillary, recv_flags, _ = parent.recvmsg(
+                        REPLY.size, socket.CMSG_SPACE(array.array("i").itemsize))
+                    reply_seq, length, _, error, _, size, fd_type, reserved = REPLY.unpack(packet)
+                    assert reply_seq == sequence and error == 0 and reserved == 0, (hex(kind), reply_seq, error)
+                    assert not recv_flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC)
                     reply = bytes(stage[INPUT:INPUT + length])
                     response_type, rsp_flags, fence_id, rsp_context, rsp_ring = HEADER.unpack_from(reply)
                     assert response_type == expect, (hex(kind), hex(response_type), hex(expect))
                     assert (rsp_flags, fence_id) == (flags, sequence if fence else 0)
                     if ring is not None:
                         assert (rsp_context, rsp_ring) == (context, ring)
+                    if export:
+                        assert len(ancillary) == 1 and size > 0 and fd_type in (1, 3)
+                        level, msg_type, raw = ancillary[0]
+                        assert (level, msg_type) == (socket.SOL_SOCKET, socket.SCM_RIGHTS)
+                        fds = array.array("i")
+                        fds.frombytes(raw)
+                        assert len(fds) == 1
+                        return reply[HEADER.size:], size, fds[0]
+                    assert not ancillary and size == fd_type == 0
                     return reply[HEADER.size:]
 
+                ids = set()
                 for index in range(capsets):
                     info = command(0x108, struct.pack("<II", index, 0), expect=0x1102)
                     cap, version, size, _ = struct.unpack("<4I", info)
                     data = command(0x109, struct.pack("<II", cap, version), expect=0x1103)
                     assert len(data) == size and any(data)
+                    ids.add(cap)
+                assert 1 in ids or 2 in ids
+                assert (4 in ids) == venus
 
                 command(0x200, struct.pack("<II64s", 4, 0, b"test"), context=1,
                         negotiated=0)
                 if features & 1:
-                    command(0x200, struct.pack("<II64s", 4, cap, b"test"), context=2, ring=3)
+                    command(0x200, struct.pack("<II64s", 4, max(ids & {1, 2}), b"test"),
+                            context=2, ring=3)
                     command(0x207, struct.pack("<III", 4, 0, 0), context=2, ring=7)
                     command(0x201, context=2, ring=3)
                 # Resource 1 is a 3D texture with coherent real guest backing.
@@ -124,12 +146,60 @@ def run(helper, render_node):
                 command(0x203, struct.pack("<II", 1, 0), context=1)
                 command(0x201, context=1)
                 command(0x102, struct.pack("<II", 1, 0))
+                if venus:
+                    # A guest-memory blob must use the supplied scatter/gather backing.
+                    blob_size = 64 * 64 * 4
+                    guest[65536:65536 + blob_size] = pixels
+                    blob = struct.pack("<4I2Q", 21, 1, 2, 1, 0, blob_size)
+                    entry = struct.pack("<QII", 65536, blob_size, 0)
+                    command(0x10c, blob + entry, expect=0x1205, negotiated=1)
+                    command(0x10c, blob + struct.pack("<QII", MEMORY, blob_size, 0), expect=0x1205)
+                    command(0x10c, blob + entry)
+                    scanout = struct.pack("<10I8I", 1, 1, 32, 32, 0, 21, 64, 64, 2, 0,
+                                          256, 0, 0, 0, 0, 0, 0, 0)
+                    command(0x10d, scanout)
+                    command(0x104, struct.pack("<6I", 1, 1, 32, 32, 21, 0))
+                    deadline = time.monotonic() + 5
+                    while time.monotonic() < deadline:
+                        published = struct.unpack_from("<Q", display, 16)[0]
+                        if published:
+                            span = ((REGION - 4096) // 2) & ~63
+                            slot = 4096 + (published & 1) * span
+                            stamp, _, w, h = struct.unpack_from("<QQII", display, slot)
+                            if stamp == published * 2:
+                                assert (w, h) == (32, 32)
+                                assert display[slot + 64:slot + 68] == pixels[(64 + 1) * 4:(64 + 2) * 4]
+                                break
+                        time.sleep(.01)
+                    else:
+                        raise AssertionError("blob scanout never published")
+                    command(0x102, struct.pack("<II", 21, 0))
+                    command(0x200, struct.pack("<II64s", 5, 4, b"venus"), context=3,
+                            fence=False)
+                    # Venus blob id zero allocates the renderer's shared command/reply memory.
+                    host_blob = struct.pack("<4I2Q", 22, 2, 1, 0, 0, 4096)
+                    command(0x10c, host_blob, context=3, ring=0)
+                    info, blob_size, exported = command(
+                        0x208, struct.pack("<IIQ", 22, 0, 0), context=3,
+                        ring=0, expect=0x1106, export=True)
+                    assert blob_size == 4096 and struct.unpack("<II", info)[0] == 1
+                    try:
+                        with mmap.mmap(exported, blob_size, flags=mmap.MAP_SHARED) as blob_view:
+                            blob_view[:8] = b"venus123"
+                            assert blob_view[:8] == b"venus123"
+                        command(0x209, struct.pack("<II", 22, 0), context=3, ring=0)
+                        command(0x102, struct.pack("<II", 22, 0), context=3, fence=False)
+                    finally:
+                        os.close(exported)
+                    command(0x201, context=3, fence=False)
                 sequence += 1
                 parent.sendall(struct.pack("<Q6I", sequence, 2, 0, 0, 0, 0, 0))
                 assert REPLY.unpack(parent.recv(REPLY.size))[:4] == (sequence, 0, 0, 0)
                 command(0x200, struct.pack("<II64s", 4, 0, b"test"), context=1)
                 command(0x201, context=1)
                 print("VirGL capsets, contexts, coherent 3D transfers, fences, scanout and reset passed")
+                if venus:
+                    print("Venus capset, context, guest blob scanout and exported host SHM passed")
             finally:
                 parent.close()
                 deadline = time.monotonic() + 5
@@ -149,5 +219,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--helper", default="/usr/libexec/bhyve-virgl-renderer")
     parser.add_argument("--render-node", default="/dev/dri/renderD128")
+    parser.add_argument("--venus", action="store_true")
     args = parser.parse_args()
-    run(args.helper, args.render_node)
+    run(args.helper, args.render_node, args.venus)

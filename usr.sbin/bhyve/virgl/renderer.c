@@ -118,7 +118,7 @@ get_drm_fd(void *cookie __unused)
 #ifdef GPU_RENDERER_TEST_SOFTWARE
 	return (-1);
 #else
-	return (dup(GPU_RENDER_DRM));
+	return (fcntl(GPU_RENDER_DRM, F_DUPFD_CLOEXEC, 8));
 #endif
 }
 
@@ -172,12 +172,14 @@ load_renderer(struct render_state *s)
 		LOAD(resource_get_map_info);
 		LOAD(resource_map);
 		LOAD(resource_unmap);
-		flags |= VIRGL_RENDERER_VENUS | VIRGL_RENDERER_USE_EXTERNAL_BLOB;
+		flags |= VIRGL_RENDERER_VENUS | VIRGL_RENDERER_USE_EXTERNAL_BLOB |
+		    VIRGL_RENDERER_RENDER_SERVER;
 	}
 #undef LOAD
 	s->api.context_create_with_flags = dlsym(lib, "virgl_renderer_context_create_with_flags");
 	s->api.context_create_fence = dlsym(lib, "virgl_renderer_context_create_fence");
 	s->api.context_poll = dlsym(lib, "virgl_renderer_context_poll");
+	s->api.context_get_poll_fd = dlsym(lib, "virgl_renderer_context_get_poll_fd");
 	s->api.get_poll_fd = dlsym(lib, "virgl_renderer_get_poll_fd");
 	if (s->api.context_create_with_flags != NULL && s->api.context_create_fence != NULL &&
 	    s->api.context_poll != NULL) {
@@ -196,6 +198,16 @@ load_renderer(struct render_state *s)
 		s->api.get_cap_set(id, &ver, &size);
 		if (size == 0 || size > GPU_RENDER_OUTPUT_SIZE - sizeof(struct virtio_gpu_ctrl_hdr))
 			continue;
+		if (id == VIRTIO_GPU_CAPSET_VENUS) {
+			/* The API can report a capset size even when Venus is unavailable. */
+			uint8_t caps[GPU_RENDER_OUTPUT_SIZE] = {0};
+			bool nonzero = false;
+			s->api.fill_caps(id, ver, caps);
+			for (uint32_t j = 0; j < size; j++)
+				nonzero |= caps[j] != 0;
+			if (!nonzero)
+				continue;
+		}
 		s->capset_id[s->capsets] = id;
 		s->capset_version[s->capsets] = ver;
 		s->capset_size[s->capsets++] = size;
@@ -406,7 +418,12 @@ create_resource(struct render_state *s, const struct virgl_renderer_resource_cre
 static void
 clear_scanout(struct render_state *s)
 {
+	if (s->scanout_map != NULL) {
+		s->api.resource_unmap(s->scanout);
+		s->scanout_map = NULL;
+	}
 	s->scanout = 0;
+	s->scanout_stride = 0;
 	s->dirty = false;
 	vmframe_writer_clear(&s->writer);
 }
@@ -433,10 +450,46 @@ release_resource(struct render_state *s, struct render_resource *r)
 {
 	if (s->scanout == r->args.handle)
 		clear_scanout(s);
-	detach_backing(s, r);
+	if (r->blob_mem == 0)
+		detach_backing(s, r);
 	s->api.resource_unref(r->args.handle);
+	if (r->backing != NULL) {
+		s->used -= (uint64_t)r->entries * sizeof(*r->backing);
+		free(r->backing);
+	}
 	s->used -= r->cost;
 	memset(r, 0, sizeof(*r));
+}
+
+static uint32_t
+copy_entries(struct render_state *s, const struct virtio_gpu_mem_entry *entries,
+    uint32_t count, size_t bytes, struct iovec **result, uint64_t *total)
+{
+	struct iovec *iov;
+
+	*result = NULL;
+	*total = 0;
+	if (count > GPU_RENDER_MAX_ENTRIES || count > bytes / sizeof(*entries))
+		return (RESP_PARAMETER);
+	if ((uint64_t)count * sizeof(*iov) > s->init.resource_limit - s->used)
+		return (RESP_MEMORY);
+	if (count == 0)
+		return (RESP_NODATA);
+	iov = calloc(count, sizeof(*iov));
+	if (iov == NULL)
+		return (RESP_MEMORY);
+	for (uint32_t i = 0; i < count; i++) {
+		if (!guest_range(s, entries[i].addr, entries[i].length) ||
+		    entries[i].length > SIZE_MAX - *total) {
+			free(iov);
+			return (RESP_PARAMETER);
+		}
+		iov[i].iov_base = s->guest + entries[i].addr;
+		iov[i].iov_len = entries[i].length;
+		*total += entries[i].length;
+	}
+	*result = iov;
+	return (RESP_NODATA);
 }
 
 static uint32_t
@@ -445,38 +498,118 @@ attach_backing(struct render_state *s, const struct virtio_gpu_resource_attach_b
 	struct render_resource *r = find_resource(s, cmd->resource_id);
 	const struct virtio_gpu_mem_entry *entries = (const void *)(cmd + 1);
 	struct iovec *iov;
-	uint64_t total = 0, cost;
-	uint32_t i, count = cmd->nr_entries;
+	uint64_t total;
+	uint32_t result, count = cmd->nr_entries;
 
 	if (r == NULL)
 		return (RESP_RESOURCE);
-	if (r->backing != NULL || count == 0 || count > GPU_RENDER_MAX_ENTRIES ||
-	    count > (bytes - sizeof(*cmd)) / sizeof(*entries))
+	if (r->blob_mem != 0 || r->backing != NULL || count == 0)
 		return (RESP_PARAMETER);
-	cost = (uint64_t)count * sizeof(*iov);
-	if (cost > s->init.resource_limit - s->used)
-		return (RESP_MEMORY);
-	iov = calloc(count, sizeof(*iov));
-	if (iov == NULL)
-		return (RESP_MEMORY);
-	for (i = 0; i < count; i++) {
-		if (!guest_range(s, entries[i].addr, entries[i].length) ||
-		    entries[i].length > SIZE_MAX - total)
-			goto invalid;
-		iov[i].iov_base = s->guest + entries[i].addr;
-		iov[i].iov_len = entries[i].length;
-		total += entries[i].length;
+	result = copy_entries(s, entries, count, bytes - sizeof(*cmd), &iov, &total);
+	if (result != RESP_NODATA)
+		return (result);
+	if (s->api.resource_attach_iov(cmd->resource_id, iov, count) != 0) {
+		free(iov);
+		return (RESP_PARAMETER);
 	}
-	if (s->api.resource_attach_iov(cmd->resource_id, iov, count) != 0)
-		goto invalid;
 	r->entries = count;
 	r->backing = iov;
 	r->backing_bytes = total;
-	s->used += cost;
+	s->used += (uint64_t)count * sizeof(*iov);
 	return (RESP_NODATA);
-invalid:
-	free(iov);
-	return (RESP_PARAMETER);
+}
+
+static uint32_t
+create_blob(struct render_state *s, const struct virtio_gpu_resource_create_blob *cmd,
+    size_t bytes)
+{
+	struct render_resource *r = NULL;
+	struct virgl_renderer_resource_create_blob_args args;
+	struct iovec *iov;
+	uint64_t total, cost;
+	uint32_t result;
+
+	if (cmd->resource_id == 0 || cmd->resource_id > INT_MAX ||
+	    find_resource(s, cmd->resource_id) != NULL)
+		return (RESP_RESOURCE);
+	if (cmd->size == 0 || cmd->blob_mem < VIRTIO_GPU_BLOB_MEM_GUEST ||
+	    cmd->blob_mem > VIRTIO_GPU_BLOB_MEM_HOST3D_GUEST ||
+	    (cmd->blob_flags & ~(VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE |
+	    VIRTIO_GPU_BLOB_FLAG_USE_SHAREABLE | VIRTIO_GPU_BLOB_FLAG_USE_CROSS_DEVICE)) != 0 ||
+	    (cmd->blob_mem == VIRTIO_GPU_BLOB_MEM_HOST3D && cmd->nr_entries != 0) ||
+	    (cmd->blob_mem != VIRTIO_GPU_BLOB_MEM_HOST3D && cmd->nr_entries == 0) ||
+	    (cmd->blob_mem == VIRTIO_GPU_BLOB_MEM_GUEST && cmd->blob_id != 0))
+		return (RESP_PARAMETER);
+	if (!valid_context(s, cmd->hdr.ctx_id) ||
+	    (cmd->blob_mem != VIRTIO_GPU_BLOB_MEM_GUEST && cmd->hdr.ctx_id == 0))
+		return (RESP_CONTEXT);
+	for (unsigned int i = 0; i < RESOURCE_MAX; i++) {
+		if (s->resources[i].args.handle == 0) {
+			r = &s->resources[i];
+			break;
+		}
+	}
+	cost = (uint64_t)cmd->nr_entries * sizeof(*iov);
+	if (r == NULL || cost > s->init.resource_limit - s->used ||
+	    cmd->size > s->init.resource_limit - s->used - cost)
+		return (RESP_MEMORY);
+	result = copy_entries(s, (const void *)(cmd + 1), cmd->nr_entries,
+	    bytes - sizeof(*cmd), &iov, &total);
+	if (result != RESP_NODATA)
+		return (result);
+	if (cmd->blob_mem != VIRTIO_GPU_BLOB_MEM_HOST3D && total < cmd->size) {
+		free(iov);
+		return (RESP_PARAMETER);
+	}
+	args = (struct virgl_renderer_resource_create_blob_args){
+	    .res_handle = cmd->resource_id, .ctx_id = cmd->hdr.ctx_id,
+	    .blob_mem = cmd->blob_mem, .blob_flags = cmd->blob_flags,
+	    .blob_id = cmd->blob_id, .size = cmd->size, .iovecs = iov,
+	    .num_iovs = cmd->nr_entries };
+	if (s->api.resource_create_blob(&args) != 0) {
+		free(iov);
+		return (RESP_FAIL);
+	}
+	r->args.handle = cmd->resource_id;
+	r->blob_mem = cmd->blob_mem;
+	r->blob_flags = cmd->blob_flags;
+	r->blob_size = cmd->size;
+	r->backing = iov;
+	r->entries = cmd->nr_entries;
+	r->backing_bytes = total;
+	r->cost = cmd->size;
+	s->used += cmd->size + cost;
+	return (RESP_NODATA);
+}
+
+static uint32_t
+map_blob(struct render_state *s, const struct virtio_gpu_resource_map_blob *cmd,
+    struct virtio_gpu_resp_map_info *out, struct gpu_render_reply *reply, int *fd)
+{
+	struct render_resource *r = find_resource(s, cmd->resource_id);
+	uint32_t info, type;
+	int exportfd = -1;
+
+	if (r == NULL)
+		return (RESP_RESOURCE);
+	if (r->blob_mem != VIRTIO_GPU_BLOB_MEM_HOST3D ||
+	    (r->blob_flags & VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE) == 0)
+		return (RESP_PARAMETER);
+	if (s->api.resource_get_map_info(r->args.handle, &info) != 0 ||
+	    info < VIRTIO_GPU_MAP_CACHE_CACHED || info > VIRTIO_GPU_MAP_CACHE_WC ||
+	    s->api.resource_export_blob(r->args.handle, &type, &exportfd) != 0)
+		return (RESP_FAIL);
+	if (exportfd < 0 || (type != GPU_RENDER_FD_DMABUF && type != GPU_RENDER_FD_SHM)) {
+		if (exportfd >= 0)
+			close(exportfd);
+		return (RESP_FAIL);
+	}
+	memset(out, 0, sizeof(*out));
+	out->map_info = info;
+	reply->blob_size = r->blob_size;
+	reply->fd_type = type;
+	*fd = exportfd;
+	return (VIRTIO_GPU_RESP_OK_MAP_INFO);
 }
 
 static bool
@@ -542,15 +675,105 @@ set_scanout(struct render_state *s, const struct virtio_gpu_set_scanout *cmd)
 	r = find_resource(s, cmd->resource_id);
 	if (r == NULL)
 		return (RESP_RESOURCE);
-	if (!pixel_format(r->args.format, &red, &green, &blue) ||
+	if (r->blob_mem != 0 || !pixel_format(r->args.format, &red, &green, &blue) ||
 	    !valid_rect(r, &cmd->r) || r->args.target != 2 ||
 	    r->args.depth != 1 || r->args.array_size != 1 ||
 	    vmframe_capacity(s->init.scanout_size, cmd->r.width, cmd->r.height) == 0)
 		return (RESP_PARAMETER);
+	if (s->scanout_map != NULL)
+		clear_scanout(s);
 	s->scanout = cmd->resource_id;
 	s->visible = cmd->r;
 	s->dirty = true;
 	return (RESP_NODATA);
+}
+
+static uint32_t
+set_scanout_blob(struct render_state *s, const struct virtio_gpu_set_scanout_blob *cmd)
+{
+	struct render_resource *r;
+	uint64_t end, mapped_size;
+	void *map = NULL;
+	int red, green, blue;
+
+	if (cmd->scanout_id != 0)
+		return (VIRTIO_GPU_RESP_ERR_INVALID_SCANOUT_ID);
+	if (cmd->resource_id == 0) {
+		clear_scanout(s);
+		return (RESP_NODATA);
+	}
+	r = find_resource(s, cmd->resource_id);
+	if (r == NULL)
+		return (RESP_RESOURCE);
+	if (r->blob_mem == 0 || !pixel_format(cmd->format, &red, &green, &blue) ||
+	    cmd->width == 0 || cmd->height == 0 || cmd->width > 16384 ||
+	    cmd->height > 16384 || cmd->strides[0] < (uint64_t)cmd->width * 4 ||
+	    cmd->r.x >= cmd->width || cmd->r.y >= cmd->height ||
+	    cmd->r.width > cmd->width - cmd->r.x ||
+	    cmd->r.height > cmd->height - cmd->r.y ||
+	    vmframe_capacity(s->init.scanout_size, cmd->r.width, cmd->r.height) == 0)
+		return (RESP_PARAMETER);
+	end = (uint64_t)cmd->offsets[0] + (uint64_t)(cmd->height - 1) *
+	    cmd->strides[0] + (uint64_t)cmd->width * 4;
+	if (end > r->blob_size)
+		return (RESP_PARAMETER);
+	/* Guest blobs are scattered guest RAM. Host blobs need a CPU mapping. */
+	if (r->blob_mem != VIRTIO_GPU_BLOB_MEM_GUEST) {
+		if (s->scanout == cmd->resource_id && s->scanout_map != NULL)
+			map = s->scanout_map;
+		else {
+			if (s->api.resource_map(cmd->resource_id, &map, &mapped_size) != 0)
+				return (RESP_FAIL);
+			if (map == NULL || mapped_size < r->blob_size) {
+				s->api.resource_unmap(cmd->resource_id);
+				return (RESP_FAIL);
+			}
+		}
+	}
+	if (s->scanout != cmd->resource_id)
+		clear_scanout(s);
+	s->scanout = cmd->resource_id;
+	s->scanout_map = map;
+	s->scanout_width = cmd->width;
+	s->scanout_height = cmd->height;
+	s->scanout_stride = cmd->strides[0];
+	s->scanout_offset = cmd->offsets[0];
+	s->scanout_format = cmd->format;
+	s->visible = cmd->r;
+	s->dirty = true;
+	return (RESP_NODATA);
+}
+
+struct blob_copy_cursor {
+	uint32_t index;
+	uint64_t entry_offset;
+};
+
+static bool
+copy_blob(const struct render_resource *r, uint64_t offset, void *dst, size_t len,
+    struct blob_copy_cursor *cursor)
+{
+	uint8_t *out = dst;
+
+	if (offset < cursor->entry_offset || offset > r->blob_size || len > r->blob_size - offset)
+		return (false);
+	while (cursor->index < r->entries && len != 0) {
+		const struct iovec *iov = &r->backing[cursor->index];
+		uint64_t within = offset - cursor->entry_offset;
+		if (within >= iov->iov_len) {
+			cursor->entry_offset += iov->iov_len;
+			cursor->index++;
+			continue;
+		}
+		size_t n = iov->iov_len - within;
+		if (n > len)
+			n = len;
+		memcpy(out, (const uint8_t *)iov->iov_base + within, n);
+		out += n;
+		len -= n;
+		offset += n;
+	}
+	return (len == 0);
 }
 
 static uint32_t
@@ -625,17 +848,33 @@ present(struct render_state *s, uint64_t now)
 
 	s->dirty = false;
 	s->next_frame = now + s->interval;
-	if (r == NULL || !pixel_format(r->args.format, &red, &green, &blue))
+	if (r == NULL || !pixel_format(r->blob_mem != 0 ? s->scanout_format :
+	    r->args.format, &red, &green, &blue))
 		return;
 	image = vmframe_writer_begin(&s->writer, v->width, v->height, now);
 	if (image == NULL)
 		return;
 	iov = (struct iovec){ image, (size_t)v->width * v->height * 4 };
-	s->api.force_ctx_0();
-	if (s->api.transfer_read_iov(s->scanout, 0, 0, v->width * 4, 0,
-	    &b, 0, &iov, 1) != 0) {
-		vmframe_writer_clear(&s->writer);
-		return;
+	if (r->blob_mem != 0) {
+		struct blob_copy_cursor cursor = {0};
+		for (uint32_t y = 0; y < v->height; y++) {
+			uint64_t off = (uint64_t)s->scanout_offset +
+			    (uint64_t)(v->y + y) * s->scanout_stride + v->x * 4UL;
+			p = image + (size_t)y * v->width * 4;
+			if (s->scanout_map != NULL)
+				memcpy(p, (uint8_t *)s->scanout_map + off, v->width * 4UL);
+			else if (!copy_blob(r, off, p, v->width * 4UL, &cursor)) {
+				vmframe_writer_clear(&s->writer);
+				return;
+			}
+		}
+	} else {
+		s->api.force_ctx_0();
+		if (s->api.transfer_read_iov(s->scanout, 0, 0, v->width * 4, 0,
+		    &b, 0, &iov, 1) != 0) {
+			vmframe_writer_clear(&s->writer);
+			return;
+		}
 	}
 	for (p = image; p < image + iov.iov_len; p += 4) {
 		memcpy(pixel, p, 4);
@@ -647,7 +886,7 @@ present(struct render_state *s, uint64_t now)
 }
 
 static bool
-wait_fence(struct render_state *s, uint32_t context)
+wait_fence(struct render_state *s, uint32_t context, uint32_t ring)
 {
 	uint64_t deadline = now_ns() + FENCE_TIMEOUT_NS;
 	bool context_sync = context != 0 && (s->features & GPU_RENDER_CONTEXT_INIT) != 0;
@@ -657,10 +896,14 @@ wait_fence(struct render_state *s, uint32_t context)
 	uint64_t now;
 
 	if (context_sync) {
-		/* VirGL has one execution stream. Serialize all guest timelines on
-		 * that stream, and retain the requested ring in the VirtIO reply. */
+		/* VirGL uses one stream. Venus exposes separate Vulkan queue timelines. */
+		if (find_context(s, context)->capset != VIRTIO_GPU_CAPSET_VENUS)
+			ring = 0;
+		else
+			pfd.fd = s->api.context_get_poll_fd != NULL ?
+			    s->api.context_get_poll_fd(context) : -1;
 		if (++s->context_fence == 0 ||
-		    s->api.context_create_fence(context, 0, 0, s->context_fence) != 0)
+		    s->api.context_create_fence(context, 0, ring, s->context_fence) != 0)
 			return (false);
 	} else {
 		if (s->fence == INT_MAX || s->api.create_fence(++s->fence, context) != 0)
@@ -669,7 +912,8 @@ wait_fence(struct render_state *s, uint32_t context)
 	for (;;) {
 		if (context_sync) {
 			s->api.context_poll(context);
-			if (s->retired_context == context && s->retired_context_fence == s->context_fence)
+			if (s->retired_context == context && s->retired_ring == ring &&
+			    s->retired_context_fence == s->context_fence)
 				return (true);
 		} else {
 			s->api.poll();
@@ -690,11 +934,12 @@ wait_fence(struct render_state *s, uint32_t context)
 /* Each request has already been copied out of guest memory by bhyve. */
 static uint32_t
 control_command(struct render_state *s, const struct virtio_gpu_ctrl_hdr *hdr,
-    size_t bytes, uint8_t *response, size_t writable, size_t *length, unsigned int features)
+    size_t bytes, uint8_t *response, size_t writable, size_t *length,
+    unsigned int features, struct gpu_render_reply *reply, int *fd)
 {
 	struct render_resource *r;
 	struct virgl_renderer_resource_create_args a;
-	uint32_t *ctx;
+	struct render_context *ctx;
 #define COMMAND(type, name) const struct type *name = (const void *)hdr; \
 	if (bytes < sizeof(*name)) return (RESP_PARAMETER)
 
@@ -754,6 +999,29 @@ control_command(struct render_state *s, const struct virtio_gpu_ctrl_hdr *hdr,
 		    .nr_samples = cmd->nr_samples, .flags = cmd->flags };
 		return (create_resource(s, &a));
 	}
+	case VIRTIO_GPU_CMD_RESOURCE_CREATE_BLOB: {
+		COMMAND(virtio_gpu_resource_create_blob, cmd);
+		if ((features & GPU_RENDER_BLOB) == 0) return (RESP_PARAMETER);
+		return (create_blob(s, cmd, bytes));
+	}
+	case VIRTIO_GPU_CMD_RESOURCE_MAP_BLOB: {
+		COMMAND(virtio_gpu_resource_map_blob, cmd);
+		struct virtio_gpu_resp_map_info *out = (void *)response;
+		uint32_t result;
+		if ((features & GPU_RENDER_BLOB) == 0 || writable < sizeof(*out))
+			return (RESP_PARAMETER);
+		result = map_blob(s, cmd, out, reply, fd);
+		if (result == VIRTIO_GPU_RESP_OK_MAP_INFO)
+			*length = sizeof(*out);
+		return (result);
+	}
+	case VIRTIO_GPU_CMD_RESOURCE_UNMAP_BLOB: {
+		COMMAND(virtio_gpu_resource_unmap_blob, cmd);
+		if ((features & GPU_RENDER_BLOB) == 0) return (RESP_PARAMETER);
+		r = find_resource(s, cmd->resource_id);
+		if (r == NULL) return (RESP_RESOURCE);
+		return (r->blob_mem == VIRTIO_GPU_BLOB_MEM_HOST3D ? RESP_NODATA : RESP_PARAMETER);
+	}
 	case VIRTIO_GPU_CMD_RESOURCE_UNREF: {
 		COMMAND(virtio_gpu_resource_unref, cmd);
 		r = find_resource(s, cmd->resource_id);
@@ -769,6 +1037,7 @@ control_command(struct render_state *s, const struct virtio_gpu_ctrl_hdr *hdr,
 		COMMAND(virtio_gpu_resource_detach_backing, cmd);
 		r = find_resource(s, cmd->resource_id);
 		if (r == NULL) return (RESP_RESOURCE);
+		if (r->blob_mem != 0) return (RESP_PARAMETER);
 		detach_backing(s, r);
 		return (RESP_NODATA);
 	}
@@ -785,11 +1054,20 @@ control_command(struct render_state *s, const struct virtio_gpu_ctrl_hdr *hdr,
 		COMMAND(virtio_gpu_set_scanout, cmd);
 		return (set_scanout(s, cmd));
 	}
+	case VIRTIO_GPU_CMD_SET_SCANOUT_BLOB: {
+		COMMAND(virtio_gpu_set_scanout_blob, cmd);
+		if ((features & GPU_RENDER_BLOB) == 0) return (RESP_PARAMETER);
+		return (set_scanout_blob(s, cmd));
+	}
 	case VIRTIO_GPU_CMD_RESOURCE_FLUSH: {
 		COMMAND(virtio_gpu_resource_flush, cmd);
 		r = find_resource(s, cmd->resource_id);
 		if (r == NULL) return (RESP_RESOURCE);
-		if (!valid_rect(r, &cmd->r)) return (RESP_PARAMETER);
+		if (r->blob_mem == 0 && !valid_rect(r, &cmd->r)) return (RESP_PARAMETER);
+		if (r->blob_mem != 0 && s->scanout == cmd->resource_id &&
+		    (cmd->r.x >= s->scanout_width || cmd->r.y >= s->scanout_height ||
+		    cmd->r.width > s->scanout_width - cmd->r.x ||
+		    cmd->r.height > s->scanout_height - cmd->r.y)) return (RESP_PARAMETER);
 		if (s->scanout == cmd->resource_id) s->dirty = true;
 		return (RESP_NODATA);
 	}
@@ -799,7 +1077,10 @@ control_command(struct render_state *s, const struct virtio_gpu_ctrl_hdr *hdr,
 			return (RESP_CONTEXT);
 		if (cmd->nlen > sizeof(cmd->debug_name) ||
 		    (cmd->context_init != 0 && ((features & GPU_RENDER_CONTEXT_INIT) == 0 ||
-		    (cmd->context_init != VIRTIO_GPU_CAPSET_VIRGL && cmd->context_init != VIRTIO_GPU_CAPSET_VIRGL2))))
+		    (cmd->context_init != VIRTIO_GPU_CAPSET_VIRGL &&
+		    cmd->context_init != VIRTIO_GPU_CAPSET_VIRGL2 &&
+		    (cmd->context_init != VIRTIO_GPU_CAPSET_VENUS ||
+		    (features & GPU_RENDER_BLOB) == 0)))))
 			return (RESP_PARAMETER);
 		ctx = find_context(s, 0);
 		if (ctx == NULL) return (RESP_MEMORY);
@@ -807,14 +1088,15 @@ control_command(struct render_state *s, const struct virtio_gpu_ctrl_hdr *hdr,
 		    cmd->nlen, cmd->debug_name) : s->api.context_create_with_flags(hdr->ctx_id,
 		    cmd->context_init, cmd->nlen, cmd->debug_name)) != 0)
 			return (RESP_FAIL);
-		*ctx = hdr->ctx_id;
+		*ctx = (struct render_context){ .id = hdr->ctx_id,
+		    .capset = cmd->context_init };
 		return (RESP_NODATA);
 	}
 	case VIRTIO_GPU_CMD_CTX_DESTROY:
 		ctx = find_context(s, hdr->ctx_id);
 		if (hdr->ctx_id == 0 || ctx == NULL) return (RESP_CONTEXT);
 		s->api.context_destroy(hdr->ctx_id);
-		*ctx = 0;
+		memset(ctx, 0, sizeof(*ctx));
 		return (RESP_NODATA);
 	case VIRTIO_GPU_CMD_CTX_ATTACH_RESOURCE:
 	case VIRTIO_GPU_CMD_CTX_DETACH_RESOURCE: {
@@ -858,7 +1140,7 @@ reset_renderer(struct render_state *s)
 
 static int
 process_message(struct render_state *s, const struct gpu_render_message *message,
-    struct gpu_render_reply *reply)
+    struct gpu_render_reply *reply, int *fd)
 {
 	const struct virtio_gpu_ctrl_hdr *hdr = (const void *)s->stage;
 	uint8_t *response = s->stage + GPU_RENDER_INPUT_SIZE;
@@ -888,12 +1170,14 @@ process_message(struct render_state *s, const struct gpu_render_message *message
 				type = cursor_command(s, (const void *)hdr);
 		} else
 			type = control_command(s, hdr, message->length, response, message->writable,
-			    &length, message->features);
+			    &length, message->features, reply, fd);
 	}
 	/* Serialize fenced replies with actual renderer completion. */
 	if ((hdr->flags & VIRTIO_GPU_FLAG_FENCE) != 0 && type < RESP_FAIL) {
 		context = valid_context(s, hdr->ctx_id) ? hdr->ctx_id : 0;
-		if (!wait_fence(s, context))
+		if (hdr->type != VIRTIO_GPU_CMD_CTX_DESTROY &&
+		    !wait_fence(s, context, (hdr->flags & VIRTIO_GPU_FLAG_INFO_RING_IDX) != 0 ?
+		    hdr->ring_idx : 0))
 			return (ETIMEDOUT);
 	}
 	memset(out, 0, sizeof(*out));
@@ -925,9 +1209,31 @@ receive_packet(void *buf, size_t size)
 }
 
 static bool
-send_reply(const struct gpu_render_reply *reply)
+send_reply(const struct gpu_render_reply *reply, int fd)
 {
-	return (send(GPU_RENDER_SOCKET, reply, sizeof(*reply), MSG_NOSIGNAL) == sizeof(*reply));
+	union {
+		struct cmsghdr align;
+		char buf[CMSG_SPACE(sizeof(int))];
+	} control;
+	struct iovec iov = { (void *)(uintptr_t)reply, sizeof(*reply) };
+	struct msghdr msg = { .msg_iov = &iov, .msg_iovlen = 1 };
+	struct cmsghdr *cmsg;
+	ssize_t n;
+
+	if (fd >= 0) {
+		memset(&control, 0, sizeof(control));
+		msg.msg_control = control.buf;
+		msg.msg_controllen = sizeof(control.buf);
+		cmsg = CMSG_FIRSTHDR(&msg);
+		cmsg->cmsg_level = SOL_SOCKET;
+		cmsg->cmsg_type = SCM_RIGHTS;
+		cmsg->cmsg_len = CMSG_LEN(sizeof(fd));
+		memcpy(CMSG_DATA(cmsg), &fd, sizeof(fd));
+	}
+	do {
+		n = sendmsg(GPU_RENDER_SOCKET, &msg, MSG_NOSIGNAL);
+	} while (n < 0 && errno == EINTR);
+	return (n == sizeof(*reply));
 }
 
 int
@@ -938,7 +1244,8 @@ main(void)
 	struct gpu_render_reply reply = {0};
 	struct pollfd pfd = { .fd = GPU_RENDER_SOCKET, .events = POLLIN };
 	uint64_t now, sequence = 0;
-	int timeout, n;
+	int timeout, n, fd;
+	bool sent;
 
 	if (s == NULL)
 		err(1, "allocate renderer");
@@ -946,10 +1253,14 @@ main(void)
 		errx(1, "invalid renderer initialization packet");
 	map_memory(s);
 	drop_privileges();
+	/* The Venus render server must not inherit the monitor IPC channel. */
+	if (fcntl(GPU_RENDER_SOCKET, F_SETFD, FD_CLOEXEC) != 0 ||
+	    fcntl(GPU_RENDER_DRM, F_SETFD, FD_CLOEXEC) != 0)
+		err(1, "mark renderer descriptors close-on-exec");
 	load_renderer(s);
 	reply.capsets = s->capsets;
 	reply.features = s->features;
-	if (!send_reply(&reply))
+	if (!send_reply(&reply, -1))
 		return (1);
 	for (;;) {
 		now = now_ns();
@@ -968,8 +1279,12 @@ main(void)
 		    message.sequence != sequence + 1) break;
 		sequence = message.sequence;
 		reply = (struct gpu_render_reply){ .sequence = sequence };
-		reply.error = process_message(s, &message, &reply);
-		if (!send_reply(&reply) || reply.error != 0) break;
+		fd = -1;
+		reply.error = process_message(s, &message, &reply, &fd);
+		sent = send_reply(&reply, fd);
+		if (fd >= 0)
+			close(fd);
+		if (!sent || reply.error != 0) break;
 	}
 	reset_renderer(s);
 	s->api.cleanup(s);

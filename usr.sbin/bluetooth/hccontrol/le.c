@@ -70,7 +70,6 @@ static int le_add_device_to_white_list(int s, int argc, char *argv[]);
 static int le_remove_device_from_white_list(int s, int argc, char *argv[]);
 static int le_connect(int s, int argc, char *argv[]);
 static int le_read_channel_map(int s, int argc, char *argv[]);
-static void handle_le_remote_features_event(ng_hci_event_pkt_t* e);
 static int le_rand(int s, int argc, char *argv[]);
 
 static int
@@ -319,9 +318,8 @@ le_read_local_supported_features(int s, int argc ,char *argv[])
 }
 
 static int
-le_read_all_local_features(int s, int argc, char *argv[] __unused)
+le_print_feature_pages(const uint8_t *features, unsigned int highest, unsigned int valid)
 {
-	ng_hci_le_read_all_local_features_rp rp;
 	static const char *const names[] = {
 		[0] = "Monitoring advertisers",
 		[1] = "Frame space update",
@@ -349,6 +347,30 @@ le_read_all_local_features(int s, int argc, char *argv[] __unused)
 		[27] = "Data-change-driven private address updates",
 	};
 	char buffer[2048];
+	uint8_t page0[NG_HCI_FEATURES_SIZE];
+	unsigned int bits;
+
+	if (highest > NG_HCI_LE_MAX_FEATURE_PAGE || valid > NG_HCI_LE_MAX_FEATURE_PAGE) {
+		errno = EPROTO;
+		return (ERROR);
+	}
+	memcpy(page0, features, sizeof(page0));
+	printf("LE feature page 0:\n%s\n", hci_le_features2str(page0, buffer, sizeof(buffer)));
+	printf("Highest supported feature page: %u; highest available page: %u\n", highest, valid);
+	bits = 64 + MIN(highest, valid) * 192;
+	for (unsigned int bit = 64; bit < bits; bit++) {
+		if ((features[bit / 8] & (1U << (bit % 8))) == 0)
+			continue;
+		printf("Feature %u: %s\n", bit,
+		    bit - 64 < nitems(names) && names[bit - 64] != NULL ? names[bit - 64] : "set");
+	}
+	return (OK);
+}
+
+static int
+le_read_all_local_features(int s, int argc, char *argv[] __unused)
+{
+	ng_hci_le_read_all_local_features_rp rp;
 	int n = sizeof(rp);
 
 	if (argc != 0)
@@ -365,17 +387,7 @@ le_read_all_local_features(int s, int argc, char *argv[] __unused)
 		errno = EMSGSIZE;
 		return (ERROR);
 	}
-	fprintf(stdout, "LE controller feature page 0:\n%s\n",
-	    hci_le_features2str(rp.features, buffer, sizeof(buffer)));
-	fprintf(stdout, "Highest supported feature page: %u\n", rp.max_page);
-	for (unsigned int bit = 64; bit < sizeof(rp.features) * 8; bit++) {
-		if ((rp.features[bit / 8] & (1U << (bit % 8))) == 0)
-			continue;
-		fprintf(stdout, "Feature %u: %s\n", bit,
-		    bit - 64 < nitems(names) && names[bit - 64] != NULL ?
-		    names[bit - 64] : "set");
-	}
-	return (OK);
+	return (le_print_feature_pages(rp.features, rp.max_page, rp.max_page));
 }
 
 static int
@@ -479,7 +491,10 @@ int le_enable(int s, int argc, char *argv[])
 		    NG_HCI_LE_FEATURE_EXT_ADV) != 0)
 			mask |= NG_HCI_LE_EVENT_MASK_EXT_SCAN;
 		result = set_le_event_mask(s, mask | NG_HCI_LE_EVENT_MASK_LINK_UPDATES |
-		    NG_HCI_LE_EVENT_MASK_ENH_CONN);
+		    NG_HCI_LE_EVENT_MASK_ENH_CONN | NG_HCI_LE_EVENT_MASK_EXT_FEATURES);
+		if (result == FAILED)
+			result = set_le_event_mask(s, mask | NG_HCI_LE_EVENT_MASK_LINK_UPDATES |
+			    NG_HCI_LE_EVENT_MASK_ENH_CONN);
 		if (result == FAILED)
 			result = set_le_event_mask(s, mask);
 		if (result == FAILED && mask != NG_HCI_LE_EVENT_MASK_ALL)
@@ -833,6 +848,29 @@ le_set_default_phy(int s, int argc, char *argv[])
 	    &rp, sizeof(rp)));
 }
 
+static int
+le_set_hdt_defaults(int s, int argc, char *argv[])
+{
+	ng_hci_le_set_hdt_default_parameters_cp cp;
+	ng_hci_status_rp rp;
+	uint16_t mic, rates;
+
+	if (argc != 3 || le_uint16(argv[0], 64, 128, &mic) != OK ||
+	    (mic != 64 && mic != 128) || le_uint16(argv[2], 1, 0x1f, &rates) != OK)
+		return (USAGE);
+	cp.preferred_mic_length = mic == 64 ? 1 : 2;
+	if (strcmp(argv[1], "auto") == 0)
+		cp.preferred_packet_format = 0;
+	else if (strcmp(argv[1], "0") == 0)
+		cp.preferred_packet_format = 1;
+	else if (strcmp(argv[1], "1") == 0)
+		cp.preferred_packet_format = 2;
+	else
+		return (USAGE);
+	cp.preferred_acl_rates = htole16(rates);
+	return (le_command(s, NG_HCI_OCF_LE_SET_HDT_DEFAULT_PARAMETERS, &cp, sizeof(cp), &rp, sizeof(rp)));
+}
+
 /* Decode only complete events for the selected connection. */
 static int
 le_link_event(int s, uint16_t handle, uint8_t wanted, int64_t deadline)
@@ -858,6 +896,26 @@ le_link_event(int s, uint16_t handle, uint8_t wanted, int64_t deadline)
 		length = n - sizeof(*event) - sizeof(*meta);
 		status = 0;
 		switch (code) {
+		case NG_HCI_LEEV_READ_REMOTE_FEATURES_COMPL: {
+			const ng_hci_le_read_remote_features_ep *ep = payload;
+
+			if (length != sizeof(*ep) || le16toh(ep->connection_handle) != handle)
+				continue;
+			status = ep->status;
+			if (status == 0)
+				return (le_print_feature_pages(ep->features, 0, 0));
+			break;
+		}
+		case NG_HCI_LEEV_READ_ALL_REMOTE_FEATURES_COMPL: {
+			const ng_hci_le_read_all_remote_features_ep *ep = payload;
+
+			if (length != sizeof(*ep) || le16toh(ep->connection_handle) != handle)
+				continue;
+			status = ep->status;
+			if (status == 0)
+				return (le_print_feature_pages(ep->features, ep->max_remote_page, ep->max_valid_page));
+			break;
+		}
 		case NG_HCI_LEEV_PHY_UPDATE_COMPLETE: {
 			const ng_hci_le_phy_update_complete_ep *ep = payload;
 
@@ -927,14 +985,41 @@ static int
 le_set_phy(int s, int argc, char *argv[])
 {
 	ng_hci_le_set_phy_cp cp = {0};
-	uint16_t handle;
-	int error;
+	uint16_t handle, mic = 128, rates = 7, format = 0;
+	int error, nphys = 1, i;
+	bool hdt;
 
 	if (argc < 2 || le_uint16(argv[0], 0, 0x0eff, &handle) != OK)
 		return (USAGE);
-	error = le_phy_preference(argc - 1, argv + 1, &cp.preference);
+	if (argc >= 3 && strncmp(argv[2], "--", 2) != 0)
+		nphys = 2;
+	error = le_phy_preference(nphys, argv + 1, &cp.preference);
 	if (error != OK)
 		return (error);
+	hdt = ((cp.preference.tx_phys | cp.preference.rx_phys) & (1U << 4)) != 0;
+	for (i = 1 + nphys; i < argc; i += 2) {
+		if (!hdt || i + 1 >= argc)
+			return (USAGE);
+		if (strcmp(argv[i], "--hdt-rates") == 0) {
+			if (le_uint16(argv[i + 1], 1, 0x1f, &rates) != OK)
+				return (USAGE);
+		} else if (strcmp(argv[i], "--hdt-mic") == 0) {
+			if (le_uint16(argv[i + 1], 64, 128, &mic) != OK || (mic != 64 && mic != 128))
+				return (USAGE);
+		} else if (strcmp(argv[i], "--hdt-format") == 0) {
+			if (strcmp(argv[i + 1], "auto") == 0)
+				format = 0;
+			else if (strcmp(argv[i + 1], "0") == 0)
+				format = 1;
+			else if (strcmp(argv[i + 1], "1") == 0)
+				format = 2;
+			else
+				return (USAGE);
+		} else
+			return (USAGE);
+	}
+	if (hdt)
+		cp.phy_options = htole16((rates << 2) | (mic == 64 ? 1U << 7 : 0) | (format << 8));
 	cp.connection_handle = htole16(handle);
 	return (le_update_command(s, NG_HCI_OCF_LE_SET_PHY, &cp, sizeof(cp),
 	    handle, NG_HCI_LEEV_PHY_UPDATE_COMPLETE));
@@ -1797,78 +1882,30 @@ le_read_channel_map(int s, int argc, char *argv[])
 static int
 le_read_remote_features(int s, int argc, char *argv[])
 {
-	ng_hci_le_read_remote_used_features_cp	cp;
-	ng_hci_status_rp 			rp;
-	int					n, bufsize;
-	char 					b[512];
+	ng_hci_le_read_remote_used_features_cp cp;
+	uint16_t handle;
 
-	ng_hci_event_pkt_t	*e = (ng_hci_event_pkt_t *) b;
-
-	/* parse command parameters */
-	switch (argc) {
-	case 1:
-		/* connection handle */
-		if (sscanf(argv[0], "%d", &n) != 1 || n <= 0 || n > 0x0eff)
-			return (USAGE);
-
-		cp.connection_handle = (uint16_t) (n & 0x0fff);
-		cp.connection_handle = htole16(cp.connection_handle);
-		break;
-
-	default:
+	if (argc != 1 || le_uint16(argv[0], 0, 0x0eff, &handle) != OK)
 		return (USAGE);
-	}
+	cp.connection_handle = htole16(handle);
+	return (le_update_command(s, NG_HCI_OCF_LE_READ_REMOTE_USED_FEATURES, &cp,
+	    sizeof(cp), handle, NG_HCI_LEEV_READ_REMOTE_FEATURES_COMPL));
+}
 
-	n = sizeof(rp);
-	if (hci_request(s, NG_HCI_OPCODE(NG_HCI_OGF_LE,
-		NG_HCI_OCF_LE_READ_REMOTE_USED_FEATURES), 
-		(void *)&cp, sizeof(cp), (void *)&rp, &n) == ERROR)
-		return (ERROR);
-
-	if (rp.status != 0x00) {
-		fprintf(stdout,
-			"Read remote features failed. Status: %s [%#02x]\n", 
-			hci_status2str(rp.status), rp.status);
-		return (FAILED);
-	}
-
-	/* wait for connection events */
-	bufsize = sizeof(b);
-	if (hci_recv(s, b, &bufsize) == ERROR) {
-		return (ERROR);
-	}
-
-	if (bufsize < sizeof(*e)) {
-		errno = EIO;
-		return (ERROR);
-	}
-	if (e->event == NG_HCI_EVENT_LE) {
-		handle_le_remote_features_event(e);
-	}
-
-	return (OK);
-} /* le_read_remote_features */
-
-static void handle_le_remote_features_event(ng_hci_event_pkt_t* e) 
+static int
+le_read_all_remote_features(int s, int argc, char *argv[])
 {
-	ng_hci_le_ep	*ev_pkt;
-	ng_hci_le_read_remote_features_ep *feat_event;
-	char	buffer[2048];
+	ng_hci_le_read_all_remote_features_cp cp;
+	uint16_t handle, page = NG_HCI_LE_MAX_FEATURE_PAGE;
 
-	ev_pkt = (ng_hci_le_ep *)(e + 1);
-
-	if (ev_pkt->subevent_code == NG_HCI_LEEV_READ_REMOTE_FEATURES_COMPL) {
-		feat_event =(ng_hci_le_read_remote_features_ep *)(ev_pkt + 1);
-		fprintf(stdout, "Handle: %d\n",
-			le16toh(feat_event->connection_handle));
-		fprintf(stdout,
-			"Status: %s\n",
-			hci_status2str(feat_event->status));
-		fprintf(stdout, "Features:\n%s\n",
-			hci_le_features2str(feat_event->features,
-				buffer, sizeof(buffer)));
-	}
-} /* handle_le_remote_features_event */
+	if (argc < 1 || argc > 2 || le_uint16(argv[0], 0, 0x0eff, &handle) != OK ||
+	    (argc == 2 && le_uint16(argv[1], 0, NG_HCI_LE_MAX_FEATURE_PAGE, &page) != OK))
+		return (USAGE);
+	cp.connection_handle = htole16(handle);
+	cp.pages_requested = page;
+	return (le_update_command(s, NG_HCI_OCF_LE_READ_ALL_REMOTE_FEATURES, &cp,
+	    sizeof(cp), handle, NG_HCI_LEEV_READ_ALL_REMOTE_FEATURES_COMPL));
+}
 
 static int le_rand(int s, int argc, char *argv[])
 {
@@ -1988,8 +2025,14 @@ struct hci_command le_commands[] = {
 	  &le_set_default_phy
   },
   {
+	  "le_set_hdt_defaults",
+	  "le_set_hdt_defaults <64|128> <auto|0|1> <rate_mask>\n"
+	  "Set Core 7.0 HDT MIC length in bits, packet format and preferred ACL rates",
+	  &le_set_hdt_defaults
+  },
+  {
 	  "le_set_phy",
-	  "le_set_phy <handle> auto|1m|2m|coded|hdt [rx_phy]\n"
+	  "le_set_phy <handle> auto|1m|2m|coded|hdt [rx_phy] [--hdt-rates mask] [--hdt-mic 64|128] [--hdt-format auto|0|1]\n"
 	  "Request and wait for the negotiated PHY of a connection",
 	  &le_set_phy
   },
@@ -2080,6 +2123,12 @@ struct hci_command le_commands[] = {
 	  "Read supported features for the device\n"
 	  "identified by the connection handle",
 	  &le_read_remote_features
+  },
+  {
+	  "le_read_all_remote_features",
+	  "le_read_all_remote_features <connection_handle> [highest_page]\n"
+	  "Read extended feature pages from the selected LE connection",
+	  &le_read_all_remote_features
   },
   {
 	  "le_rand",

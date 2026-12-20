@@ -69,6 +69,25 @@ class AcceptanceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             vmbench.distribution([-1, 5])
 
+    def test_guest_venus_driver_negotiation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            args = type("Args", (), {"os": "cachyos", "scratch": directory,
+                         "pci": [], "usb": [], "gpu": "venus", "peer": None,
+                         "output": Path(directory) / "report.json"})()
+            with patch.object(vmaccept, "guest_os", return_value="cachyos"), \
+                 patch.object(vmaccept.platform, "system", return_value="Linux"), \
+                 patch.object(vmaccept, "probe") as probe:
+                for status, output, expected in (
+                    (0, "driverID = DRIVER_ID_MESA_VENUS", True),
+                    (0, "driverName = venus", True),
+                    (0, "driverID = DRIVER_ID_MESA_LLVMPIPE", False),
+                    (1, "driverName = venus", False),
+                ):
+                    probe.return_value = {"vulkan": {"status": status, "output": output}}
+                    self.assertEqual(vmaccept.guest_check(args), expected)
+                    report = json.loads(args.output.read_text())
+                    self.assertEqual(report["checks"]["venus_vulkan"], expected)
+
 
 if __name__ == "__main__":
     unittest.main()

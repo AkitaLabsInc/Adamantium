@@ -739,6 +739,7 @@ struct ieee80211req {
 
 /* HE: initial station configuration, disabled by default. */
 #define	IEEE80211_IOC_HECONF		140	/* HE STA enable */
+#define	IEEE80211_IOC_EHTCONF		141	/* EHT STA enable */
 
 /* VHT */
 #define	IEEE80211_IOC_VHTCONF		130	/* VHT config (off, on; widths) */

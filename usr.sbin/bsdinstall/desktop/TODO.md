@@ -79,9 +79,12 @@ results required before declaring the workstation production-ready.
 - [x] Isolated optional VirGL OpenGL rendering with DRM/EGL, negotiated
   capsets, explicit contexts, coherent guest backing, bounded resource
   accounting, context/global completion fences, scanout and reset.
-- [ ] Venus Vulkan capset, host-visible blob allocation and mapping, GPU
-  memory import/export and queue synchronization. Validate VirGL and Venus
-  with physical render nodes and current Linux/Windows guest drivers.
+- [x] Experimental Venus capset, context timelines, guest and host blob
+  commands, exported DMA-BUF/SHM descriptor transfer, bounded VMM host mapping,
+  sparse PCI aperture relocation, reset cleanup and linear blob scanout.
+- [ ] Validate actual Linux Venus allocations and mapped GPU writes through
+  bhyve on a physical FreeBSD DRM host. Complete asynchronous multi-queue
+  fence retirement, opaque external memory support and accelerated scanout.
 - [x] Accelerated guest display integration through Sunshine inside the
   guest and the native Moonlight client with codec, decoder, display/audio
   options, HDR requests, frame pacing and performance overlay.
@@ -155,15 +158,17 @@ results required before declaring the workstation production-ready.
   and reject unsupported types. Report ACPI pending state and cycle counters.
 - [ ] Validate S3 and suspend-to-idle on target firmware, including repeated
   cycles, GPU display/USB restore, Wi-Fi, Bluetooth, audio and VMM operation.
-- [ ] Integrate upstream software suspend-to-disk (S4OS) work for amd64 UEFI.
-  Track the [image-saving prototype](https://github.com/OlCe2/freebsd-src/tree/oc-hibernate)
-  and [EFI resume loader](https://github.com/OlCe2/freebsd-src/tree/for_kib-hiber).
-  Complete the kernel image writer and
-  loader restore path, coordinated process/filesystem/CPU and device freeze,
-  DMA/IOMMU quiescing, reserved restore pages and a boot-time resume handshake.
-  Use separate hibernation storage with capacity checks, integrity validation,
-  protected saved memory and atomic image validity. Test cancellation, power
-  loss, stale/incompatible kernel images and restoration of failed devices.
+- [x] Integrate the [upstream hibernation ELF metadata](https://github.com/OlCe2/freebsd-src/tree/oc-hibernate),
+  reserve low-memory restore pages and exclude them from the payload. Implement
+  block-aligned physical-image capture, storage capacity checks, invalidation
+  before writing, durable SHA-256 commit, and read-only EFI image/hardware
+  memory-map preflight. Exercise corrupted payloads, failed writes, and
+  conflicting firmware memory ranges.
+- [ ] Complete software S4 storage registration and protection, coordinated
+  process/filesystem/device and DMA/IOMMU freeze, CPU context save on the
+  reserved stack, EFI resume trampoline, one-shot boot-time resume handshake
+  and post-power-loss device restoration. Validate the full cycle on real hardware.
+  Track the [EFI resume loader](https://github.com/OlCe2/freebsd-src/tree/for_kib-hiber).
 - [x] VM-aware host sleep and hibernate workflow with all-agent preflight,
   graceful shutdown, device recovery, registry guard, suspend-hook veto,
   journalled profile restart after wake and explicit interrupted recovery.
@@ -200,6 +205,12 @@ results required before declaring the workstation production-ready.
 - [x] Per-connection LE PHY and connection interval requests, data-length
   updates including Bluetooth 7.0 HDT variants, negotiated link event
   monitoring, enhanced connection-complete handling and corrected timing fields.
+- [x] Core 7.0 HDT default MIC, packet format and rate preferences, per-link
+  HDT PHY options, and handle-correlated extended remote feature-page queries.
+- [x] Native BLE ATT/GATT client over L2CAP with MTU exchange, service and
+  characteristic discovery, long reads, acknowledged writes, indication
+  confirmation and bounded exchanges. Correct encrypted-channel timeout
+  handling and disconnect on encryption loss.
 - [x] Automatic LE scan-mode selection from controller feature bits and
   serialized desktop-managed scans per Bluetooth controller.
 - [x] Configurable LE scan interval/window and duplicate report filtering,
@@ -223,16 +234,24 @@ results required before declaring the workstation production-ready.
 - [x] Correct EHT/EML wire masks and PHY rate calculations, preserve received
   HE/EHT metadata and 320 MHz widths, and represent exact sub-GHz channel
   frequencies in LinuxKPI driver capability inventories.
-- [ ] Complete native HE (Wi-Fi 6), 6 GHz (Wi-Fi 6E), EHT (Wi-Fi 7), MLO
-  and S1G (HaLow) support in net80211 and LinuxKPI with regulatory, channel,
-  rate, authentication, aggregation and driver validation.
+- [x] Extend HE negotiation to 2.4 GHz and add opt-in EHT capability,
+  operation, MCS/NSS validation, association and driver state for unpunctured
+  20/40/80 MHz 2.4/5 GHz single-link stations.
+- [x] Implement LinuxKPI channel-definition validation and comparison,
+  constituent-channel regulatory checks, 6 GHz channel grids, 80/160/320 MHz
+  EHT puncturing validation, 320 MHz capability checks, and exact S1G
+  1/2/4/8/16 MHz widths and primary-sibling selection.
+- [ ] Complete native 6 GHz (Wi-Fi 6E), wide/fully punctured EHT (Wi-Fi 7), MLO
+  and S1G (HaLow) association and driver integration with regulatory, WPA3,
+  rate, authentication, aggregation and physical radio validation.
 - [x] GEOM partition management GUI with disk layout, free extents and
   authenticated GPT create/add/grow/delete/empty-table operations.
 - [x] Authenticated native UFS/FAT32 creation and UFS filesystem expansion
   for inactive partitions, with geometry and identity revalidation.
 - [ ] Wireless roaming, captive portals, connection credential management,
   WPA3 and multi-adapter selection validation across supported Wi-Fi drivers.
-- [ ] Bluetooth SMP/GATT, HID over GATT, Secure Simple Pairing, LE Audio,
+- [ ] Bluetooth SMP, GATT server and subscription management, HID over GATT,
+  Secure Simple Pairing, LE Audio,
   Bluetooth 7.0 HDT data path and connection feature integration, audio
   codecs, DualSense full features and reliable reconnect on wake.
 - [ ] Audio backend testing and improvements for USB audio, multiple channels,
@@ -338,6 +357,20 @@ results required before declaring the workstation production-ready.
   and reset integration tests on native Linux Mesa software rendering and
   the RTX 3070's actual NVIDIA OpenGL renderer. Verify the native CachyOS
   NVIDIA/Vulkan inventory and guest acceptance tool's disk/device checks.
+- [x] Exercise Venus capset/context creation, guest blob scanout and renderer
+  SHM allocation/export through SCM_RIGHTS on the RTX 3070. Verify CPU/GPU
+  coherence of a real native Vulkan host-visible DMA-BUF allocation.
+- [x] Boot the rebuilt FreeBSD GENERIC kernel under KVM on CachyOS. Run the
+  external VMM mapping, shared-memory lifetime/overlap/cleanup, hibernation
+  writer and image verification, HE/EHT parser, ATT and Core 7.0 command
+  regressions. Load the channel-definition regression module and exercise
+  320 MHz/puncturing, regulatory and fractional S1G checks. Boot the rebuilt
+  EFI loader in OVMF and verify acceptance of
+  a valid committed image and rejection of a corrupted image.
+- [ ] Run L2 guest CPU/mapped Vulkan access and full CachyOS guest graphics.
+  The local nested KVM test encountered an emulation failure at VMLAUNCH
+  with both the locally built and the upstream FreeBSD kernel. A physical
+  FreeBSD host is needed for the passthrough and guest latency results.
 - [ ] On installed FreeBSD, exercise the native console through firmware,
   guest installation, resize, disconnect, reconnect, guest reboot and
   malformed-client recovery. Verify wheel-only console permissions,

@@ -1,0 +1,74 @@
+.\" SPDX-License-Identifier: BSD-2-Clause
+.Dd December 20, 2026
+.Dt BTGATT 8
+.Os
+.Sh NAME
+.Nm btgatt
+.Nd Bluetooth LE Generic Attribute Profile client
+.Sh SYNOPSIS
+.Nm
+.Op Fl er
+.Op Fl a Ar local-address
+.Op Fl m Ar mtu
+.Op Fl t Ar seconds
+.Ar remote-address
+.Cm services
+.Nm
+.Op Fl er
+.Op Fl a Ar local-address
+.Op Fl m Ar mtu
+.Op Fl t Ar seconds
+.Ar remote-address
+.Cm characteristics
+.Op Ar start-handle end-handle
+.Nm
+.Op Fl er
+.Op Fl a Ar local-address
+.Op Fl m Ar mtu
+.Op Fl t Ar seconds
+.Ar remote-address
+.Cm read Ar handle
+.Nm
+.Op Fl er
+.Op Fl a Ar local-address
+.Op Fl m Ar mtu
+.Op Fl t Ar seconds
+.Ar remote-address
+.Cm write Ar handle hex-value
+.Sh DESCRIPTION
+The
+.Nm
+utility communicates with a Bluetooth Low Energy peripheral through the
+native L2CAP Attribute Protocol fixed channel.
+It discovers primary services and characteristics, reads attributes including
+long values, and writes acknowledged attribute requests.
+.Bl -tag -width "Fl a Ar local-address"
+.It Fl e
+Require an encrypted link before performing ATT operations.
+.It Fl r
+The remote device uses a random LE address.
+The default is a public LE address.
+.It Fl a Ar local-address
+Select a local Bluetooth adapter by its address.
+.It Fl m Ar mtu
+Request an ATT MTU from 23 to 517 octets, limited by the L2CAP MTU.
+Defaults to 517.
+.It Fl t Ar seconds
+Timeout for connection and individual ATT exchanges, from 1 to 600 seconds.
+The default is 10 seconds.
+.El
+.Pp
+Handles and MTU values may be written in decimal or hexadecimal with a
+.Li 0x
+prefix.
+Write values are specified as pairs of hexadecimal digits, with a length
+bounded by the negotiated ATT MTU minus three octets.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+btgatt 01:23:45:67:89:ab services
+btgatt -r 01:23:45:67:89:ab characteristics 0x0001 0x00ff
+btgatt -e 01:23:45:67:89:ab read 0x0025
+.Ed
+.Sh SEE ALSO
+.Xr bluetooth 4 ,
+.Xr hccontrol 8

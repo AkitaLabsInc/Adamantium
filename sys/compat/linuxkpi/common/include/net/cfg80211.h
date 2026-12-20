@@ -128,6 +128,14 @@ enum ieee80211_channel_flags {
 	IEEE80211_CHAN_ALLOW_6GHZ_VLP_AP	= BIT(13),
 	IEEE80211_CHAN_CAN_MONITOR		= BIT(14),
 	IEEE80211_CHAN_NO_EHT			= BIT(15),
+	IEEE80211_CHAN_NO_HE			= BIT(16),
+	IEEE80211_CHAN_NO_320MHZ			= BIT(17),
+	IEEE80211_CHAN_NO_20MHZ			= BIT(18),
+	IEEE80211_CHAN_NO_10MHZ			= BIT(19),
+	IEEE80211_CHAN_S1G_NO_PRIMARY		= BIT(20),
+	IEEE80211_CHAN_NO_4MHZ			= BIT(21),
+	IEEE80211_CHAN_NO_8MHZ			= BIT(22),
+	IEEE80211_CHAN_NO_16MHZ			= BIT(23),
 };
 #define	IEEE80211_CHAN_NO_HT40	(IEEE80211_CHAN_NO_HT40MINUS|IEEE80211_CHAN_NO_HT40PLUS)
 
@@ -332,7 +340,9 @@ struct cfg80211_chan_def {
 	enum nl80211_chan_width		width;
 	uint32_t			center_freq1;
 	uint32_t			center_freq2;
+	uint16_t			freq1_offset;
 	uint16_t			punctured;
+	bool				s1g_primary_2mhz;
 };
 
 struct cfg80211_nan_band_config {
@@ -912,6 +922,12 @@ struct ieee80211_sband_iftype_data {
 	} vendor_elems;
 };
 
+struct ieee80211_sta_s1g_cap {
+	bool s1g;
+	uint8_t cap[10];
+	uint8_t nss_mcs[5];
+};
+
 struct ieee80211_supported_band {
 	/* TODO FIXME */
 	struct linuxkpi_ieee80211_channel	*channels;
@@ -923,6 +939,7 @@ struct ieee80211_supported_band {
 	enum nl80211_band			band;
 	struct ieee80211_sta_ht_cap		ht_cap;
 	struct ieee80211_sta_vht_cap		vht_cap;
+	struct ieee80211_sta_s1g_cap		s1g_cap;
 };
 
 struct cfg80211_pkt_pattern {
@@ -1330,6 +1347,8 @@ struct linuxkpi_ieee80211_channel *
     linuxkpi_ieee80211_get_channel(struct wiphy *, uint32_t);
 struct linuxkpi_ieee80211_channel *
     linuxkpi_ieee80211_get_channel_khz(struct wiphy *, uint32_t);
+bool linuxkpi_cfg80211_chandef_valid(const struct cfg80211_chan_def *);
+bool linuxkpi_cfg80211_chandef_usable(struct wiphy *, const struct cfg80211_chan_def *, uint32_t);
 struct cfg80211_bss *linuxkpi_cfg80211_get_bss(struct wiphy *,
     struct linuxkpi_ieee80211_channel *, const uint8_t *,
     const uint8_t *, size_t, enum ieee80211_bss_type, enum ieee80211_privacy);
@@ -1504,6 +1523,16 @@ static inline int
 nl80211_chan_width_to_mhz(enum nl80211_chan_width width)
 {
 	switch (width) {
+	case NL80211_CHAN_WIDTH_1:
+		return (1);
+	case NL80211_CHAN_WIDTH_2:
+		return (2);
+	case NL80211_CHAN_WIDTH_4:
+		return (4);
+	case NL80211_CHAN_WIDTH_8:
+		return (8);
+	case NL80211_CHAN_WIDTH_16:
+		return (16);
 	case NL80211_CHAN_WIDTH_5:
 		return (5);
 		break;
@@ -1528,6 +1557,7 @@ nl80211_chan_width_to_mhz(enum nl80211_chan_width width)
 		return (320);
 		break;
 	}
+	return (0);
 }
 
 static inline void
@@ -1541,11 +1571,13 @@ cfg80211_chandef_create(struct cfg80211_chan_def *chandef,
 	memset(chandef, 0, sizeof(*chandef));
 	chandef->chan = chan;
 	chandef->center_freq1 = chan->center_freq;
+	chandef->freq1_offset = chan->freq_offset;
 	/* chandef->width, center_freq2, punctured */
 
 	switch (chan_type) {
 	case NL80211_CHAN_NO_HT:
-		chandef->width = NL80211_CHAN_WIDTH_20_NOHT;
+		chandef->width = chan->band == NL80211_BAND_S1GHZ ?
+		    NL80211_CHAN_WIDTH_1 : NL80211_CHAN_WIDTH_20_NOHT;
 		break;
 	case NL80211_CHAN_HT20:
 		chandef->width = NL80211_CHAN_WIDTH_20;
@@ -1564,8 +1596,7 @@ cfg80211_chandef_create(struct cfg80211_chan_def *chandef,
 static __inline bool
 cfg80211_chandef_valid(const struct cfg80211_chan_def *chandef)
 {
-	TODO();
-	return (false);
+	return (linuxkpi_cfg80211_chandef_valid(chandef));
 }
 
 static inline enum nl80211_channel_type
@@ -1619,16 +1650,20 @@ static __inline bool
 cfg80211_chandef_identical(const struct cfg80211_chan_def *chandef_1,
     const struct cfg80211_chan_def *chandef_2)
 {
-	TODO();
-	return (false);
+	return (chandef_1 != NULL && chandef_2 != NULL &&
+	    chandef_1->chan == chandef_2->chan && chandef_1->width == chandef_2->width &&
+	    chandef_1->center_freq1 == chandef_2->center_freq1 &&
+	    chandef_1->freq1_offset == chandef_2->freq1_offset &&
+	    chandef_1->center_freq2 == chandef_2->center_freq2 &&
+	    chandef_1->punctured == chandef_2->punctured &&
+	    chandef_1->s1g_primary_2mhz == chandef_2->s1g_primary_2mhz);
 }
 
 static __inline bool
 cfg80211_chandef_usable(struct wiphy *wiphy,
     const struct cfg80211_chan_def *chandef, uint32_t flags)
 {
-	TODO();
-	return (false);
+	return (linuxkpi_cfg80211_chandef_usable(wiphy, chandef, flags));
 }
 
 static __inline void
@@ -2071,6 +2106,33 @@ static inline struct linuxkpi_ieee80211_channel *
 ieee80211_get_channel_khz(struct wiphy *wiphy, uint32_t freq)
 {
 	return (linuxkpi_ieee80211_get_channel_khz(wiphy, freq));
+}
+
+static inline uint32_t
+cfg80211_s1g_get_start_freq_khz(const struct cfg80211_chan_def *chandef)
+{
+	return (chandef->center_freq1 * 1000 + chandef->freq1_offset -
+	    cfg80211_chandef_get_width(chandef) * 500 + 500);
+}
+
+static inline uint32_t
+cfg80211_s1g_get_end_freq_khz(const struct cfg80211_chan_def *chandef)
+{
+	return (chandef->center_freq1 * 1000 + chandef->freq1_offset +
+	    cfg80211_chandef_get_width(chandef) * 500 - 500);
+}
+
+static inline struct linuxkpi_ieee80211_channel *
+cfg80211_s1g_get_primary_sibling(struct wiphy *wiphy, const struct cfg80211_chan_def *chandef)
+{
+	uint32_t start, index;
+
+	if (!cfg80211_chandef_valid(chandef) || chandef->chan->band != NL80211_BAND_S1GHZ ||
+	    !chandef->s1g_primary_2mhz)
+		return (NULL);
+	start = cfg80211_s1g_get_start_freq_khz(chandef);
+	index = (ieee80211_channel_to_khz(chandef->chan) - start) / 1000;
+	return (ieee80211_get_channel_khz(wiphy, start + (index ^ 1) * 1000));
 }
 
 static inline size_t

@@ -710,15 +710,17 @@ static int ng_btsocket_l2cap_process_l2ca_enc_change(struct ng_mesg *msg, ng_bts
 	mtx_lock(&pcb->pcb_mtx);
 	pcb->encryption = op->result;
 
-	if(pcb->need_encrypt){
-		ng_btsocket_l2cap_untimeout(pcb);		
-		if(pcb->state != NG_BTSOCKET_L2CAP_W4_ENC_CHANGE){
-			NG_BTSOCKET_L2CAP_WARN("%s: Invalid pcb status %d",
-					       __func__, pcb->state);
-		}else if(pcb->encryption){
+	if (pcb->need_encrypt) {
+		if (pcb->state == NG_BTSOCKET_L2CAP_W4_ENC_CHANGE &&
+		    pcb->encryption) {
+			ng_btsocket_l2cap_untimeout(pcb);
 			pcb->state = NG_BTSOCKET_L2CAP_OPEN;
 			soisconnected(pcb->so);
-		}else{
+		} else if (!pcb->encryption &&
+		    (pcb->state == NG_BTSOCKET_L2CAP_W4_ENC_CHANGE ||
+		    pcb->state == NG_BTSOCKET_L2CAP_OPEN)) {
+			if (pcb->flags & NG_BTSOCKET_L2CAP_TIMO)
+				ng_btsocket_l2cap_untimeout(pcb);
 			pcb->so->so_error = EPERM;
 			ng_btsocket_l2cap_send_l2ca_discon_req(0, pcb);
 			pcb->state = NG_BTSOCKET_L2CAP_CLOSED;
@@ -2223,12 +2225,11 @@ ng_btsocket_l2cap_connect(struct socket *so, struct sockaddr *nam,
 	if (rt != NULL) {
 		pcb->rt = rt;
 
-		if (!have_src){
+		if (!have_src) {
 			bcopy(&rt->src, &pcb->src, sizeof(pcb->src));
-			pcb->srctype =
-			  (sa->l2cap_bdaddr_type == BDADDR_BREDR)?
-			  BDADDR_BREDR : BDADDR_LE_PUBLIC;
 		}
+		pcb->srctype = sa->l2cap_bdaddr_type == BDADDR_BREDR ?
+		    BDADDR_BREDR : BDADDR_LE_PUBLIC;
 	} else
 		error = EHOSTUNREACH;
 

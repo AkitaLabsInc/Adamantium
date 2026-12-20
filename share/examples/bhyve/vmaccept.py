@@ -147,6 +147,11 @@ def guest_check(args):
     elif args.gpu == "virgl":
         renderer = results.get("gl", {}).get("output", "")
         checks["virgl_renderer"] = bool(re.search(r"OpenGL renderer string:.*virgl", renderer, re.I))
+    elif args.gpu == "venus":
+        vulkan = results.get("vulkan", {})
+        checks["venus_vulkan"] = (vulkan.get("status") == 0 and bool(re.search(
+            r"(?:driverID\s*=\s*DRIVER_ID_MESA_VENUS\b|driverName\s*=\s*venus\b)",
+            vulkan.get("output", ""), re.I)))
     if args.peer:
         if args.peer.startswith("-"):
             raise AcceptanceError("Invalid network peer")
@@ -399,7 +404,7 @@ def main():
     guest.add_argument("--output", type=Path, required=True, help="use - for JSON on stdout")
     guest.add_argument("--pci", type=device_id, action="append", default=[])
     guest.add_argument("--usb", type=device_id, action="append", default=[])
-    guest.add_argument("--gpu", choices=("nvidia", "virgl"))
+    guest.add_argument("--gpu", choices=("nvidia", "virgl", "venus"))
     guest.add_argument("--peer")
     guest.add_argument("--scratch", type=Path, default=Path(tempfile.gettempdir()))
     cycles = sub.add_parser("cycles")

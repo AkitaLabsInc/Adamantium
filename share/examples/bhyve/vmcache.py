@@ -181,11 +181,18 @@ def warm(args):
         displays.add(device)
         display_memory += region
         if device == "virtio-gpu":
-            resources = size(config.get(prefix + ".resource_memory", "256M"))
-            if resources < 16 * CHUNK or resources > 1024 * CHUNK or resources % 4096:
-                raise ValueError("invalid virtio-gpu resource memory")
             renderer = config.get(prefix + ".renderer", "2d")
-            if renderer == "virgl":
+            resources = size(config.get(prefix + ".resource_memory", "2G" if renderer == "venus" else "256M"))
+            maximum = (16 * 1024 if renderer == "venus" else 1024) * CHUNK
+            if resources < 16 * CHUNK or resources > maximum or resources % 4096:
+                raise ValueError("invalid virtio-gpu resource memory")
+            if renderer == "venus":
+                aperture = size(config.get(prefix + ".host_visible", "4G"))
+                if aperture < 64 * CHUNK or aperture > 16 * 1024 * CHUNK or aperture & (aperture - 1):
+                    raise ValueError("invalid virtio-gpu host-visible aperture")
+            elif prefix + ".host_visible" in config:
+                raise ValueError("host-visible aperture requires Venus")
+            if renderer in ("virgl", "venus"):
                 display_memory += resources + 16 * CHUNK + 64 * 1024
             elif renderer == "2d":
                 display_memory += resources + min(region // 2, 3840 * 2160 * 4)

@@ -310,9 +310,31 @@ The helper negotiates VirGL capsets and supports explicit context creation,
 resources use the configured budget and are allocated on demand. The latest
 complete rendered image is published for VM Center. Verify the guest renderer
 using glxinfo -B. Hardware acceleration depends on the host DRM/EGL driver.
-Venus requires host-visible resource blobs and GPU memory mapping. That work
-and coordinated save/restore remain open. Use a passed-through GPU for gaming,
-VR and GPU compute.
+
+Experimental Venus Vulkan rendering adds a 64-bit host-visible PCI aperture
+and imports shared renderer buffers into the VMM's guest physical address
+space. Install a Venus-enabled virglrenderer with its render server and a
+host Vulkan driver capable of exporting mappable DMA-BUF memory. Configure
+the accelerated virtual display as follows.
+
+    pci.0.12.0.renderer=venus
+    pci.0.12.0.rendernode=/dev/dri/renderD128
+    pci.0.12.0.host_visible=4G
+    pci.0.12.0.resource_memory=2G
+
+The sparse aperture consumes address space. The resource budget is included in
+memory admission. Each mapping has independent range and descriptor validation,
+and the monitor removes mappings before resource release, renderer reset or
+BAR relocation. The isolated renderer supports guest blobs and linear blob
+scanout, and uses the requested Venus context fence timeline. Install the
+Linux guest's Mesa Venus Vulkan ICD (`vulkan-virtio` on CachyOS) and validate
+`vulkaninfo --summary` or `vmaccept guest --os cachyos --gpu venus --output -`.
+Full guest Vulkan rendering, asynchronous fence completion across queues,
+opaque device memory and accelerated display capture require further testing
+and engineering. Use the dedicated PCI GPU for competitive gaming, VR and
+direct GPU compute.
+
+Venus host requirements: https://docs.mesa3d.org/drivers/venus.html
 
 Specification: https://docs.oasis-open.org/virtio/virtio/v1.3/virtio-v1.3.html
 

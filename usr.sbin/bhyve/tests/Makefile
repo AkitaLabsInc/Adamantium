@@ -11,7 +11,7 @@ SRCS.virtio_gpu_test=	virtio_gpu_test.c iov.c gpu_renderer_client.c
 CFLAGS.virtio_gpu_test=	-I${SRCTOP}/usr.sbin/bhyve -I${SRCTOP}/sys \
 	-I${SRCTOP}/share/examples/bhyve -ffunction-sections -fdata-sections
 LDFLAGS.virtio_gpu_test=	-Wl,--gc-sections
-LIBADD.virtio_gpu_test=	pthread util
+LIBADD.virtio_gpu_test=	pthread util vmmapi
 SRCS.xhci_transfer_test=	xhci_transfer_test.c usb_emul.c
 CFLAGS.xhci_transfer_test=	-I${SRCTOP}/usr.sbin/bhyve -I${SRCTOP}/sys \
 	-I${SRCTOP}/sys/dev/usb/controller -ffunction-sections -fdata-sections
