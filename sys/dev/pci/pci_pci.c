@@ -2739,9 +2739,10 @@ pcib_request_feature_default(device_t pcib, device_t dev,
 
 /*
  * A device has up to 1 second after a conventional reset before it must
- * respond to configuration requests.  Until then, its registers can read
- * as all ones and writes to them can be lost, so wait for each device on
- * the bus to respond before its saved configuration is restored.
+ * respond to configuration requests.  Until then, its vendor ID can read
+ * as all ones or report Configuration Request Retry Status, and writes to
+ * the device can be lost.  Wait for the expected vendor ID of each device
+ * before restoring its saved configuration.
  */
 static int
 pcib_wait_for_devices(device_t bus)
@@ -2754,8 +2755,8 @@ pcib_wait_for_devices(device_t bus)
 	error = 0;
 	ms = 0;
 	for (i = 0; i < ndevs; i++) {
-		while (pci_read_config(devs[i], PCIR_VENDOR, 2) ==
-		    PCIV_INVALID) {
+		while (pci_read_config(devs[i], PCIR_VENDOR, 2) !=
+		    pci_get_vendor(devs[i])) {
 			if (ms >= 1000) {
 				error = ETIMEDOUT;
 				break;
@@ -2772,7 +2773,7 @@ static int
 pcib_reset_child(device_t dev, device_t child, int flags)
 {
 	struct pci_devinfo *pdinfo;
-	int error;
+	int error, post_error;
 
 	error = 0;
 	if (dev == NULL || device_get_parent(child) != dev)
@@ -2791,7 +2792,9 @@ pcib_reset_child(device_t dev, device_t child, int flags)
 			if (error == 0)
 				error = pcib_wait_for_devices(child);
 			/* XXXKIB call _post even if error != 0 ? */
-			bus_helper_reset_post(child, flags);
+			post_error = bus_helper_reset_post(child, flags);
+			if (error == 0)
+				error = post_error;
 		}
 	}
 out:

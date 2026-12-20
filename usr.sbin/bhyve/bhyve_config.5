@@ -24,7 +24,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd December 12, 2026
+.Dd December 20, 2026
 .Dt BHYVE_CONFIG 5
 .Os
 .Sh NAME
@@ -818,7 +818,8 @@ The path of a UNIX domain socket providing the host connection for the port.
 .El
 .Ss VirtIO Input Interface Settings
 Each VirtIO Input device contains one input event device.
-All input events of the input event device are send to the guest by VirtIO Input interface.
+The host event device is grabbed exclusively and its input reports are
+forwarded to the guest using the modern VirtIO PCI input interface.
 VirtIO Input Interfaces support the following variables:
 .Bl -column "Name" "Format" "Default"
 .It Sy Name Ta Sy Format Ta Sy Default Ta Sy Description

@@ -32,6 +32,7 @@
  */
 
 #include <sys/param.h>
+#include <sys/endian.h>
 #ifndef WITHOUT_CAPSICUM
 #include <sys/capsicum.h>
 
@@ -63,8 +64,6 @@
 #include "virtio.h"
 
 #define VTINPUT_RINGSZ 64
-
-#define VTINPUT_MAX_PKT_LEN 10
 
 /*
  * Queue definitions.
@@ -131,9 +130,10 @@ struct vtinput_event_elem {
 };
 
 struct vtinput_eventqueue {
-	struct vtinput_event_elem *events;
-	uint32_t size;
-	uint32_t idx;
+	struct vtinput_event_elem events[VTINPUT_RINGSZ];
+	unsigned int count;
+	bool complete;
+	bool dropping;
 };
 
 /*
@@ -149,11 +149,16 @@ struct pci_vtinput_softc {
 	int vsc_config_valid;
 	struct mevent *vsc_evp;
 	struct vtinput_eventqueue vsc_eventqueue;
+	struct input_event vsc_input[VTINPUT_RINGSZ];
+	size_t vsc_input_count;
+	size_t vsc_input_pos;
+	bool vsc_disconnected;
 };
 
 static void pci_vtinput_reset(void *);
 static int pci_vtinput_cfgread(void *, int, int, uint32_t *);
 static int pci_vtinput_cfgwrite(void *, int, int, uint32_t);
+static bool vtinput_process_events(struct pci_vtinput_softc *);
 
 static struct virtio_consts vtinput_vi_consts = {
 	.vc_name =	"vtinput",
@@ -162,8 +167,32 @@ static struct virtio_consts vtinput_vi_consts = {
 	.vc_reset =	pci_vtinput_reset,
 	.vc_cfgread =	pci_vtinput_cfgread,
 	.vc_cfgwrite =	pci_vtinput_cfgwrite,
-	.vc_hv_caps =	0,
+	.vc_hv_caps =	VIRTIO_F_VERSION_1,
 };
+
+static bool
+vtinput_syn_report(const struct input_event *event)
+{
+
+	return (event->type == EV_SYN && event->code == SYN_REPORT);
+}
+
+static void
+vtinput_discard_events(struct pci_vtinput_softc *sc)
+{
+	struct vtinput_eventqueue *queue = &sc->vsc_eventqueue;
+
+	/* If the read ended mid-report, discard through its terminating SYN. */
+	if (sc->vsc_input_count != 0)
+		queue->dropping = !vtinput_syn_report(
+		    &sc->vsc_input[sc->vsc_input_count - 1]);
+	else if (queue->count != 0)
+		queue->dropping = !queue->complete;
+	queue->count = 0;
+	queue->complete = false;
+	sc->vsc_input_count = 0;
+	sc->vsc_input_pos = 0;
+}
 
 static void
 pci_vtinput_reset(void *vsc)
@@ -171,13 +200,25 @@ pci_vtinput_reset(void *vsc)
 	struct pci_vtinput_softc *sc = vsc;
 
 	DPRINTF(("%s: device reset requested", __func__));
+	vtinput_discard_events(sc);
+	memset(&sc->vsc_config, 0, sizeof(sc->vsc_config));
+	sc->vsc_config_valid = 0;
 	vi_reset_dev(&sc->vsc_vs);
+	if (sc->vsc_evp != NULL && !sc->vsc_disconnected)
+		mevent_enable(sc->vsc_evp);
 }
 
 static void
-pci_vtinput_notify_eventq(void *vsc __unused, struct vqueue_info *vq __unused)
+pci_vtinput_notify_eventq(void *vsc, struct vqueue_info *vq)
 {
-	DPRINTF(("%s", __func__));
+	struct pci_vtinput_softc *sc = vsc;
+
+	/* Resume a report waiting for the guest to supply receive buffers. */
+	if (vtinput_process_events(sc)) {
+		vq_kick_disable(vq);
+		if (!sc->vsc_disconnected)
+			mevent_enable(sc->vsc_evp);
+	}
 }
 
 static void
@@ -190,8 +231,10 @@ pci_vtinput_notify_statusq(void *vsc, struct vqueue_info *vq)
 		struct iovec iov;
 		struct vi_req req;
 		const int n = vq_getchain(vq, &iov, 1, &req);
-		if (n <= 0) {
-			WPRINTF(("%s: invalid descriptor: %d", __func__, n));
+		if (n != 1 || req.readable != 1 ||
+		    iov.iov_len < sizeof(struct vtinput_event)) {
+			WPRINTF(("%s: invalid status descriptor", __func__));
+			vi_needs_reset(&sc->vsc_vs);
 			return;
 		}
 
@@ -199,43 +242,30 @@ pci_vtinput_notify_statusq(void *vsc, struct vqueue_info *vq)
 		struct vtinput_event event;
 		memcpy(&event, iov.iov_base, sizeof(event));
 
-		/*
-		 * on multi touch devices:
-		 * - host send EV_MSC to guest
-		 * - guest sends EV_MSC back to host
-		 * - host writes EV_MSC to evdev
-		 * - evdev saves EV_MSC in it's event buffer
-		 * - host receives an extra EV_MSC by reading the evdev event
-		 *   buffer
-		 * - frames become larger and larger
-		 * avoid endless loops by ignoring EV_MSC
-		 */
-		if (event.type == EV_MSC) {
-			vq_relchain(vq, req.idx, sizeof(event));
-			continue;
+		/* Only forward output events, such as keyboard LED changes. */
+		struct input_event host_event = {
+			.type = le16toh(event.type),
+			.code = le16toh(event.code),
+			.value = le32toh(event.value),
+		};
+		if (!sc->vsc_disconnected && (host_event.type == EV_LED ||
+		    host_event.type == EV_SND || host_event.type == EV_REP ||
+		    vtinput_syn_report(&host_event))) {
+			gettimeofday(&host_event.time, NULL);
+			if (write(sc->vsc_fd, &host_event, sizeof(host_event)) == -1)
+				DPRINTF(("%s: failed to write host_event", __func__));
 		}
 
-		/* send event to evdev */
-		struct input_event host_event;
-		host_event.type = event.type;
-		host_event.code = event.code;
-		host_event.value = event.value;
-		if (gettimeofday(&host_event.time, NULL) != 0) {
-			WPRINTF(("%s: failed gettimeofday", __func__));
-		}
-		if (write(sc->vsc_fd, &host_event, sizeof(host_event)) == -1) {
-			WPRINTF(("%s: failed to write host_event", __func__));
-		}
-
-		vq_relchain(vq, req.idx, sizeof(event));
+		vq_relchain(vq, req.idx, 0);
 	}
 	vq_endchains(vq, 1);
 }
 
 static int
-pci_vtinput_get_bitmap(struct pci_vtinput_softc *sc, int cmd, int count)
+pci_vtinput_get_bitmap(struct pci_vtinput_softc *sc, unsigned long cmd,
+    int count)
 {
-	if (count <= 0 || !sc) {
+	if (count <= 0 || count > (int)sizeof(sc->vsc_config.u.bitmap)) {
 		return (-1);
 	}
 
@@ -258,13 +288,12 @@ pci_vtinput_get_bitmap(struct pci_vtinput_softc *sc, int cmd, int count)
 static int
 pci_vtinput_read_config_id_name(struct pci_vtinput_softc *sc)
 {
-	char name[128];
-	if (ioctl(sc->vsc_fd, EVIOCGNAME(sizeof(name) - 1), name) < 0) {
-		return (1);
-	}
+	char *name = sc->vsc_config.u.string;
+	size_t len = sizeof(sc->vsc_config.u.string);
 
-	memcpy(sc->vsc_config.u.string, name, sizeof(name));
-	sc->vsc_config.size = strnlen(name, sizeof(name));
+	if (ioctl(sc->vsc_fd, EVIOCGNAME(len), name) < 0)
+		return (1);
+	sc->vsc_config.size = strnlen(name, len);
 
 	return (0);
 }
@@ -272,9 +301,12 @@ pci_vtinput_read_config_id_name(struct pci_vtinput_softc *sc)
 static int
 pci_vtinput_read_config_id_serial(struct pci_vtinput_softc *sc)
 {
-	/* serial isn't supported */
-	sc->vsc_config.size = 0;
+	char *serial = sc->vsc_config.u.string;
+	size_t len = sizeof(sc->vsc_config.u.string);
 
+	if (ioctl(sc->vsc_fd, EVIOCGUNIQ(len), serial) < 0)
+		return (1);
+	sc->vsc_config.size = strnlen(serial, len);
 	return (0);
 }
 
@@ -286,10 +318,10 @@ pci_vtinput_read_config_id_devids(struct pci_vtinput_softc *sc)
 		return (1);
 	}
 
-	sc->vsc_config.u.ids.bustype = devids.bustype;
-	sc->vsc_config.u.ids.vendor = devids.vendor;
-	sc->vsc_config.u.ids.product = devids.product;
-	sc->vsc_config.u.ids.version = devids.version;
+	sc->vsc_config.u.ids.bustype = htole16(devids.bustype);
+	sc->vsc_config.u.ids.vendor = htole16(devids.vendor);
+	sc->vsc_config.u.ids.product = htole16(devids.product);
+	sc->vsc_config.u.ids.version = htole16(devids.version);
 	sc->vsc_config.size = sizeof(struct vtinput_devids);
 
 	return (0);
@@ -341,6 +373,9 @@ pci_vtinput_read_config_ev_bits(struct pci_vtinput_softc *sc, uint8_t type)
 	case EV_LED:
 		count = LED_CNT;
 		break;
+	case EV_SND:
+		count = SND_CNT;
+		break;
 	default:
 		return (1);
 	}
@@ -352,7 +387,7 @@ pci_vtinput_read_config_ev_bits(struct pci_vtinput_softc *sc, uint8_t type)
 	 * number of elements.
 	 */
 	count = howmany(count, sizeof(long) * 8) * sizeof(long);
-	const unsigned int cmd = EVIOCGBIT(sc->vsc_config.subsel, count);
+	const unsigned long cmd = EVIOCGBIT(type, count);
 	const int size = pci_vtinput_get_bitmap(sc, cmd, count);
 	if (size <= 0) {
 		return (1);
@@ -366,23 +401,27 @@ pci_vtinput_read_config_ev_bits(struct pci_vtinput_softc *sc, uint8_t type)
 static int
 pci_vtinput_read_config_abs_info(struct pci_vtinput_softc *sc)
 {
-	/* check if evdev has EV_ABS */
-	if (!pci_vtinput_read_config_ev_bits(sc, EV_ABS)) {
+	uint8_t axis = sc->vsc_config.subsel;
+
+	/* Only advertise limits for absolute axes present on the host. */
+	if (axis >= ABS_CNT || pci_vtinput_read_config_ev_bits(sc, EV_ABS) != 0 ||
+	    (sc->vsc_config.u.bitmap[axis / 8] & (1U << (axis % 8))) == 0) {
 		return (1);
 	}
 
 	/* get abs information */
 	struct input_absinfo abs;
-	if (ioctl(sc->vsc_fd, EVIOCGABS(sc->vsc_config.subsel), &abs) < 0) {
+	if (ioctl(sc->vsc_fd, EVIOCGABS(axis), &abs) < 0) {
 		return (1);
 	}
 
 	/* save abs information */
-	sc->vsc_config.u.abs.min = abs.minimum;
-	sc->vsc_config.u.abs.max = abs.maximum;
-	sc->vsc_config.u.abs.fuzz = abs.fuzz;
-	sc->vsc_config.u.abs.flat = abs.flat;
-	sc->vsc_config.u.abs.res = abs.resolution;
+	memset(&sc->vsc_config.u, 0, sizeof(sc->vsc_config.u));
+	sc->vsc_config.u.abs.min = htole32(abs.minimum);
+	sc->vsc_config.u.abs.max = htole32(abs.maximum);
+	sc->vsc_config.u.abs.fuzz = htole32(abs.fuzz);
+	sc->vsc_config.u.abs.flat = htole32(abs.flat);
+	sc->vsc_config.u.abs.res = htole32(abs.resolution);
 	sc->vsc_config.size = sizeof(struct vtinput_absinfo);
 
 	return (0);
@@ -427,11 +466,13 @@ pci_vtinput_cfgread(void *vsc, int offset, int size, uint32_t *retval)
 
 	/* read new config values, if select and subsel changed. */
 	if (!sc->vsc_config_valid) {
+		sc->vsc_config.size = 0;
+		memset(&sc->vsc_config.u, 0, sizeof(sc->vsc_config.u));
 		if (pci_vtinput_read_config(sc) != 0) {
 			DPRINTF(("%s: could not read config %d/%d", __func__,
 			    sc->vsc_config.select, sc->vsc_config.subsel));
-			memset(retval, 0, size);
-			return (0);
+			sc->vsc_config.size = 0;
+			memset(&sc->vsc_config.u, 0, sizeof(sc->vsc_config.u));
 		}
 		sc->vsc_config_valid = 1;
 	}
@@ -463,145 +504,144 @@ pci_vtinput_cfgwrite(void *vsc, int offset, int size, uint32_t value)
 	return (0);
 }
 
-static int
-vtinput_eventqueue_add_event(
-    struct vtinput_eventqueue *queue, struct input_event *e)
+static uint16_t
+vtinput_avail_count(struct vqueue_info *vq)
 {
-	if (queue->idx >= queue->size) {
-		const size_t nsize = queue->idx + VTINPUT_MAX_PKT_LEN;
-		void *ptr = realloc(queue->events,
-		    nsize * sizeof(struct vtinput_event_elem));
-		if (ptr == NULL)
-			return (1);
-		queue->events = ptr;
-		queue->size = nsize;
-	}
 
-	/* save event */
-	struct vtinput_event *event = &queue->events[queue->idx].event;
-	event->type = e->type;
-	event->code = e->code;
-	event->value = e->value;
-	queue->idx++;
-
-	return (0);
+	return (atomic_load_acq_16(&vq->vq_avail->idx) - vq->vq_last_avail);
 }
 
-static void
-vtinput_eventqueue_clear(struct vtinput_eventqueue *queue)
+/* Publish a complete input report, or retain it until the guest kicks us. */
+static bool
+vtinput_eventqueue_send_events(struct pci_vtinput_softc *sc)
 {
-	/* just reset index to clear queue */
-	queue->idx = 0;
-}
+	struct vtinput_eventqueue *queue = &sc->vsc_eventqueue;
+	struct vqueue_info *vq = &sc->vsc_queues[VTINPUT_EVENTQ];
+	struct vtinput_event_elem *event;
+	struct vi_req req;
+	unsigned int i;
+	int n;
 
-static void
-vtinput_eventqueue_send_events(
-    struct vtinput_eventqueue *queue, struct vqueue_info *vq)
-{
-	/*
-	 * First iteration through eventqueue:
-	 *   Get descriptor chains.
-	 */
-	for (uint32_t i = 0; i < queue->idx; ++i) {
-		/* get descriptor */
-		if (!vq_has_descs(vq)) {
-			/*
-			 * We don't have enough descriptors for all events.
-			 * Return chains back to guest.
-			 */
-			vq_retchains(vq, i);
-			WPRINTF((
-			    "%s: not enough available descriptors, dropping %d events",
-			    __func__, queue->idx));
-			goto done;
-		}
+	if (vtinput_avail_count(vq) < queue->count) {
+		/* Recheck after enabling kicks to avoid a lost wakeup. */
+		vq_kick_enable(vq);
+		if (vtinput_avail_count(vq) < queue->count)
+			return (false);
+	}
+	vq_kick_disable(vq);
 
-		/* get descriptor chain */
-		struct iovec iov;
-		struct vi_req req;
-		const int n = vq_getchain(vq, &iov, 1, &req);
-		if (n <= 0) {
-			WPRINTF(("%s: invalid descriptor: %d", __func__, n));
-			return;
+	/* Validate the whole report before writing any guest buffers. */
+	for (i = 0; i < queue->count; i++) {
+		event = &queue->events[i];
+		n = vq_getchain(vq, &event->iov, 1, &req);
+		if (n != 1 || req.writable != 1 ||
+		    event->iov.iov_len < sizeof(event->event)) {
+			WPRINTF(("%s: invalid event descriptor", __func__));
+			vi_needs_reset(&sc->vsc_vs);
+			vtinput_discard_events(sc);
+			return (true);
 		}
-		if (n != 1) {
-			WPRINTF(
-			    ("%s: invalid number of descriptors in chain: %d",
-				__func__, n));
-			/* release invalid chain */
-			vq_relchain(vq, req.idx, 0);
-			return;
-		}
-		if (iov.iov_len < sizeof(struct vtinput_event)) {
-			WPRINTF(("%s: invalid descriptor length: %lu", __func__,
-			    iov.iov_len));
-			/* release invalid chain */
-			vq_relchain(vq, req.idx, 0);
-			return;
-		}
-
-		/* save descriptor */
-		queue->events[i].iov = iov;
-		queue->events[i].idx = req.idx;
+		event->idx = req.idx;
 	}
 
-	/*
-	 * Second iteration through eventqueue:
-	 *   Send events to guest by releasing chains
-	 */
-	for (uint32_t i = 0; i < queue->idx; ++i) {
-		struct vtinput_event_elem event = queue->events[i];
-		memcpy(event.iov.iov_base, &event.event,
-		    sizeof(struct vtinput_event));
-		vq_relchain(vq, event.idx, sizeof(struct vtinput_event));
+	for (i = 0; i < queue->count; i++) {
+		event = &queue->events[i];
+		memcpy(event->iov.iov_base, &event->event, sizeof(event->event));
+		vq_relchain_prepare(vq, event->idx, sizeof(event->event));
 	}
-done:
-	/* clear queue and send interrupt to guest */
-	vtinput_eventqueue_clear(queue);
-	vq_endchains(vq, 1);
+	/* Make all events visible together, including the final SYN_REPORT. */
+	vq_relchain_publish(vq);
+	vq_endchains(vq, !vq_has_descs(vq));
+	queue->count = 0;
+	queue->complete = false;
+	return (true);
 }
 
-static int
-vtinput_read_event_from_host(int fd, struct input_event *event)
+/* Called with vsc_mtx held, both from the host event and guest notify paths. */
+static bool
+vtinput_process_events(struct pci_vtinput_softc *sc)
 {
-	const int len = read(fd, event, sizeof(struct input_event));
-	if (len != sizeof(struct input_event)) {
-		if (len == -1 && errno != EAGAIN) {
-			WPRINTF(("%s: event read failed! len = %d, errno = %d",
-			    __func__, len, errno));
+	struct vtinput_eventqueue *queue = &sc->vsc_eventqueue;
+	struct vqueue_info *vq = &sc->vsc_queues[VTINPUT_EVENTQ];
+	const struct input_event *host_event;
+	struct vtinput_event *event;
+	bool syn;
+
+	/* Drain host input during guest boot/reset instead of spinning on it. */
+	if (!vi_driver_ready(&sc->vsc_vs) || !vq_ring_ready(vq)) {
+		vtinput_discard_events(sc);
+		return (true);
+	}
+	if (queue->complete && !vtinput_eventqueue_send_events(sc))
+		return (false);
+
+	while (sc->vsc_input_pos < sc->vsc_input_count) {
+		host_event = &sc->vsc_input[sc->vsc_input_pos++];
+		syn = vtinput_syn_report(host_event);
+		if (host_event->type == EV_SYN && host_event->code == SYN_DROPPED) {
+			/* Any unfinished report preceding the overrun is invalid. */
+			queue->count = 0;
+			queue->dropping = false;
 		}
-
-		/* host doesn't have more events for us */
-		return (1);
-	}
-
-	return (0);
-}
-
-static void
-vtinput_read_event(int fd __unused, enum ev_type t __unused, void *arg)
-{
-	struct pci_vtinput_softc *sc = arg;
-
-	/* skip if driver isn't ready */
-	if (!(sc->vsc_vs.vs_status & VIRTIO_CONFIG_STATUS_DRIVER_OK))
-		return;
-
-	/* read all events from host */
-	struct input_event event;
-	while (vtinput_read_event_from_host(sc->vsc_fd, &event) == 0) {
-		/* add events to our queue */
-		vtinput_eventqueue_add_event(&sc->vsc_eventqueue, &event);
-
-		/* only send events to guest on EV_SYN or SYN_REPORT */
-		if (event.type != EV_SYN || event.type != SYN_REPORT) {
+		if (queue->count == vq->vq_qsize)
+			queue->dropping = true;
+		if (!queue->dropping) {
+			event = &queue->events[queue->count++].event;
+			event->type = htole16(host_event->type);
+			event->code = htole16(host_event->code);
+			event->value = htole32(host_event->value);
+		}
+		if (!syn)
+			continue;
+		if (queue->dropping) {
+			queue->count = 0;
+			queue->dropping = false;
 			continue;
 		}
-
-		/* send host events to guest */
-		vtinput_eventqueue_send_events(
-		    &sc->vsc_eventqueue, &sc->vsc_queues[VTINPUT_EVENTQ]);
+		queue->complete = true;
+		if (!vtinput_eventqueue_send_events(sc))
+			return (false);
 	}
+	sc->vsc_input_count = 0;
+	sc->vsc_input_pos = 0;
+	return (true);
+}
+
+static void
+vtinput_read_event(int fd, enum ev_type t __unused, void *arg)
+{
+	struct pci_vtinput_softc *sc = arg;
+	ssize_t len;
+
+	VS_LOCK(&sc->vsc_vs);
+	if (sc->vsc_disconnected)
+		goto out;
+	if (!vtinput_process_events(sc))
+		goto pause;
+
+	/*
+	 * Evdev makes complete reports readable.  Read a batch in a single
+	 * system call, but publish each report immediately.  Bounding the batch
+	 * also allows other devices and vCPUs to make progress under heavy input.
+	 */
+	len = read(fd, sc->vsc_input, sizeof(sc->vsc_input));
+	if (len < 0 && (errno == EAGAIN || errno == EINTR))
+		goto out;
+	if (len <= 0 || len % sizeof(struct input_event) != 0) {
+		WPRINTF(("%s: evdev unavailable: %s", __func__, sc->vsc_evdev));
+		sc->vsc_disconnected = true;
+		vtinput_discard_events(sc);
+		goto pause;
+	}
+	sc->vsc_input_count = len / sizeof(struct input_event);
+	if (vtinput_process_events(sc))
+		goto out;
+
+pause:
+	/* Leave later input in the host queue while a report awaits buffers. */
+	mevent_disable(sc->vsc_evp);
+out:
+	VS_UNLOCK(&sc->vsc_vs);
 }
 
 static int
@@ -630,14 +670,14 @@ static int
 pci_vtinput_init(struct pci_devinst *pi, nvlist_t *nvl)
 {
 	struct pci_vtinput_softc *sc;
-
-	/*
-	 * Keep it here.
-	 * Else it's possible to access it uninitialized by jumping to failed.
-	 */
-	pthread_mutexattr_t mtx_attr = NULL;
+	pthread_mutexattr_t mtx_attr;
+	bool mutex_initialized = false;
+	int error, evversion;
 
 	sc = calloc(1, sizeof(struct pci_vtinput_softc));
+	if (sc == NULL)
+		return (-1);
+	sc->vsc_fd = -1;
 
 	sc->vsc_evdev = get_config_value_node(nvl, "path");
 	if (sc->vsc_evdev == NULL) {
@@ -656,8 +696,7 @@ pci_vtinput_init(struct pci_devinst *pi, nvlist_t *nvl)
 	}
 
 	/* check if evdev is really a evdev */
-	int evversion;
-	int error = ioctl(sc->vsc_fd, EVIOCGVERSION, &evversion);
+	error = ioctl(sc->vsc_fd, EVIOCGVERSION, &evversion);
 	if (error < 0) {
 		WPRINTF(("%s: %s is no evdev", __func__, sc->vsc_evdev));
 		goto failed;
@@ -674,32 +713,15 @@ pci_vtinput_init(struct pci_devinst *pi, nvlist_t *nvl)
 		WPRINTF(("%s: init mutexattr failed", __func__));
 		goto failed;
 	}
-	if (pthread_mutexattr_settype(&mtx_attr, PTHREAD_MUTEX_RECURSIVE)) {
-		WPRINTF(("%s: settype mutexattr failed", __func__));
-		goto failed;
-	}
-	if (pthread_mutex_init(&sc->vsc_mtx, &mtx_attr)) {
+	error = pthread_mutexattr_settype(&mtx_attr, PTHREAD_MUTEX_RECURSIVE);
+	if (error == 0)
+		error = pthread_mutex_init(&sc->vsc_mtx, &mtx_attr);
+	pthread_mutexattr_destroy(&mtx_attr);
+	if (error != 0) {
 		WPRINTF(("%s: init mutex failed", __func__));
 		goto failed;
 	}
-
-	/* init softc */
-	sc->vsc_eventqueue.idx = 0;
-	sc->vsc_eventqueue.size = VTINPUT_MAX_PKT_LEN;
-	sc->vsc_eventqueue.events = calloc(
-	    sc->vsc_eventqueue.size, sizeof(struct vtinput_event_elem));
-	sc->vsc_config_valid = 0;
-	if (sc->vsc_eventqueue.events == NULL) {
-		WPRINTF(("%s: failed to alloc eventqueue", __func__));
-		goto failed;
-	}
-
-	/* register event handler */
-	sc->vsc_evp = mevent_add(sc->vsc_fd, EVF_READ, vtinput_read_event, sc);
-	if (sc->vsc_evp == NULL) {
-		WPRINTF(("%s: could not register mevent", __func__));
-		goto failed;
-	}
+	mutex_initialized = true;
 
 #ifndef WITHOUT_CAPSICUM
 	cap_rights_t rights;
@@ -732,25 +754,23 @@ pci_vtinput_init(struct pci_devinst *pi, nvlist_t *nvl)
 	/* add MSI-X table BAR */
 	if (vi_intr_init(&sc->vsc_vs, 1, fbsdrun_virtio_msix()))
 		goto failed;
-	/* add virtio register */
-	vi_set_io_bar(&sc->vsc_vs, 0);
+	/* Virtio-input requires the modern PCI transport. */
+	if (vi_set_modern_bar(&sc->vsc_vs, 0) != 0)
+		goto failed;
+
+	/* Register the callback only after the device and queues are ready. */
+	sc->vsc_evp = mevent_add(sc->vsc_fd, EVF_READ, vtinput_read_event, sc);
+	if (sc->vsc_evp == NULL) {
+		WPRINTF(("%s: could not register mevent", __func__));
+		goto failed;
+	}
 
 	return (0);
 
 failed:
-	if (sc == NULL) {
-		return (-1);
-	}
-
-	if (sc->vsc_evp)
-		mevent_delete(sc->vsc_evp);
-	if (sc->vsc_eventqueue.events)
-		free(sc->vsc_eventqueue.events);
-	if (sc->vsc_mtx)
+	if (mutex_initialized)
 		pthread_mutex_destroy(&sc->vsc_mtx);
-	if (mtx_attr)
-		pthread_mutexattr_destroy(&mtx_attr);
-	if (sc->vsc_fd)
+	if (sc->vsc_fd >= 0)
 		close(sc->vsc_fd);
 
 	free(sc);
@@ -762,7 +782,9 @@ static const struct pci_devemu pci_de_vinput = {
 	.pe_emu = "virtio-input",
 	.pe_init = pci_vtinput_init,
 	.pe_legacy_config = pci_vtinput_legacy_config,
-	.pe_barwrite = vi_pci_write,
-	.pe_barread = vi_pci_read,
+	.pe_cfgwrite = vi_pci_modern_cfgwrite,
+	.pe_cfgread = vi_pci_modern_cfgread,
+	.pe_barwrite = vi_pci_modern_write,
+	.pe_barread = vi_pci_modern_read,
 };
 PCI_EMUL_SET(pci_de_vinput);

@@ -26,7 +26,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd December 12, 2026
+.Dd December 20, 2026
 .Dt BHYVE 8
 .Os
 .Sh NAME
@@ -971,9 +971,14 @@ Guest memory must be wired using the
 .Fl S
 option when a pass-through device is configured.
 .Pp
-The host device must have been reserved at boot time using the
+The host device must be attached to the
+.Nm ppt
+driver.
+Devices can be reserved at boot with the
 .Va pptdevs
-loader variable as described in
+loader variable or assigned using
+.Xr devctl 8
+as described in
 .Xr vmm 4 .
 .Ss Virtio console device backends
 .Bl -bullet
@@ -1015,9 +1020,14 @@ Emergency write is advertised, but no-op at present.
 .Sm on
 .El
 .Pp
-Send input events of
+Forward input events from
 .Ar /dev/input/eventX
-to guest by VirtIO Input Interface.
+to the guest using the modern VirtIO PCI input interface.
+The host event device is grabbed exclusively while the virtual machine runs.
+The interface advertises supported absolute axes and forwards complete input
+reports for controllers and joysticks.
+To expose complete USB device protocols to the guest, pass through a dedicated
+USB controller.
 .Ss Framebuffer device backends
 .Bl -bullet
 .Sm off

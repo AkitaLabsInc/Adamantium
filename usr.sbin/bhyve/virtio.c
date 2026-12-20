@@ -112,8 +112,15 @@ vi_reset_dev(struct virtio_softc *vs)
 		vq->vq_save_used = 0;
 		vq->vq_pfn = 0;
 		vq->vq_msix_idx = VIRTIO_MSI_NO_VECTOR;
+		if (vq->vq_maxsize != 0)
+			vq->vq_qsize = vq->vq_maxsize;
+		vq->vq_desc_gpa = 0;
+		vq->vq_avail_gpa = 0;
+		vq->vq_used_gpa = 0;
 	}
 	vs->vs_negotiated_caps = 0;
+	vs->vs_device_feature_select = 0;
+	vs->vs_driver_feature_select = 0;
 	vs->vs_curq = 0;
 	/* vs->vs_status = 0; -- redundant */
 	if (vs->vs_isr)
@@ -871,10 +878,15 @@ vi_pci_resume(struct pci_devinst *pi)
 static int
 vi_pci_snapshot_softc(struct virtio_softc *vs, struct vm_snapshot_meta *meta)
 {
+	uint32_t negotiated_caps;
 	int ret;
 
+	/* Preserve the existing snapshot layout for legacy devices. */
+	negotiated_caps = vs->vs_negotiated_caps;
 	SNAPSHOT_VAR_OR_LEAVE(vs->vs_flags, meta, ret, done);
-	SNAPSHOT_VAR_OR_LEAVE(vs->vs_negotiated_caps, meta, ret, done);
+	SNAPSHOT_VAR_OR_LEAVE(negotiated_caps, meta, ret, done);
+	if (meta->op == VM_SNAPSHOT_RESTORE)
+		vs->vs_negotiated_caps = negotiated_caps;
 	SNAPSHOT_VAR_OR_LEAVE(vs->vs_curq, meta, ret, done);
 	SNAPSHOT_VAR_OR_LEAVE(vs->vs_status, meta, ret, done);
 	SNAPSHOT_VAR_OR_LEAVE(vs->vs_isr, meta, ret, done);

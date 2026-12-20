@@ -45,7 +45,8 @@
 
 /*
  * A virtual device has zero or more "virtual queues" (virtqueue).
- * Each virtqueue uses at least two 4096-byte pages, laid out thus:
+ * With the legacy PCI transport, each virtqueue uses at least two 4096-byte
+ * pages, laid out thus:
  *
  *      +-----------------------------------------------+
  *      |    "desc":  <N> descriptors, 16 bytes each    |
@@ -63,7 +64,9 @@
  * limited to no more than 32768 (as it must fit in a 16-bit field).
  * If <N> is sufficiently large, the above will occupy more than
  * two pages.  In any case, all pages must be physically contiguous
- * within the guest's physical address space.
+ * within the guest's physical address space for the legacy transport.
+ * Modern PCI devices use the same split ring structures with separately
+ * supplied descriptor, available ring, and used ring addresses.
  *
  * The <N> 16-byte "desc" descriptors consist of a 64-bit guest
  * physical address <addr>, a 32-bit length <len>, a 16-bit
@@ -236,24 +239,30 @@ struct virtio_softc {
 	int	vs_flags;		/* VIRTIO_* flags from above */
 	pthread_mutex_t *vs_mtx;	/* POSIX mutex, if any */
 	struct pci_devinst *vs_pi;	/* PCI device instance */
-	uint32_t vs_negotiated_caps;	/* negotiated capabilities */
+	uint64_t vs_negotiated_caps;	/* negotiated capabilities */
 	struct vqueue_info *vs_queues;	/* one per vc_nvq */
 	int	vs_curq;		/* current queue */
 	uint8_t	vs_status;		/* value from last status write */
 	uint8_t	vs_isr;			/* ISR flags, if not MSI-X */
 	uint16_t vs_msix_cfg_idx;	/* MSI-X vector for config event */
+
+	/* Modern PCI transport. */
+	uint32_t vs_device_feature_select;
+	uint32_t vs_driver_feature_select;
+	int	vs_modern_bar;
+	int	vs_pci_cfg_capoff;
 };
 
 #define	VS_LOCK(vs)							\
 do {									\
-	if (vs->vs_mtx)							\
-		pthread_mutex_lock(vs->vs_mtx);				\
+	if ((vs)->vs_mtx)						\
+		pthread_mutex_lock((vs)->vs_mtx);			\
 } while (0)
 
 #define	VS_UNLOCK(vs)							\
 do {									\
-	if (vs->vs_mtx)							\
-		pthread_mutex_unlock(vs->vs_mtx);			\
+	if ((vs)->vs_mtx)						\
+		pthread_mutex_unlock((vs)->vs_mtx);			\
 } while (0)
 
 struct virtio_consts {
@@ -287,13 +296,11 @@ struct virtio_consts {
  * The remaining fields should only be fussed-with by the generic
  * code.
  *
- * Note: the addresses of vq_desc, vq_avail, and vq_used are all
- * computable from each other, but it's a lot simpler if we just
- * keep a pointer to each one.  The event indices are similarly
- * (but more easily) computable, and this time we'll compute them:
- * they're just XX_ring[N].
+ * The legacy transport derives vq_desc, vq_avail, and vq_used from one
+ * address.  Modern devices supply their addresses separately.  The event
+ * indices are located immediately following the respective ring arrays.
  */
-#define	VQ_ALLOC	0x01	/* set once we have a pfn */
+#define	VQ_ALLOC	0x01	/* set once the queue memory is mapped */
 #define	VQ_BROKED	0x02	/* ??? */
 struct vqueue_info {
 	uint16_t vq_qsize;	/* size of this queue (a power of 2) */
@@ -314,6 +321,12 @@ struct vqueue_info {
 	struct vring_desc *vq_desc;	/* descriptor array */
 	struct vring_avail *vq_avail;	/* the "avail" ring */
 	struct vring_used *vq_used;	/* the "used" ring */
+
+	/* Modern PCI transport permits separate ring addresses and sizes. */
+	uint16_t vq_maxsize;
+	uint64_t vq_desc_gpa;
+	uint64_t vq_avail_gpa;
+	uint64_t vq_used_gpa;
 
 };
 /* as noted above, these are sort of backwards, name-wise */
@@ -342,6 +355,15 @@ vq_has_descs(struct vqueue_info *vq)
 
 	return (vq_ring_ready(vq) && vq->vq_last_avail !=
 	    vq->vq_avail->idx);
+}
+
+static inline bool
+vi_driver_ready(struct virtio_softc *vs)
+{
+
+	return ((vs->vs_status & (VIRTIO_CONFIG_STATUS_DRIVER_OK |
+	    VIRTIO_CONFIG_STATUS_FAILED | VIRTIO_CONFIG_S_NEEDS_RESET)) ==
+	    VIRTIO_CONFIG_STATUS_DRIVER_OK);
 }
 
 /*
@@ -413,6 +435,8 @@ void	vi_softc_linkup(struct virtio_softc *vs, struct virtio_consts *vc,
 int	vi_intr_init(struct virtio_softc *vs, int barnum, int use_msix);
 void	vi_reset_dev(struct virtio_softc *);
 void	vi_set_io_bar(struct virtio_softc *, int);
+int	vi_set_modern_bar(struct virtio_softc *, int);
+void	vi_needs_reset(struct virtio_softc *);
 
 int	vq_getchain(struct vqueue_info *vq, struct iovec *iov, int niov,
 	    struct vi_req *reqp);
@@ -427,6 +451,14 @@ uint64_t vi_pci_read(struct pci_devinst *pi, int baridx, uint64_t offset,
 	    int size);
 void	vi_pci_write(struct pci_devinst *pi, int baridx, uint64_t offset,
 	    int size, uint64_t value);
+uint64_t vi_pci_modern_read(struct pci_devinst *pi, int baridx,
+	    uint64_t offset, int size);
+void	vi_pci_modern_write(struct pci_devinst *pi, int baridx,
+	    uint64_t offset, int size, uint64_t value);
+int	vi_pci_modern_cfgread(struct pci_devinst *pi, int offset, int bytes,
+	    uint32_t *value);
+int	vi_pci_modern_cfgwrite(struct pci_devinst *pi, int offset, int bytes,
+	    uint32_t value);
 #ifdef BHYVE_SNAPSHOT
 int	vi_pci_snapshot(struct vm_snapshot_meta *meta);
 int	vi_pci_pause(struct pci_devinst *pi);

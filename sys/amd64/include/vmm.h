@@ -144,6 +144,7 @@ enum x2apic_state {
 #define	VMM_VM_MD_FIELDS						\
 	cpuset_t	startup_cpus;	/* (i) [r] waiting for startup */ \
 	void		*iommu;		/* (x) iommu-specific data */	\
+	SLIST_HEAD(, pptdev) pptdevs;	/* (i) [m+v] assigned devices */ \
 	struct vioapic	*vioapic;	/* (i) virtual ioapic */	\
 	struct vatpic	*vatpic;	/* (i) virtual atpic */		\
 	struct vatpit	*vatpit;	/* (i) virtual atpit */		\

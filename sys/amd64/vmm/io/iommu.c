@@ -29,6 +29,9 @@
 #include <sys/param.h>
 #include <sys/bus.h>
 #include <sys/eventhandler.h>
+#include <sys/kernel.h>
+#include <sys/lock.h>
+#include <sys/sx.h>
 #include <sys/sysctl.h>
 #include <sys/systm.h>
 
@@ -57,6 +60,8 @@ SYSCTL_INT(_hw_vmm_iommu, OID_AUTO, enable, CTLFLAG_RDTUN, &iommu_enable, 0,
 static const struct iommu_ops *ops;
 static void *host_domain;
 static eventhandler_tag add_tag, delete_tag;
+static struct sx iommu_lock;
+SX_SYSINIT(iommu_lock, &iommu_lock, "vmm iommu");
 
 static void iommu_cleanup_int(bool iommu_disable);
 
@@ -235,7 +240,7 @@ iommu_init(void)
 				 * Everything else belongs to the host
 				 * domain.
 				 */
-				error = iommu_add_device(host_domain, dev,
+				error = IOMMU_ADD_DEVICE(host_domain, dev,
 				    pci_get_rid(dev));
 				if (error != 0 && error != ENXIO) {
 					printf(
@@ -287,24 +292,34 @@ iommu_is_initialized(void)
 void *
 iommu_create_domain(vm_paddr_t maxaddr)
 {
-	static volatile int iommu_initted;
+	static int iommu_initted;
+	void *domain;
 
-	if (iommu_initted < 2) {
-		if (atomic_cmpset_int(&iommu_initted, 0, 1)) {
+	if (atomic_load_acq_int(&iommu_initted) == 0) {
+		/* Device attach/detach can acquire iommu_lock under bus_topo_lock. */
+		bus_topo_lock();
+		sx_xlock(&iommu_lock);
+		if (iommu_initted == 0) {
 			iommu_init();
-			atomic_store_rel_int(&iommu_initted, 2);
-		} else
-			while (iommu_initted == 1)
-				cpu_spinwait();
+			atomic_store_rel_int(&iommu_initted, 1);
+		}
+		sx_xunlock(&iommu_lock);
+		bus_topo_unlock();
 	}
-	return (IOMMU_CREATE_DOMAIN(maxaddr));
+	/* Serialize the shared domain ID allocator and hardware command queue. */
+	sx_xlock(&iommu_lock);
+	domain = IOMMU_CREATE_DOMAIN(maxaddr);
+	sx_xunlock(&iommu_lock);
+	return (domain);
 }
 
 void
 iommu_destroy_domain(void *dom)
 {
 
+	sx_xlock(&iommu_lock);
 	IOMMU_DESTROY_DOMAIN(dom);
+	sx_xunlock(&iommu_lock);
 }
 
 int
@@ -352,20 +367,32 @@ iommu_host_domain(void)
 int
 iommu_add_device(void *dom, device_t dev, uint16_t rid)
 {
+	int error;
 
-	return (IOMMU_ADD_DEVICE(dom, dev, rid));
+	sx_xlock(&iommu_lock);
+	error = IOMMU_ADD_DEVICE(dom, dev, rid);
+	sx_xunlock(&iommu_lock);
+	return (error);
 }
 
 int
 iommu_remove_device(void *dom, device_t dev, uint16_t rid)
 {
+	int error;
 
-	return (IOMMU_REMOVE_DEVICE(dom, dev, rid));
+	sx_xlock(&iommu_lock);
+	error = IOMMU_REMOVE_DEVICE(dom, dev, rid);
+	sx_xunlock(&iommu_lock);
+	return (error);
 }
 
 int
 iommu_invalidate_tlb(void *domain)
 {
+	int error;
 
-	return (IOMMU_INVALIDATE_TLB(domain));
+	sx_xlock(&iommu_lock);
+	error = IOMMU_INVALIDATE_TLB(domain);
+	sx_xunlock(&iommu_lock);
+	return (error);
 }

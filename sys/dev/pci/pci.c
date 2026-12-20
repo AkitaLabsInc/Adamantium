@@ -5584,7 +5584,14 @@ pci_teardown_intr(device_t dev, device_t child, struct resource *irq,
 			if (mte->mte_handlers == 0)
 				return (EINVAL);
 			mte->mte_handlers--;
-			if (mte->mte_handlers == 0)
+			/*
+			 * A failed device can have inaccessible BARs.  Avoid an
+			 * MMIO access when its config space no longer responds;
+			 * still release the host interrupt resources below.
+			 */
+			if (mte->mte_handlers == 0 &&
+			    pci_read_config(child, PCIR_VENDOR, 2) ==
+			    pci_get_vendor(child))
 				pci_mask_msix(child, rid - 1);
 		}
 	}

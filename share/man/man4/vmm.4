@@ -25,7 +25,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd August 29, 2026
+.Dd December 20, 2026
 .Dt VMM 4
 .Os
 .Sh NAME
@@ -174,6 +174,30 @@ back:
 .Bd -literal -offset indent
 # devctl set driver -f pci0:0:1:0 ppt
 .Ed
+.Pp
+The read-only sysctl
+.Va dev.ppt.N.vm
+reports the owning virtual machine for each passthrough device, or an empty
+string when the device is unassigned.
+The read-only sysctl
+.Va dev.ppt.N.available
+is set to one when a passthrough device is available for assignment.
+An assigned passthrough device cannot be detached or suspended for a
+host-initiated reset.
+.Pp
+For a device without a reliable function-level reset, an administrator may
+use
+.Cm devctl reset
+on its dedicated upstream PCIe bus after all downstream devices have been
+released by their virtual machines.
+The reset affects every child on that bus.
+Keeping passthrough devices attached to
+.Nm ppt
+during the reset preserves their DMA isolation.
+The
+.Pa /usr/share/examples/bhyve/vmprofile.sh
+example automates device handoff, dedicated link resets, and recovery after
+an exclusive passthrough VM exits.
 .Sh SEE ALSO
 .Xr bhyve 4 ,
 .Xr loader.conf 5 ,

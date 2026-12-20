@@ -47,6 +47,9 @@ SE_DIRS+=	bhyve
 SE_BHYVEPACKAGE=bhyve
 SE_BHYVE=	vmrun.sh
 PACKAGE_bhyve/vmrun.sh=	bhyve
+.if ${MACHINE_CPUARCH} == "amd64"
+SE_BHYVE+=	vmprofile.sh gaming.profile gaming.conf README.profile
+.endif
 .endif
 .endif
 

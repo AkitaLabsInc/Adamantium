@@ -318,6 +318,7 @@ vm_init(struct vm *vm)
 {
 	vm->cookie = vmmops_init(vm, vmspace_pmap(vm_vmspace(vm)));
 	vm->iommu = NULL;
+	SLIST_INIT(&vm->pptdevs);
 	vm->vioapic = vioapic_init(vm);
 	vm->vhpet = vhpet_init(vm);
 	vm->vatpic = vatpic_init(vm);
@@ -511,7 +512,9 @@ vm_iommu_map(struct vm *vm)
 			    ("vm_iommu_map: vm %p gpa %jx hpa %jx not wired",
 			    vm, (uintmax_t)gpa, (uintmax_t)hpa));
 
-			iommu_create_mapping(vm->iommu, gpa, hpa, PAGE_SIZE);
+			error = iommu_create_mapping(vm->iommu, gpa, hpa, PAGE_SIZE);
+			if (error != 0)
+				return (error);
 		}
 	}
 
@@ -524,10 +527,11 @@ vm_iommu_unmap(struct vm *vm)
 {
 	vm_paddr_t gpa;
 	struct vm_mem_map *mm;
-	int error, i;
+	int error, error1, i;
 
 	sx_assert(&vm->mem.mem_segs_lock, SX_LOCKED);
 
+	error = 0;
 	for (i = 0; i < VM_MAX_MEMMAPS; i++) {
 		mm = &vm->mem.mem_maps[i];
 		if (!vm_memseg_sysmem(vm, mm->segid))
@@ -545,7 +549,9 @@ vm_iommu_unmap(struct vm *vm)
 			    vmspace_pmap(vm_vmspace(vm)), gpa))),
 			    ("vm_iommu_unmap: vm %p gpa %jx not wired",
 			    vm, (uintmax_t)gpa));
-			iommu_remove_mapping(vm->iommu, gpa, PAGE_SIZE);
+			error1 = iommu_remove_mapping(vm->iommu, gpa, PAGE_SIZE);
+			if (error == 0)
+				error = error1;
 		}
 	}
 
@@ -553,21 +559,37 @@ vm_iommu_unmap(struct vm *vm)
 	 * Invalidate the cached translations associated with the domain
 	 * from which pages were removed.
 	 */
-	error = iommu_invalidate_tlb(vm->iommu);
-	return (error);
+	error1 = iommu_invalidate_tlb(vm->iommu);
+	return (error != 0 ? error : error1);
+}
+
+/* Destroy a domain once it no longer has any devices bound to it. */
+static void
+vm_iommu_destroy(struct vm *vm)
+{
+	int i;
+
+	vm_assert_memseg_xlocked(vm);
+	KASSERT(ppt_assigned_devices(vm) == 0,
+	    ("%s: devices still assigned", __func__));
+	for (i = 0; i < VM_MAX_MEMMAPS; i++)
+		vm->mem.mem_maps[i].flags &= ~VM_MEMMAP_F_IOMMU;
+	iommu_destroy_domain(vm->iommu);
+	vm->iommu = NULL;
 }
 
 int
 vm_unassign_pptdev(struct vm *vm, int bus, int slot, int func)
 {
-	int error;
+	int error, error1;
 
 	error = ppt_unassign_device(vm, bus, slot, func);
-	if (error)
-		return (error);
-
-	if (ppt_assigned_devices(vm) == 0)
-		error = vm_iommu_unmap(vm);
+	if (ppt_assigned_devices(vm) == 0 && vm->iommu != NULL) {
+		error1 = vm_iommu_unmap(vm);
+		vm_iommu_destroy(vm);
+		if (error == 0)
+			error = error1;
+	}
 
 	return (error);
 }
@@ -577,22 +599,28 @@ vm_assign_pptdev(struct vm *vm, int bus, int slot, int func)
 {
 	int error;
 	vm_paddr_t maxaddr;
-	bool map = false;
+	bool first;
 
 	/* Set up the IOMMU to do the 'gpa' to 'hpa' translation */
-	if (ppt_assigned_devices(vm) == 0) {
+	first = ppt_assigned_devices(vm) == 0;
+	if (first) {
 		KASSERT(vm->iommu == NULL,
 		    ("vm_assign_pptdev: iommu must be NULL"));
 		maxaddr = vmm_sysmem_maxaddr(vm);
 		vm->iommu = iommu_create_domain(maxaddr);
 		if (vm->iommu == NULL)
 			return (ENXIO);
-		map = true;
+		/* Populate the domain before enabling DMA on the device. */
+		error = vm_iommu_map(vm);
+		if (error != 0) {
+			vm_iommu_destroy(vm);
+			return (error);
+		}
 	}
 
 	error = ppt_assign_device(vm, bus, slot, func);
-	if (error == 0 && map)
-		error = vm_iommu_map(vm);
+	if (error != 0 && first)
+		vm_iommu_destroy(vm);
 	return (error);
 }
 

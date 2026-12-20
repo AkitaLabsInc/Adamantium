@@ -13,6 +13,7 @@
 #include <sys/_mutex.h>
 #include <sys/_rmlock.h>
 #include <sys/_sx.h>
+#include <sys/queue.h>
 
 #include <machine/vmm.h>
 
