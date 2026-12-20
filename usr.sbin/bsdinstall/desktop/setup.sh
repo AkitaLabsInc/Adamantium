@@ -110,6 +110,7 @@ case "$arch" in
 amd64)
 	# The guest owns its gaming runtime and graphics stack.
 	install_packages bhyve-firmware || extra_failed=1
+	install_packages moonlight-qt || extra_failed=1
 	if [ -f "$target/boot/kernel/vmm.ko" ]; then
 		install -d -m 0755 "$target/boot/loader.conf.d"
 		printf 'vmm_load="YES"\n' > "$target/boot/loader.conf.d/desktop-vmm.conf"
@@ -172,9 +173,12 @@ fi
 install -m 0555 "$assets/linuxbox.py" "$localbase/bin/linuxbox"
 install -m 0555 "$assets/linuxbox-create.sh" "$localbase/libexec/freebsd-desktop/linuxbox-create"
 install -m 0555 "$assets/disks.py" "$localbase/bin/desktop-disks"
+install -m 0555 "$assets/vmcenter.py" "$localbase/bin/vmcenter"
+install -m 0444 "$assets/rfbclient.py" "$localbase/libexec/freebsd-desktop/rfbclient.py"
+install -m 0555 "$assets/vmagent.py" "$localbase/libexec/freebsd-desktop/vmagent.py"
 install -m 0555 "$assets/session.sh" "$localbase/libexec/freebsd-desktop/session"
 install -m 0555 "$assets/desktop-sleep.sh" "$localbase/etc/rc.d/desktop_sleep"
-for entry in disks bluetooth gaming updates communications; do
+for entry in disks bluetooth gaming vmcenter updates communications; do
 	install -m 0644 "$assets/$entry.desktop" "$localbase/share/applications/freebsd-$entry.desktop"
 done
 install -m 0644 "$assets/session.desktop" "$localbase/etc/xdg/autostart/freebsd-desktop.desktop"
@@ -203,6 +207,6 @@ in_target /usr/sbin/sysrc dbus_enable=YES linux_enable=YES \
 # On bare metal, set up login only after all required packages and tools exist.
 in_target /usr/sbin/sysrc sddm_enable=YES
 if [ "$extra_failed" -ne 0 ]; then
-	fail 'desktop installed with incomplete graphics, firmware or communications packages. Retry the profile'
+	fail 'desktop installed with incomplete graphics, firmware, streaming or communications packages. Retry the profile'
 fi
 printf 'Desktop profile installed. The display manager starts at the next boot.\n'

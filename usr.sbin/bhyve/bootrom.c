@@ -29,6 +29,7 @@
 #include <sys/param.h>
 #include <sys/types.h>
 #include <sys/mman.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 
 #include <dev/vmm/vmm_mem.h>
@@ -76,7 +77,8 @@ static struct bootrom_var_state {
 	uint64_t	gpa;
 	off_t		size;
 	uint8_t		cmd;
-} var = { NULL, 0, 0, CFI_BCS_READ_ARRAY };
+	int		fd;
+} var = { .cmd = CFI_BCS_READ_ARRAY, .fd = -1 };
 
 /*
  * Emulate just those CFI basic commands that will convince EDK II
@@ -239,13 +241,17 @@ bootrom_loadrom(struct vmctx *ctx)
 	varfile = get_config_value("bootvars");
 	var_size = 0;
 	if (varfile != NULL) {
-		varfd = open(varfile, O_RDWR);
+		varfd = open(varfile, O_RDWR | O_CLOEXEC);
 		if (varfd < 0) {
 			EPRINTLN("Error opening bootrom variable file "
 			    "\"%s\": %s", varfile, strerror(errno));
 			goto done;
 		}
 
+		if (flock(varfd, LOCK_EX | LOCK_NB) < 0) {
+			warn("Could not lock bootrom variable file %s", varfile);
+			goto done;
+		}
 		if (fstat(varfd, &sbuf) < 0) {
 			EPRINTLN(
 			    "Could not fstat bootrom variable file \"%s\": %s",
@@ -306,6 +312,9 @@ bootrom_loadrom(struct vmctx *ctx)
 			goto done;
 	}
 
+	/* Keep the lock for the lifetime of the writable variable mapping. */
+	var.fd = varfd;
+	varfd = -1;
 	rv = 0;
 done:
 	if (varfd >= 0)

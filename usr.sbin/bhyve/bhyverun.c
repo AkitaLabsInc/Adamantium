@@ -87,6 +87,7 @@
 #include "mem.h"
 #include "mevent.h"
 #include "pci_emul.h"
+#include "pci_ivshmem.h"
 #include "pci_virtio_console.h"
 #ifdef __amd64__
 #include "amd64/pci_lpc.h"
@@ -362,7 +363,7 @@ host_arc_counter(const char *name)
 
 /* Admission check before allocating a guest that could displace the host. */
 static int
-check_host_memory(bool serialize)
+check_host_memory(bool serialize, size_t shared_size)
 {
 	const char *value;
 	uint64_t reserve, needed, available, arc_size, arc_min, evictable;
@@ -384,7 +385,9 @@ check_host_memory(bool serialize)
 		if (fd == -1)
 			err(EX_OSERR, "Unable to acquire host memory admission lock");
 	}
-	needed = reserve;
+	if (shared_size > UINT64_MAX - reserve)
+		errx(EX_USAGE, "Shared memory and host reserve exceed addressable memory");
+	needed = reserve + shared_size;
 	for (i = 0; i < guest_ndomains; i++) {
 		if (guest_domains[i].size > UINT64_MAX - needed)
 			errx(EX_USAGE, "Guest memory and host reserve exceed addressable memory");
@@ -406,7 +409,7 @@ check_host_memory(bool serialize)
 	available = MIN(available,
 	    (uint64_t)host_vm_counter("vm.stats.vm.v_page_count") * pagesize);
 	if (needed > available)
-		errx(EX_TEMPFAIL, "Guest and host reserve require %ju MiB. "
+		errx(EX_TEMPFAIL, "Guest allocations and host reserve require %ju MiB. "
 		    "Estimated free and reclaimable host memory is %ju MiB",
 		    (uintmax_t)(needed / (1024 * 1024)),
 		    (uintmax_t)(available / (1024 * 1024)));
@@ -979,7 +982,7 @@ main(int argc, char *argv[])
 	int admission_fd, max_vcpus, memflags;
 	struct vcpu *bsp;
 	struct vmctx *ctx;
-	size_t memsize;
+	size_t memsize, shared_size;
 	const char *value, *vmname;
 #ifdef BHYVE_SNAPSHOT
 	struct restore_state rstate;
@@ -1043,12 +1046,17 @@ main(int argc, char *argv[])
 #endif
 
 	calc_mem_affinity(memsize);
+	shared_size = pci_ivshmem_configure();
+#ifdef BHYVE_SNAPSHOT
+	if (restore_file != NULL && shared_size != 0)
+		errx(EX_USAGE, "ivshmem cannot be restored from a VM checkpoint");
+#endif
 	if (get_config_bool_default("config.dump", false)) {
-		(void)check_host_memory(false);
+		(void)check_host_memory(false, shared_size);
 		dump_config();
 		exit(BHYVE_EXIT_POWEROFF);
 	}
-	admission_fd = check_host_memory(true);
+	admission_fd = check_host_memory(true, shared_size);
 	ctx = do_open(vmname);
 	memflags = 0;
 	if (get_config_bool_default("memory.wired", false))
@@ -1062,6 +1070,8 @@ main(int argc, char *argv[])
 		fprintf(stderr, "Unable to setup memory (%d)\n", errno);
 		exit(BHYVE_EXIT_ERROR);
 	}
+	if (pci_ivshmem_reserve(ctx) != 0)
+		err(EX_OSERR, "Unable to allocate ivshmem");
 	if (admission_fd != -1)
 		close(admission_fd);
 

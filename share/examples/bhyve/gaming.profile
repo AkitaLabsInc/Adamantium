@@ -2,6 +2,10 @@
 # and storage before running vmprofile.sh check.
 vm=cachyos
 config=/vm/cachyos/bhyve.conf
+agent=managed
+# Optional private-network Sunshine endpoint for the GPU stream.
+#stream_host=192.168.50.10
+#stream_app=Desktop
 
 # Keep two physical cores (including SMT siblings) free of guest vCPU pins.
 host_cores=2
@@ -22,6 +26,9 @@ device=pci0:6:0:0 xhci
 
 # The dataset contains the guest disk and its writable UEFI variables.
 snapshot=zroot/vm/cachyos
+
+# Optional dedicated physical network controller (already bound to ppt).
+#device=pci0:8:0:0 ppt
 
 # Optional configured FreeBSD jails.  Jails already running are kept running.
 #jail=gameservices

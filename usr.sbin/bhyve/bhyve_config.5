@@ -145,6 +145,7 @@ Path to boot VARS.
 The contents of this file are copied beneath the boot ROM.
 Firmware can write to it to save variables.
 All variables will be persistent even on reboots of the guest.
+The file is exclusively locked while it is writable by the VM.
 .It Va acpi_tables Ta bool Ta true Ta
 Generate ACPI tables.
 .It Va acpi_tables_in_memory Ta bool Ta true Ta
@@ -388,6 +389,8 @@ PCI 16550 serial device.
 VirtIO 9p (VirtFS) interface.
 .It Li virtio-blk
 VirtIO block storage interface.
+.It Li ivshmem
+Plain IVSHMEM-compatible shared memory.
 .It Li virtio-console
 VirtIO console interface.
 .It Li virtio-input
@@ -449,6 +452,11 @@ An alias for
 .Va sync .
 .It ro Ta bool Ta false Ta
 Disable writes to the backing file.
+.It file_lock Ta bool Ta true Ta
+Use advisory file locks on regular-file backing stores.
+Read-only opens use shared locks and writable opens use exclusive locks.
+Optical media is opened read-only.
+Set to false for intentionally shared writable backing files.
 .It sectorsize Ta Va logical Ns Op / Ns Va physical Ta Ta
 Specify the logical and physical sector size of the emulated disk.
 If the physical size is not specified,
@@ -487,6 +495,8 @@ device model.
 Use the VirtIO 1.x PCI transport with event-index notification suppression.
 .It Va batch_size Ta integer Ta 64 Ta
 Maximum packets processed per RX or TX batch, between 1 and 1024.
+For netmap and VALE, queued transmissions are synchronized at the end of
+each batch or when additional ring space is needed.
 .El
 .Ss Network Backend Settings
 Network devices use the following settings to configure their backend.
@@ -623,7 +633,7 @@ Each port stores its settings in a node named
 under the controller's device node.
 The
 .Va N
-values are formatted as successive decimal values starting with 0.
+values are decimal port numbers from 0 to 15.
 In addition to the block device settings described above, each
 port supports the following settings:
 .Bl -column "model" "integer" "generated"
@@ -687,6 +697,13 @@ localhost address is used.
 .Cm unix: Ar my/unix.sock Ta Ta
 .Sm on
 Alternatively, provide a path to a UNIX domain socket.
+The monitor tracks the socket for removal on exit and reboot.
+.It Va rfb_mode Ta string Ta 0600 Ta
+Permissions for UNIX domain sockets.
+Values 0600 and 0660 are supported.
+.It Va fps Ta integer Ta 30 Ta
+Maximum framebuffer scans per second, between 10 and 120.
+The server uses a lower scan rate for static displays.
 .It Va vga Ta string Ta io Ta
 VGA configuration.
 More details are provided in
@@ -874,7 +891,23 @@ Serial number of up to twenty characters.
 A default serial number is generated using a hash of the backing
 store's pathname.
 .El
+.Ss IVSHMEM Device Settings
+The IVSHMEM device exposes shared host and guest memory in a 64-bit
+prefetchable PCI BAR.
+The host device node is
+.Pa /dev/vmm.io/ Ns Ar vmname Ns Pa .ivshmem .
+A VM supports one private region.
+The shared memory is included in the host memory admission calculation
+and cleared at startup.
+.Bl -column "Name" "Format" "Default"
+.It Sy Name Ta Sy Format Ta Sy Default Ta Sy Description
+.It Va size Ta string Ta 64M Ta
+A power-of-two memory size from 1M to 512M.
+.El
 .Ss VirtIO Console Device Settings
+The optional boolean
+.Va modern
+enables the VirtIO 1.x PCI transport and defaults to false.
 Each VirtIO Console device contains one or more console ports.
 Each port stores its settings in a node named
 .Dq port. Ns Va N

@@ -34,7 +34,7 @@ for wheel members. Desktop account creation in the installer suggests the
 wheel, video and dialer groups. For an existing account, an administrator can add
 only the appropriate membership using `pw groupmod`. Plasma, SDDM, the
 Breeze Dark default, Xwayland, PipeWire, WirePlumber, the OSS audio backend,
-Vulkan tools, Wi-Fi manager, the Rocky Linux userland and the included desktop
+Vulkan tools, Wi-Fi manager, VM Center, Moonlight on amd64, the Rocky Linux userland and the included desktop
 utilities are installed through pkg. On aarch64 the profile uses the Plasma
 6 LTS packages. The display manager is enabled for the next boot.
 
@@ -80,7 +80,7 @@ independent update schedules.
 
 ## Native and virtual desktops
 
-The prior passthrough runner and examples are installed with bhyve. Adapt
+The managed passthrough runner and examples are installed with bhyve. Adapt
 `/usr/share/examples/bhyve/gaming.profile` and `gaming.conf` for the host's
 actual PCI selectors, guest firmware variables, storage and network. Install
 the prepared profile as `/etc/bhyve/gaming.profile`, using administrator-owned
@@ -92,13 +92,16 @@ sudo vmprofile check /etc/bhyve/gaming.profile
 sudo desktopctl vm gaming
 ```
 
-The Gaming VM application menu item invokes the same command. Additional
+The **Gaming VM** application menu item opens VM Center, selects the gaming
+profile and requests its launch through sudo. Open **Virtual Machines** from
+the application menu or run `vmcenter` to manage configured profiles. Additional
 named profiles in `/etc/bhyve` can launch Fedora, Debian, Windows or OpenBSD.
 The included `development.conf` and `development.profile` show independent
 Linux guests with their own local consoles, storage and network interfaces.
-Profiles that manage shared hardware, jails or host hooks coordinate through
-the shared-resource lock. Other guests can run concurrently with independent
-VM locks and recovery journals.
+Profiles reserve their PCI functions, jails, writable disks, firmware
+variables, cache hint files and network endpoints in a serialized registry.
+Independent profiles run concurrently. Shared read-only installation media
+are supported. Each profile has an independent VM lock and recovery journal.
 Linux guests use native VirtIO drivers. A dedicated GPU and dedicated USB
 controller provide the guest's hardware driver with the physical functions
 and endpoints. Device reset and host-driver reattachment are journalled by
@@ -116,9 +119,97 @@ intact. Compare `primarycache=metadata` against the default for a guest disk
 with a large effective filesystem cache.
 Use `nocache` when direct I/O is appropriate for the backing file. The new
 block backend can dispatch adjacent operations in parallel on SSD storage and
-serializes complete flush barriers across request queues. Profile snapshots are
-made before the guest starts and no running device state is captured by that
-operation.
+serializes complete flush barriers across request queues. Profile snapshots are made before the guest starts. They capture the guest's
+storage at that point. Regular file-backed virtual disks acquire shared read
+locks or exclusive write locks by default, and writable firmware variables
+have exclusive locks throughout each VM process. The locks also cover manual
+bhyve launches using the same files.
+
+## VM Center and guest display
+
+VM Center runs as the desktop user. Start, preflight, shutdown, reboot,
+device recovery, guest information and log inspection use individual
+password-authenticated sudo operations. The application displays running
+jails, guest profiles and host CPU, memory, wired pages and ZFS ARC size.
+
+For an ordinary Linux VM, add these settings to its existing profile and
+retain its `fbuf` and xHCI tablet configuration in the bhyve config.
+
+```ini
+console=managed
+agent=managed
+```
+
+The profile publishes the console socket and selected status fields under
+`/var/run/bhyve-view/<vm>/`. The console is accessible to wheel members and
+the agent socket is restricted to root. The console defaults to an adaptive
+update limit of 60 Hz (configurable from 10 through 120 Hz). VM Center embeds
+the local console with raw or zlib encoding, display resizing, fit and
+pixel-size viewing, keyboard/mouse event delivery and automatic reconnection
+when a managed guest reboots. Use Ctrl+Shift+F11 for full screen and
+Ctrl+Shift+F12 to release console input. The local console is suitable for
+firmware, installation and general guest administration.
+
+The guest-agent port is named `org.qemu.guest_agent.0`. Install the guest's
+QEMU Guest Agent package. The profile adds a modern VirtIO console device at
+an available PCI slot or reuses an existing named port.
+
+```sh
+# CachyOS guest
+sudo pacman -Syu --needed qemu-guest-agent
+sudo systemctl start qemu-guest-agent.service
+# Fedora guest
+sudo dnf install qemu-guest-agent
+sudo systemctl enable --now qemu-guest-agent.service
+# Debian guest
+sudo apt install qemu-guest-agent
+sudo systemctl start qemu-guest-agent.service
+```
+
+The host can query this channel before networking is configured. Guest
+information includes the operating system, online vCPUs and available guest
+addresses. Shutdown and reboot request the guest OS's own lifecycle
+mechanism, and VM Center follows the VM's actual state. Windows can use a
+compatible VirtIO serial driver and QEMU guest-agent installation. Guest
+support is tracked in the hardware acceptance checklist.
+[QEMU guest-agent protocol](https://www.qemu.org/docs/master/interop/qemu-ga-ref.html).
+
+For gaming with a physical GPU, the VM's direct monitor output and dedicated
+USB controller provide the native hardware path. To view its rendered desktop
+in a window or full-screen session, run Sunshine inside the CachyOS guest
+and select the **GPU stream** tab in VM Center. A private host/guest Ethernet
+path is useful for the stream while the guest has its own physical networking
+adapter or Internet gateway. The host uses the FreeBSD `moonlight-qt` package,
+which provides its existing hardware video decoding, audio and input
+protocols. The **Guest addresses** control can populate the connection
+address using the guest agent.
+
+In the CachyOS guest, the supplied setup script installs Sunshine if it is
+available from the configured repositories. Follow the upstream installation
+instructions to add the official repository if needed. Run Sunshine as the
+guest desktop user, configure its account and encoder, then pair in VM Center.
+
+```sh
+systemctl --user --now enable sunshine.service
+```
+
+The viewer provides resolution, frame rate, bitrate, H.264/HEVC/AV1 selection,
+decoder preference, HDR and 4:4:4 requests, audio configuration, V-Sync,
+frame pacing and performance statistics. Actual encoder/decoder choices and
+HDR require matching guest GPU, host GPU, driver, compositor and display
+support. The FreeBSD display path requires its own active display adapter
+while the gaming GPU is assigned to bhyve.
+[Moonlight FreeBSD port](https://www.freshports.org/games/moonlight-qt/),
+[Sunshine installation and setup](https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2getting__started.html).
+
+The optional `ivshmem` PCI device exposes a private shared memory region to a
+guest and authorized host process. It follows the plain IVSHMEM PCI interface
+and accounts for its allocation during host memory admission. It provides a
+foundation for shared-buffer graphics and other low-overhead IPC. The
+[IVSHMEM setup in README.profile](../../../share/examples/bhyve/README.profile)
+describes mapping and validation. Integrating a Linux capture producer and
+FreeBSD shared-memory display client remains in the checklist.
+[IVSHMEM specification](https://www.qemu.org/docs/master/specs/ivshmem-spec.html).
 
 ## LinuxBox
 
@@ -187,8 +278,9 @@ linuxbox list
 continues to enforce device suspend/resume constraints. Before and after
 suspend, `desktop_sleep` records hardware, network and kernel information in
 root-accessible `/var/log/freebsd-desktop-sleep/{before,after}.log`. On resume
-it asks a previously connected wireless interface to reassociate if WPA is
-still disconnected. The desktop uses the existing Wi-Fi Manager application
+it restores a previously connected wireless interface when needed, recreating
+a persistently configured WLAN interface and restarting its connection setup
+when the interface or supplicant has disappeared. The desktop uses the existing Wi-Fi Manager application
 and the native `bluetooth-config` pairing utility. The Bluetooth Devices
 menu item opens the pairing utility in a terminal.
 
@@ -210,7 +302,7 @@ and partition movement remain in the project checklist.
 
 ## High-performance guests and resource placement
 
-Bhyve provides modern VirtIO PCI block, network and input devices. The
+Bhyve provides modern VirtIO PCI block, network, input and console devices. The
 gaming profile pins virtual CPU threads to physical siblings, directs I/O
 workers to reserved host cores, wires guest memory, checks memory headroom
 including evictable ZFS ARC and learns disk read working sets. It also
@@ -232,6 +324,13 @@ Use the provided `cachyos-guest-setup.sh` inside the installed CachyOS guest
 to install its current gaming packages, including the distro's Proton
 flavors. Obtain the NVIDIA driver matching the guest kernel through
 CachyOS. See the [CachyOS gaming guide](https://wiki.cachyos.org/configuration/gaming/).
+
+The netmap and VALE backends publish deferred VirtIO transmissions at the
+end of bounded batches, reclaim slots before dropping a packet and reserve
+space for all fragments. TAP keeps its direct receive mode. For guest-native
+networking, assign an independent physical NIC through the existing PCI
+passthrough profile and retain a separate VirtIO management interface. The
+Linux guest can then use its native driver, offloads and firmware.
 
 The design draws on QEMU's separation of virtual CPU and I/O execution,
 Xen's CPU placement and device-assignment model, VMware's CPU and memory
@@ -260,6 +359,7 @@ desktopctl radios
 desktopctl wifi status
 sudo desktopctl wifi scan wlan0
 sudo desktopctl wifi reconnect wlan0
+sudo desktopctl wifi recover wlan0
 meshcore-cli -s /dev/cuaU0 infos
 desktop-meshtastic --port /dev/cuaU1 --info
 desktop-meshtastic --update-client
@@ -284,6 +384,7 @@ and optional LE Coded PHY. Replace ubt0hci with the node shown by
 hccontrol -n ubt0hci read_local_version_information
 hccontrol -n ubt0hci le_read_local_supported_features
 hccontrol -n ubt0hci le_read_all_local_supported_features
+sudo desktopctl ble-scan ubt0hci auto
 sudo desktopctl ble-scan ubt0hci extended
 ```
 

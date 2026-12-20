@@ -2505,8 +2505,12 @@ pci_ahci_init(struct pci_devinst *pi, nvlist_t *nvl)
 
 		if (strcmp(type, "hd") == 0)
 			atapi = 0;
-		else
+		else {
 			atapi = 1;
+			/* Emulated optical media is read-only. Multiple guests
+			 * may safely boot from the same ISO. */
+			set_config_bool_node(port_nvl, "ro", true);
+		}
 
 		/*
 		 * Attempt to open the backing image. Use the PCI slot/func

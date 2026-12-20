@@ -5,6 +5,21 @@ vmprofile.sh runs a prepared UEFI bhyve VM, temporarily binds selected PCI
 functions to ppt, optionally resets dedicated PCIe links and returns the
 devices to their original FreeBSD drivers when the VM exits.  It can also
 start existing jails and take ZFS snapshots before a profile starts.
+The desktop VM Center application discovers these profiles, offers
+authenticated lifecycle operations, and connects to their managed console
+or accelerated guest display.
+
+File-backed disks and profile resource ownership
+------------------------------------------------
+
+Regular backing files acquire a nonblocking shared read lock or an exclusive
+write lock when opened by bhyve. Manual bhyve launches can set file_lock=false for administrator-configured
+shared writable file storage. Managed profiles reserve writable paths.
+Optical media is opened read-only so installation ISOs can be shared.
+Writable UEFI variable files are exclusively locked for the VM lifetime.
+The profile registry additionally checks canonical paths, inode identities
+and network endpoints before publishing ownership. Each running profile keeps
+its reservations until VM and device recovery complete.
 
 Hardware setup
 --------------
@@ -147,6 +162,111 @@ gaming, Fedora development and workloads requiring the Linux kernel or its
 physical GPU drivers.  The GPU remains available to one driver/VM at a time;
 the normal display output from that GPU is available directly at the monitor.
 
+Managed consoles and guest agent
+--------------------------------
+
+Profiles may contain console=managed and agent=managed. For the console,
+retain one fbuf device in the VM configuration and omit its password. The
+runner replaces the RFB endpoint with a UNIX domain socket, selects mode
+0660 and defaults the maximum update frequency to 60 Hz. Set the fbuf
+fps option to another value from 10 through 120 if needed. The profile
+creates /var/run/bhyve-view/<vm>/console.sock and publishes readable state
+for administrator-group users. Bhyve monitor mode removes its socket
+endpoints by identity when the VM exits or reboots. The profile journal
+removes any remaining managed endpoints during recovery.
+
+agent=managed adds a modern virtio-console PCI device in the first unused
+slot from 8 through 28 on bus 0. If a virtio-console device already has a
+port named org.qemu.guest_agent.0, the runner keeps that port and rewrites
+its path to the root-only managed agent.sock. For an explicit fixed slot:
+
+    pci.0.8.0.device=virtio-console
+    pci.0.8.0.modern=true
+    pci.0.8.0.port.1.name=org.qemu.guest_agent.0
+    pci.0.8.0.port.1.path=/var/run/bhyve-view/fedora/agent.sock
+
+Install the qemu-guest-agent package in the guest and start its service.
+The desktop guest-agent client synchronizes the serial channel and supports
+bounded guest ping, information, shutdown and reboot operations. It uses
+a per-guest lock and the guest's own shutdown mechanism. For example:
+
+    sudo desktopctl vm-agent fedora info
+    sudo desktopctl vm-agent fedora shutdown
+
+VM Center runs unprivileged. Its native console handles raw and zlib
+rectangles, automatic resizing, keyboard and mouse input, fullscreen mode,
+and reconnects after a guest reboot. The viewer supports one connection per
+emulated console. Use vmcenter gaming to select the gaming profile, or
+vmcenter --start gaming to start it when stopped. For the other profiles,
+vmcenter lists configured and active VMs.
+
+Accelerated display for a GPU guest
+----------------------------------
+
+The gaming profile can leave out the emulated framebuffer and use the
+physical GPU output. For a streamed remote desktop, set:
+
+    agent=managed
+    stream_host=192.168.50.10
+    stream_app=Desktop
+
+Configure the guest and host on a private Ethernet segment. For example, if
+tap0 is the guest's management NIC and the subnet is available:
+
+    sudo desktop-net create bridge0 tap0
+    sudo ifconfig bridge0 inet 192.168.50.1/24
+
+Assign 192.168.50.10/24 to the guest's VirtIO management interface. Its
+Internet path can be supplied by an independent NIC, configured routing/NAT
+or the radio gateway described below. Keep the management stream on the
+direct private path.
+
+Install Sunshine in the GPU guest with the encoder appropriate to its
+NVIDIA or AMD/Intel driver. Use the guest desktop user's Sunshine service
+and complete its initial setup. VM Center launches the native Moonlight
+client for pairing and streaming; specify the guest address and its exported
+application. The stream can request up to 4K, 240 Hz, HDR, 4:4:4 color and
+hardware decoding. These settings are negotiated subject to the host and
+guest hardware, drivers, display modes and network throughput. Moonlight's
+performance overlay reports the actual video path. The physical GPU outputs
+and directly assigned USB controller provide the latency reference for gaming
+and VR. For simultaneous host desktop access and GPU streaming, the host
+needs its own usable display adapter.
+
+Moonlight port: https://www.freshports.org/games/moonlight-qt/
+Sunshine setup: https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2getting__started.html
+
+IVSHMEM-compatible shared memory
+--------------------------------
+
+An optional ivshmem device exports one private host/guest memory region
+without network transport or per-access MMIO emulation on a successfully
+mapped BAR. Use an unused PCI slot:
+
+    pci.0.10.0.device=ivshmem
+    pci.0.10.0.size=128M
+
+The size must be a power of two from 1 MiB through 512 MiB (default 64 MiB).
+The region is included in host memory admission, populated before other
+cooperating launches pass admission, and cleared at each guest boot.
+Bhyve presents PCI 1af4:1110 revision 1 with a 256-byte register BAR and
+a prefetchable 64-bit memory BAR at BAR2. Guest firmware may relocate or
+disable that BAR. The host device is /dev/vmm.io/<vm>.ivshmem, owned by the
+VM owner with mode 0600. On Linux, identify the guest PCI function using
+lspci -d 1af4:1110 and use its resource2 mapping with appropriate permissions.
+An application can mmap the named host device and guest BAR with the
+configured length and a shared, synchronized buffer protocol.
+
+The device implements the plain, polling-style IVSHMEM memory interface.
+Applications own their synchronization, buffer format and capture pipeline.
+The memory is VM-private device RAM, with a host mapping for an authorized
+process. GPU DMA into the region, peer interrupts, cross-VM servers, and
+live VM checkpoints with external writers require further implementation.
+A Linux/Windows capture producer and a FreeBSD client using a compatible
+shared-frame protocol remain hardware integration work.
+
+Specification: https://www.qemu.org/docs/master/specs/ivshmem-spec.html
+
 ZFS read working set
 --------------------
 
@@ -159,7 +279,7 @@ Install vmcache.py as /usr/local/sbin/vmcache or use the desktop installer.
 With cache_warm=2G in a VM profile, the runner pre-reads the hottest regions
 before the first guest boot. The tool checks that the backing store uses ZFS
 primarycache=all, coordinates with bhyve's memory admission lock, subtracts
-guest memory and the host reserve, and applies both a byte budget and a read
+guest memory, any IVSHMEM allocation and the host reserve, and applies both a byte budget and a read
 rate limit (512 MiB/s by default). The first run learns the working set.
 Use vmcache status to inspect ARC size, hits, misses and estimated reclaimable
 memory. A missing or invalid profile is skipped. ZFS remains responsible for
@@ -214,9 +334,9 @@ CachyOS and performance validation
 Install the correct NVIDIA driver for the kernel selected in CachyOS, and
 run cachyos-guest-setup.sh inside the guest. It installs the distribution's
 gaming meta packages using pacman, including Steam and Proton-CachyOS, along
-with Vulkan, I/O and network measurement tools. Keep the guest on a complete
-distribution upgrade cadence. Use the guest console or direct GPU output
-for gaming.
+with Vulkan, I/O and network measurement tools, the QEMU guest agent and
+Sunshine when available in the configured repositories. Keep the guest on a complete
+distribution upgrade cadence. Use direct GPU output or the accelerated GPU stream for gaming.
 
 Compare the same game and driver settings on native Linux and bhyve using
 MangoHud frame-time logging. Collect the median, 95th, 99th and 99.9th

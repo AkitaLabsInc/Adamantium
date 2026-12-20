@@ -104,6 +104,8 @@ struct pci_fbuf_softc {
 	char      *rfb_password;
 	int       rfb_port;
 	int       rfb_wait;
+	int       rfb_fps;
+	mode_t    rfb_mode;
 	int       vga_enabled;
 	int	  vga_full;
 
@@ -249,7 +251,7 @@ pci_fbuf_baraddr(struct pci_devinst *pi, int baridx, int enabled,
 static int
 pci_fbuf_parse_config(struct pci_fbuf_softc *sc, nvlist_t *nvl)
 {
-	const char *value;
+	const char *value, *errstr;
 	char *cp;
 
 	sc->rfb_wait = get_config_bool_node_default(nvl, "wait", false);
@@ -283,14 +285,18 @@ pci_fbuf_parse_config(struct pci_fbuf_softc *sc, nvlist_t *nvl)
 					    value);
 					return (-1);
 				}
-				sc->rfb_port = atoi(cp);
+				sc->rfb_port = strtonum(cp, 0, 65535, &errstr);
+				if (errstr != NULL) {
+					EPRINTLN("fbuf: invalid RFB port \"%s\"", cp);
+					return (-1);
+				}
 			} else if (*cp != '\0') {
 				EPRINTLN("fbuf: Invalid IPv6 address: \"%s\"",
 				    value);
 				return (-1);
 			}
 		} else if (strncmp("unix:", value, 5) == 0) {
-			if (strlen(value + 5) > SUNPATHLEN) {
+			if (strlen(value + 5) >= SUNPATHLEN) {
 				EPRINTLN(
 				    "fbuf: UNIX socket path too long: \"%s\"",
 				    value + 5);
@@ -306,7 +312,11 @@ pci_fbuf_parse_config(struct pci_fbuf_softc *sc, nvlist_t *nvl)
 			sc->rfb_family = AF_UNSPEC;
 			cp = strchr(value, ':');
 			if (cp == NULL) {
-				sc->rfb_port = atoi(value);
+				sc->rfb_port = strtonum(value, 0, 65535, &errstr);
+				if (errstr != NULL) {
+					EPRINTLN("fbuf: invalid RFB port \"%s\"", value);
+					return (-1);
+				}
 			} else {
 				sc->rfb_host = strndup(value, cp - value);
 				cp++;
@@ -316,9 +326,33 @@ pci_fbuf_parse_config(struct pci_fbuf_softc *sc, nvlist_t *nvl)
 					    value);
 					return (-1);
 				}
-				sc->rfb_port = atoi(cp);
+				sc->rfb_port = strtonum(cp, 0, 65535, &errstr);
+				if (errstr != NULL) {
+					EPRINTLN("fbuf: invalid RFB port \"%s\"", cp);
+					return (-1);
+				}
 			}
 		}
+	}
+
+	sc->rfb_fps = 30;
+	value = get_config_value_node(nvl, "fps");
+	if (value != NULL) {
+		sc->rfb_fps = strtonum(value, 10, 120, &errstr);
+		if (errstr != NULL) {
+			EPRINTLN("fbuf: fps must be between 10 and 120");
+			return (-1);
+		}
+	}
+	sc->rfb_mode = 0600;
+	value = get_config_value_node(nvl, "rfb_mode");
+	if (value != NULL) {
+		if (sc->rfb_family != AF_UNIX ||
+		    (strcmp(value, "0600") != 0 && strcmp(value, "0660") != 0)) {
+			EPRINTLN("fbuf: rfb_mode requires a UNIX socket and 0600 or 0660");
+			return (-1);
+		}
+		sc->rfb_mode = strtol(value, NULL, 8);
 	}
 
 	value = get_config_value_node(nvl, "vga");
@@ -338,12 +372,22 @@ pci_fbuf_parse_config(struct pci_fbuf_softc *sc, nvlist_t *nvl)
 	}
 
 	value = get_config_value_node(nvl, "w");
-	if (value != NULL)
-		sc->memregs.width = strtol(value, NULL, 10);
+	if (value != NULL) {
+		sc->memregs.width = strtonum(value, COLS_MIN, GC_COLS_MAX, &errstr);
+		if (errstr != NULL) {
+			EPRINTLN("fbuf: width must be between %u and %u", COLS_MIN, GC_COLS_MAX);
+			return (-1);
+		}
+	}
 
 	value = get_config_value_node(nvl, "h");
-	if (value != NULL)
-		sc->memregs.height = strtol(value, NULL, 10);
+	if (value != NULL) {
+		sc->memregs.height = strtonum(value, ROWS_MIN, GC_ROWS_MAX, &errstr);
+		if (errstr != NULL) {
+			EPRINTLN("fbuf: height must be between %u and %u", ROWS_MIN, GC_ROWS_MAX);
+			return (-1);
+		}
+	}
 
 	if (sc->memregs.width > GC_COLS_MAX ||
 	    sc->memregs.height > GC_ROWS_MAX) {
@@ -384,7 +428,8 @@ pci_fbuf_render(struct bhyvegc *gc, void *arg)
 	width = sc->memregs.width;
 	height = sc->memregs.height;
 	if (sc->gc_width != width || sc->gc_height != height) {
-		if (width > GC_COLS_MAX || height > GC_ROWS_MAX) {
+		if (width == 0 || height == 0 ||
+		    width > GC_COLS_MAX || height > GC_ROWS_MAX) {
 			/* Ignore an invalid resolution. */
 			pthread_mutex_unlock(&sc->mtx);
 		} else {
@@ -469,7 +514,7 @@ pci_fbuf_init(struct pci_devinst *pi, nvlist_t *nvl)
 	memset((void *)sc->fb_base, 0, FB_SIZE);
 
 	error = rfb_init(sc->rfb_family, sc->rfb_host, sc->rfb_port,
-	    sc->rfb_wait, sc->rfb_password);
+	    sc->rfb_wait, sc->rfb_password, sc->rfb_fps, sc->rfb_mode);
 done:
 	if (error) {
 		pthread_mutex_destroy(&sc->mtx);

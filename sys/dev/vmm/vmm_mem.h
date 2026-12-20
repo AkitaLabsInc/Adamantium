@@ -23,6 +23,7 @@ enum {
         VM_BOOTROM = VM_MAXSYSMEM,
         VM_FRAMEBUFFER,
         VM_PCIROM,
+        VM_IVSHMEM,
         VM_MEMSEG_END
 };
 

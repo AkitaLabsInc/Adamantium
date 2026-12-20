@@ -25,6 +25,9 @@ DESKTOP=	desktop/setup.sh \
 		desktop/linuxbox.py \
 		desktop/linuxbox-create.sh \
 		desktop/disks.py \
+		desktop/vmcenter.py \
+		desktop/rfbclient.py \
+		desktop/vmagent.py \
 		desktop/sudo-wheel.conf \
 		desktop/nvidia.conf \
 		desktop/pulse.conf \
@@ -36,6 +39,7 @@ DESKTOP=	desktop/setup.sh \
 		desktop/bluetooth.desktop \
 		desktop/communications.desktop \
 		desktop/gaming.desktop \
+		desktop/vmcenter.desktop \
 		desktop/updates.desktop \
 		desktop/README.md \
 		desktop/TODO.md

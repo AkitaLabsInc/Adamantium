@@ -19,7 +19,7 @@ root_required()
 
 usage()
 {
-	fail 'usage: desktopctl status|devices|radios|wifi status|wifi scan interface|wifi reconnect interface|ble-scan node [legacy|extended|coded]|vm-cache|audio|audio-latency [auto|frames]|graphics|updates|upgrade|sleep|hibernate|vm profile|vm-start profile'
+	fail 'usage: desktopctl status|devices|radios|wifi status|wifi scan interface|wifi reconnect interface|wifi recover interface|ble-scan node [auto|legacy|extended|coded]|vm-cache|audio|audio-latency [auto|frames]|graphics|updates|upgrade|sleep|hibernate|vm profile|vm-start profile|vm-check profile|vm-log profile|vm-recover vm-name|vm-agent vm-name action'
 }
 
 check_sleep()
@@ -40,6 +40,46 @@ check_sleep()
 	if sysctl -a 2>/dev/null | awk '/^dev\.ppt\.[0-9]+\.vm: / && NF > 1 { active=1 } END { exit !active }'; then
 		fail 'a guest owns PCI devices. Shut down that guest before sleeping'
 	fi
+}
+
+known_wlan()
+{
+	case "$1" in
+	''|-*|*[!a-zA-Z0-9_.-]*) return 1 ;;
+	esac
+	if ifconfig -g wlan 2>/dev/null | grep -Fxq "$1"; then
+		return 0
+	fi
+	sysrc -a 2>/dev/null | awk -v iface="$1" '
+	    /^wlans_[a-zA-Z0-9_]+:/ {
+	        sub(/^[^:]+:[[:space:]]*/, "");
+	        for (i = 1; i <= NF; i++) if ($i == iface) found = 1;
+	    }
+	    END { exit !found }'
+}
+
+wifi_recover()
+{
+	local iface="$1" status
+	known_wlan "$iface" || fail 'select a configured wireless interface'
+	if ! ifconfig "$iface" >/dev/null 2>&1; then
+		service netif start "$iface" || fail "cannot recreate $iface"
+	fi
+	status=$(timeout 2 wpa_cli -i "$iface" status 2>/dev/null) || status=
+	if printf '%s\n' "$status" | grep -qx 'wpa_state=COMPLETED'; then
+		return 0
+	fi
+	if printf '%s\n' "$status" | grep -Eq '^wpa_state=(SCANNING|ASSOCIATING|ASSOCIATED|4WAY_HANDSHAKE|GROUP_HANDSHAKE)$'; then
+		return 0
+	fi
+	if ! printf '%s\n' "$status" | grep -q '^wpa_state='; then
+		service netif start "$iface" || fail "cannot restore $iface"
+	fi
+	status=$(timeout 5 wpa_cli -i "$iface" reassociate) ||
+	    fail "cannot request reassociation on $iface"
+	printf '%s\n' "$status"
+	printf '%s\n' "$status" | grep -qx OK ||
+	    fail "reassociation request failed on $iface"
 }
 
 wifi_status()
@@ -116,9 +156,13 @@ wifi)
 		[ "$#" -le 2 ] || usage
 		wifi_status
 		;;
-	scan|reconnect)
+	scan|reconnect|recover)
 		[ "$#" -eq 3 ] || usage
 		root_required
+		if [ "$2" = recover ]; then
+			wifi_recover "$3"
+			exit 0
+		fi
 		ifconfig -g wlan | grep -Fxq "$3" || fail 'select a current wireless interface'
 		if [ "$2" = scan ]; then
 			exec ifconfig -v "$3" scan
@@ -131,7 +175,11 @@ wifi)
 ble-scan)
 	[ "$#" -ge 2 ] && [ "$#" -le 3 ] || usage
 	root_required
-	case "${3:-legacy}" in
+	case "${2:-}" in
+	''|.|..|-*|*[!a-zA-Z0-9_.-]*) fail 'invalid Bluetooth controller name' ;;
+	esac
+	case "${3:-auto}" in
+	auto) set -- "$2" -A ;;
 	legacy) set -- "$2" ;;
 	extended) set -- "$2" -E ;;
 	coded) set -- "$2" -E -c ;;
@@ -139,7 +187,10 @@ ble-scan)
 	esac
 	node=$1
 	shift
-	hccontrol -n "$node" le_enable enable
+	install -d -m 0700 /var/run/freebsd-desktop-ble
+	exec 9> "/var/run/freebsd-desktop-ble/$node.lock"
+	lockf -t 0 9 || fail 'a managed scan is already running on this controller'
+	hccontrol -n "$node" le_enable enable || :
 	exec hccontrol -n "$node" le_scan -v -n 0 -t 10 "$@"
 	;;
 updates|upgrade)
@@ -175,7 +226,20 @@ hibernate)
 	*) fail 'firmware hibernation is unavailable on this system' ;;
 	esac
 	;;
-vm|vm-start)
+vm-agent|vm-recover)
+	root_required
+	case "${2:-}" in
+	''|.|..|-*|*[!a-zA-Z0-9_.-]*) fail 'invalid VM name' ;;
+	esac
+	if [ "$1" = vm-recover ]; then
+		[ "$#" -eq 2 ] || usage
+		exec /usr/local/sbin/vmprofile recover "$2"
+	fi
+	[ "$#" -eq 3 ] || usage
+	case "$3" in ping|info|shutdown|reboot) ;; *) usage ;; esac
+	exec /usr/local/libexec/freebsd-desktop/vmagent.py "$2" "$3"
+	;;
+vm|vm-start|vm-check|vm-log)
 	[ "$#" -eq 2 ] || usage
 	root_required
 	case "$2" in
@@ -183,9 +247,15 @@ vm|vm-start)
 	esac
 	profile="/etc/bhyve/$2.profile"
 	[ -r "$profile" ] || fail "configure $profile using /usr/share/examples/bhyve/README.profile"
-	if [ "$1" = vm ]; then
-		exec /usr/local/sbin/vmprofile run "$profile"
-	fi
+	case "$1" in
+	vm) exec /usr/local/sbin/vmprofile run "$profile" ;;
+	vm-check) exec /usr/local/sbin/vmprofile check "$profile" ;;
+	vm-log)
+		log="/var/log/freebsd-desktop-vms/$2.log"
+		[ -r "$log" ] || fail "no launch log for $2"
+		exec tail -n 200 "$log"
+		;;
+	esac
 	# A supervisor PID file prevents multiple automatic launches of the same
 	# profile. The runner still enforces exclusive PCI ownership and recovery.
 	install -d -m 0700 /var/run/freebsd-desktop-vms /var/log/freebsd-desktop-vms

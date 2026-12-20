@@ -478,6 +478,27 @@ netbe_send(struct net_backend *be, const struct iovec *iov, int iovcnt)
 	return (be->send(be, iov, iovcnt));
 }
 
+/*
+ * Frontends with a bounded TX batch can defer an expensive backend sync.
+ * The packet contents have been consumed when this function returns.
+ */
+ssize_t
+netbe_send_deferred(struct net_backend *be, const struct iovec *iov,
+    int iovcnt)
+{
+	if (be->send_deferred != NULL)
+		return (be->send_deferred(be, iov, iovcnt));
+	return (be->send(be, iov, iovcnt));
+}
+
+int
+netbe_tx_flush(struct net_backend *be)
+{
+	if (be != NULL && be->tx_flush != NULL)
+		return (be->tx_flush(be));
+	return (0);
+}
+
 ssize_t
 netbe_peek_recvlen(struct net_backend *be)
 {

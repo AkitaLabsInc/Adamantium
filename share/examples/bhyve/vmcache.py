@@ -119,6 +119,8 @@ def warm_disk(path, profile_path, budget, needed, rate):
     path = os.path.abspath(path)
     disk_fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
     try:
+        if stat.S_ISREG(os.fstat(disk_fd).st_mode):
+            fcntl.flock(disk_fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         media_size, sector = disk_geometry(path, disk_fd)
         hint_fd = os.open(profile_path, os.O_RDONLY | os.O_NONBLOCK |
                           os.O_CLOEXEC | os.O_NOFOLLOW)
@@ -165,7 +167,15 @@ def warm(args):
                         if re.fullmatch(r"domains\.[0-9]+\.size", key))
     guest_memory = max(guest_memory, domain_memory)
     reserve = size(config.get("memory.host_reserve", "4G"))
-    needed = guest_memory + reserve
+    shared_regions = [size(config.get(key.removesuffix(".device") + ".size", "64M"))
+                      for key, value in config.items()
+                      if re.fullmatch(r"pci\.[0-9]+\.[0-9]+\.[0-9]+\.device", key)
+                      and value == "ivshmem"]
+    if len(shared_regions) > 1 or any(
+            region < CHUNK or region > 512 * CHUNK or region & (region - 1)
+            for region in shared_regions):
+        raise ValueError("invalid ivshmem region")
+    needed = guest_memory + reserve + sum(shared_regions)
     # Coordinate with bhyve's existing memory admission check.
     lock = os.open("/var/run/bhyve-memory.lock", os.O_RDWR | os.O_CREAT |
                    os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)

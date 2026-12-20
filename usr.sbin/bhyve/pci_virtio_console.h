@@ -8,6 +8,7 @@
 #define _PCI_VIRTIO_CONSOLE_H_
 
 void pci_vtcon_set_cleanup_fd(int fd);
+int pci_vtcon_register_cleanup(int dirfd, const char *path);
 int pci_vtcon_monitor_collect(int fd);
 void pci_vtcon_monitor_cleanup(void);
 

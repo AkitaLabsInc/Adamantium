@@ -25,6 +25,7 @@
  * EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+#include <sys/param.h>
 #include <net/if.h>
 #include <net/netmap.h>
 #include <net/netmap_virt.h>
@@ -32,6 +33,7 @@
 #include <net/netmap_user.h>
 
 #include <assert.h>
+#include <errno.h>
 
 #include "debug.h"
 #include "iov.h"
@@ -51,6 +53,7 @@ struct netmap_priv {
 	uint16_t memid;
 	struct netmap_ring *rx;
 	struct netmap_ring *tx;
+	bool tx_pending;
 	struct mevent *mevp;
 	net_be_rxeof_t cb;
 	void *cb_param;
@@ -168,84 +171,100 @@ netmap_cleanup(struct net_backend *be)
 	be->fd = -1;
 }
 
-static ssize_t
-netmap_send(struct net_backend *be, const struct iovec *iov,
-	    int iovcnt)
+static int
+netmap_tx_sync(struct net_backend *be)
 {
 	struct netmap_priv *priv = NET_BE_PRIV(be);
-	struct netmap_ring *ring;
-	ssize_t totlen = 0;
-	int nm_buf_size;
-	int nm_buf_len;
+	int error;
+
+	do {
+		error = ioctl(be->fd, NIOCTXSYNC, NULL);
+	} while (error < 0 && errno == EINTR);
+	if (error == 0)
+		priv->tx_pending = false;
+	return (error);
+}
+
+static int
+netmap_tx_flush(struct net_backend *be)
+{
+	struct netmap_priv *priv = NET_BE_PRIV(be);
+
+	return (priv->tx_pending ? netmap_tx_sync(be) : 0);
+}
+
+static ssize_t
+netmap_send_packet(struct net_backend *be, const struct iovec *iov, int iovcnt,
+    bool deferred)
+{
+	struct netmap_priv *priv = NET_BE_PRIV(be);
+	struct netmap_ring *ring = priv->tx;
+	struct netmap_slot *slot;
+	const uint8_t *src;
+	uint8_t *buf;
+	size_t total, needed, used, len, copy;
 	uint32_t head;
-	uint8_t *nm_buf;
-	int j;
+	int i;
 
-	ring = priv->tx;
-	head = ring->head;
-	if (head == ring->tail) {
-		EPRINTLN("No space, drop %zu bytes", count_iov(iov, iovcnt));
-		goto txsync;
-	}
-	nm_buf = NETMAP_BUF(ring, ring->slot[head].buf_idx);
-	nm_buf_size = ring->nr_buf_size;
-	nm_buf_len = 0;
-
-	for (j = 0; j < iovcnt; j++) {
-		uint8_t *iov_frag_buf = iov[j].iov_base;
-		int iov_frag_size = iov[j].iov_len;
-
-		totlen += iov_frag_size;
-
-		/*
-		 * Split each iovec fragment over more netmap slots, if
-		 * necessary.
-		 */
-		for (;;) {
-			int copylen;
-
-			copylen = iov_frag_size < nm_buf_size ? iov_frag_size : nm_buf_size;
-			memcpy(nm_buf, iov_frag_buf, copylen);
-
-			iov_frag_buf += copylen;
-			iov_frag_size -= copylen;
-			nm_buf += copylen;
-			nm_buf_size -= copylen;
-			nm_buf_len += copylen;
-
-			if (iov_frag_size == 0) {
-				break;
-			}
-
-			ring->slot[head].len = nm_buf_len;
-			ring->slot[head].flags = NS_MOREFRAG;
-			head = nm_ring_next(ring, head);
-			if (head == ring->tail) {
-				/*
-				 * We ran out of netmap slots while
-				 * splitting the iovec fragments.
-				 */
-				EPRINTLN("No space, drop %zu bytes",
-				    count_iov(iov, iovcnt));
-				goto txsync;
-			}
-			nm_buf = NETMAP_BUF(ring, ring->slot[head].buf_idx);
-			nm_buf_size = ring->nr_buf_size;
-			nm_buf_len = 0;
+	total = count_iov(iov, iovcnt);
+	if (total == 0)
+		return (0);
+	needed = howmany(total, ring->nr_buf_size);
+	/*
+	 * Reclaim space before dropping a packet. Reserve every fragment
+	 * before modifying any slots, so no partial packet is published.
+	 */
+	if (needed > nm_ring_space(ring)) {
+		if (netmap_tx_sync(be) < 0)
+			return (-1);
+		if (needed > nm_ring_space(ring)) {
+			errno = ENOBUFS;
+			return (-1);
 		}
 	}
 
-	/* Complete the last slot, which must not have NS_MOREFRAG set. */
-	ring->slot[head].len = nm_buf_len;
-	ring->slot[head].flags = 0;
-	head = nm_ring_next(ring, head);
+	head = ring->head;
+	slot = &ring->slot[head];
+	buf = (uint8_t *)NETMAP_BUF(ring, slot->buf_idx);
+	used = 0;
+	for (i = 0; i < iovcnt; i++) {
+		src = iov[i].iov_base;
+		len = iov[i].iov_len;
+		while (len > 0) {
+			if (used == ring->nr_buf_size) {
+				slot->len = used;
+				slot->flags = NS_MOREFRAG;
+				head = nm_ring_next(ring, head);
+				slot = &ring->slot[head];
+				buf = (uint8_t *)NETMAP_BUF(ring, slot->buf_idx);
+				used = 0;
+			}
+			copy = MIN(len, ring->nr_buf_size - used);
+			memcpy(buf + used, src, copy);
+			src += copy;
+			len -= copy;
+			used += copy;
+		}
+	}
+	slot->len = used;
+	slot->flags = 0;
+	ring->head = ring->cur = nm_ring_next(ring, head);
+	priv->tx_pending = true;
+	if (!deferred && netmap_tx_sync(be) < 0)
+		return (-1);
+	return (total);
+}
 
-	/* Now update ring->head and ring->cur. */
-	ring->head = ring->cur = head;
-txsync:
-	ioctl(be->fd, NIOCTXSYNC, NULL);
+static ssize_t
+netmap_send(struct net_backend *be, const struct iovec *iov, int iovcnt)
+{
+	return (netmap_send_packet(be, iov, iovcnt, false));
+}
 
-	return (totlen);
+static ssize_t
+netmap_send_deferred(struct net_backend *be, const struct iovec *iov, int iovcnt)
+{
+	return (netmap_send_packet(be, iov, iovcnt, true));
 }
 
 static ssize_t
@@ -368,6 +387,8 @@ static struct net_backend netmap_backend = {
 	.init = netmap_init,
 	.cleanup = netmap_cleanup,
 	.send = netmap_send,
+	.send_deferred = netmap_send_deferred,
+	.tx_flush = netmap_tx_flush,
 	.peek_recvlen = netmap_peek_recvlen,
 	.recv = netmap_recv,
 	.recv_enable = netmap_recv_enable,
@@ -383,6 +404,8 @@ static struct net_backend vale_backend = {
 	.init = netmap_init,
 	.cleanup = netmap_cleanup,
 	.send = netmap_send,
+	.send_deferred = netmap_send_deferred,
+	.tx_flush = netmap_tx_flush,
 	.peek_recvlen = netmap_peek_recvlen,
 	.recv = netmap_recv,
 	.recv_enable = netmap_recv_enable,

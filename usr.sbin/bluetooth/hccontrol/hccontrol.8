@@ -161,6 +161,11 @@ controllers.
 .It Cm LE_Scan
 Discover nearby LE advertising devices.
 The
+.Fl A
+option selects extended scanning and the coded PHY according to the
+controller's supported LE features, with legacy scanning for controllers
+that lack extended advertising.
+The
 .Fl E
 option selects extended scanning, and
 .Fl c

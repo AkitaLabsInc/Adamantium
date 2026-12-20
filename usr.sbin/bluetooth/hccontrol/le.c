@@ -855,14 +855,18 @@ le_scan(int s, int argc, char *argv[])
 	int64_t deadline, now;
 	int ch, duration = 10, count = 1, printed = 0, n, result, stop_result;
 	int enable_ocf, enable_size, saved_errno;
-	bool active = false, extended = false, coded = false, verbose = false;
+	bool active = false, automatic = false, extended = false, coded = false;
+	bool verbose = false;
 
 	optreset = 1;
 	optind = 0;
-	while ((ch = getopt(argc, argv, "aEcn:t:v")) != -1) {
+	while ((ch = getopt(argc, argv, "aAEcn:t:v")) != -1) {
 		switch (ch) {
 		case 'a':
 			active = true;
+			break;
+		case 'A':
+			automatic = true;
 			break;
 		case 'E':
 			extended = true;
@@ -887,14 +891,15 @@ le_scan(int s, int argc, char *argv[])
 			return (USAGE);
 		}
 	}
-	if (optind != argc || (coded && !extended))
+	if (optind != argc || (coded && !extended) ||
+	    (automatic && (extended || coded)))
 		return (USAGE);
 	if (count == 0)
 		count = INT_MAX;
 
-	if (extended) {
+	if (automatic || extended) {
 		ng_hci_le_read_local_supported_features_rp features;
-		uint64_t required = NG_HCI_LE_FEATURE_EXT_ADV;
+		uint64_t supported, required = NG_HCI_LE_FEATURE_EXT_ADV;
 
 		if (coded)
 			required |= NG_HCI_LE_FEATURE_CODED_PHY;
@@ -903,11 +908,19 @@ le_scan(int s, int argc, char *argv[])
 		    NG_HCI_OCF_LE_READ_LOCAL_SUPPORTED_FEATURES),
 		    (void *)&features, &n) == ERROR)
 			return (ERROR);
-		if (n != sizeof(features) || features.status != 0 ||
-		    (le64toh(features.le_features) & required) != required) {
+		if (n != sizeof(features) || features.status != 0)
+			return (FAILED);
+		supported = le64toh(features.le_features);
+		if (automatic) {
+			extended = (supported & NG_HCI_LE_FEATURE_EXT_ADV) != 0;
+			coded = extended &&
+			    (supported & NG_HCI_LE_FEATURE_CODED_PHY) != 0;
+		} else if ((supported & required) != required) {
 			fprintf(stderr, "Controller lacks requested LE scan features\n");
 			return (FAILED);
 		}
+	}
+	if (extended) {
 		ext.scanning_phys = NG_HCI_LE_SCAN_PHY_1M;
 		ext.phys[0].scan_type = active;
 		ext.phys[0].scan_interval = htole16(160);
@@ -1562,7 +1575,7 @@ struct hci_command le_commands[] = {
   },
   {
 	  "le_scan",
-	  "le_scan [-a] [-E [-c]] [-v] [-n reports] [-t seconds]\n"
+	  "le_scan [-a] [-A | -E [-c]] [-v] [-n reports] [-t seconds]\n"
 	  "Do an LE scan",
 	  &le_scan
   },

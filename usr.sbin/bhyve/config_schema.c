@@ -77,6 +77,7 @@ static const struct config_option config_options[] = {
 	{ "pci.B.S.F.port.N.sync", CONFIG_OPTION_BOOL },
 	{ "pci.B.S.F.port.N.direct", CONFIG_OPTION_BOOL },
 	{ "pci.B.S.F.port.N.ro", CONFIG_OPTION_BOOL },
+	{ "pci.B.S.F.port.N.file_lock", CONFIG_OPTION_BOOL },
 	{ "pci.B.S.F.port.N.sectorsize", CONFIG_OPTION_STRING },
 	{ "pci.B.S.F.port.N.nmrr", CONFIG_OPTION_INTEGER },
 	{ "pci.B.S.F.port.N.ser", CONFIG_OPTION_STRING },
@@ -100,6 +101,9 @@ static const struct config_option config_options[] = {
 	{ "pci.B.S.F.rec", CONFIG_OPTION_STRING },
 
 	{ "pci.B.S.F.serial", CONFIG_OPTION_STRING },
+	{ "pci.B.S.F.rfb", CONFIG_OPTION_STRING },
+	{ "pci.B.S.F.rfb_mode", CONFIG_OPTION_STRING },
+	{ "pci.B.S.F.fps", CONFIG_OPTION_INTEGER },
 	{ "pci.B.S.F.sharename", CONFIG_OPTION_STRING },
 	{ "pci.B.S.F.port.N.name", CONFIG_OPTION_STRING },
 

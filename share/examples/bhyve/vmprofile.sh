@@ -11,6 +11,7 @@ runtime=/var/run/bhyve-profile
 shared_active=$runtime/active
 active=$shared_active
 vmmdev=/dev/vmm
+view_root=/var/run/bhyve-view
 
 say()
 {
@@ -52,12 +53,33 @@ read_profile()
 {
 	vm_name= config= devices= resets= snapshots= jails= prepare= restore= host_cores=
 	cache_warm= irq_cpus=
+	console=off agent=off stream_host= stream_app=Desktop
 	while IFS= read -r line || [ -n "$line" ]; do
 		value=${line#*=}
 		case "$line" in
 		''|\#*) continue ;;
 		vm=*) vm_name=$value ;;
 		config=*) config=$value ;;
+		console=*)
+			case "$value" in managed|off) console=$value ;;
+			*) die "invalid console mode: $value" ;; esac
+			;;
+		agent=*)
+			case "$value" in managed|off) agent=$value ;;
+			*) die "invalid agent mode: $value" ;; esac
+			;;
+		stream_host=*)
+			case "$value" in
+			''|-*|*[!a-zA-Z0-9.:_%-]*)
+				die "invalid stream host: $value" ;;
+			esac
+			stream_host=$value
+			;;
+		stream_app=*)
+			case "$value" in ''|-*|*[[:cntrl:]]*) die "invalid stream application" ;; esac
+			[ "${#value}" -le 128 ] || die "stream application name is too long"
+			stream_app=$value
+			;;
 		cache_warm=*)
 			printf '%s\n' "$value" | grep -Eq '^[0-9]+[KMGTPE]?$' ||
 			    die "invalid cache_warm size: $value"
@@ -356,6 +378,221 @@ $pins"
 	say "$pins"
 }
 
+# Managed view sockets are in a group-readable, administrator-owned directory.
+# Keep the expanded private bhyve configuration in the recovery journal.
+configure_view()
+{
+	view_dir="$view_root/$vm_name"
+	view_enabled=
+	if [ "$console" = off ] && [ "$agent" = off ] && [ -z "$stream_host" ]; then
+		return 0
+	fi
+	view_enabled=1
+	[ "${#view_dir}" -le 89 ] || die "VM name is too long for managed sockets"
+	[ ! -e "$view_dir" ] && [ ! -L "$view_dir" ] ||
+	    die "managed view directory already exists: $view_dir"
+
+	config_dump=$(printf '%s\n' "$config_dump" | awk -F= \
+	    -v dir="$view_dir" -v console="$console" -v agent="$agent" '
+		function setting(k) { return k in cfg ? cfg[k] : ""; }
+		index($0, "=") > 0 && $0 !~ /^#/ {
+		    key = $1; value = substr($0, index($0,"=")+1);
+		    if (!(key in cfg)) keys[++n] = key;
+		    cfg[key] = value;
+		    if (key ~ /^pci\.[0-9]+\.[0-9]+\.[0-9]+\./) {
+		        split(key, a, ".");
+		        prefix = a[1] "." a[2] "." a[3] "." a[4];
+		        slots[prefix] = 1;
+		        if (a[2] == 0) occupied[a[3]] = 1;
+		    }
+		}
+		END {
+		    for (key in slots) {
+		        if (setting(key ".device") == "fbuf") {
+		            fb = key; frames++;
+		        }
+		        if (setting(key ".device") == "virtio-console")
+		            for (i = 0; i < 16; i++)
+		                if (setting(key ".port." i ".name") == "org.qemu.guest_agent.0") {
+		                    qga = key ".port." i; agents++;
+		                }
+		    }
+		    if (console == "managed") {
+		        if (frames != 1 || ((fb ".password") in cfg)) exit 1;
+		        cfg[fb ".rfb"] = "unix:" dir "/console.sock";
+		        cfg[fb ".rfb_mode"] = "0660";
+		        delete cfg[fb ".tcp"];
+		        if (!((fb ".fps") in cfg)) cfg[fb ".fps"] = "60";
+		        if (cfg[fb ".fps"] !~ /^[0-9]+$/ ||
+		            cfg[fb ".fps"] + 0 < 10 || cfg[fb ".fps"] + 0 > 120) exit 1;
+		    }
+		    if (agent == "managed") {
+		        if (agents > 1) exit 1;
+		        if (agents == 0) {
+		            for (i = 8; i <= 28 && (i in occupied); i++) {}
+		            if (i > 28) exit 1;
+		            dev = "pci.0." i ".0";
+		            cfg[dev ".device"] = "virtio-console";
+		            cfg[dev ".modern"] = "true";
+		            qga = dev ".port.1";
+		            cfg[qga ".name"] = "org.qemu.guest_agent.0";
+		        }
+		        cfg[qga ".path"] = dir "/agent.sock";
+		    }
+		    # Preserve the ordering of existing settings, then append new keys.
+		    for (i = 1; i <= n; i++) {
+		        key = keys[i];
+		        if (key in cfg) { print key "=" cfg[key]; delete cfg[key]; }
+		    }
+		    for (key in cfg) print key "=" cfg[key];
+		}') || die "managed console needs one passwordless fbuf and managed agent needs an available PCI slot or one named port"
+}
+
+publish_view()
+{
+	local phase="$1" temp dir
+	[ -f "$active/view" ] || return 0
+	dir="$view_root/$vm_name"
+	[ -d "$dir" ] && [ ! -L "$dir" ] || return 1
+	temp=$(mktemp "$dir/state.XXXXXX") || return 1
+	if ! { cat "$active/view" && printf 'phase=%s\n' "$phase"; } > "$temp" ||
+	    ! chgrp wheel "$temp" || ! chmod 0640 "$temp" ||
+	    ! mv -f "$temp" "$dir/state"; then
+		rm -f "$temp"
+		return 1
+	fi
+}
+
+create_view()
+{
+	[ -n "$view_enabled" ] || return 0
+	[ ! -L "$view_root" ] || die "invalid managed view root"
+	install -d -o root -g wheel -m 0750 "$view_root" ||
+	    die "cannot create managed view root"
+	mkdir -m 0750 "$view_dir" || die "cannot create managed view directory"
+	chgrp wheel "$view_dir" && chmod 2750 "$view_dir" ||
+	    die "cannot set managed view permissions"
+	publish_view starting || die "cannot publish managed view state"
+}
+
+remove_view()
+{
+	local dir="$view_root/$vm_name" endpoint
+	[ -f "$active/view" ] && [ -e "$dir" ] || return 0
+	[ -d "$dir" ] && [ ! -L "$dir" ] || return 1
+	for endpoint in "$dir/console.sock" "$dir/agent.sock"; do
+		[ -e "$endpoint" ] || [ -L "$endpoint" ] || continue
+		[ -S "$endpoint" ] && [ ! -L "$endpoint" ] || return 1
+		rm -f "$endpoint" || return 1
+	done
+	rm -f "$dir/state" "$dir/agent.lock" || return 1
+	find "$dir" -maxdepth 1 -type f -name 'state.*' -delete || return 1
+	rmdir "$dir"
+}
+
+# Protect profile-managed storage and endpoints in addition to PCI functions.
+# A shared read-only disk may be used by multiple profiles. Record both the
+# canonical pathname and inode so symlinks and hard links cannot evade this.
+profile_resources()
+(
+	local dump="$1" entries line kind access path canonical parent identity tab
+	tab=$(printf '\t')
+	entries=$(printf '%s\n' "$dump" | awk -F= '
+	    function add(kind, mode, value) {
+	        if (value == "") return;
+	        if (value ~ /[[:cntrl:]]/) exit 1;
+	        printf "%s\t%s\t%s\n", kind, mode, value;
+	    }
+	    {
+	        key = $1; cfg[key] = substr($0, index($0,"=")+1);
+	        if (key ~ /^pci\.[0-9]+\.[0-9]+\.[0-9]+\.device$/) {
+	            sub(/\.device$/, "", key); devices[key] = 1;
+	        }
+	    }
+	    END {
+	        add("file", "w", cfg["bootvars"]);
+	        for (dev in devices) {
+	            type = cfg[dev ".device"];
+	            if (type == "virtio-blk" || type == "nvme") {
+	                add("file", tolower(cfg[dev ".ro"]) ~ /^(true|yes|on|1)$/ ? "r" : "w", cfg[dev ".path"]);
+	                add("new", "w", cfg[dev ".cache_profile"]);
+	            } else if (type == "ahci" || type == "ahci-hd" || type == "ahci-cd") {
+	                for (i = 0; i < 32; i++) {
+	                    port = dev ".port." i;
+	                    readonly = cfg[port ".type"] == "cd" || type == "ahci-cd" ||
+	                        tolower(cfg[port ".ro"]) ~ /^(true|yes|on|1)$/;
+	                    add("file", readonly ? "r" : "w", cfg[port ".path"]);
+	                    add("new", "w", cfg[port ".cache_profile"]);
+	                }
+	            } else if (type == "virtio-input") {
+	                add("file", "w", cfg[dev ".path"]);
+	            } else if (type == "virtio-net" || type == "e1000") {
+	                backend = cfg[dev ".backend"];
+	                kind = cfg[dev ".type"];
+	                # Slirp has its own stack and netgraph uses named hooks.
+	                if (kind ~ /^netgraph/ || backend ~ /^netgraph/) {
+	                    if (cfg[dev ".path"] != "" && cfg[dev ".peerhook"] != "")
+	                        add("net", "w", cfg[dev ".path"] ":" cfg[dev ".peerhook"]);
+	                    add("netgraph-socket", "w", cfg[dev ".socket"]);
+	                } else if (kind !~ /^slirp/ && backend !~ /^slirp/)
+	                    add("net", "w", backend);
+	            } else if (type == "virtio-console") {
+	                for (i = 0; i < 16; i++)
+	                    add("new", "w", cfg[dev ".port." i ".path"]);
+	            } else if (type == "fbuf") {
+	                rfb = cfg[dev ".rfb"];
+	                if (rfb == "") rfb = cfg[dev ".tcp"];
+	                if (rfb ~ /^unix:/) add("new", "w", substr(rfb,6));
+	                else add("rfb", "w", rfb == "" ? "127.0.0.1:5900" : rfb);
+	            }
+	        }
+	    }') || exit 1
+	while IFS= read -r line; do
+		[ -n "$line" ] || continue
+		kind=${line%%"$tab"*}
+		line=${line#*"$tab"}
+		access=${line%%"$tab"*}
+		path=${line#*"$tab"}
+		case "$kind" in
+		net|rfb|netgraph-socket)
+			printf '%s\t%s:%s\n' "$access" "$kind" "$path"
+			continue
+			;;
+		esac
+		# Managed endpoints are already exclusive by VM name.
+		if [ "$kind" = new ]; then
+			case "$path" in
+			"$view_root"/*/console.sock|"$view_root"/*/agent.sock) continue ;;
+			esac
+		fi
+		if [ -e "$path" ]; then
+			canonical=$(realpath "$path") || exit 1
+			identity=$(stat -L -f '%d:%i' "$canonical") || exit 1
+			printf '%s\tinode:%s\n' "$access" "$identity"
+		else
+			parent=$(realpath "$(dirname -- "$path")") || exit 1
+			canonical="$parent/$(basename -- "$path")"
+		fi
+		printf '%s\tpath:%s\n' "$access" "$canonical"
+	done <<EOF
+$entries
+EOF
+)
+
+prepare_resources()
+{
+	resources=$(profile_resources "$config_dump") ||
+	    die "cannot identify configured VM storage or endpoints"
+	duplicate=$(printf '%s\n' "$resources" | awk -F '\t' '
+	    NF == 2 {
+	        if ($2 in seen && ($1 == "w" || seen[$2] == "w")) {
+	            print $2; exit
+	        }
+	        seen[$2] = $1;
+	    }')
+	[ -z "$duplicate" ] || die "profile repeats exclusive resource $duplicate"
+}
+
 preflight()
 {
 	local entry device driver id selected expected firmware
@@ -370,7 +607,9 @@ preflight()
 	firmware=$(printf '%s\n' "$config_dump" | sed -n 's/^bootrom=//p')
 	[ -n "$firmware" ] && [ -r "$firmware" ] ||
 	    die "a readable UEFI boot ROM is required for monitor mode"
+	configure_view
 	plan_cpus
+	prepare_resources
 	selected=$(printf '%s\n' "$config_dump" | awk -F= '
 	    $1 ~ /^pci\.[0-9]+\.[0-9]+\.[0-9]+\.(device|bus|slot|func|pptdev)$/ {
 	        split($1, a, "."); key = a[2] "." a[3] "." a[4];
@@ -557,6 +796,7 @@ recover_session()
 		say "VM $vm_name is still present; shut it down before recovery"
 		return 1
 	fi
+	publish_view recovering || :
 	stop_jails || failed=1
 	if [ -f "$active/needs-reset" ]; then
 		records=$(cat "$active/devices") || return 1
@@ -571,13 +811,15 @@ recover_session()
 		rm -f "$active/needs-restore" || return 1
 	fi
 	[ "$failed" -eq 0 ] || return 1
+	remove_view || return 1
 	# Retire the entire journal atomically after all recovery actions succeed.
 	completed=$(mktemp -d "$runtime/completed.XXXXXX") || return 1
 	mv "$active" "$completed/active" || return 1
 	rm -f "$completed/active/vm" "$completed/active/config" \
 	    "$completed/active/devices" "$completed/active/resets" \
 	    "$completed/active/jails" "$completed/active/restore" \
-	    "$completed/active/hooks"
+	    "$completed/active/hooks" "$completed/active/view" \
+	    "$completed/active/resources"
 	rmdir "$completed/active" "$completed"
 }
 
@@ -603,18 +845,39 @@ lock_shared()
 # retain ownership until recovery has finished, even after a process crash.
 check_conflicts()
 {
-	local journal entry device name other
-	[ -n "$devices$resets$jails$prepare$restore" ] || return 0
+	local journal entry device name other other_resources conflict
+	[ -n "$devices$resets$jails$prepare$restore$resources" ] || return 0
 	set +f
 	for journal in "$shared_active" "$runtime"/guests/*/active; do
 		[ -d "$journal" ] || continue
 		other=$(cat "$journal/vm") || die "unreadable VM ownership journal"
-		if [ "$journal" = "$shared_active" ] ||
-		    [ -f "$journal/hooks" ] ||
-		    { [ -n "$prepare$restore" ] &&
-		      { grep -q '[^[:space:]]' "$journal/devices" ||
-		        grep -q '[^[:space:]]' "$journal/jails"; }; }; then
+		if [ -n "$devices$resets$jails$prepare$restore" ] &&
+		    { [ "$journal" = "$shared_active" ] ||
+		      [ -f "$journal/hooks" ] ||
+		      { [ -n "$prepare$restore" ] &&
+		        { grep -q '[^[:space:]]' "$journal/devices" ||
+		          grep -q '[^[:space:]]' "$journal/jails"; }; }; }; then
 			die "profile $other owns shared host resources"
+		fi
+		if [ -n "$resources" ]; then
+			if [ -r "$journal/resources" ]; then
+				other_resources=$(cat "$journal/resources") ||
+				    die "cannot read resources reserved by $other"
+			elif [ -r "$journal/config" ]; then
+				other_resources=$(profile_resources "$(cat "$journal/config")") ||
+				    die "cannot identify resources reserved by $other"
+			else
+				other_resources=
+			fi
+			conflict=$(printf '%s\n---\n%s\n' "$resources" "$other_resources" |
+			    awk -F '\t' '
+			    $0 == "---" { second = 1; next }
+			    NF != 2 { next }
+			    !second { if (seen[$2] != "w") seen[$2] = $1; next }
+			    $2 in seen && ($1 == "w" || seen[$2] == "w") {
+			        print $2; exit
+			    }')
+			[ -z "$conflict" ] || die "$conflict is reserved by profile $other"
 		fi
 		for entry in $devices; do
 			device=${entry%=*}
@@ -713,10 +976,10 @@ lock_shared
 [ ! -d "$guest_dir/active" ] && [ "$vm_name" != "$(shared_vm)" ] ||
     die "previous VM profile requires recovery"
 active="$guest_dir/active"
-check_conflicts
 wire=
 [ -z "$devices" ] || wire=-S
 preflight
+check_conflicts
 say "Profile $vm_name passed preflight"
 [ "$action" = run ] || exit 0
 
@@ -727,10 +990,19 @@ printf '%s\n' "$vm_name" > "$staging/vm" &&
     printf '%s' "$records" > "$staging/devices" &&
     printf '%s\n' "$resets" > "$staging/resets" &&
     printf '%s\n' $jails > "$staging/jails" &&
-    printf '%s\n' "$restore" > "$staging/restore" ||
+    printf '%s\n' "$restore" > "$staging/restore" &&
+    printf '%s\n' "$resources" > "$staging/resources" ||
     die "cannot record session"
 if [ -n "$prepare$restore" ]; then
 	touch "$staging/hooks" || die "cannot record host hooks"
+fi
+if [ -n "$view_enabled" ]; then
+	profile_name=${2##*/}
+	profile_name=${profile_name%.profile}
+	valid_name "$profile_name" || profile_name="$vm_name"
+	printf 'vm=%s\nprofile=%s\nconsole=%s\nagent=%s\nstream_host=%s\nstream_app=%s\n' \
+	    "$vm_name" "$profile_name" "$console" "$agent" "$stream_host" "$stream_app" \
+	    > "$staging/view" || die "cannot record managed view settings"
 fi
 mv "$staging" "$active" || die "cannot publish session"
 exec 9>&-
@@ -739,6 +1011,7 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+create_view
 take_snapshots
 if [ -n "$cache_warm" ]; then
 	if command -v vmcache >/dev/null 2>&1; then
@@ -764,6 +1037,7 @@ while :; do
 		touch "$active/needs-reset" || die "cannot record reset intent"
 		reset_links reset || die "PCIe link reset failed"
 	fi
+	publish_view running || die "cannot publish managed view state"
 	bhyve -k "$active/config" -M $wire -o monitor.no_reboot=true \
 	    -o config.dump=false "$vm_name"
 	status=$?

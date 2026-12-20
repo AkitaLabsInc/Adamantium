@@ -56,6 +56,10 @@ struct net_backend {
 	 */
 	ssize_t (*send)(struct net_backend *be, const struct iovec *iov,
 	    int iovcnt);
+	/* Optional batch path: copy a packet now, publish it at batch end. */
+	ssize_t (*send_deferred)(struct net_backend *be, const struct iovec *iov,
+	    int iovcnt);
+	int (*tx_flush)(struct net_backend *be);
 
 	/*
 	 * Get the length of the next packet that can be received from

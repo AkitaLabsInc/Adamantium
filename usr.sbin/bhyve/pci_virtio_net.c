@@ -448,7 +448,7 @@ pci_vtnet_proctx(struct pci_vtnet_softc *sc, struct vqueue_info *vq)
 	if (sc->be_vhdrlen == 0)
 		siov = iov_trim_hdr(iov, &n, sc->vhdrlen);
 	if (siov != NULL && sc->vsc_be != NULL)
-		(void)netbe_send(sc->vsc_be, siov, n);
+		(void)netbe_send_deferred(sc->vsc_be, siov, n);
 
 	/* TX chains contain no device-writable buffers. */
 	vq_relchain(vq, req.idx, 0);
@@ -502,6 +502,9 @@ pci_vtnet_tx_thread(void *param)
 				break;
 			}
 		}
+		/* Publish any deferred packets before sleeping or reporting a fault. */
+		if (netbe_tx_flush(sc->vsc_be) < 0)
+			failed = true;
 		vq_endchains(vq, !failed && !vq_has_descs(vq));
 
 		pthread_mutex_lock(&sc->tx_mtx);

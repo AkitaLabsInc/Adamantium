@@ -34,6 +34,6 @@
 #define	RFB_PORT	5900
 
 int	rfb_init(sa_family_t family, const char *hostname, int port, int wait,
-	    const char *password);
+	    const char *password, int fps, mode_t mode);
 
 #endif /* _RFB_H_ */

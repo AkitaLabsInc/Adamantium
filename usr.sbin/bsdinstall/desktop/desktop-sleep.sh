@@ -56,13 +56,15 @@ desktop_resume()
 	if [ -f "$wifi_state" ]; then
 		while IFS= read -r iface; do
 			[ -n "$iface" ] || continue
-			ifconfig "$iface" >/dev/null 2>&1 || continue
 			status=$(timeout 2 wpa_cli -i "$iface" status 2>/dev/null)
-			# WPA resumes its own scans/authentication. Ask for reassociation
-			# only if a previously connected interface is disconnected.
-			if printf '%s\n' "$status" | grep -qx 'wpa_state=DISCONNECTED'; then
-				timeout 2 wpa_cli -i "$iface" reassociate >/dev/null 2>&1
-				logger -t desktop_sleep "Requested Wi-Fi reassociation on $iface"
+			# Leave an association or handshake in progress to the supplicant.
+			# The recovery path also handles a missing cloned wlan interface.
+			if ! printf '%s\n' "$status" | grep -Eq '^wpa_state=(COMPLETED|SCANNING|ASSOCIATING|ASSOCIATED|4WAY_HANDSHAKE|GROUP_HANDSHAKE)$'; then
+				if /usr/local/sbin/desktopctl wifi recover "$iface" >/dev/null 2>&1; then
+					logger -t desktop_sleep "Requested Wi-Fi recovery on $iface"
+				else
+					logger -t desktop_sleep "Wi-Fi recovery failed on $iface"
+				fi
 			fi
 		done < "$wifi_state"
 		rm -f "$wifi_state"

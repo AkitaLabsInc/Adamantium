@@ -1,0 +1,261 @@
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#undef NDEBUG
+#include <assert.h>
+
+#define NO_OPENSSL
+#include "../rfb.c"
+
+int raw_stdio;
+static struct bhyvegc_image image;
+
+struct bhyvegc_image *
+console_get_image(void)
+{
+	return (&image);
+}
+
+void
+console_refresh(void)
+{
+}
+
+void
+console_key_event(int down __unused, uint32_t keysym __unused,
+    uint32_t keycode __unused)
+{
+}
+
+void
+console_ptr_event(uint8_t button __unused, int x __unused, int y __unused)
+{
+}
+
+const char *
+get_config_value(const char *name __unused)
+{
+	return ("test");
+}
+
+int
+pci_vtcon_register_cleanup(int fd __unused, const char *path __unused)
+{
+	return (0);
+}
+
+static void
+read_bytes(int fd, off_t *offset, void *data, size_t len)
+{
+	assert(pread(fd, data, len, *offset) == (ssize_t)len);
+	*offset += len;
+}
+
+static void
+read_header(int fd, off_t *offset, int count)
+{
+	struct rfb_srvr_updt_msg msg;
+
+	read_bytes(fd, offset, &msg, sizeof(msg));
+	assert(msg.type == 0);
+	assert(ntohs(msg.numrects) == count);
+}
+
+static void
+read_rect(int fd, off_t *offset, int x, int y, int w, int h, uint32_t encoding)
+{
+	struct rfb_srvr_rect_hdr hdr;
+
+	read_bytes(fd, offset, &hdr, sizeof(hdr));
+	assert(ntohs(hdr.x) == x && ntohs(hdr.y) == y);
+	assert(ntohs(hdr.width) == w && ntohs(hdr.height) == h);
+	assert(ntohl(hdr.encoding) == encoding);
+}
+
+static void
+test_delta_and_resize(void)
+{
+	struct rfb_softc rc = {0};
+	uint32_t *pixels, value;
+	off_t offset = 0;
+	FILE *file;
+	int fd, cnt;
+
+	cnt = howmany(RFB_MAX_WIDTH, PIX_PER_CELL) *
+	    howmany(RFB_MAX_HEIGHT, PIX_PER_CELL);
+	rc.crc = calloc(cnt, sizeof(uint32_t));
+	rc.crc_tmp = calloc(cnt, sizeof(uint32_t));
+	assert(rc.crc != NULL && rc.crc_tmp != NULL);
+	image.width = rc.width = 97;
+	image.height = rc.height = 65;
+	image.data = calloc(image.width * image.height, sizeof(uint32_t));
+	assert(image.data != NULL);
+	rc.options.resize = rc.options.extkeyevent = true;
+	rc.force_full = true;
+	file = tmpfile();
+	assert(file != NULL);
+	fd = fileno(file);
+
+	/* Extension and pixels are delivered in the same requested update. */
+	assert(rfb_send_screen(&rc, fd, true) == 1);
+	read_header(fd, &offset, 2);
+	read_rect(fd, &offset, 0, 0, 97, 65, RFB_ENCODING_EXT_KEYEVENT);
+	read_rect(fd, &offset, 0, 0, 97, 65, RFB_ENCODING_RAW);
+	pixels = malloc(97 * 65 * sizeof(uint32_t));
+	assert(pixels != NULL);
+	read_bytes(fd, &offset, pixels, 97 * 65 * sizeof(uint32_t));
+	assert(memcmp(pixels, image.data, 97 * 65 * sizeof(uint32_t)) == 0);
+
+	assert(rfb_send_screen(&rc, fd, false) == 0);
+	assert(lseek(fd, 0, SEEK_CUR) == offset);
+	/* The final cell is only one pixel wide and one pixel high. */
+	image.data[97 * 65 - 1] = 0x102030;
+	assert(rfb_send_screen(&rc, fd, false) == 1);
+	read_header(fd, &offset, 1);
+	read_rect(fd, &offset, 96, 64, 1, 1, RFB_ENCODING_RAW);
+	read_bytes(fd, &offset, &value, sizeof(value));
+	assert(value == 0x102030);
+	assert(rfb_send_screen(&rc, fd, false) == 0);
+
+	image.width = 64;
+	image.height = 32;
+	assert(rfb_send_screen(&rc, fd, false) == 1);
+	read_header(fd, &offset, 1);
+	read_rect(fd, &offset, 0, 0, 64, 32, RFB_ENCODING_RESIZE);
+	assert(rfb_send_screen(&rc, fd, false) == 1);
+	read_header(fd, &offset, 1);
+	read_rect(fd, &offset, 0, 0, 64, 32, RFB_ENCODING_RAW);
+
+	free(image.data);
+	free(pixels);
+	free(rc.crc);
+	free(rc.crc_tmp);
+	free(rc.framebuf);
+	free(rc.rectbuf);
+	fclose(file);
+}
+
+static void
+inflate_rect(int fd, off_t *offset, z_stream *inflate_stream,
+    const uint32_t *expected, size_t len)
+{
+	uint32_t wirelen;
+	uint8_t *compressed, *output;
+	size_t size;
+
+	read_bytes(fd, offset, &wirelen, sizeof(wirelen));
+	size = ntohl(wirelen);
+	assert(size != 0 && size <= compressBound(len) + 64);
+	compressed = malloc(size);
+	output = malloc(len + 1);
+	assert(compressed != NULL && output != NULL);
+	read_bytes(fd, offset, compressed, size);
+
+	inflate_stream->next_in = compressed;
+	inflate_stream->avail_in = size;
+	inflate_stream->next_out = output;
+	inflate_stream->avail_out = len + 1;
+	assert(inflate(inflate_stream, Z_SYNC_FLUSH) == Z_OK);
+	assert(inflate_stream->avail_in == 0 && inflate_stream->avail_out == 1);
+	assert(memcmp(output, expected, len) == 0);
+	free(compressed);
+	free(output);
+}
+
+static void
+test_zlib(void)
+{
+	struct rfb_softc rc = {0};
+	struct bhyvegc_image frame = {0};
+	z_stream inflater = {0};
+	off_t offset = 0;
+	uint32_t random = 0x12345678, part[33 * 17];
+	size_t size;
+	FILE *file;
+	int fd, y;
+
+	rc.options.zlib = true;
+	frame.width = RFB_MAX_WIDTH;
+	frame.height = RFB_MAX_HEIGHT;
+	size = (size_t)frame.width * frame.height;
+	frame.data = malloc(size * sizeof(uint32_t));
+	assert(frame.data != NULL);
+	/* A high-entropy 4K frame exceeds the old raw-sized zlib allocation. */
+	for (size_t i = 0; i < size; i++) {
+		random ^= random << 13;
+		random ^= random >> 17;
+		random ^= random << 5;
+		frame.data[i] = random;
+	}
+	file = tmpfile();
+	assert(file != NULL);
+	fd = fileno(file);
+	assert(inflateInit(&inflater) == Z_OK);
+	assert(rfb_send_rect(&rc, fd, &frame, 0, 0, frame.width, frame.height) > 0);
+	read_rect(fd, &offset, 0, 0, frame.width, frame.height, RFB_ENCODING_ZLIB);
+	inflate_rect(fd, &offset, &inflater, frame.data, size * sizeof(uint32_t));
+
+	/* Continue the same compressor/decompressor stream on a partial rect. */
+	for (y = 0; y < 17; y++)
+		memcpy(part + y * 33, frame.data + (y + 4) * frame.width + 3,
+		    33 * sizeof(uint32_t));
+	assert(rfb_send_rect(&rc, fd, &frame, 3, 4, 33, 17) > 0);
+	read_rect(fd, &offset, 3, 4, 33, 17, RFB_ENCODING_ZLIB);
+	inflate_rect(fd, &offset, &inflater, part, sizeof(part));
+
+	inflateEnd(&inflater);
+	deflateEnd(&rc.zstream);
+	free(rc.rectbuf);
+	free(rc.zbuf);
+	free(frame.data);
+	fclose(file);
+}
+
+static void
+test_invalid_messages(void)
+{
+	struct rfb_softc rc = {0};
+	struct rfb_pixfmt_msg msg = {0};
+	struct pixfmt fmt = {
+		.adjust_pixels = true, .bigendian = true,
+		.red_shift = 16, .green_shift = 8, .blue_shift = 0,
+	};
+	uint32_t pixel;
+	unsigned char bytes[4];
+	int pipes[2];
+
+	assert(pipe(pipes) == 0);
+	assert(write(pipes[1], "x", 1) == 1);
+	close(pipes[1]);
+	assert(rfb_read(pipes[0], bytes, sizeof(bytes)) == -1);
+	close(pipes[0]);
+	assert(pipe(pipes) == 0);
+	msg.pixfmt.bpp = 32;
+	msg.pixfmt.depth = 24;
+	msg.pixfmt.truecolor = 1;
+	msg.pixfmt.red_max = msg.pixfmt.green_max = msg.pixfmt.blue_max = htons(255);
+	msg.pixfmt.red_shift = 32;
+	msg.pixfmt.green_shift = 8;
+	msg.pixfmt.blue_shift = 0;
+	assert(write(pipes[1], (uint8_t *)&msg + 1, sizeof(msg) - 1) ==
+	    sizeof(msg) - 1);
+	close(pipes[1]);
+	assert(rfb_recv_set_pixfmt_msg(&rc, pipes[0]) == -1);
+	close(pipes[0]);
+
+	pixel = rfb_adjust_pixel(&fmt, 0x00112233);
+	memcpy(bytes, &pixel, sizeof(bytes));
+	assert(bytes[0] == 0 && bytes[1] == 0x11 &&
+	    bytes[2] == 0x22 && bytes[3] == 0x33);
+}
+
+int
+main(void)
+{
+	test_delta_and_resize();
+	test_zlib();
+	test_invalid_messages();
+	puts("RFB framing, delta updates, 4K zlib, resizing and validation passed");
+	return (0);
+}

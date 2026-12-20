@@ -1,0 +1,270 @@
+#!/usr/local/bin/python3
+# SPDX-License-Identifier: BSD-2-Clause
+"""Protocol and desktop regression tests using local synthetic peers."""
+
+import json
+from pathlib import Path
+import queue
+import socket
+import struct
+import tempfile
+import threading
+import time
+import unittest
+import zlib
+
+from rfbclient import ConsoleSession
+from vmagent import GuestAgent, AgentError
+
+
+def exact(sock, size):
+    data = bytearray()
+    while len(data) < size:
+        chunk = sock.recv(size - len(data))
+        if not chunk:
+            raise EOFError("test peer disconnected")
+        data.extend(chunk)
+    return bytes(data)
+
+
+def fragmented(sock, data):
+    for offset in range(0, len(data), 3):
+        sock.sendall(data[offset:offset + 3])
+
+
+class PeerTest(unittest.TestCase):
+    def peer(self, target, sock):
+        errors = queue.Queue()
+
+        def run():
+            try:
+                with sock:
+                    sock.settimeout(5)
+                    target(sock)
+            except BaseException as exc:
+                errors.put(exc)
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        return thread, errors
+
+    def finish_peer(self, peer):
+        thread, errors = peer
+        thread.join(6)
+        self.assertFalse(thread.is_alive(), "test peer failed to finish")
+        if not errors.empty():
+            raise errors.get()
+
+    def wait_frame(self, client, minimum):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            status = client.snapshot()
+            if status.frame is not None and status.updates >= minimum:
+                return status.frame
+            if not client.is_alive():
+                self.fail(status.message)
+            time.sleep(.005)
+        self.fail("console update did not arrive")
+
+
+class ConsoleTests(PeerTest):
+    def start_client(self, path):
+        # The local socket is the actual worker transport, including wakeups.
+        listener = socket.socket(socket.AF_UNIX)
+        listener.bind(str(path))
+        listener.listen(1)
+        self.addCleanup(listener.close)
+        session = ConsoleSession(path, compressed=True)
+        session.start()
+        self.addCleanup(session.stop)
+        conn, _ = listener.accept()
+        return session, conn
+
+    def handshake(self, sock):
+        fragmented(sock, b"RFB 003.008\n")
+        self.assertEqual(exact(sock, 12), b"RFB 003.008\n")
+        fragmented(sock, b"\x01\x01")
+        self.assertEqual(exact(sock, 1), b"\x01")
+        sock.sendall(b"\0" * 4)
+        self.assertEqual(exact(sock, 1), b"\x01")
+        name = b"test-guest"
+        fragmented(sock, struct.pack(">HH", 4, 3) + bytes(16) +
+                   struct.pack(">I", len(name)) + name)
+        pixel = exact(sock, 20)
+        self.assertEqual(pixel[0], 0)
+        self.assertEqual(pixel[4:8], bytes([32, 24, 0, 1]))
+        kind, _, count = struct.unpack(">BBH", exact(sock, 4))
+        self.assertEqual(kind, 2)
+        self.assertEqual(struct.unpack(">" + "i" * count, exact(sock, count * 4)),
+                         (6, 0, -223))
+        self.assertEqual(struct.unpack(">BBHHHH", exact(sock, 10)), (3, 0, 0, 0, 4, 3))
+
+    def test_updates_and_input_while_idle(self):
+        with tempfile.TemporaryDirectory() as temp:
+            client, conn = self.start_client(Path(temp) / "console.sock")
+            first_ready = threading.Event()
+            second_ready = threading.Event()
+            third_ready = threading.Event()
+
+            def server(sock):
+                self.handshake(sock)
+                initial = bytes(range(48))
+                fragmented(sock, struct.pack(">BBHHHHHi", 0, 0, 1, 0, 0, 4, 3, 0) + initial)
+                self.assertEqual(exact(sock, 10)[1], 1)
+                self.assertTrue(first_ready.wait(5))
+                self.assertEqual(struct.unpack(">BB2xI", exact(sock, 8)), (4, 1, 0x61))
+                self.assertEqual(struct.unpack(">BB2xI", exact(sock, 8)), (4, 0, 0x61))
+                self.assertEqual(struct.unpack(">BBHH", exact(sock, 6)), (5, 1, 2, 1))
+                self.assertEqual(struct.unpack(">BBHH", exact(sock, 6)), (5, 0, 2, 1))
+
+                compressor = zlib.compressobj(1)
+                payload = compressor.compress(b"\x77" * 8) + compressor.flush(zlib.Z_SYNC_FLUSH)
+                fragmented(sock, struct.pack(">BBHHHHHiI", 0, 0, 1, 1, 1, 2, 1, 6,
+                                             len(payload)) + payload)
+                self.assertEqual(exact(sock, 10)[1], 1)
+                self.assertTrue(second_ready.wait(5))
+
+                fragmented(sock, struct.pack(">BBHHHHHi", 0, 0, 1, 0, 0, 2, 2, -223))
+                self.assertEqual(struct.unpack(">BBHHHH", exact(sock, 10)), (3, 0, 0, 0, 2, 2))
+                payload = compressor.compress(b"\x99" * 16) + compressor.flush(zlib.Z_SYNC_FLUSH)
+                fragmented(sock, struct.pack(">BBHHHHHiI", 0, 0, 1, 0, 0, 2, 2, 6,
+                                             len(payload)) + payload)
+                self.assertTrue(third_ready.wait(5))
+
+            peer = self.peer(server, conn)
+            first = self.wait_frame(client, 1)
+            self.assertEqual(first.pixels, bytes(range(48)))
+            client.key(0x61, True)
+            client.key(0x61, False)
+            client.pointer(2, 1, 1)
+            client.pointer(2, 1, 0)
+            first_ready.set()
+            second = self.wait_frame(client, 2)
+            self.assertEqual(second.pixels[20:28], b"\x77" * 8)
+            self.assertEqual(second.pixels[:20], bytes(range(20)))
+            second_ready.set()
+            last = self.wait_frame(client, 4)
+            self.assertEqual((last.width, last.height, last.pixels), (2, 2, b"\x99" * 16))
+            third_ready.set()
+            self.finish_peer(peer)
+            client.stop()
+            client.join(5)
+            self.assertFalse(client.is_alive())
+
+    def test_malformed_rectangle(self):
+        with tempfile.TemporaryDirectory() as temp:
+            client, conn = self.start_client(Path(temp) / "console.sock")
+
+            def server(sock):
+                self.handshake(sock)
+                sock.sendall(struct.pack(">BBHHHHHi", 0, 0, 1, 3, 0, 2, 3, 0))
+                self.assertEqual(sock.recv(1), b"")
+
+            peer = self.peer(server, conn)
+            client.join(6)
+            self.assertFalse(client.is_alive())
+            self.assertIn("outside the framebuffer", client.snapshot().message)
+            self.finish_peer(peer)
+
+    def test_compressed_size_limit(self):
+        with tempfile.TemporaryDirectory() as temp:
+            client, conn = self.start_client(Path(temp) / "console.sock")
+
+            def server(sock):
+                self.handshake(sock)
+                compressor = zlib.compressobj()
+                payload = compressor.compress(bytes(10000)) + compressor.flush(zlib.Z_SYNC_FLUSH)
+                sock.sendall(struct.pack(">BBHHHHHiI", 0, 0, 1, 0, 0, 1, 1, 6,
+                                         len(payload)) + payload)
+                self.assertEqual(sock.recv(1), b"")
+
+            peer = self.peer(server, conn)
+            client.join(6)
+            self.assertFalse(client.is_alive())
+            self.assertIn("compressed rectangle", client.snapshot().message)
+            self.finish_peer(peer)
+
+
+class AgentTests(PeerTest):
+    def test_sync_and_shutdown(self):
+        client, server = socket.socketpair()
+        self.addCleanup(client.close)
+
+        def reply(sock):
+            file = sock.makefile("rb")
+            sync = json.loads(file.readline()[1:])
+            nonce = sync["arguments"]["id"]
+            fragmented(sock, b"old\xfftruncated\xff" +
+                       json.dumps({"return": nonce}).encode() + b"\n")
+            self.assertEqual(json.loads(file.readline())["execute"], "guest-ping")
+            fragmented(sock, b'{"return":{}}\r\n')
+            request = json.loads(file.readline())
+            self.assertEqual(request, {"execute":"guest-shutdown", "arguments":{"mode":"reboot"}})
+            file.close()
+
+        peer = self.peer(reply, server)
+        agent = GuestAgent(client)
+        agent.synchronize()
+        self.assertEqual(agent.command("guest-ping"), {})
+        self.assertEqual(agent.shutdown("reboot"), {"requested": "reboot"})
+        self.finish_peer(peer)
+
+    def test_shutdown_error(self):
+        client, server = socket.socketpair()
+        self.addCleanup(client.close)
+
+        def reply(sock):
+            file = sock.makefile("rb")
+            self.assertEqual(json.loads(file.readline())["execute"], "guest-shutdown")
+            sock.sendall(b'{"error":{"class":"GenericError","desc":"disabled"}}\n')
+            file.close()
+
+        peer = self.peer(reply, server)
+        with self.assertRaisesRegex(AgentError, "disabled"):
+            GuestAgent(client).shutdown("powerdown")
+        self.finish_peer(peer)
+
+
+class ViewerTests(unittest.TestCase):
+    def test_stream_arguments(self):
+        from vmcenter import stream_args
+        args = stream_args("192.168.50.10", "Desktop", "3840x2160", 120, 100,
+                           "HEVC", "hardware", True, True, "fullscreen")
+        self.assertEqual(args[:3], ["stream", "192.168.50.10", "Desktop"])
+        self.assertEqual(args[args.index("--bitrate") + 1], "100000")
+        self.assertIn("--hdr", args)
+        self.assertIn("--capture-system-keys", args)
+        with self.assertRaises(ValueError):
+            stream_args("--help", "Desktop", "1920x1080", 60, 50,
+                        "auto", "auto", False, True, "fullscreen")
+
+    def test_inventory_and_selection(self):
+        from vmcenter import QApplication, Guest, VMCenter, discover_guests, apply_theme
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profiles, vmm, views = (root / part for part in ("profiles", "vmm", "view"))
+            for directory in (profiles, vmm, views):
+                directory.mkdir()
+            (profiles / "gaming.profile").write_text("vm=cachyos\nagent=managed\n")
+            (profiles / "dev.profile").write_text("vm=fedora\nconsole=managed\n")
+            (vmm / "cachyos").touch()
+            guests = discover_guests(profiles, views, vmm)
+            self.assertEqual({g.vm for g in guests}, {"cachyos", "fedora"})
+            self.assertTrue(next(g for g in guests if g.vm == "cachyos").present)
+
+            class Window(VMCenter):
+                def refresh_metrics(self):
+                    pass
+
+            app = QApplication.instance() or QApplication([])
+            apply_theme(app)
+            window = Window("gaming", discovery=lambda: guests)
+            self.assertEqual(window.selected, "profile/gaming")
+            window.refresh()
+            self.assertEqual(window.selected, "profile/gaming")
+            self.assertFalse(window.start_button.isEnabled())
+            window.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -26,6 +26,22 @@ static int input_ioctl(int, unsigned long, ...);
 #undef WPRINTF
 #include "../pci_virtio_net.c"
 
+#undef DPRINTF
+#undef WPRINTF
+#include <sys/socket.h>
+#include <sys/uio.h>
+
+static ssize_t console_send(int, const void *, size_t, int);
+static ssize_t console_recv(int, void *, size_t, int);
+static ssize_t console_readv(int, const struct iovec *, int);
+#define send console_send
+#define recv console_recv
+#define readv console_readv
+#include "../pci_virtio_console.c"
+#undef send
+#undef recv
+#undef readv
+
 /* Guest RAM, PCI config space, and interrupts for the transport tests. */
 static _Alignas(16) uint8_t guest_mem[0x10000];
 static unsigned int interrupts;
@@ -299,6 +315,31 @@ int
 mevent_disable(struct mevent *evp __unused)
 {
 
+	return (0);
+}
+
+nvlist_t *
+create_relative_config_node(nvlist_t *parent __unused, const char *path __unused)
+{
+	return (NULL);
+}
+
+nvlist_t *
+find_relative_config_node(nvlist_t *parent __unused, const char *path __unused)
+{
+	return (NULL);
+}
+
+struct mevent *
+mevent_add_disabled(int fd __unused, enum ev_type type __unused,
+    void (*func)(int, enum ev_type, void *) __unused, void *arg __unused)
+{
+	return (NULL);
+}
+
+int
+mevent_delete_close(struct mevent *evp __unused)
+{
 	return (0);
 }
 
@@ -792,6 +833,18 @@ netbe_send(net_backend_t *be, const struct iovec *iov, int count)
 }
 
 ssize_t
+netbe_send_deferred(net_backend_t *be, const struct iovec *iov, int count)
+{
+	return (netbe_send(be, iov, count));
+}
+
+int
+netbe_tx_flush(net_backend_t *be __unused)
+{
+	return (0);
+}
+
+ssize_t
 netbe_rx_discard(net_backend_t *be)
 {
 	size_t len = be->rx_len;
@@ -973,6 +1026,167 @@ test_network(void)
 	net_fixture_done();
 }
 
+static uint8_t console_in[64], console_out[64];
+static size_t console_in_len, console_in_offset, console_out_len, console_send_limit;
+
+static ssize_t
+console_send(int fd __unused, const void *buf, size_t len, int flags __unused)
+{
+	len = MIN(len, console_send_limit);
+	if (len == 0) {
+		errno = EAGAIN;
+		return (-1);
+	}
+	assert(console_out_len + len <= sizeof(console_out));
+	memcpy(console_out + console_out_len, buf, len);
+	console_out_len += len;
+	console_send_limit -= len;
+	return (len);
+}
+
+static ssize_t
+console_recv(int fd __unused, void *buf, size_t len, int flags)
+{
+	assert((flags & MSG_PEEK) != 0);
+	len = MIN(len, console_in_len - console_in_offset);
+	if (len == 0) {
+		errno = EAGAIN;
+		return (-1);
+	}
+	memcpy(buf, console_in + console_in_offset, len);
+	return (len);
+}
+
+static ssize_t
+console_readv(int fd __unused, const struct iovec *iov, int count)
+{
+	size_t len;
+
+	len = buf_to_iov(console_in + console_in_offset,
+	    console_in_len - console_in_offset, iov, count);
+	if (len == 0) {
+		errno = EAGAIN;
+		return (-1);
+	}
+	console_in_offset += len;
+	return (len);
+}
+
+static void
+test_console(void)
+{
+	struct pci_vtcon_softc con = {0};
+	struct pci_vtcon_sock sock = {0};
+	struct pci_vtcon_control ctrl, received;
+	struct vqueue_info *rx, *control;
+	struct iovec iov[2];
+	const char *name = "org.qemu.guest_agent.0";
+	int queues[] = {2, 3, 4, 5};
+
+	memset(&pi, 0, sizeof(pi));
+	memset(guest_mem, 0, sizeof(guest_mem));
+	con.vsc_consts = vtcon_vi_consts;
+	con.vsc_consts.vc_hv_caps |= VIRTIO_F_VERSION_1;
+	assert(pthread_mutex_init(&con.vsc_mtx, NULL) == 0);
+	vi_softc_linkup(&con.vsc_vs, &con.vsc_consts, &con, &pi, con.vsc_queues);
+	con.vsc_vs.vs_mtx = &con.vsc_mtx;
+	for (unsigned int i = 0; i < nitems(con.vsc_queues); i++) {
+		con.vsc_queues[i].vq_qsize = 8;
+		con.vsc_queues[i].vq_notify = i % 2 == 0 ?
+		    pci_vtcon_notify_rx : pci_vtcon_notify_tx;
+	}
+	con.vsc_control_port.vsp_sc = &con;
+	con.vsc_control_port.vsp_txq = 2;
+	con.vsc_control_port.vsp_rxq = 3;
+	con.vsc_control_port.vsp_cb = pci_vtcon_control_tx;
+	con.vsc_control_port.vsp_enabled = true;
+	sock.vss_port = pci_vtcon_port_add(&con, 1, name, pci_vtcon_sock_tx, &sock);
+	assert(sock.vss_port != NULL);
+	sock.vss_conn_fd = 7;
+	sock.vss_write_fd = 8;
+	assert(vi_intr_init(&con.vsc_vs, 1, 1) == 0);
+	assert(vi_set_modern_bar(&con.vsc_vs, 0) == 0);
+	common = pci_get_cfgdata32(&pi, find_cap(VIRTIO_PCI_CAP_COMMON_CFG) +
+	    VIRTIO_PCI_CAP_OFFSET);
+	notify = pci_get_cfgdata32(&pi, find_cap(VIRTIO_PCI_CAP_NOTIFY_CFG) +
+	    VIRTIO_PCI_CAP_OFFSET);
+	reg_write(VIRTIO_PCI_COMMON_GFSELECT, 4, 0);
+	reg_write(VIRTIO_PCI_COMMON_GF, 4, VTCON_F_MULTIPORT);
+	negotiate();
+	for (unsigned int i = 0; i < nitems(queues); i++) {
+		reg_write(VIRTIO_PCI_COMMON_Q_SELECT, 2, queues[i]);
+		reg_write(VIRTIO_PCI_COMMON_Q_DESCLO, 4, 0x1000 + i * 0x3000);
+		reg_write(VIRTIO_PCI_COMMON_Q_AVAILLO, 4, 0x2000 + i * 0x3000);
+		reg_write(VIRTIO_PCI_COMMON_Q_USEDLO, 4, 0x3000 + i * 0x3000);
+		reg_write(VIRTIO_PCI_COMMON_Q_ENABLE, 2, 1);
+		assert(vq_ring_ready(&con.vsc_queues[queues[i]]));
+	}
+	reg_write(VIRTIO_PCI_COMMON_STATUS, 1, VIRTIO_CONFIG_STATUS_DRIVER_OK);
+	control = &con.vsc_queues[2];
+	rx = &con.vsc_queues[4];
+
+	/* A control event with split input must survive RX queue starvation. */
+	ctrl = (struct pci_vtcon_control){ .event = VTCON_DEVICE_READY, .value = 1 };
+	iov[0] = (struct iovec){ .iov_base = &ctrl, .iov_len = 3 };
+	iov[1] = (struct iovec){ .iov_base = (uint8_t *)&ctrl + 3,
+	    .iov_len = sizeof(ctrl) - 3 };
+	pci_vtcon_control_tx(&con.vsc_control_port, NULL, iov, 2);
+	assert(con.vsc_ready && con.vsc_msgcount == 1);
+	control->vq_desc[0] = (struct vring_desc){ .addr = 0xd000, .len = 4,
+	    .flags = VRING_DESC_F_WRITE | VRING_DESC_F_NEXT, .next = 1 };
+	control->vq_desc[1] = (struct vring_desc){ .addr = 0xd100, .len = 64,
+	    .flags = VRING_DESC_F_WRITE };
+	control->vq_avail->ring[0] = 0;
+	control->vq_avail->idx = 1;
+	vi_pci_modern_write(&pi, 0, notify, 2, 2);
+	assert(con.vsc_msgcount == 0 && control->vq_used->idx == 1);
+	memcpy(&received, guest_mem + 0xd000, 4);
+	memcpy((uint8_t *)&received + 4, guest_mem + 0xd100, 4);
+	assert(received.event == VTCON_DEVICE_ADD && received.id == 1);
+	assert(control->vq_used->ring[0].len == sizeof(ctrl));
+
+	/* Host bytes remain pending until the guest opens the port and posts
+	 * writable buffers. */
+	memcpy(console_in, "guest-agent", 11);
+	console_in_len = 11;
+	console_in_offset = 0;
+	pci_vtcon_sock_rx(7, EVF_READ, &sock);
+	assert(console_in_offset == 0);
+	sock.vss_port->vsp_guest_open = true;
+	pci_vtcon_sock_rx(7, EVF_READ, &sock);
+	assert(console_in_offset == 0);
+	rx->vq_desc[0] = (struct vring_desc){ .addr = 0xd200, .len = 4,
+	    .flags = VRING_DESC_F_WRITE | VRING_DESC_F_NEXT, .next = 1 };
+	rx->vq_desc[1] = (struct vring_desc){ .addr = 0xd300, .len = 16,
+	    .flags = VRING_DESC_F_WRITE };
+	rx->vq_avail->ring[0] = 0;
+	rx->vq_avail->idx = 1;
+	vi_pci_modern_write(&pi, 0, notify, 2, 4);
+	pci_vtcon_sock_rx(7, EVF_READ, &sock);
+	assert(console_in_offset == 11 && rx->vq_used->idx == 1);
+	assert(memcmp(guest_mem + 0xd200, "gues", 4) == 0);
+	assert(memcmp(guest_mem + 0xd300, "t-agent", 7) == 0);
+
+	/* A short socket write is retried by the write event. */
+	console_out_len = 0;
+	console_send_limit = 3;
+	iov[0] = (struct iovec){ .iov_base = __DECONST(char *, "abc"), .iov_len = 3 };
+	iov[1] = (struct iovec){ .iov_base = __DECONST(char *, "defgh"), .iov_len = 5 };
+	pci_vtcon_sock_tx(sock.vss_port, &sock, iov, 2);
+	assert(console_out_len == 3 && sock.vss_txoffset == 3 &&
+	    sock.vss_txlen == 8);
+	console_send_limit = 64;
+	pci_vtcon_sock_write(8, EVF_WRITE, &sock);
+	assert(console_out_len == 8 && memcmp(console_out, "abcdefgh", 8) == 0);
+	assert(sock.vss_txlen == 0);
+
+	reg_write(VIRTIO_PCI_COMMON_STATUS, 1, 0);
+	assert(sock.vss_conn_fd == -1 && !sock.vss_port->vsp_guest_open);
+	assert(!con.vsc_ready && con.vsc_msgcount == 0);
+	pthread_mutex_destroy(&con.vsc_mtx);
+	pthread_mutex_destroy(&con.vsc_vs.vs_isr_mtx);
+}
+
 int
 main(void)
 {
@@ -984,7 +1198,8 @@ main(void)
 	test_block_queues();
 	test_block_reset();
 	test_network();
+	test_console();
 	pthread_mutex_destroy(&sc.vsc_vs.vs_isr_mtx);
-	puts("VirtIO PCI transport, input, block and network tests passed");
+	puts("VirtIO PCI transport, input, block, network and console tests passed");
 	return (0);
 }

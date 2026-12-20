@@ -506,9 +506,11 @@ Virtio 9p (VirtFS) interface.
 .It Cm virtio-rnd
 Virtio RNG interface.
 .It Cm virtio-console
-Virtio console interface, which exposes multiple ports
-to the guest in the form of simple char devices for simple IO
-between the guest and host userspaces.
+Virtio console interface, which exposes named ports for communication
+between the guest and host userspaces over UNIX domain sockets.
+The device supports the optional
+.Cm modern=true
+VirtIO PCI transport.
 .It Cm virtio-input
 Virtio input interface.
 .It Cm ahci
@@ -526,6 +528,11 @@ LPC PCI-ISA bridge with COM1, COM2, COM3, and COM4 16550 serial ports,
 a boot ROM, and,
 optionally, a TPM module, a fw_cfg type, and the debug/test device.
 The LPC bridge emulation can only be configured on bus 0.
+.It Cm ivshmem
+Plain IVSHMEM-compatible PCI shared memory device.
+The guest memory BAR and the host device
+.Pa /dev/vmm.io/ Ns Ar vmname Ns Pa .ivshmem
+refer to the same private VM device-memory segment.
 .It Cm fbuf
 Raw framebuffer device attached to VNC server.
 .It Cm xhci
@@ -661,6 +668,22 @@ Multiple rules can be specified, separated by semicolons.
 Note that semicolons must be escaped or quoted to prevent the shell from
 interpreting them.
 The backend will provide DHCP and DNS service to the guest.
+.Ss IVSHMEM device
+.Bl -tag -width 10n
+.It Cm size= Ns Ar size
+Configure the shared region from 1 MiB through 512 MiB, in powers of two.
+The default is 64 MiB.
+A VM can contain one such device.
+The region is included in a configured host memory reserve admission check
+and cleared at VM startup.
+The revision 1 PCI device implements the plain IVSHMEM memory interface
+with a register BAR and a 64-bit prefetchable memory BAR.
+The host device node has mode 0600.
+Applications coordinate access and synchronization through their own
+shared-memory protocol.
+VM checkpoints require additional coordination for external memory writers
+and are unavailable with this device.
+.El
 .Ss Block storage device backends:
 .Bl -bullet
 .Sm off
@@ -683,6 +706,11 @@ Open the file using
 .Dv O_SYNC .
 .It Cm ro
 Force the file to be opened read-only.
+.It Cm file_lock= Ns Ar bool
+Acquire a shared lock on read-only regular files and an exclusive lock
+on writable regular files.
+Defaults to true.
+Set to false for deliberately shared file-backed storage.
 .It Cm sectorsize= Ns Ar logical Ns Oo Cm \&/ Ns Ar physical Oc
 Specify the logical and physical sector sizes of the emulated disk.
 The physical sector size is optional and is equal to the logical sector size
@@ -1045,6 +1073,8 @@ USB controller.
 .Op Cm rfb= Ar address
 .Op Cm ,w= Ar width
 .Op Cm ,h= Ar height
+.Op Cm ,fps= Ar rate
+.Op Cm ,rfb_mode= Ar mode
 .Op Cm ,vga= Ar vgaconf
 .Op Cm ,wait
 .Op Cm ,password= Ar password
@@ -1081,6 +1111,19 @@ A display resolution, width and height, respectively.
 If not specified, a default resolution of 1024x768 pixels will be used.
 Minimal supported resolution is 640x480 pixels,
 and maximum is 3840x2160 pixels.
+.It Cm fps= Ns Ar rate
+Maximum framebuffer scans per second, from 10 to 120.
+The default is 30.
+Static screens are scanned less frequently while an incremental request is
+outstanding, and input or a full update request resumes normal pacing.
+.It Cm rfb_mode= Ns Ar mode
+UNIX domain console socket permissions, either
+.Cm 0600
+(default) or
+.Cm 0660 .
+Use an administrator-owned directory to control group access.
+Existing socket paths must be available before binding.
+Monitor mode removes its own socket on exit and reboot.
 .It Cm vga= Ns Ar vgaconf
 Possible values for this option are
 .Cm io

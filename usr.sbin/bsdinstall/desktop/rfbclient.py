@@ -1,0 +1,320 @@
+# SPDX-License-Identifier: BSD-2-Clause
+"""The local bhyve console protocol and its cancellable I/O worker."""
+
+from collections import deque
+from dataclasses import dataclass
+import select
+import socket
+import struct
+import threading
+import time
+import zlib
+
+
+MAX_WIDTH = 3840
+MAX_HEIGHT = 2160
+MAX_FRAME = MAX_WIDTH * MAX_HEIGHT * 4
+MAX_RECTS = ((MAX_WIDTH + 31) // 32) * ((MAX_HEIGHT + 31) // 32) + 2
+MAX_TEXT = 1024 * 1024
+MAX_INPUT = 512
+IO_TIMEOUT = 5
+RAW = 0
+ZLIB = 6
+DESKTOP_SIZE = -223
+
+
+class ProtocolError(Exception):
+    pass
+
+
+class Disconnected(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Frame:
+    width: int
+    height: int
+    pixels: bytes
+
+
+@dataclass(frozen=True)
+class Status:
+    connected: bool
+    message: str
+    updates: int
+    wire_bytes: int
+    frame: Frame | None
+
+
+class ConsoleSession(threading.Thread):
+    """A single local RFB connection. Only this thread accesses the socket.
+
+    The GUI submits bounded input and retrieves the latest complete image.
+    A wakeup socket keeps input responsive while an incremental request waits
+    for guest screen changes.
+    """
+
+    def __init__(self, path, compressed=False):
+        super().__init__(name="bhyve-console", daemon=True)
+        self.path = str(path)
+        self.compressed = compressed
+        self._wake_read, self._wake_write = socket.socketpair()
+        self._wake_read.setblocking(False)
+        self._wake_write.setblocking(False)
+        self._stopping = threading.Event()
+        self._lock = threading.Lock()
+        self._input = deque()
+        self._connected = False
+        self._message = "Connecting to console…"
+        self._latest = None
+        self._updates = 0
+        self._wire_bytes = 0
+        self._width = self._height = 0
+        self._pixels = bytearray()
+        self._inflater = zlib.decompressobj()
+        self._transport = None
+
+    def snapshot(self):
+        with self._lock:
+            result = Status(self._connected, self._message, self._updates,
+                            self._wire_bytes, self._latest)
+            self._latest = None
+            return result
+
+    def _wake(self):
+        try:
+            self._wake_write.send(b"\x00")
+        except (BlockingIOError, OSError):
+            pass
+
+    def _drain_wake(self):
+        try:
+            while self._wake_read.recv(4096):
+                pass
+        except BlockingIOError:
+            pass
+        if self._stopping.is_set():
+            raise Disconnected()
+
+    def stop(self):
+        self._stopping.set()
+        self._wake()
+
+    def _enqueue(self, kind, mask, payload):
+        with self._lock:
+            if not self._connected or self._stopping.is_set():
+                return
+            # Coalesce adjacent movements with the same button state.
+            # Key transitions and mouse button changes retain their order.
+            if kind == "motion" and self._input and self._input[-1][:2] == (kind, mask):
+                self._input[-1] = (kind, mask, payload)
+            elif len(self._input) >= MAX_INPUT:
+                self._message = "Input queue full. Reconnect the console."
+                self._stopping.set()
+            else:
+                self._input.append((kind, mask, payload))
+        self._wake()
+
+    def key(self, keysym, pressed):
+        self._enqueue("key", 0, struct.pack(">BB2xI", 4, int(pressed), keysym))
+
+    def pointer(self, x, y, buttons, motion=False):
+        self._enqueue("motion" if motion else "button", buttons,
+                      struct.pack(">BBHH", 5, buttons, x, y))
+
+    def _send(self, data):
+        view = memoryview(data)
+        deadline = time.monotonic() + IO_TIMEOUT
+        while view:
+            if self._stopping.is_set():
+                raise Disconnected()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Console write timed out")
+            readers, writers, _ = select.select(
+                [self._wake_read], [self._transport], [], remaining)
+            if self._wake_read in readers:
+                self._drain_wake()
+            if self._transport in writers:
+                try:
+                    sent = self._transport.send(view)
+                except BlockingIOError:
+                    continue
+                if sent == 0:
+                    raise Disconnected()
+                view = view[sent:]
+
+    def _send_input(self):
+        # This worker owns all wire writes, including console requests.
+        with self._lock:
+            pending = b"".join(item[2] for item in self._input)
+            self._input.clear()
+        if pending:
+            self._send(pending)
+            with self._lock:
+                if self._input:
+                    self._wake()
+
+    def _receive_into(self, target, timeout=IO_TIMEOUT):
+        view = memoryview(target)
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while view:
+            if self._stopping.is_set():
+                raise Disconnected()
+            self._send_input()
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                raise TimeoutError("Incomplete console message")
+            readers, _, _ = select.select(
+                [self._transport, self._wake_read], [], [], remaining)
+            if self._wake_read in readers:
+                self._drain_wake()
+                self._send_input()
+            if self._transport in readers:
+                try:
+                    received = self._transport.recv_into(view)
+                except BlockingIOError:
+                    continue
+                if received == 0:
+                    raise Disconnected()
+                self._wire_bytes += received
+                view = view[received:]
+
+    def _receive(self, size, timeout=IO_TIMEOUT):
+        data = bytearray(size)
+        self._receive_into(data, timeout)
+        return data
+
+    def _resize(self, width, height):
+        if not (0 < width <= MAX_WIDTH and 0 < height <= MAX_HEIGHT):
+            raise ProtocolError("Unsupported console dimensions")
+        self._width, self._height = width, height
+        self._pixels = bytearray(width * height * 4)
+
+    def _handshake(self):
+        version = self._receive(12)
+        if version != b"RFB 003.008\n":
+            raise ProtocolError("The managed console requires RFB 3.8")
+        self._send(version)
+        count = self._receive(1)[0]
+        if count == 0:
+            raise ProtocolError("The console rejected the connection")
+        if 1 not in self._receive(count):
+            raise ProtocolError("The managed UNIX console requires socket-based access")
+        self._send(b"\x01")
+        if struct.unpack(">I", self._receive(4))[0] != 0:
+            raise ProtocolError("Console authentication failed")
+        self._send(b"\x01")
+        width, height = struct.unpack(">HH", self._receive(4))
+        self._resize(width, height)
+        self._receive(16)  # replace the server pixel format with canonical RGB
+        name_length = struct.unpack(">I", self._receive(4))[0]
+        if name_length > 4096:
+            raise ProtocolError("Invalid console name")
+        self._receive(name_length)
+
+        self._send(struct.pack(">B3xBBBBHHHBBB3x", 0, 32, 24, 0, 1,
+                               255, 255, 255, 16, 8, 0))
+        encodings = (ZLIB, RAW, DESKTOP_SIZE) if self.compressed else (RAW, DESKTOP_SIZE)
+        self._send(struct.pack(">BBH", 2, 0, len(encodings)) +
+                   struct.pack(">" + "i" * len(encodings), *encodings))
+        with self._lock:
+            self._connected = True
+            self._message = "Connected"
+        self._request(False)
+
+    def _request(self, incremental):
+        self._send(struct.pack(">BBHHHH", 3, int(incremental), 0, 0,
+                               self._width, self._height))
+
+    def _rectangle(self, x, y, width, height, encoding):
+        if (width == 0 or height == 0 or x + width > self._width
+                or y + height > self._height):
+            raise ProtocolError("Rectangle lies outside the framebuffer")
+        size = width * height * 4
+        offset = (y * self._width + x) * 4
+        if encoding == RAW and width == self._width:
+            self._receive_into(memoryview(self._pixels)[offset:offset + size])
+            return
+        if encoding == RAW:
+            pixels = self._receive(size)
+        elif encoding == ZLIB:
+            length = struct.unpack(">I", self._receive(4))[0]
+            if not 0 < length <= min(size + size // 8 + 65536, MAX_FRAME + MAX_FRAME // 8):
+                raise ProtocolError("Invalid compressed rectangle length")
+            payload = self._receive(length)
+            pixels = self._inflater.decompress(payload, size + 1)
+            if (len(pixels) != size or self._inflater.unconsumed_tail
+                    or self._inflater.unused_data or self._inflater.eof):
+                raise ProtocolError("Invalid compressed rectangle")
+        else:
+            raise ProtocolError(f"Unsupported console encoding {encoding}")
+
+        row_bytes = width * 4
+        for row in range(height):
+            dest = offset + row * self._width * 4
+            source = row * row_bytes
+            self._pixels[dest:dest + row_bytes] = pixels[source:source + row_bytes]
+
+    def _update(self):
+        _, count = struct.unpack(">BH", self._receive(3))
+        if count > MAX_RECTS:
+            raise ProtocolError("Too many framebuffer rectangles")
+        resized = False
+        for index in range(count):
+            x, y, width, height, encoding = struct.unpack(">HHHHi", self._receive(12))
+            if encoding == DESKTOP_SIZE:
+                if x or y or index != count - 1:
+                    raise ProtocolError("Invalid framebuffer resize")
+                self._resize(width, height)
+                resized = True
+            else:
+                self._rectangle(x, y, width, height, encoding)
+        if count:
+            frame = Frame(self._width, self._height, bytes(self._pixels))
+            with self._lock:
+                self._latest = frame
+                self._updates += 1
+        self._request(not resized)
+
+    def _messages(self):
+        while not self._stopping.is_set():
+            kind = self._receive(1, timeout=None)[0]
+            if kind == 0:
+                self._update()
+            elif kind == 2:  # bell
+                continue
+            elif kind == 3:  # server clipboard; the viewer does not use it
+                length = struct.unpack(">3xI", self._receive(7))[0]
+                if length > MAX_TEXT:
+                    raise ProtocolError("Clipboard message exceeds the size limit")
+                self._receive(length)
+            else:
+                raise ProtocolError(f"Unknown console message {kind}")
+
+    def run(self):
+        message = "Console disconnected"
+        try:
+            transport = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self._transport = transport
+            transport.settimeout(3)
+            transport.connect(self.path)
+            transport.setblocking(False)
+            self._handshake()
+            self._messages()
+        except Disconnected:
+            pass
+        except (OSError, ProtocolError, zlib.error) as exc:
+            message = str(exc)
+        finally:
+            with self._lock:
+                self._connected = False
+                if self._stopping.is_set() and self._message.startswith("Input queue full"):
+                    message = self._message
+                self._message = message
+                self._input.clear()
+            if self._transport is not None:
+                self._transport.close()
+            self._wake_read.close()
+            self._wake_write.close()

@@ -101,6 +101,7 @@ static const struct config_option blockif_config_options[] = {
 	{ "sync", CONFIG_OPTION_BOOL },
 	{ "direct", CONFIG_OPTION_BOOL },
 	{ "ro", CONFIG_OPTION_BOOL },
+	{ "file_lock", CONFIG_OPTION_BOOL },
 	{ "sectorsize", CONFIG_OPTION_STRING },
 	{ "bootindex", CONFIG_OPTION_INTEGER },
 	{ "io_threads", CONFIG_OPTION_INTEGER },
@@ -687,6 +688,7 @@ blockif_open_queues(nvlist_t *nvl, const char *ident, unsigned int queues)
 	int nodelete;
 	int bootindex;
 	int nthreads, nreqs;
+	bool file_lock;
 
 #ifndef WITHOUT_CAPSICUM
 	cap_rights_t rights;
@@ -755,6 +757,7 @@ blockif_open_queues(nvlist_t *nvl, const char *ident, unsigned int queues)
 		bootindex = atoi(bootindex_val);
 	}
 
+	file_lock = get_config_bool_node_default(nvl, "file_lock", true);
 	path = get_config_value_node(nvl, "path");
 	if (path == NULL) {
 		EPRINTLN("Missing \"path\" for block device.");
@@ -777,6 +780,14 @@ blockif_open_queues(nvlist_t *nvl, const char *ident, unsigned int queues)
 		warn("Could not stat backing file %s", path);
 		goto err;
         }
+	/* Advisory locks follow the vnode, including hard links and symlinks.
+	 * Permit multiple readers, and require an explicit opt-out for shared
+	 * file-backed writable storage. */
+	if (file_lock && S_ISREG(sbuf.st_mode) &&
+	    flock(fd, (ro ? LOCK_SH : LOCK_EX) | LOCK_NB) < 0) {
+		warn("Could not lock backing file %s", path);
+		goto err;
+	}
 
 #ifndef WITHOUT_CAPSICUM
 	cap_rights_init(&rights, CAP_FSYNC, CAP_IOCTL, CAP_READ, CAP_SEEK,

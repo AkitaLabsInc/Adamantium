@@ -21,6 +21,19 @@ results required before declaring the workstation production-ready.
 - [x] Modern VirtIO network transport, event-index notification suppression,
   bounded packet batches, split headers, merged RX buffers, queue fault
   handling, reset synchronization and optional direct TAP receive.
+- [x] Defer netmap and VALE TX synchronization to the VirtIO network batch
+  boundary. Reclaim ring space before packet drops and reserve all packet
+  fragments before publication.
+- [x] Modern VirtIO console transport, queued control events, scatter/gather
+  descriptor validation, socket backpressure, nonblocking transmission and
+  clean connection/reset state for guest-agent ports.
+- [x] RFB framebuffer server with serialized protocol output, exact-length
+  messages, persistent zlib framing, bounded pixel and clipboard messages,
+  adaptive scan rate, TCP_NODELAY, reconnect-safe state and input release.
+- [x] Monitor-managed UNIX console sockets with explicit access mode and
+  identity-safe removal on exit and reboot.
+- [x] Plain IVSHMEM PCI memory BAR and private host device-memory mapping,
+  memory admission, reset clearing and BAR relocation handling.
 - [x] Expose the GPU's allocated Resizable BAR size through a read-only
   PCIe capability. Add idle PPT interrupt affinity and profile restoration
   of the previous IRQ placement.
@@ -41,8 +54,14 @@ results required before declaring the workstation production-ready.
 - [ ] Accelerated VirtIO GPU for lightweight guests. Implement resource
   mapping, rendering/presentation, scanout, fences and guest-driver protocols
   before selecting a shared renderer backend.
-- [ ] Low-latency shared framebuffer/presentation integration with Linux and
-  Windows guest agents, monitor-input switching and audio routing.
+- [x] Accelerated guest display integration through Sunshine inside the
+  guest and the native Moonlight client with codec, decoder, display/audio
+  options, HDR requests, frame pacing and performance overlay.
+- [ ] Shared-memory capture producer and compatible FreeBSD viewing client for
+  Linux and Windows, coordinated checkpoints, optional IVSHMEM interrupts,
+  monitor-input switching and host/guest audio routing.
+- [ ] Guest-native NIC and USB radio passthrough benchmarking, including RSS,
+  hardware offloads, interrupt affinity and private management links.
 - [ ] End-to-end GPU, USB and interrupt latency measurement against native
   execution. Measure frame pacing (median, p95 and p99), input-to-present
   latency, PCIe throughput and VR missed frames during sustained load.
@@ -66,6 +85,12 @@ results required before declaring the workstation production-ready.
 - [x] Bounded per-disk read working-set tracker and ARC warming utility with
   byte/rate budgets, ZFS dataset checks, host/guest memory headroom and
   coordination with memory admission.
+- [x] Profile reservations for writable disk files and zvol paths, firmware
+  variables, cache hints, input devices and network endpoints, with canonical
+  path and inode checks. Shared read-only media and file-backed disk/UEFI
+  advisory locking protect cooperating concurrent launches.
+- [x] Account for IVSHMEM device-memory allocation in host admission and
+  ARC warming budgets. Cache warming takes a shared lock on regular disks.
 - [ ] Host resource broker coordinating multiple VMs, jails and desktop
   workloads. Track admission/reservations for concurrent starts, per-domain
   memory pressure, CPU ownership/topology, and I/O prioritization.
@@ -82,7 +107,9 @@ results required before declaring the workstation production-ready.
 - [x] Correctly report firmware sleep failures and cancellation.
 - [x] Preserve failed device suspend state for explicit resume retry and
   report driver resume errors. Keep failed PCI legacy interrupts disabled.
-- [x] Desktop suspend/resume diagnostics and Wi-Fi reassociation hook.
+- [x] Desktop suspend/resume diagnostics and targeted Wi-Fi recovery,
+  including reconstruction of persistently configured missing WLAN
+  interfaces and recovery of a missing supplicant.
 - [x] Expose hardware-supported firmware hibernate through desktopctl.
 - [ ] Validate S3 and suspend-to-idle on target firmware, including repeated
   cycles, GPU display/USB restore, Wi-Fi, Bluetooth, audio and VMM operation.
@@ -108,11 +135,15 @@ results required before declaring the workstation production-ready.
 - [x] Existing Wi-Fi management GUI, resume reassociation, status and
   scan controls, bounded interface-specific scan completion and HE/EHT/6 GHz
   and HaLow information element decoding.
+- [x] Explicit Wi-Fi recovery command using the existing rc configuration and
+  WPA reassociation without restarting unrelated interfaces.
 - [x] Native Bluetooth scan/selection and pairing launcher, corrected HID
   configuration detection and safer descriptor/config publication.
 - [x] Bluetooth version recognition through Core 7.0, extended controller
   feature queries, legacy and extended LE scans, coded PHY option, bounded
   command/scan waits and length-checked advertising decoders.
+- [x] Automatic LE scan-mode selection from controller feature bits and
+  serialized desktop-managed scans per Bluetooth controller.
 - [x] Native Vulkan tools, current ABI-compatible desktop package selection,
   package update/upgrade with ZFS boot environment support, and CachyOS
   guest installation script for Steam, Proton and Vulkan measurement tools.
@@ -136,8 +167,14 @@ results required before declaring the workstation production-ready.
   low-period real-time graphs, JACK, microphone, Bluetooth and screen capture.
 - [ ] Add additional filesystems, shrinking, partition-table backup/restore
   and partition movement to Disk Manager using native filesystem tools and GEOM.
-- [ ] Integrate profile selection, active VM status, device recovery, display
-  input and hardware metrics with a native graphical workspace switcher.
+- [x] Native dark VM Center with profile inventory, authenticated launch,
+  preflight, logs, device recovery, guest-agent shutdown/reboot, local
+  viewer, fullscreen and input release, automatic console reconnect,
+  GPU streaming settings, jail inventory and live CPU/memory/ARC metrics.
+- [x] One-click Gaming VM launcher selects the gaming profile and requests
+  start when its guest is stopped.
+- [ ] Add monitor-input control and standalone jail provisioning/management
+  to the graphical workspace workflow.
 
 ## Linux application integration
 
@@ -147,8 +184,12 @@ results required before declaring the workstation production-ready.
 - [x] On-demand startup of configured bhyve profiles and SSH readiness checks.
 - [ ] Provision/configure Fedora and CachyOS VMs, Debian VNET jails and
   application-specific Linux userlands with storage and network isolation.
-- [ ] Guest agent for file/clipboard integration and native-feeling GUI
-  surfaces for LinuxBox VM applications.
+- [x] Root-restricted QEMU guest-agent management channel for lifecycle,
+  operating system, vCPU and network address discovery. CachyOS setup includes
+  the guest agent and available Sunshine package.
+- [ ] Guest agent file/clipboard integration and native-feeling individual
+  GUI surfaces for LinuxBox VM applications with an appropriate display
+  protocol.
 - [ ] Validate proprietary applications and Linux compatibility gaps
   (system calls, ioctl interfaces, namespaces, sandboxing, graphics and IPC).
 - [ ] Validate native Vulkan for host applications and current Linux Steam,
@@ -181,6 +222,39 @@ results required before declaring the workstation production-ready.
 - [x] Verify cached-read ranking and budget limits using mock ZFS/VM counters,
   including read-only disk access. Exercise disjoint PCI profiles, duplicate
   ownership rejection, independent recovery and desktop package selection.
+
+- [x] Cross-build bhyve, VMM module, libvmmapi, hccontrol and updated bhyve
+  regression test executables for the modern console, IVSHMEM and netmap
+  changes. Compile the changed snapshot-enabled sources and stage the
+  installer desktop assets.
+- [x] Run address/undefined-behavior sanitizer tests of RFB 4K high-entropy
+  zlib data, persistent compression, delta/resize updates, invalid pixel
+  formats and truncated messages. Exercise VirtIO console control queue
+  starvation, RX backpressure, partial TX and reset.
+- [x] Exercise IVSHMEM configuration, memory bounds and BAR relocation with
+  mocked VMM mapping, and netmap TX batching, fragment boundaries, ring
+  reclamation and exhaustion using a synthetic ring.
+- [x] Exercise managed console/agent endpoint publication, explicit and
+  automatic PCI agent ports, hard-link disk aliases, duplicate tap and UEFI
+  variable reservations, read-only sharing, concurrent recovery and cleanup
+  with mocked host operations.
+- [x] Test local UNIX RFB client framing, compression limits, resizing and
+  input delivery during idle updates, guest-agent synchronization and
+  shutdown errors, Qt viewer selection and Moonlight argument construction
+  using synthetic peers. Render VM Center offscreen.
+- [ ] On installed FreeBSD, exercise the native console through firmware,
+  guest installation, resize, disconnect, reconnect, guest reboot and
+  malformed-client recovery. Verify wheel-only console permissions,
+  root-only guest-agent access and agent lifecycle controls in CachyOS,
+  Fedora, Debian and Windows with compatible VirtIO drivers.
+- [ ] Verify actual NVIDIA/AMD guest encoding and host hardware decoding
+  with Sunshine/Moonlight at 1080p/1440p/4K, high refresh rates and supported
+  HDR/audio modes. Compare end-to-end input, capture, encode, transport,
+  decode and presentation latency with direct GPU output.
+- [ ] Map the IVSHMEM BAR in real Linux and its matching FreeBSD host device,
+  verify bidirectional data integrity, reboot and BAR-remap behavior,
+  memory headroom and isolation from other guests. Measure throughput and
+  latency before selecting a shared-frame application protocol.
 
 - [ ] Boot and install an amd64 desktop image from this source tree on actual
   FreeBSD hardware with the selected GPU driver and package repository.
