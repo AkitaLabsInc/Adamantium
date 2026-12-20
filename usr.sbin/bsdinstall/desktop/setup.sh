@@ -111,6 +111,7 @@ amd64)
 	# The guest owns its gaming runtime and graphics stack.
 	install_packages bhyve-firmware || extra_failed=1
 	install_packages moonlight-qt || extra_failed=1
+	install_packages virglrenderer || extra_failed=1
 	if [ -f "$target/boot/kernel/vmm.ko" ]; then
 		install -d -m 0755 "$target/boot/loader.conf.d"
 		printf 'vmm_load="YES"\n' > "$target/boot/loader.conf.d/desktop-vmm.conf"
@@ -205,6 +206,9 @@ if [ -r "$target/usr/share/examples/bhyve/vmcache.py" ]; then
 fi
 if [ -r "$target/usr/share/examples/bhyve/vmbench.py" ]; then
 	install -m 0555 "$target/usr/share/examples/bhyve/vmbench.py" "$localbase/bin/vmbench"
+fi
+if [ -r "$target/usr/share/examples/bhyve/vmaccept.py" ]; then
+	install -m 0555 "$target/usr/share/examples/bhyve/vmaccept.py" "$localbase/bin/vmaccept"
 fi
 
 in_target /usr/sbin/sysrc dbus_enable=YES linux_enable=YES \

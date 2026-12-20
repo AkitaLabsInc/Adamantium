@@ -334,6 +334,7 @@ struct pci_devinfo {
 	struct resource_list resources;
 	pcicfgregs		cfg;
 	struct pci_conf		conf;
+	uint32_t		bus_reset_generation;
 };
 #endif
 
@@ -700,6 +701,10 @@ int	pci_get_max_payload(device_t dev);
 int	pci_get_max_read_req(device_t dev);
 void	pci_restore_state(device_t dev);
 void	pci_save_state(device_t dev);
+bool	pci_config_ready(device_t dev);
+int	pci_wait_for_config(device_t dev, u_int timeout);
+uint32_t pci_get_bus_reset_generation(device_t dev);
+void	pci_note_bus_reset(device_t dev);
 int	pci_set_max_read_req(device_t dev, int size);
 int	pci_power_reset(device_t dev);
 void	pci_clear_pme(device_t dev);

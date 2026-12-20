@@ -57,6 +57,7 @@
 
 #include <sys/bus.h>
 #include <machine/bus.h>
+#include <machine/atomic.h>
 #include <sys/rman.h>
 #include <machine/resource.h>
 
@@ -5320,6 +5321,15 @@ pci_resume_child(device_t dev, device_t child)
 	if (pci_do_power_resume)
 		pci_set_power_child(dev, child, PCI_POWERSTATE_D0);
 
+	/* D3cold devices can report CRS or all ones while their link returns. */
+	if (device_is_attached(child) && device_is_suspended(child)) {
+		error = pci_wait_for_config(child,
+		    pci_get_vendor(child) == 0x10de ? 5000 : 1000);
+		if (error != 0) {
+			device_printf(child, "configuration unavailable after wake: %d\n", error);
+			return (error);
+		}
+	}
 	dinfo = device_get_ivars(child);
 	pci_cfg_restore(child, dinfo);
 	pci_clear_pme(child);
@@ -6932,6 +6942,8 @@ pci_restore_bar_sizes(device_t dev)
 void
 pci_cfg_restore(device_t dev, struct pci_devinfo *dinfo)
 {
+	if (!pci_config_ready(dev))
+		return;
 
 	/*
 	 * Restore the device to full power mode.  We must do this
@@ -6943,6 +6955,8 @@ pci_cfg_restore(device_t dev, struct pci_devinfo *dinfo)
 	 */
 	if (pci_get_powerstate(dev) != PCI_POWERSTATE_D0)
 		pci_set_powerstate(dev, PCI_POWERSTATE_D0);
+	if (!pci_config_ready(dev))
+		return;
 	pci_write_config(dev, PCIR_INTLINE, dinfo->cfg.intline, 1);
 	pci_write_config(dev, PCIR_INTPIN, dinfo->cfg.intpin, 1);
 	pci_write_config(dev, PCIR_CACHELNSZ, dinfo->cfg.cachelnsz, 1);
@@ -7055,7 +7069,8 @@ pci_cfg_save_pcix(device_t dev, struct pci_devinfo *dinfo)
 void
 pci_cfg_save(device_t dev, struct pci_devinfo *dinfo, int setstate)
 {
-	uint32_t cls;
+	uint32_t cls, id;
+	uint16_t cmd;
 	int ps;
 
 	/*
@@ -7065,7 +7080,10 @@ pci_cfg_save(device_t dev, struct pci_devinfo *dinfo, int setstate)
 	 * give it an ID no driver matches, and restoring all ones would set
 	 * bits such as Initiate FLR in the PCI-express Device Control register.
 	 */
-	if (pci_read_config(dev, PCIR_VENDOR, 2) == PCIV_INVALID) {
+	id = pci_read_config(dev, PCIR_VENDOR, 4);
+	cmd = pci_read_config(dev, PCIR_COMMAND, 2);
+	if (id != pci_get_devid(dev) || (uint16_t)id == PCIV_INVALID ||
+	    cmd == 0xffff) {
 		if (bootverbose)
 			pci_printf(&dinfo->cfg,
 			    "not responding, keeping saved config state\n");
@@ -7079,9 +7097,9 @@ pci_cfg_save(device_t dev, struct pci_devinfo *dinfo, int setstate)
 	 * bus w/o updating the cache.  This should represent the normally
 	 * writable portion of the 'defined' part of type 0/1/2 headers.
 	 */
-	dinfo->cfg.vendor = pci_read_config(dev, PCIR_VENDOR, 2);
-	dinfo->cfg.device = pci_read_config(dev, PCIR_DEVICE, 2);
-	dinfo->cfg.cmdreg = pci_read_config(dev, PCIR_COMMAND, 2);
+	dinfo->cfg.vendor = (uint16_t)id;
+	dinfo->cfg.device = id >> 16;
+	dinfo->cfg.cmdreg = cmd;
 	dinfo->cfg.intline = pci_read_config(dev, PCIR_INTLINE, 1);
 	dinfo->cfg.intpin = pci_read_config(dev, PCIR_INTPIN, 1);
 	dinfo->cfg.cachelnsz = pci_read_config(dev, PCIR_CACHELNSZ, 1);
@@ -7193,6 +7211,45 @@ pci_restore_state(device_t dev)
 
 	dinfo = device_get_ivars(dev);
 	pci_cfg_restore(dev, dinfo);
+}
+
+bool
+pci_config_ready(device_t dev)
+{
+	return (pci_read_config(dev, PCIR_VENDOR, 4) == pci_get_devid(dev) &&
+	    pci_read_config(dev, PCIR_COMMAND, 2) != 0xffff);
+}
+
+int
+pci_wait_for_config(device_t dev, u_int timeout)
+{
+	u_int delay;
+
+	while (!pci_config_ready(dev)) {
+		if (timeout == 0)
+			return (ETIMEDOUT);
+		delay = MIN(timeout, PCI_RESET_POLL_MS);
+		pause_sbt("pcicfg", mstosbt(delay), 0, 0);
+		timeout -= delay;
+	}
+	return (0);
+}
+
+uint32_t
+pci_get_bus_reset_generation(device_t dev)
+{
+	struct pci_devinfo *dinfo = device_get_ivars(dev);
+
+	return (atomic_load_32(&dinfo->bus_reset_generation));
+}
+
+/* Record an actual conventional reset of the upstream link or secondary bus. */
+void
+pci_note_bus_reset(device_t dev)
+{
+	struct pci_devinfo *dinfo = device_get_ivars(dev);
+
+	atomic_add_32(&dinfo->bus_reset_generation, 1);
 }
 
 static int
@@ -7555,8 +7612,11 @@ static int
 pci_reset_post(device_t dev, device_t child)
 {
 
-	if (dev == device_get_parent(child))
+	if (dev == device_get_parent(child)) {
+		if (!pci_config_ready(child))
+			return (ENXIO);
 		pci_restore_state(child);
+	}
 	return (0);
 }
 

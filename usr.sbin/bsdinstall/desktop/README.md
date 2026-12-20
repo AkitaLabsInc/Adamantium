@@ -186,8 +186,13 @@ the next scanout is available. The host reads the private scanout device
 directly, with asynchronously published frames and a composited cursor. Resolution is
 supported up to 3840×2160 with sufficient region and resource memory.
 The device implements the VirtIO 2D resource, transfer, flush and fence
-protocol. Guest composition uses software rendering. VirGL and Venus 3D
-rendering are planned, and the dedicated PCI GPU provides the gaming path.
+protocol. For host-accelerated OpenGL in development guests, install the
+virglrenderer package, set `pci.0.12.0.renderer=virgl` and select the host's
+DRM render node with `pci.0.12.0.rendernode=/dev/dri/renderD128`. The
+unprivileged helper implements VirGL contexts, direct guest-backed resources,
+3D transfers and completion fences. VM Center uses the same scanout viewer.
+Venus host-visible GPU memory mapping remains open. The dedicated PCI GPU
+provides the gaming, VR and GPU-compute path.
 [VirtIO GPU specification](https://docs.oasis-open.org/virtio/virtio/v1.3/virtio-v1.3.html),
 [QEMU GPU backends](https://www.qemu.org/docs/master/system/devices/virtio-gpu.html).
 
@@ -330,10 +335,17 @@ until host resume. The resume service starts the profiles again in launch
 order. Direct power requests are also checked by the suspend hook.
 `sudo desktopctl sleep-status` reports the journal and
 `sudo desktopctl sleep-recover` retries an interrupted workspace restoration.
+The restart intent is synchronized to `/var/db/freebsd-desktop/sleep.json`.
+If the system cold-boots during the transaction, an explicit recovery can
+restart the saved guest profiles after validating current ownership.
 
 The kernel exposes counts of completed sleep transitions, failures and
 diagnostic bounces. `sudo desktopctl wake-report` displays the counters,
-the wake history and device inventory changes. Detailed logs reside in
+the wake history, attached devices still suspended and device inventory changes.
+PCI drivers wait for their original configuration IDs to return before
+restoring state. `sudo desktopctl wake-recover` retries eligible devices from
+the pre-sleep inventory, in parent-first order, and pending Wi-Fi or Bluetooth
+recovery. Detailed logs reside in
 `/var/log/freebsd-desktop-sleep`. After wake the recovery service checks
 previously connected WLAN interfaces with bounded reassociation retries and
 reinitializes an unresponsive USB Bluetooth stack when its recorded hardware
@@ -345,7 +357,7 @@ menu item opens the pairing utility in a terminal.
 configured in `kern.power.hibernate` through `zzz -H`. On the current base
 kernel this requires S4BIOS support. The software image writer and EFI
 restoration are under upstream development for amd64 UEFI systems.
-[FreeBSD hibernation project status](https://www.freebsd.org/status/report-2026-04-2026-06/).
+[FreeBSD hibernation project status](https://freebsdfoundation.github.io/proj-laptop/quarterly-updates/2026-Q3/).
 
 Disk Manager reads GEOM's XML topology without requiring administrator access.
 It shows partition sizes, types and free extents. It supports creating an empty
@@ -449,11 +461,33 @@ grid (including channel 2 at 5935 MHz), 60 GHz channels and conventional
 4.9 GHz channel numbering. The capabilities command reports the driver's
 channels and regulatory settings together with the supplicant's supported
 modes and authentication methods. A scanned access point's advertised features
-and the host's negotiated mode are distinct measurements. Full 802.11ax, 6 GHz,
-802.11be and 802.11ah native operation requires additional work in net80211,
-LinuxKPI, firmware and drivers.
+and the host's negotiated mode are distinct measurements. The driver inventory
+now includes exact kHz frequencies, HT/VHT/HE/EHT capability flags and 320 MHz
+support. EHT/EML wire fields and HE/EHT rate calculations have been corrected.
+
+Experimental 5 GHz HE station association supports an initial 20/40/80 MHz
+path on drivers that register HE capabilities. For an rtw89 test adapter,
+configure the following tunables before attaching the driver and enable HE
+on the WLAN interface before association.
+
+```sh
+# /boot/loader.conf.d/desktop-wifi-he.conf
+compat.linuxkpi.rtw89_support_ht="1"
+compat.linuxkpi.rtw89_support_vht="1"
+compat.linuxkpi.rtw89_support_he="1"
+# After boot, on the test interface
+sudo ifconfig wlan0 he
+ifconfig wlan0 list sta
+desktopctl wifi capabilities wlan0
+```
+
+The station listing includes an HE tag after successful negotiation. This
+experimental implementation integrates Denis Lemire's HE station series with
+the current source tree. Broader 2.4 GHz HE, 6 GHz/6E, EHT/MLO and native
+HaLow association still require channel, regulatory, driver and protocol work.
 [FreeBSD wireless status](https://www.freebsd.org/status/report-2026-07-2026-09/lkpi-wireless/),
-[experimental HE station work](https://lists.freebsd.org/archives/freebsd-wireless/2026-November/004526.html).
+[experimental HE station work](https://lists.freebsd.org/archives/freebsd-wireless/2026-November/004526.html),
+[integrated HE source revision](https://github.com/denislemire/freebsd-src/tree/d9d1261fa59b697a5ef22600b4774c3b0698e839).
 
 Bluetooth controller reporting recognizes Core versions through 7.0, and
 hccontrol supports legacy and extended LE scans with a bounded duration
@@ -489,6 +523,13 @@ and report payload and packet duration limits. Administrators can use
 connections, `le_set_default_phy auto` to remove the preference, and
 `le_write_suggested_data_length` to tune the default packet payload and
 duration. The controller and remote device decide the actual link parameters.
+Enable LE events with `sudo hccontrol -n ubt0hci le_enable enable` before
+requesting connection updates. For a connected device with handle 0, examples
+include `le_set_phy 0 2m`, `le_connection_update 0 6 12 0 100` and
+`le_set_data_length 0 251 2120`. With Bluetooth 7.0 HDT hardware, select the
+`hdt` PHY family in the data-length command. `le_watch_link 0 30` records
+negotiated PHY, connection intervals and payload changes. Enhanced connection
+complete events preserve the controller-reported identity and timing fields.
 Native GATT, SMP, HID, LE Audio and full Bluetooth 7.0 HDT data-path
 integration remain engineering and hardware-validation work.
 [Bluetooth Core 7.0](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core_v7.0/out/en/index-en.html).

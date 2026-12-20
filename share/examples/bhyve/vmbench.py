@@ -6,9 +6,12 @@ import argparse
 import csv
 import json
 import math
+import os
 import platform
 from pathlib import Path
+import select
 import shutil
+import struct
 import subprocess
 import sys
 import time
@@ -83,6 +86,18 @@ def record(args):
         measurements["frame_ms"] = distribution(csv_samples(args.frametimes, "frametime"))
     if args.latency:
         measurements["latency_us"] = distribution(csv_samples(args.latency, args.latency_column))
+    if args.hid:
+        hid = read_json(args.hid)
+        if hid.get("version") != 1 or hid.get("kind") != "evdev":
+            raise ValueError("invalid evdev timing report")
+        measurements["hid"] = hid
+    if args.vr:
+        vr = read_json(args.vr)
+        frames, dropped, reprojected = (vr[name] for name in ("frames", "dropped", "reprojected"))
+        if (any(type(value) is not int or value < 0 for value in (frames, dropped, reprojected)) or
+                frames == 0 or max(dropped, reprojected) > frames):
+            raise ValueError("invalid VR frame counts")
+        measurements["vr"] = vr
     if args.probe:
         probe = read_json(args.probe)
         if (probe["completed"] + probe["missed"] != probe["scheduled"] or
@@ -159,6 +174,19 @@ def compare(args):
             if x.get(series) and y.get(series):
                 for key in ("p50_us", "p95_us", "p99_us", "p999_us", "max_us"):
                     display_metric(f"Probe {series} {key}", x[series][key], y[series][key], "µs")
+    if "hid" in a and "hid" in b:
+        x, y = a["hid"], b["hid"]
+        if x["duration_seconds"] != y["duration_seconds"]:
+            raise ValueError("HID capture durations differ")
+        for series in ("report_interval_us", "arrival_interval_us"):
+            for key in ("p50", "p95", "p99", "p999", "max"):
+                display_metric(f"HID {series} {key}", x[series][key], y[series][key], "µs")
+        display_metric("HID dropped synchronization events", x["sync_dropped"], y["sync_dropped"], "")
+    if "vr" in a and "vr" in b:
+        x, y = a["vr"], b["vr"]
+        for key in ("dropped", "reprojected"):
+            display_metric(f"VR {key} frames", 100 * x[key] / x["frames"],
+                           100 * y[key] / y["frames"], "%")
     for job in sorted(a.get("fio", {}).keys() & b.get("fio", {}).keys()):
         x, y = a["fio"][job], b["fio"][job]
         for direction in sorted(x.keys() & y.keys()):
@@ -180,6 +208,56 @@ def compare(args):
                                y[metric] / scale, unit)
 
 
+def hid_timing(args):
+    if platform.system() not in ("FreeBSD", "Linux") or struct.calcsize("@l") != 8:
+        raise ValueError("HID timing currently supports 64-bit Linux and FreeBSD evdev")
+    if not 0 < args.seconds <= 600:
+        raise ValueError("capture duration must be between 0 and 600 seconds")
+    event = struct.Struct("@llHHi")
+    intervals, arrivals = [], []
+    previous = last_arrival = None
+    dropped = reports = 0
+    deadline = time.monotonic() + args.seconds
+    fd = os.open(args.device, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        while (remaining := deadline - time.monotonic()) > 0:
+            readable, _, _ = select.select([fd], [], [], remaining)
+            if not readable:
+                break
+            try:
+                raw = os.read(fd, event.size * 64)
+            except BlockingIOError:
+                continue
+            arrived = time.monotonic_ns() / 1000
+            if not raw or len(raw) % event.size:
+                raise ValueError("evdev returned an incomplete event packet")
+            for sec, usec, kind, code, _ in event.iter_unpack(raw):
+                if kind != 0:  # EV_SYN
+                    continue
+                if code == 3:  # SYN_DROPPED
+                    dropped += 1
+                    previous = last_arrival = None
+                    continue
+                if code != 0:  # SYN_REPORT
+                    continue
+                stamp = sec * 1000000 + usec
+                if previous is not None:
+                    if stamp < previous:
+                        raise ValueError("evdev event clock moved backwards")
+                    intervals.append(stamp - previous)
+                    arrivals.append(arrived - last_arrival)
+                previous, last_arrival = stamp, arrived
+                reports += 1
+    finally:
+        os.close(fd)
+    result = {"version": 1, "kind": "evdev", "device": str(args.device),
+              "duration_seconds": args.seconds, "reports": reports, "sync_dropped": dropped,
+              "report_interval_us": distribution(intervals),
+              "arrival_interval_us": distribution(arrivals)}
+    args.output.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
+    print(f"Recorded {reports} HID reports and {dropped} synchronization drops in {args.output}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
@@ -194,6 +272,12 @@ def main():
     capture.add_argument("--probe", type=Path)
     capture.add_argument("--fio", type=Path)
     capture.add_argument("--iperf", type=Path)
+    capture.add_argument("--hid", type=Path, help="evdev timing report")
+    capture.add_argument("--vr", type=Path, help="VR compositor JSON frame counts")
+    hid = sub.add_parser("hid", help="capture physical or virtual evdev report cadence")
+    hid.add_argument("device", type=Path)
+    hid.add_argument("--seconds", type=float, default=30)
+    hid.add_argument("--output", type=Path, required=True)
     diff = sub.add_parser("compare")
     diff.add_argument("native", type=Path)
     diff.add_argument("guest", type=Path)
@@ -201,6 +285,8 @@ def main():
     try:
         if args.action == "record":
             record(args)
+        elif args.action == "hid":
+            hid_timing(args)
         else:
             compare(args)
     except (OSError, ValueError, KeyError, TypeError) as exc:

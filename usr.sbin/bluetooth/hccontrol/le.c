@@ -69,7 +69,6 @@ static int le_clear_white_list(int s, int argc, char *argv[]);
 static int le_add_device_to_white_list(int s, int argc, char *argv[]);
 static int le_remove_device_from_white_list(int s, int argc, char *argv[]);
 static int le_connect(int s, int argc, char *argv[]);
-static void handle_le_connection_event(ng_hci_event_pkt_t* e, bool verbose);
 static int le_read_channel_map(int s, int argc, char *argv[]);
 static void handle_le_remote_features_event(ng_hci_event_pkt_t* e);
 static int le_rand(int s, int argc, char *argv[]);
@@ -479,7 +478,10 @@ int le_enable(int s, int argc, char *argv[])
 		    features.status == 0 && (le64toh(features.le_features) &
 		    NG_HCI_LE_FEATURE_EXT_ADV) != 0)
 			mask |= NG_HCI_LE_EVENT_MASK_EXT_SCAN;
-		result = set_le_event_mask(s, mask);
+		result = set_le_event_mask(s, mask | NG_HCI_LE_EVENT_MASK_LINK_UPDATES |
+		    NG_HCI_LE_EVENT_MASK_ENH_CONN);
+		if (result == FAILED)
+			result = set_le_event_mask(s, mask);
 		if (result == FAILED && mask != NG_HCI_LE_EVENT_MASK_ALL)
 			result = set_le_event_mask(s, NG_HCI_LE_EVENT_MASK_ALL);
 		if (result == OK) {
@@ -794,10 +796,8 @@ le_read_phy(int s, int argc, char *argv[])
 }
 
 static int
-le_set_default_phy(int s, int argc, char *argv[])
+le_phy_preference(int argc, char *argv[], ng_hci_le_set_default_phy_cp *cp)
 {
-	ng_hci_le_set_default_phy_cp cp = {0};
-	ng_hci_status_rp rp;
 	int tx, rx;
 
 	if (argc != 1 && argc != 2)
@@ -807,16 +807,216 @@ le_set_default_phy(int s, int argc, char *argv[])
 	    0 : le_phy_value(argv[1]));
 	if (tx < 0 || rx < 0)
 		return (USAGE);
+	memset(cp, 0, sizeof(*cp));
 	if (tx == 0)
-		cp.all_phys |= 1;
+		cp->all_phys |= 1;
 	else
-		cp.tx_phys = 1U << (tx - 1);
+		cp->tx_phys = 1U << (tx - 1);
 	if (rx == 0)
-		cp.all_phys |= 2;
+		cp->all_phys |= 2;
 	else
-		cp.rx_phys = 1U << (rx - 1);
+		cp->rx_phys = 1U << (rx - 1);
+	return (OK);
+}
+
+static int
+le_set_default_phy(int s, int argc, char *argv[])
+{
+	ng_hci_le_set_default_phy_cp cp;
+	ng_hci_status_rp rp;
+	int error;
+
+	error = le_phy_preference(argc, argv, &cp);
+	if (error != OK)
+		return (error);
 	return (le_command(s, NG_HCI_OCF_LE_SET_DEFAULT_PHY, &cp, sizeof(cp),
 	    &rp, sizeof(rp)));
+}
+
+/* Decode only complete events for the selected connection. */
+static int
+le_link_event(int s, uint16_t handle, uint8_t wanted, int64_t deadline)
+{
+	char buffer[sizeof(ng_hci_event_pkt_t) + NG_HCI_EVENT_PKT_SIZE];
+	ng_hci_event_pkt_t *event = (void *)buffer;
+	ng_hci_le_ep *meta = (void *)(event + 1);
+	const void *payload = meta + 1;
+	uint8_t code, status;
+	int n, length;
+
+	for (;;) {
+		n = sizeof(buffer);
+		if (hci_recv_until(s, buffer, &n, deadline) == ERROR)
+			return (ERROR);
+		if (n < (int)(sizeof(*event) + sizeof(*meta)) ||
+		    event->type != NG_HCI_EVENT_PKT || event->event != NG_HCI_EVENT_LE ||
+		    event->length != n - sizeof(*event))
+			continue;
+		code = meta->subevent_code;
+		if (wanted != 0 && wanted != code)
+			continue;
+		length = n - sizeof(*event) - sizeof(*meta);
+		status = 0;
+		switch (code) {
+		case NG_HCI_LEEV_PHY_UPDATE_COMPLETE: {
+			const ng_hci_le_phy_update_complete_ep *ep = payload;
+
+			if (length != sizeof(*ep) || le16toh(ep->connection_handle) != handle)
+				continue;
+			status = ep->status;
+			if (status == 0)
+				printf("TX PHY: %s; RX PHY: %s\n", le_phy_name(ep->tx_phy),
+				    le_phy_name(ep->rx_phy));
+			break;
+		}
+		case NG_HCI_LEEV_DATA_LENGTH_CHANGE:
+		case NG_HCI_LEEV_DATA_LENGTH_CHANGE_V2: {
+			const ng_hci_le_data_length_change_ep_v2 *ep = payload;
+			bool v2 = code == NG_HCI_LEEV_DATA_LENGTH_CHANGE_V2;
+
+			if (length != (v2 ? sizeof(*ep) : sizeof(ep->v1)) ||
+			    le16toh(ep->v1.connection_handle) != handle)
+				continue;
+			printf("%s TX %u octets/%u us; RX %u octets/%u us\n",
+			    !v2 || ep->phys == 0 ? "GFSK" : ep->phys == 1 ? "HDT" : "Unknown PHY",
+			    le16toh(ep->v1.max_tx_octets), le16toh(ep->v1.max_tx_time),
+			    le16toh(ep->v1.max_rx_octets), le16toh(ep->v1.max_rx_time));
+			break;
+		}
+		case NG_HCI_LEEV_CON_UPDATE_COMPL: {
+			const ng_hci_connection_update_complete_ep *ep = payload;
+
+			if (length != sizeof(*ep) || le16toh(ep->connection_handle) != handle)
+				continue;
+			status = ep->status;
+			if (status == 0)
+				printf("Interval %.2f ms; latency %u events; timeout %u ms\n",
+				    le16toh(ep->conn_interval) * 1.25, le16toh(ep->conn_latency),
+				    le16toh(ep->supervision_timeout) * 10);
+			break;
+		}
+		default:
+			continue;
+		}
+		if (status != 0) {
+			fprintf(stderr, "LE link update: %s [%#02x]\n", hci_status2str(status), status);
+			return (FAILED);
+		}
+		return (OK);
+	}
+}
+
+static int
+le_update_command(int s, int ocf, const void *cp, size_t size,
+    uint16_t handle, uint8_t event)
+{
+	ng_hci_status_rp rp;
+	int64_t now;
+	int error;
+
+	error = le_command(s, ocf, cp, size, &rp, sizeof(rp));
+	if (error != OK)
+		return (error);
+	now = hci_now();
+	if (now < 0)
+		return (ERROR);
+	return (le_link_event(s, handle, event, now + (int64_t)timeout * 1000));
+}
+
+static int
+le_set_phy(int s, int argc, char *argv[])
+{
+	ng_hci_le_set_phy_cp cp = {0};
+	uint16_t handle;
+	int error;
+
+	if (argc < 2 || le_uint16(argv[0], 0, 0x0eff, &handle) != OK)
+		return (USAGE);
+	error = le_phy_preference(argc - 1, argv + 1, &cp.preference);
+	if (error != OK)
+		return (error);
+	cp.connection_handle = htole16(handle);
+	return (le_update_command(s, NG_HCI_OCF_LE_SET_PHY, &cp, sizeof(cp),
+	    handle, NG_HCI_LEEV_PHY_UPDATE_COMPLETE));
+}
+
+static int
+le_connection_update(int s, int argc, char *argv[])
+{
+	ng_hci_le_connection_update_cp cp = {0};
+	uint16_t handle, min, max, latency, supervision;
+
+	if (argc != 5 || le_uint16(argv[0], 0, 0x0eff, &handle) != OK ||
+	    le_uint16(argv[1], 6, 3200, &min) != OK ||
+	    le_uint16(argv[2], min, 3200, &max) != OK ||
+	    le_uint16(argv[3], 0, 499, &latency) != OK ||
+	    le_uint16(argv[4], 10, 3200, &supervision) != OK ||
+	    4U * supervision <= (1U + latency) * max)
+		return (USAGE);
+	cp.connection_handle = htole16(handle);
+	cp.conn_interval_min = htole16(min);
+	cp.conn_interval_max = htole16(max);
+	cp.conn_latency = htole16(latency);
+	cp.supervision_timeout = htole16(supervision);
+	return (le_update_command(s, NG_HCI_OCF_LE_CONNECTION_UPDATE, &cp,
+	    sizeof(cp), handle, NG_HCI_LEEV_CON_UPDATE_COMPL));
+}
+
+static int
+le_set_data_length(int s, int argc, char *argv[])
+{
+	ng_hci_le_set_data_length_cp_v2 cp = {0};
+	ng_hci_le_set_data_length_rp rp;
+	uint16_t handle, octets, duration;
+	unsigned int max_octets = 251, min_time = 328;
+	int ocf = NG_HCI_OCF_LE_SET_DATA_LENGTH, size = sizeof(cp.v1), error;
+
+	if (argc == 4) {
+		if (strcmp(argv[3], "hdt") == 0) {
+			cp.phys = 1;
+			max_octets = 0x1fef;
+			min_time = 0x0109;
+		} else if (strcmp(argv[3], "gfsk") != 0)
+			return (USAGE);
+		ocf = NG_HCI_OCF_LE_SET_DATA_LENGTH_V2;
+		size = sizeof(cp);
+	} else if (argc != 3)
+		return (USAGE);
+	if (le_uint16(argv[0], 0, 0x0eff, &handle) != OK ||
+	    le_uint16(argv[1], 27, max_octets, &octets) != OK ||
+	    le_uint16(argv[2], min_time, 0x4290, &duration) != OK)
+		return (USAGE);
+	cp.v1.connection_handle = htole16(handle);
+	cp.v1.tx_octets = htole16(octets);
+	cp.v1.tx_time = htole16(duration);
+	error = le_command(s, ocf, &cp, size, &rp, sizeof(rp));
+	if (error != OK)
+		return (error);
+	if (le16toh(rp.connection_handle) != handle) {
+		errno = EPROTO;
+		return (ERROR);
+	}
+	printf("Data length request accepted for connection %u\n", handle);
+	return (OK);
+}
+
+static int
+le_watch_link(int s, int argc, char *argv[])
+{
+	uint16_t handle, seconds = 30;
+	int64_t deadline;
+	int error;
+
+	if ((argc != 1 && argc != 2) || le_uint16(argv[0], 0, 0x0eff, &handle) != OK ||
+	    (argc == 2 && le_uint16(argv[1], 1, 3600, &seconds) != OK))
+		return (USAGE);
+	deadline = hci_now();
+	if (deadline < 0)
+		return (ERROR);
+	deadline += (int64_t)seconds * 1000;
+	while ((error = le_link_event(s, handle, 0, deadline)) == OK)
+		fflush(stdout);
+	return (error == ERROR && errno == ETIMEDOUT ? OK : error);
 }
 
 static int
@@ -1400,7 +1600,8 @@ le_connect(int s, int argc, char *argv[])
 	char 			b[512];
 	ng_hci_event_pkt_t	*e = (ng_hci_event_pkt_t *) b;
 
-	int n, scancount, bufsize;
+	int n, bufsize;
+	int64_t deadline;
 	char ch;
 	bool addr_set = false;
 	bool verbose = false;
@@ -1481,64 +1682,70 @@ le_connect(int s, int argc, char *argv[])
 		return (FAILED);
 	}
 
-	scancount = 0;
-	while (scancount < 3) {
-		/* wait for connection events */
+	deadline = hci_now();
+	if (deadline < 0)
+		return (ERROR);
+	deadline += (int64_t)timeout * 1000;
+	for (;;) {
+		ng_hci_le_ep *meta = (void *)(e + 1);
+		ng_hci_le_connection_complete_ep event;
+		const ng_hci_le_enh_conn_compl_ep *enhanced = (void *)(meta + 1);
+		bool peer_match;
+		int length;
+
 		bufsize = sizeof(b);
-		if (hci_recv(s, b, &bufsize) == ERROR) {
+		if (hci_recv_until(s, b, &bufsize, deadline) == ERROR)
 			return (ERROR);
-		}
-
-		if (bufsize < sizeof(*e)) {
-			errno = EIO;
-			return (ERROR);
-		}
-		scancount++;
-		if (e->event == NG_HCI_EVENT_LE) {
-			handle_le_connection_event(e, verbose);
+		if (bufsize < (int)(sizeof(*e) + sizeof(*meta)) ||
+		    e->type != NG_HCI_EVENT_PKT || e->event != NG_HCI_EVENT_LE ||
+		    e->length != bufsize - sizeof(*e))
+			continue;
+		length = bufsize - sizeof(*e) - sizeof(*meta);
+		switch (meta->subevent_code) {
+		case NG_HCI_LEEV_CON_COMPL:
+			if (length != sizeof(event))
+				continue;
+			memcpy(&event, meta + 1, sizeof(event));
+			peer_match = memcmp(&event.address, &cp.peer_addr, sizeof(bdaddr_t)) == 0;
 			break;
+		case NG_HCI_LEEV_ENH_CONN_COMPL:
+		case NG_HCI_LEEV_ENH_CONN_COMPL_V2:
+			if (length != (meta->subevent_code == NG_HCI_LEEV_ENH_CONN_COMPL ?
+			    sizeof(*enhanced) : sizeof(ng_hci_le_enh_conn_compl_ep_v2)))
+				continue;
+			event = (ng_hci_le_connection_complete_ep){
+				.status = enhanced->status, .handle = enhanced->connection_handle,
+				.role = enhanced->role, .address_type = enhanced->peer_addr_type,
+				.address = enhanced->peer_addr, .interval = enhanced->conn_interval,
+				.latency = enhanced->conn_latency,
+				.supervision_timeout = enhanced->supervision_timeout,
+				.master_clock_accuracy = enhanced->master_clock_accuracy,
+			};
+			peer_match = memcmp(&event.address, &cp.peer_addr, sizeof(bdaddr_t)) == 0 ||
+			    memcmp(&enhanced->peer_res_private_addr, &cp.peer_addr, sizeof(bdaddr_t)) == 0;
+			break;
+		default:
+			continue;
 		}
-	}
-
-	return (OK);
-}
-
-static void handle_le_connection_event(ng_hci_event_pkt_t* e, bool verbose) 
-{
-	ng_hci_le_ep	*ev_pkt;
-	ng_hci_le_connection_complete_ep *conn_event;
-
-	ev_pkt = (ng_hci_le_ep *)(e + 1);
-
-	if (ev_pkt->subevent_code == NG_HCI_LEEV_CON_COMPL) {
-		conn_event =(ng_hci_le_connection_complete_ep *)(ev_pkt + 1);
-		fprintf(stdout, "Handle: %d\n", le16toh(conn_event->handle));
+		/* The controller serializes connection initiation. Failed events may
+		 * carry no usable address. Successful events must match our peer. */
+		if (event.status != 0) {
+			fprintf(stderr, "LE connection: %s [%#02x]\n",
+			    hci_status2str(event.status), event.status);
+			return (FAILED);
+		}
+		if (event.role != 0 || !peer_match)
+			continue;
+		printf("Handle: %u\n", le16toh(event.handle));
 		if (verbose) {
-			fprintf(stdout,
-				"Status: %s\n",
-				hci_status2str(conn_event->status));
-			fprintf(stdout,
-				"Role: %s\n",
-				hci_role2str(conn_event->role));
-			fprintf(stdout,
-				"Address Type: %s\n",
-				hci_addrtype2str(conn_event->address_type));
-			fprintf(stdout,
-				"Address: %s\n",
-				hci_bdaddr2str(&conn_event->address));
-			fprintf(stdout,
-				"Interval: %.2fms\n", 
-				6.25 * le16toh(conn_event->interval));
-			fprintf(stdout,
-				"Latency: %d events\n", conn_event->latency);
-			fprintf(stdout,
-				"Supervision timeout: %dms\n",
-				 10 * le16toh(conn_event->supervision_timeout));
-			fprintf(stdout,
-				"Master clock accuracy: %s\n",
-				hci_mc_accuracy2str(
-					conn_event->master_clock_accuracy));
+			printf("Role: %s\n", hci_role2str(event.role));
+			printf("Address Type: %s\n", hci_addrtype2str(event.address_type & 1));
+			printf("Address: %s\n", hci_bdaddr2str(&event.address));
+			printf("Interval: %.2fms\n", 1.25 * le16toh(event.interval));
+			printf("Latency: %u events\n", le16toh(event.latency));
+			printf("Supervision timeout: %u ms\n", 10 * le16toh(event.supervision_timeout));
 		}
+		return (OK);
 	}
 }
 
@@ -1779,6 +1986,30 @@ struct hci_command le_commands[] = {
 	  "le_set_default_phy auto|1m|2m|coded|hdt [rx_phy]\n"
 	  "Set PHY preferences for subsequent LE connections",
 	  &le_set_default_phy
+  },
+  {
+	  "le_set_phy",
+	  "le_set_phy <handle> auto|1m|2m|coded|hdt [rx_phy]\n"
+	  "Request and wait for the negotiated PHY of a connection",
+	  &le_set_phy
+  },
+  {
+	  "le_connection_update",
+	  "le_connection_update <handle> <min_interval> <max_interval> <latency> <timeout>\n"
+	  "Request connection timing (1.25 ms interval, 10 ms timeout)",
+	  &le_connection_update
+  },
+  {
+	  "le_set_data_length",
+	  "le_set_data_length <handle> <octets> <microseconds> [gfsk|hdt]\n"
+	  "Request data length for the selected connection",
+	  &le_set_data_length
+  },
+  {
+	  "le_watch_link",
+	  "le_watch_link <handle> [seconds]\n"
+	  "Observe negotiated connection timing, PHY and data length changes",
+	  &le_watch_link
   },
   {
 	  "le_read_maximum_data_length",

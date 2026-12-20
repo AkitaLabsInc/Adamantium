@@ -256,7 +256,8 @@ struct ieee80211_scanparams {
 	uint8_t		*meshconf;
 	uint8_t		*vhtcap;
 	uint8_t		*vhtopmode;
-	uint8_t		*spare[1];
+	uint8_t		*heoper;	/* borrowed during beacon handling */
+	struct net80211_he_cap hecap;	/* owned parsed HE capabilities */
 };
 
 /*

@@ -69,6 +69,7 @@
 #include <net80211/ieee80211_ratectl.h>
 #include <net80211/ieee80211_radiotap.h>
 #include <net80211/ieee80211_vht.h>
+#include <net80211/ieee80211_he.h>
 
 #define	LINUXKPI_NET80211
 #include <net/mac80211.h>
@@ -443,6 +444,53 @@ lkpi_80211_dump_stas(SYSCTL_HANDLER_ARGS)
 }
 
 static int
+lkpi_80211_radio_caps(SYSCTL_HANDLER_ARGS)
+{
+	static const char *const names[NUM_NL80211_BANDS] = {
+		[NL80211_BAND_2GHZ] = "2.4 GHz", [NL80211_BAND_5GHZ] = "5 GHz",
+		[NL80211_BAND_60GHZ] = "60 GHz", [NL80211_BAND_6GHZ] = "6 GHz",
+		[NL80211_BAND_S1GHZ] = "Sub-1 GHz", [NL80211_BAND_LC] = "Light",
+	};
+	struct lkpi_vif *lvif = arg1;
+	struct lkpi_hw *lhw = LVIF_TO_VAP(lvif)->iv_ic->ic_softc;
+	struct wiphy *wiphy = LHW_TO_HW(lhw)->wiphy;
+	struct ieee80211_supported_band *sband;
+	const struct ieee80211_sta_eht_cap *eht;
+	struct sbuf s;
+	uint32_t min_freq, max_freq, freq;
+	int band, i, enabled, error;
+
+	sbuf_new_for_sysctl(&s, NULL, 1024, req);
+	wiphy_lock(wiphy);
+	for (band = 0; band < NUM_NL80211_BANDS; band++) {
+		sband = wiphy->bands[band];
+		if (sband == NULL || sband->n_channels == 0)
+			continue;
+		min_freq = UINT32_MAX;
+		max_freq = enabled = 0;
+		for (i = 0; i < sband->n_channels; i++) {
+			freq = ieee80211_channel_to_khz(&sband->channels[i]);
+			min_freq = MIN(min_freq, freq);
+			max_freq = MAX(max_freq, freq);
+			if (!(sband->channels[i].flags & IEEE80211_CHAN_DISABLED))
+				enabled++;
+		}
+		eht = ieee80211_get_eht_iftype_cap(sband, NL80211_IFTYPE_STATION);
+		sbuf_printf(&s, "\n%s: %d/%d enabled channels, %u-%u kHz; "
+		    "HT %d VHT %d HE %d EHT %d 320MHz %d", names[band], enabled,
+		    sband->n_channels, min_freq, max_freq, sband->ht_cap.ht_supported,
+		    sband->vht_cap.vht_supported,
+		    ieee80211_get_he_iftype_cap(sband, NL80211_IFTYPE_STATION) != NULL,
+		    eht != NULL, eht != NULL && (eht->eht_cap_elem.phy_cap_info[0] &
+		    IEEE80211_EHT_PHY_CAP0_320MHZ_IN_6GHZ) != 0);
+	}
+	wiphy_unlock(wiphy);
+	error = sbuf_finish(&s);
+	sbuf_delete(&s);
+	return (error);
+}
+
+static int
 lkpi_80211_dump_sta_queues(SYSCTL_HANDLER_ARGS)
 {
 	struct lkpi_vif *lvif;
@@ -637,6 +685,22 @@ lkpi_sta_supp_rates(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 		}
 	}
 #endif /* LKPI_80211_VHT */
+
+	/* HE rates are enabled only from the accepted peer's RX map. */
+	memset(lvif->br_mask.control[band].he_mcs, 0,
+	    sizeof(lvif->br_mask.control[band].he_mcs));
+	if (sta->deflink.he_cap.has_he) {
+		uint16_t map;
+		unsigned int nss, code;
+
+		map = le16toh(sta->deflink.he_cap.he_mcs_nss_supp.rx_mcs_80);
+		for (nss = 0; nss < 8; nss++) {
+			code = (map >> (2 * nss)) & 3;
+			if (code != IEEE80211_HE_MCS_NOT_SUPPORTED)
+				lvif->br_mask.control[band].he_mcs[nss] =
+				    (1U << (8 + 2 * code)) - 1;
+		}
+	}
 
 	return (bss_changed);
 }
@@ -903,6 +967,56 @@ skip_bw:
 #endif
 
 static enum ieee80211_bss_changed
+lkpi_sync_he_bss(struct ieee80211_vif *vif, struct ieee80211_node *ni)
+{
+	struct ieee80211_he_state snapshot, *state = &snapshot;
+	uint32_t params;
+	int color, enabled;
+	bool he, ldpc;
+
+	he = ieee80211_he_get_state(ni, state) == 0;
+	params = he ? le32toh(state->oper.he_oper_params) : 0;
+	color = (params >> 24) & 63;
+	enabled = he && !(params & IEEE80211_HE_OPERATION_BSS_COLOR_DISABLED);
+	ldpc = he && (state->peer.he_cap_elem.phy_cap_info[1] &
+	    IEEE80211_HE_PHY_CAP1_LDPC_CODING_IN_PAYLOAD) != 0;
+	if (vif->bss_conf.he_support == he &&
+	    vif->bss_conf.he_oper.params == (params & 0xffffff) &&
+	    vif->bss_conf.he_bss_color.color == color &&
+	    vif->bss_conf.he_bss_color.enabled == enabled &&
+	    vif->bss_conf.he_ldpc == ldpc)
+		return (0);
+	vif->bss_conf.he_support = he;
+	vif->bss_conf.he_oper.params = params & 0xffffff;
+	vif->bss_conf.he_bss_color.color = color;
+	vif->bss_conf.he_bss_color.enabled = enabled;
+	vif->bss_conf.he_ldpc = ldpc;
+	return (BSS_CHANGED_HE_BSS_COLOR);
+}
+
+static void
+lkpi_sta_sync_he_from_ni(struct ieee80211_sta *sta,
+    struct ieee80211_node *ni)
+{
+	struct ieee80211_he_state snapshot, *state = &snapshot;
+	uint16_t rx;
+	unsigned int i;
+
+	memset(&sta->deflink.he_cap, 0, sizeof(sta->deflink.he_cap));
+	if (ieee80211_he_get_state(ni, state) != 0)
+		return;
+	sta->deflink.he_cap.he_cap_elem = state->peer.he_cap_elem;
+	sta->deflink.he_cap.he_mcs_nss_supp = state->peer.he_mcs_nss_supp;
+	memcpy(sta->deflink.he_cap.ppe_thres, state->peer.ppe_thres,
+	    sizeof(sta->deflink.he_cap.ppe_thres));
+	sta->deflink.he_cap.has_he = true;
+	rx = le16toh(state->peer.he_mcs_nss_supp.rx_mcs_80);
+	for (i = 0; i < 8; i++)
+		if (((rx >> (2 * i)) & 3) != IEEE80211_HE_MCS_NOT_SUPPORTED)
+			sta->deflink.rx_nss = i + 1;
+}
+
+static enum ieee80211_bss_changed
 lkpi_sta_sync_from_ni(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
     struct ieee80211_sta *sta, struct ieee80211_node *ni, bool updchnctx)
 {
@@ -935,6 +1049,9 @@ lkpi_sta_sync_from_ni(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 #if defined(LKPI_80211_VHT)
 	lkpi_sta_sync_vht_from_ni(hw, vif, sta, ni);
 #endif
+	lkpi_sta_sync_he_from_ni(sta, ni);
+	if (updchnctx)
+		bss_changed |= lkpi_sync_he_bss(vif, ni);
 
 	/*
 	 * We are also called from node allocation which net80211
@@ -1245,6 +1362,8 @@ lkpi_nl80211_band_to_net80211_band(enum nl80211_band band)
 	case NL80211_BAND_60GHZ:
 		break;
 	case NL80211_BAND_6GHZ:
+	case NL80211_BAND_S1GHZ:
+	case NL80211_BAND_LC:
 		break;
 	default:
 		panic("%s: unsupported band %u\n", __func__, band);
@@ -1272,6 +1391,10 @@ lkpi_nl80211_band_name(enum nl80211_band band)
 	case NL80211_BAND_6GHZ:
 		return "6Ghz";
 		break;
+	case NL80211_BAND_S1GHZ:
+		return "Sub-1Ghz";
+	case NL80211_BAND_LC:
+		return "Light";
 	default:
 		panic("%s: unsupported band %u\n", __func__, band);
 		break;
@@ -1542,6 +1665,14 @@ lkpi_get_lkpi80211_chan(struct ieee80211com *ic, struct ieee80211_node *ni)
 struct linuxkpi_ieee80211_channel *
 linuxkpi_ieee80211_get_channel(struct wiphy *wiphy, uint32_t freq)
 {
+	if (freq > UINT32_MAX / 1000)
+		return (NULL);
+	return (linuxkpi_ieee80211_get_channel_khz(wiphy, freq * 1000));
+}
+
+struct linuxkpi_ieee80211_channel *
+linuxkpi_ieee80211_get_channel_khz(struct wiphy *wiphy, uint32_t freq)
+{
 	enum nl80211_band band;
 
 	for (band = 0; band < NUM_NL80211_BANDS; band++) {
@@ -1555,7 +1686,7 @@ linuxkpi_ieee80211_get_channel(struct wiphy *wiphy, uint32_t freq)
 
 		channels = supband->channels;
 		for (i = 0; i < supband->n_channels; i++) {
-			if (channels[i].center_freq == freq)
+			if (ieee80211_channel_to_khz(&channels[i]) == freq)
 				return (&channels[i]);
 		}
 	}
@@ -1564,6 +1695,53 @@ linuxkpi_ieee80211_get_channel(struct wiphy *wiphy, uint32_t freq)
 }
 
 #ifdef LKPI_80211_HW_CRYPTO
+/*
+ * Remove prepared packets which still refer to a key being retired.  Callers
+ * hold wiphy and a node reference; native TX preparation cannot add packets
+ * with this key while we walk the queues.  Already-dequeued packets remain
+ * the driver's responsibility when DISABLE_KEY completes.
+ */
+static u_int
+lkpi_discard_key_txq(struct ieee80211_hw *hw, struct lkpi_sta *lsta,
+    struct ieee80211_key_conf *kc)
+{
+	struct ieee80211_tx_info *info;
+	struct ieee80211_sta *sta;
+	struct lkpi_txq *ltxq;
+	struct sk_buff *discard, *skb, *tmp;
+	u_int count, tid;
+
+	lockdep_assert_wiphy(hw->wiphy);
+	sta = LSTA_TO_STA(lsta);
+	discard = NULL;
+	count = 0;
+	for (tid = 0; tid < nitems(sta->txq); tid++) {
+		if (sta->txq[tid] == NULL)
+			continue;
+		ltxq = TXQ_TO_LTXQ(sta->txq[tid]);
+		LKPI_80211_LTXQ_LOCK(ltxq);
+		skb_queue_walk_safe(&ltxq->skbq, skb, tmp) {
+			info = IEEE80211_SKB_CB(skb);
+			if (info->control.hw_key != kc)
+				continue;
+			skb_unlink(skb, &ltxq->skbq);
+			skb->next = discard;
+			discard = skb;
+			count++;
+		}
+		LKPI_80211_LTXQ_UNLOCK(ltxq);
+	}
+
+	/* Completion may release node references; do it outside TXQ locks. */
+	while (discard != NULL) {
+		skb = discard;
+		discard = skb->next;
+		skb->next = NULL;
+		ieee80211_free_txskb(hw, skb);
+	}
+	return (count);
+}
+
 static int
 lkpi_sta_del_keys(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
     struct lkpi_sta *lsta)
@@ -1603,6 +1781,7 @@ lkpi_sta_del_keys(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 			    kc->keyidx, kc->hw_key_idx, kc->flags, IEEE80211_KEY_FLAG_BITS);
 #endif
 
+		(void)lkpi_discard_key_txq(hw, lsta, kc);
 		err = lkpi_80211_mo_set_key(hw, DISABLE_KEY, vif,
 		    LSTA_TO_STA(lsta), kc);
 		if (err != 0) {
@@ -1726,6 +1905,7 @@ lkpi_iv_key_delete(struct ieee80211vap *vap, const struct ieee80211_key *k)
 		    kc->keyidx, kc->hw_key_idx, kc->flags, IEEE80211_KEY_FLAG_BITS);
 #endif
 
+	(void)lkpi_discard_key_txq(hw, lsta, kc);
 	error = lkpi_80211_mo_set_key(hw, DISABLE_KEY, vif, sta, kc);
 	if (error != 0) {
 		ic_printf(ic, "%d %lu %s: set_key cmd %d(%s) for sta %6D failed: %d\n",
@@ -1823,24 +2003,16 @@ lkpi_iv_key_set(struct ieee80211vap *vap, const struct ieee80211_key *k)
 	vif = LVIF_TO_VIF(lvif);
 
 	if (lsta->kc[k->wk_keyix] != NULL) {
-		/* A rekey of this index: the driver still holds the old key. */
-		IMPROVE("Should be deferred");
 		kc = lsta->kc[k->wk_keyix];
-#ifdef LINUXKPI_DEBUG_80211
-		if ((linuxkpi_debug_80211 & D80211_TRACE_HW_CRYPTO) != 0)
-			ic_printf(ic, "%d %lu %s: running set_key cmd %d(%s) "
-			    "for sta %6D: keyidx %u hw_key_idx %u flags %b\n",
-			    curthread->td_tid, jiffies, __func__,
-			    DISABLE_KEY, "DISABLE", sta->addr, ":",
-			    kc->keyidx, kc->hw_key_idx,
-			    kc->flags, IEEE80211_KEY_FLAG_BITS);
-#endif
+		(void)lkpi_discard_key_txq(hw, lsta, kc);
+		/* The driver may retain kc until DISABLE_KEY completes. */
 		error = lkpi_80211_mo_set_key(hw, DISABLE_KEY, vif, sta, kc);
-		if (error != 0)
-			ic_printf(ic, "%d %lu %s: set_key cmd %d(%s) for "
-			    "sta %6D failed: %d, leaking key\n",
-			    curthread->td_tid, jiffies, __func__,
-			    DISABLE_KEY, "DISABLE", sta->addr, ":", error);
+		if (error != 0) {
+			ic_printf(ic, "%s: failed to remove previous key: %d\n",
+			    __func__, error);
+			ieee80211_free_node(ni);
+			return (0);
+		}
 		lsta->kc[k->wk_keyix] = NULL;
 		free(kc, M_LKPI80211);
 		kc = NULL;	/* safeguard */
@@ -2010,15 +2182,28 @@ lkpi_iv_key_update_begin(struct ieee80211vap *vap)
 	 */
 	/* Try to make sure the node does not go away while possibly unlocked. */
 	ni = NULL;
-	if (icislocked || ntislocked) {
-		if (vap->iv_bss != NULL)
-			ni = ieee80211_ref_node(vap->iv_bss);
-	}
+	if (!icislocked && !ntislocked)
+		IEEE80211_LOCK(ic);
+	if (vap->iv_bss != NULL)
+		ni = ieee80211_ref_node(vap->iv_bss);
 
-	if (icislocked)
+	if (icislocked || !ntislocked)
 		IEEE80211_UNLOCK(ic);
 	if (ntislocked)
 		IEEE80211_NODE_UNLOCK(nt);
+
+	/*
+	 * Finish packets queued before this update, including EAPOL sent
+	 * immediately before installing a replacement pairwise key.  Drain
+	 * before taking wiphy: the transmit task needs that lock to finish.
+	 * Node cleanup on the taskqueue itself cannot wait for that thread.
+	 */
+	if (ni != NULL && ni->ni_drv_data != NULL &&
+	    !taskqueue_member(taskqueue_thread, curthread)) {
+		struct lkpi_sta *lsta = ni->ni_drv_data;
+
+		taskqueue_drain(taskqueue_thread, &lsta->txq_task);
+	}
 
 	wiphy_lock(hw->wiphy);
 
@@ -2047,6 +2232,7 @@ static void
 lkpi_iv_key_update_end(struct ieee80211vap *vap)
 {
 	struct ieee80211_node_table *nt;
+	struct ieee80211_node *ni;
 	struct ieee80211com *ic;
 	struct lkpi_hw *lhw;
 	struct ieee80211_hw *hw;
@@ -2086,12 +2272,12 @@ lkpi_iv_key_update_end(struct ieee80211vap *vap)
 	icislocked = refcount_release_if_last(&lvif->ic_unlocked);
 	ntislocked = refcount_release_if_last(&lvif->nt_unlocked);
 
-	if (lvif->key_update_iv_bss != NULL) {
-		ieee80211_free_node(lvif->key_update_iv_bss);
-		lvif->key_update_iv_bss = NULL;
-	}
+	ni = lvif->key_update_iv_bss;
+	lvif->key_update_iv_bss = NULL;
 
 	wiphy_unlock(hw->wiphy);
+	if (ni != NULL)
+		ieee80211_free_node(ni);
 
 	/*
 	 * This is inconsistent net80211 locking to be fixed one day.
@@ -2369,6 +2555,16 @@ lkpi_disassoc(struct ieee80211_sta *sta, struct ieee80211_vif *vif,
 	lockdep_assert_wiphy(hw->wiphy);
 
 	changed = 0;
+	if (vif->bss_conf.he_support || vif->bss_conf.he_oper.params != 0 ||
+	    vif->bss_conf.he_bss_color.color != 0 ||
+	    vif->bss_conf.he_bss_color.enabled)
+		changed |= BSS_CHANGED_HE_BSS_COLOR;
+	memset(&sta->deflink.he_cap, 0, sizeof(sta->deflink.he_cap));
+	vif->bss_conf.he_support = false;
+	vif->bss_conf.he_oper.params = 0;
+	vif->bss_conf.he_bss_color.color = 0;
+	vif->bss_conf.he_bss_color.enabled = 0;
+	vif->bss_conf.he_ldpc = false;
 	sta->aid = 0;
 	if (vif->cfg.assoc) {
 
@@ -4176,10 +4372,21 @@ lkpi_wme_update(struct lkpi_hw *lhw, struct ieee80211vap *vap, bool planned)
 	for (ac = 0; ac < IEEE80211_NUM_ACS; ac++) {
 		struct wmeParams *wmep;
 
-		wmep = &wmeparr[ac];
+		wmep = &wmeparr[WME_AC_BE];
+		switch (ac) {
+		case IEEE80211_AC_VO:
+			wmep = &wmeparr[WME_AC_VO];
+			break;
+		case IEEE80211_AC_VI:
+			wmep = &wmeparr[WME_AC_VI];
+			break;
+		case IEEE80211_AC_BK:
+			wmep = &wmeparr[WME_AC_BK];
+			break;
+		}
 		bzero(&txqp, sizeof(txqp));
-		txqp.cw_min = wmep->wmep_logcwmin;
-		txqp.cw_max = wmep->wmep_logcwmax;
+		txqp.cw_min = (1U << MIN(wmep->wmep_logcwmin, 15)) - 1;
+		txqp.cw_max = (1U << MIN(wmep->wmep_logcwmax, 15)) - 1;
 		txqp.txop = wmep->wmep_txopLimit;
 		txqp.aifs = wmep->wmep_aifsn;
 		error = lkpi_80211_mo_conf_tx(hw, vif, /* link_id */0, ac, &txqp);
@@ -4258,6 +4465,8 @@ lkpi_iv_sta_recv_mgmt(struct ieee80211_node *ni, struct mbuf *m0,
 	 */
 	wiphy_lock(hw->wiphy);
 	bss_changed = lkpi_update_dtim_tsf(vif, ni, ni->ni_vap, __func__, __LINE__);
+	if (vif->cfg.assoc && ni == ni->ni_vap->iv_bss)
+		bss_changed |= lkpi_sync_he_bss(vif, ni);
 	lkpi_bss_info_change(hw, vif, bss_changed);
 	wiphy_unlock(hw->wiphy);
 }
@@ -4527,9 +4736,10 @@ lkpi_ic_vap_create(struct ieee80211com *ic, const char name[IFNAMSIZ],
 	if (lkpi_hwcrypto && lhw->ops->set_key != NULL) {
 		vap->iv_key_set = lkpi_iv_key_set;
 		vap->iv_key_delete = lkpi_iv_key_delete;
-		vap->iv_key_update_begin = lkpi_iv_key_update_begin;
-		vap->iv_key_update_end = lkpi_iv_key_update_end;
 	}
+	/* Software encryption also shares mutable native key state. */
+	vap->iv_key_update_begin = lkpi_iv_key_update_begin;
+	vap->iv_key_update_end = lkpi_iv_key_update_end;
 #endif
 
 #ifdef LKPI_80211_HT
@@ -4576,6 +4786,10 @@ lkpi_ic_vap_create(struct ieee80211com *ic, const char name[IFNAMSIZ],
 	    SYSCTL_CHILDREN(node), OID_AUTO, "dump_stas",
 	    CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_MPSAFE, lvif, 0,
 	    lkpi_80211_dump_stas, "A", "Dump sta statistics of this vif");
+	SYSCTL_ADD_PROC(&lvif->sysctl_ctx,
+	    SYSCTL_CHILDREN(node), OID_AUTO, "radio_caps",
+	    CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_MPSAFE, lvif, 0,
+	    lkpi_80211_radio_caps, "A", "Driver channel and PHY capabilities");
 	SYSCTL_ADD_PROC(&lvif->sysctl_ctx,
 	    SYSCTL_CHILDREN(node), OID_AUTO, "dump_stas_queues",
 	    CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_MPSAFE | CTLFLAG_SKIP, lvif, 0,
@@ -6045,6 +6259,12 @@ lkpi_80211_txq_tx_one(struct lkpi_sta *lsta, struct mbuf *m)
 #endif
 
 	ni = lsta->ni;
+	ic = ni->ni_ic;
+	lhw = ic->ic_softc;
+	hw = LHW_TO_HW(lhw);
+
+	/* Serialize native key use with the complete key-update bracket. */
+	wiphy_lock(hw->wiphy);
 	ieee80211_output_seqno_assign(ni, -1, m);
 
 	k = NULL;
@@ -6065,6 +6285,7 @@ lkpi_80211_txq_tx_one(struct lkpi_sta *lsta, struct mbuf *m)
 			/* Retrieve key for TX && do software encryption. */
 			k = ieee80211_crypto_encap(ni, m);
 			if (k == NULL) {
+				wiphy_unlock(hw->wiphy);
 				ieee80211_free_node(ni);
 				m_freem(m);
 				return;
@@ -6072,9 +6293,6 @@ lkpi_80211_txq_tx_one(struct lkpi_sta *lsta, struct mbuf *m)
 		}
 	}
 
-	ic = ni->ni_ic;
-	lhw = ic->ic_softc;
-	hw = LHW_TO_HW(lhw);
 	c = ni->ni_chan;
 
 	if (ieee80211_radiotap_active_vap(ni->ni_vap)) {
@@ -6127,6 +6345,7 @@ lkpi_80211_txq_tx_one(struct lkpi_sta *lsta, struct mbuf *m)
 				    tid, ltxq, ltxq->flags, LKPI_TXQ_FLAGS_BITS, skb_queue_len(&ltxq->skbq));
 			}
 		}
+		wiphy_unlock(hw->wiphy);
 		ieee80211_free_node(ni);
 		m_freem(m);
 		return;
@@ -6217,6 +6436,7 @@ lkpi_80211_txq_tx_one(struct lkpi_sta *lsta, struct mbuf *m)
 			 * We only have to free the skb which will free the
 			 * mbuf and release the reference on the ni.
 			 */
+			wiphy_unlock(hw->wiphy);
 			dev_kfree_skb(skb);
 			return;
 		}
@@ -6228,6 +6448,12 @@ lkpi_80211_txq_tx_one(struct lkpi_sta *lsta, struct mbuf *m)
 	IMPROVE();
 
 	ltxq = NULL;
+	/*
+	 * Submit control-port frames before a subsequent key update can
+	 * retire the key referenced by the prepared skb.
+	 */
+	if ((m->m_flags & M_EAPOL) != 0)
+		goto ops_tx;
 	if (!ieee80211_is_data_present(hdr->frame_control)) {
 		if (vif->type == NL80211_IFTYPE_STATION &&
 		    lsta->added_to_drv &&
@@ -6258,7 +6484,6 @@ lkpi_80211_txq_tx_one(struct lkpi_sta *lsta, struct mbuf *m)
 		    ltxq->txq.tid, ac, skb->priority, skb->qmap);
 #endif
 	LKPI_80211_LTXQ_UNLOCK(ltxq);
-	wiphy_lock(hw->wiphy);
 	lkpi_80211_mo_wake_tx_queue(hw, &ltxq->txq, true);
 	wiphy_unlock(hw->wiphy);
 	return;
@@ -6274,7 +6499,6 @@ ops_tx:
 	memset(&control, 0, sizeof(control));
 	if (lsta->added_to_drv)
 		control.sta = sta;
-	wiphy_lock(hw->wiphy);
 	lkpi_80211_mo_tx(hw, &control, skb);
 	lsta->frms_tx++;
 	wiphy_unlock(hw->wiphy);
@@ -6560,6 +6784,12 @@ lkpi_ic_addba_response(struct ieee80211_node *ni, struct ieee80211_tx_ampdu *tap
 /*
  * (*ic_addba_stop)() is called from ampdu_tx_stop(), ht_recv_action_ba_delba(),
  * and ieee80211_ampdu_stop() and calls the default ieee80211_addba_stop().
+ *
+ * Note: ampdu_tx_stop() is also called from ieee80211_ht_node_cleanup() via
+ * net80211 node_free() which lkpi_ic_node_free() calls after the lsta was
+ * already freed and ni->ni_drv_data cleared.  In that case (and if the sta
+ * is no longer known to the driver) we must not call into the driver but
+ * still have to call the net80211 default to stop timers and clear state.
  */
 static void
 lkpi_ic_addba_stop(struct ieee80211_node *ni, struct ieee80211_tx_ampdu *tap)
@@ -7004,6 +7234,50 @@ lkpi_ic_getradiocaps_ht(struct ieee80211com *ic, struct ieee80211_hw *hw,
 	    chan_flags != NULL)
 		*chan_flags |= NET80211_CBW_FLAG_HT40;
 #endif
+}
+
+static int
+lkpi_ic_get_hecap(struct ieee80211vap *vap,
+    const struct ieee80211_channel *chan, struct net80211_he_cap *out)
+{
+	const struct ieee80211_sta_he_cap *cap;
+	struct ieee80211_supported_band *band;
+	struct lkpi_hw *lhw;
+	struct ieee80211_hw *hw;
+	uint8_t widths;
+
+	/* The first native path is 5 GHz station mode only. */
+	memset(out, 0, sizeof(*out));
+	if (vap->iv_opmode != IEEE80211_M_STA ||
+	    !IEEE80211_IS_CHAN_5GHZ(chan))
+		return (ENOTSUP);
+	lhw = vap->iv_ic->ic_softc;
+	if (lhw == NULL)
+		return (ENOTSUP);
+	hw = LHW_TO_HW(lhw);
+	band = hw->wiphy->bands[NL80211_BAND_5GHZ];
+	if (band == NULL)
+		return (ENOTSUP);
+	cap = ieee80211_get_he_iftype_cap(band, NL80211_IFTYPE_STATION);
+	if (cap == NULL)
+		return (ENOTSUP);
+	out->he_cap_elem = cap->he_cap_elem;
+	out->he_mcs_nss_supp = cap->he_mcs_nss_supp;
+	widths = out->he_cap_elem.phy_cap_info[0];
+	if (!(widths & IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_160MHZ_IN_5G)) {
+		out->he_mcs_nss_supp.rx_mcs_160 = 0xffff;
+		out->he_mcs_nss_supp.tx_mcs_160 = 0xffff;
+	}
+	if (!(widths &
+	    IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_80PLUS80_MHZ_IN_5G)) {
+		out->he_mcs_nss_supp.rx_mcs_80p80 = 0xffff;
+		out->he_mcs_nss_supp.tx_mcs_80p80 = 0xffff;
+	}
+	if (out->he_cap_elem.phy_cap_info[6] &
+	    IEEE80211_HE_PHY_CAP6_PPE_THRESHOLD_PRESENT)
+		memcpy(out->ppe_thres, cap->ppe_thres, sizeof(out->ppe_thres));
+	out->has_he = true;
+	return (0);
 }
 
 static void
@@ -7501,6 +7775,11 @@ linuxkpi_ieee80211_ifattach(struct ieee80211_hw *hw)
 		ic_printf(ic, "NOTE: rate control not supported by LinuxKPI; "
 		    "expect low rates only\n");
 
+	/*
+	 * Assign sequence numbers in the serialized final TX path before
+	 * encryption, not also during net80211 encapsulation. Allocating at
+	 * both stages consumes unused numbers in the peer's BA sequence space.
+	 */
 	ic->ic_flags_ext |= IEEE80211_FEXT_SEQNO_OFFLOAD;
 
 	/* Does HW support Fragmentation offload? */
@@ -7597,6 +7876,7 @@ linuxkpi_ieee80211_ifattach(struct ieee80211_hw *hw)
 	ic->ic_vap_create = lkpi_ic_vap_create;
 	ic->ic_vap_delete = lkpi_ic_vap_delete;
 	ic->ic_getradiocaps = lkpi_ic_getradiocaps;
+	ic->ic_get_hecap = lkpi_ic_get_hecap;
 	ic->ic_wme.wme_update = lkpi_ic_wme_update;
 
 	lhw->ic_scan_curchan = ic->ic_scan_curchan;
@@ -8084,6 +8364,40 @@ lkpi_80211_lhw_rxq_task(void *ctx, int pending)
 }
 
 static void
+lkpi_convert_he_rx_stats(struct ieee80211_rx_status *rx_status,
+    struct ieee80211_rx_stats *rx_stats)
+{
+	static const uint8_t ru[] = {
+		IEEE80211_RX_HE_RU_26, IEEE80211_RX_HE_RU_52,
+		IEEE80211_RX_HE_RU_106, IEEE80211_RX_HE_RU_242,
+		IEEE80211_RX_HE_RU_484, IEEE80211_RX_HE_RU_996,
+		IEEE80211_RX_HE_RU_2x996
+	};
+
+	rx_stats->c_pktflags |= IEEE80211_RX_F_HE;
+	rx_stats->c_rate = rx_status->rate_idx;
+	rx_stats->c_henss = rx_status->nss;
+	rx_stats->c_hegi = IEEE80211_RX_HE_GI_UNKNOWN;
+	rx_stats->c_heru = IEEE80211_RX_HE_RU_UNKNOWN;
+	switch (rx_status->he_gi) {
+	case NL80211_RATE_INFO_HE_GI_0_8:
+		rx_stats->c_hegi = IEEE80211_RX_HE_GI_0_8;
+		break;
+	case NL80211_RATE_INFO_HE_GI_1_6:
+		rx_stats->c_hegi = IEEE80211_RX_HE_GI_1_6;
+		break;
+	case NL80211_RATE_INFO_HE_GI_3_2:
+		rx_stats->c_hegi = IEEE80211_RX_HE_GI_3_2;
+		break;
+	}
+	if (rx_status->he_dcm != 0)
+		rx_stats->c_pktflags |= IEEE80211_RX_F_HE_DCM;
+	if (rx_status->bw == RATE_INFO_BW_HE_RU &&
+	    rx_status->he_ru <= NL80211_RATE_INFO_HE_RU_ALLOC_2x996)
+		rx_stats->c_heru = ru[rx_status->he_ru];
+}
+
+static void
 lkpi_convert_rx_status(struct ieee80211_hw *hw, struct lkpi_sta *lsta,
     struct ieee80211_rx_status *rx_status,
     struct ieee80211_rx_stats *rx_stats,
@@ -8091,8 +8405,7 @@ lkpi_convert_rx_status(struct ieee80211_hw *hw, struct lkpi_sta *lsta,
 {
 	struct ieee80211_supported_band *supband;
 	struct rate_info rxrate;
-	int i;
-	uint8_t rssi;
+	int i, rssi;
 
 	memset(&rxrate, 0, sizeof(rxrate));
 	memset(rx_stats, 0, sizeof(*rx_stats));
@@ -8110,8 +8423,9 @@ lkpi_convert_rx_status(struct ieee80211_hw *hw, struct lkpi_sta *lsta,
 	 */
 	rssi -= rx_stats->c_nf;
 	if (rssip != NULL)
-		*rssip = rssi;
-	rx_stats->c_rssi = rssi * 2;
+		*rssip = MAX(0, MIN(rssi, UINT8_MAX));
+	/* Strong signals must not wrap the signed half-dBm RSSI fields. */
+	rx_stats->c_rssi = MAX(INT8_MIN, MIN(rssi * 2, INT8_MAX));
 	rx_stats->r_flags |= IEEE80211_R_BAND;
 	rx_stats->c_band =
 	    lkpi_nl80211_band_to_net80211_band(rx_status->band);
@@ -8134,8 +8448,7 @@ lkpi_convert_rx_status(struct ieee80211_hw *hw, struct lkpi_sta *lsta,
 	}
 
 	if (rx_status->chains != 0) {
-		int cc;
-		int8_t crssi;
+		int cc, crssi;
 
 		rx_stats->c_chain = rx_status->chains;
 		rx_stats->r_flags |= IEEE80211_R_C_CHAIN;
@@ -8146,8 +8459,8 @@ lkpi_convert_rx_status(struct ieee80211_hw *hw, struct lkpi_sta *lsta,
 				continue;
 			crssi = rx_status->chain_signal[i];
 			crssi -= rx_stats->c_nf;
-			rx_stats->c_rssi_ctl[i] = crssi * 2;
-			rx_stats->c_rssi_ext[i] = crssi * 2;	/* XXX _ext ??? ATH thing? */
+			rx_stats->c_rssi_ctl[i] = MAX(INT8_MIN, MIN(crssi * 2, INT8_MAX));
+			rx_stats->c_rssi_ext[i] = rx_stats->c_rssi_ctl[i];
 			/* We currently only have the global noise floor value. */
 			rx_stats->c_nf_ctl[i] = rx_stats->c_nf;
 			rx_stats->c_nf_ext[i] = rx_stats->c_nf;
@@ -8197,18 +8510,27 @@ lkpi_convert_rx_status(struct ieee80211_hw *hw, struct lkpi_sta *lsta,
 		}
 		break;
 	case RX_ENC_HE:
+		rxrate.he_gi = rx_status->he_gi;
+		rxrate.he_dcm = rx_status->he_dcm;
+		rxrate.he_ru_alloc = rx_status->he_ru;
 		rxrate.flags |= RATE_INFO_FLAGS_HE_MCS;
 		rxrate.mcs = rx_status->rate_idx;
 		rxrate.nss = rx_status->nss;
-		/* XXX TODO */
-		TODO("net80211 has not matching encoding for %u", rx_status->encoding);
+		lkpi_convert_he_rx_stats(rx_status, rx_stats);
 		break;
 	case RX_ENC_EHT:
 		rxrate.flags |= RATE_INFO_FLAGS_EHT_MCS;
 		rxrate.mcs = rx_status->rate_idx;
 		rxrate.nss = rx_status->nss;
-		/* XXX TODO */
-		TODO("net80211 has not matching encoding for %u", rx_status->encoding);
+		rxrate.eht_gi = rx_status->eht.gi;
+		rxrate.eht_ru_alloc = rx_status->eht.ru;
+		rx_stats->c_pktflags |= IEEE80211_RX_F_EHT;
+		rx_stats->c_rate = rxrate.mcs;
+		rx_stats->c_ehtnss = rxrate.nss;
+		rx_stats->c_ehtgi = rxrate.eht_gi <= NL80211_RATE_INFO_EHT_GI_3_2 ?
+		    rxrate.eht_gi : UINT8_MAX;
+		rx_stats->c_ehtru = rx_status->bw == RATE_INFO_BW_EHT_RU ?
+		    rxrate.eht_ru_alloc : UINT8_MAX;
 		break;
 	}
 
@@ -8227,8 +8549,12 @@ lkpi_convert_rx_status(struct ieee80211_hw *hw, struct lkpi_sta *lsta,
 		rx_stats->c_width = IEEE80211_RX_FW_160MHZ;
 		break;
 	case RATE_INFO_BW_320:
+		rx_stats->c_width = IEEE80211_RX_FW_320MHZ;
+		break;
 	case RATE_INFO_BW_HE_RU:
 	case RATE_INFO_BW_EHT_RU:
+		rx_stats->c_width = IEEE80211_RX_FW_RU;
+		break;
 	case RATE_INFO_BW_5:
 	case RATE_INFO_BW_10:
 		TODO("net80211 has not matching bandwidth for %u", rx_status->bw);
@@ -8972,7 +9298,7 @@ lkpi_cfg80211_calculate_bitrate_vht(struct rate_info *rate)
 		bwidx = 2;
 		break;
 	case RATE_INFO_BW_160:
-		bwidx = 2;
+		bwidx = 3;
 		break;
 	default:
 		goto inval;
@@ -8994,6 +9320,118 @@ inval:
 	return (0);
 }
 
+static uint32_t
+lkpi_cfg80211_calculate_bitrate_eht(struct rate_info *rate)
+{
+	/* Six times payload bits per tone at MCS 0 through 13. */
+	static const uint8_t bits[14] = {
+		3, 6, 9, 12, 18, 24, 27, 30, 36, 40, 45, 50, 54, 60
+	};
+	static const uint16_t ru_tones[] = {
+		24, 48, 48 + 24, 102, 102 + 24, 234, 468, 468 + 234,
+		980, 980 + 468, 980 + 468 + 234, 1960, 1960 + 468,
+		2940, 2940 + 468, 3920,
+	};
+	static const uint16_t symbol_duration[] = {136, 144, 160};
+	uint32_t tones, numerator, denominator, mcs, repeats;
+
+	if (rate->mcs > 15 || rate->nss == 0 || rate->nss > 8 ||
+	    rate->eht_gi > NL80211_RATE_INFO_EHT_GI_3_2)
+		return (0);
+	switch (rate->bw) {
+	case RATE_INFO_BW_20:
+		tones = 234;
+		break;
+	case RATE_INFO_BW_40:
+		tones = 468;
+		break;
+	case RATE_INFO_BW_80:
+		tones = 980;
+		break;
+	case RATE_INFO_BW_160:
+		tones = 1960;
+		break;
+	case RATE_INFO_BW_320:
+		tones = 3920;
+		break;
+	case RATE_INFO_BW_EHT_RU:
+		if (rate->eht_ru_alloc >= nitems(ru_tones))
+			return (0);
+		tones = ru_tones[rate->eht_ru_alloc];
+		break;
+	default:
+		return (0);
+	}
+	mcs = rate->mcs;
+	repeats = 1;
+	if (mcs >= 14) {
+		if (rate->nss != 1 || (mcs == 14 && rate->bw != RATE_INFO_BW_80 &&
+		    rate->bw != RATE_INFO_BW_160 && rate->bw != RATE_INFO_BW_320))
+			return (0);
+		repeats = mcs == 14 ? 4 : 2;
+		mcs = 0;
+	}
+	numerator = tones * bits[mcs] * rate->nss * 100;
+	denominator = 6 * symbol_duration[rate->eht_gi] * repeats;
+	return ((numerator + denominator / 2) / denominator);
+}
+
+static uint32_t
+lkpi_cfg80211_calculate_bitrate_he(struct rate_info *rate)
+{
+	/* Six times the coded bits per data subcarrier for HE MCS0..11. */
+	static const uint8_t bits_per_tone[12] = {
+		3, 6, 9, 12, 18, 24, 27, 30, 36, 40, 45, 50
+	};
+	static const uint16_t ru_data_tones[7] = {
+		24, 48, 102, 234, 468, 980, 1960
+	};
+	static const uint16_t symbol_duration[3] = { 136, 144, 160 };
+	uint32_t numerator, denominator, tones;
+
+	if (rate->mcs > 11 || rate->nss == 0 || rate->nss > 8 ||
+	    rate->he_gi > NL80211_RATE_INFO_HE_GI_3_2 || rate->he_dcm > 1)
+		return (0);
+	if (rate->he_dcm != 0 && (rate->nss > 2 ||
+	    (rate->mcs != 0 && rate->mcs != 1 && rate->mcs != 3 &&
+	    rate->mcs != 4)))
+		return (0);
+
+	switch (rate->bw) {
+	case RATE_INFO_BW_20:
+		tones = 234;
+		break;
+	case RATE_INFO_BW_40:
+		tones = 468;
+		break;
+	case RATE_INFO_BW_80:
+		tones = 980;
+		break;
+	case RATE_INFO_BW_160:
+		tones = 1960;
+		break;
+	case RATE_INFO_BW_HE_RU:
+		if (rate->he_ru_alloc > NL80211_RATE_INFO_HE_RU_ALLOC_2x996)
+			return (0);
+		tones = ru_data_tones[rate->he_ru_alloc];
+		break;
+	default:
+		return (0);
+	}
+
+	/*
+	 * The useful HE symbol is 12.8us; add 0.8, 1.6 or 3.2us GI.
+	 * Durations are in tenths of a microsecond. Convert coded bits per
+	 * symbol to 100Kbit/s, rounding once after NSS and optional DCM.
+	 * The largest numerator is 1960 * 50 * 8 * 100 = 78400000.
+	 */
+	numerator = tones * bits_per_tone[rate->mcs] * rate->nss * 100;
+	denominator = 6 * symbol_duration[rate->he_gi];
+	if (rate->he_dcm != 0)
+		denominator *= 2;
+	return ((numerator + denominator / 2) / denominator);
+}
+
 uint32_t
 linuxkpi_cfg80211_calculate_bitrate(struct rate_info *rate)
 {
@@ -9005,7 +9443,11 @@ linuxkpi_cfg80211_calculate_bitrate(struct rate_info *rate)
 	if (rate->flags & RATE_INFO_FLAGS_VHT_MCS)
 		return (lkpi_cfg80211_calculate_bitrate_vht(rate));
 
-	IMPROVE("HE/EHT/...");
+	if (rate->flags & RATE_INFO_FLAGS_HE_MCS)
+		return (lkpi_cfg80211_calculate_bitrate_he(rate));
+
+	if (rate->flags & RATE_INFO_FLAGS_EHT_MCS)
+		return (lkpi_cfg80211_calculate_bitrate_eht(rate));
 
 	return (rate->legacy);
 }

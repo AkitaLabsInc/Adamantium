@@ -127,6 +127,14 @@ that the expected devices return, and repeats this on guest reboot and before
 restoring host drivers.  This is useful for graphics cards without a reliable
 function-level reset.  A reset failure retains the recovery record and the
 affected devices stay under PPT control until recovery succeeds.
+The runner also selects an NVIDIA display adapter's conventional downstream
+bridge automatically when every function on its bus belongs to the profile.
+NVIDIA bridges prefer Secondary Bus Reset, with link reset as a fallback.
+Each attempt requires matching PCI configuration IDs and verified DMA
+quiescence. The runner permits up to three attempts per NVIDIA link. The
+bridge exposes dev.pcib.N.reset_count, reset_failures, reset_method and
+reset_error. PPT exposes dev.ppt.N.needs_bus_reset and reset_error. A failed
+IOMMU removal prevents subsequent ownership until the host is recovered.
 Whether a particular GPU and its host driver can be detached, reset, and
 reattached repeatedly depends on the hardware and driver.  A separate host
 display adapter also permits continued use of the desktop during guest gaming.
@@ -252,8 +260,8 @@ needs its own usable display adapter.
 Moonlight port: https://www.freshports.org/games/moonlight-qt/
 Sunshine setup: https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2getting__started.html
 
-VirtIO GPU 2D display
---------------------
+VirtIO GPU display and VirGL
+--------------------------
 
 For a development or administration VM, the modern VirtIO GPU device
 provides a single Linux-compatible 2D scanout with a host-local display.
@@ -287,10 +295,24 @@ and tablet input, including after a guest resolution change. Auto returns
 to the firmware display when the scanout is disabled or reset and follows
 the next available GPU frame. Select the
 VirtIO GPU output in the guest compositor if it uses another output initially.
-The modern virtio_gpu Linux driver uses the 2D control and cursor queues,
-fenced transfers, scanout rectangles and flushes. Guest 3D rendering currently
-uses software. VirGL/Venus rendering and coordinated save/restore are future
-work. Use a passed-through GPU for gaming or GPU compute.
+The default renderer serves the 2D control and cursor queues. OpenGL
+acceleration is available through the optional VirGL renderer. Install the
+virglrenderer host package and select an available DRM render node. With the
+same scanout settings, add these entries to the VM configuration:
+
+    pci.0.12.0.renderer=virgl
+    pci.0.12.0.rendernode=/dev/dri/renderD128
+
+The renderer runs as an unprivileged helper with only the selected render
+node, guest memory mappings, bounded command staging and scanout descriptors.
+The helper negotiates VirGL capsets and supports explicit context creation,
+3D resources, coherent backing transfers and real completion fences. GPU
+resources use the configured budget and are allocated on demand. The latest
+complete rendered image is published for VM Center. Verify the guest renderer
+using glxinfo -B. Hardware acceleration depends on the host DRM/EGL driver.
+Venus requires host-visible resource blobs and GPU memory mapping. That work
+and coordinated save/restore remain open. Use a passed-through GPU for gaming,
+VR and GPU compute.
 
 Specification: https://docs.oasis-open.org/virtio/virtio/v1.3/virtio-v1.3.html
 
@@ -501,6 +523,19 @@ frame-time CSV, latency_us CSV, fio JSON, iperf3 JSON or a vmframe probe:
         --frametimes guest.csv --output guest.json
     python3 vmbench.py compare native.json guest.json
 
+Capture evdev report intervals on native Linux and in a Linux guest while
+continuously moving the same physical controller under the same workload.
+
+    python3 vmbench.py hid /dev/input/event4 --seconds 30 --output hid.json
+
+Attach the corresponding capture to each record using --hid hid.json.
+Kernel report time and userspace arrival time are measured independently,
+and SYN_DROPPED events are counted. This measures report cadence and scheduling.
+For end-to-end input-to-photon latency supply samples from an external
+instrument using --latency. For VR, supply the matching headset compositor's
+total, dropped and reprojected frame counts as --vr vr.json, with JSON keys
+frames, dropped and reprojected.
+
 The same vmframe executable measures scheduled and actual round-trip
 latency with a single clock. Stop capture before using the probe region.
 For a guest probe, run the guest responder, then the root host requester:
@@ -526,6 +561,11 @@ the agents for all running profiles, gracefully shuts them down, waits for
 the ownership journals to retire, and guards the registry while the host
 is sleeping. After wake the service restarts the recorded profiles.
 sleep-status and sleep-recover expose and retry an interrupted transaction.
+The durable journal in /var/db/freebsd-desktop survives an unexpected cold
+boot. Explicit sleep-recover restores the recorded workspace after checking
+the boot identity and existing managed instances. The command wake-report
+lists devices still suspended after the kernel resumes. Wake-recover retries
+eligible devices from the pre-sleep inventory and pending radio recovery.
 The same workflow is used with hibernate when the configured kernel sleep
 type is supported. The software hibernation kernel/EFI implementation
 continues upstream.
@@ -546,3 +586,40 @@ cold starts, guest reboots, guest shutdowns and VM crash recovery with the
 actual GPU and controller.  Compare native and guest GPU frame-time
 percentiles, USB report timing, audio, and headset functionality.  Repeat
 the checks for the Linux guests and driver versions you plan to use.
+
+Guest compatibility and repeated crash testing
+----------------------------------------------
+
+Use vmaccept.py inside each prepared guest. Python 3, the appropriate PCI/USB
+inventory utilities and GPU tools are required for the checks selected. For
+example, after booting CachyOS with the NVIDIA card:
+
+    python3 vmaccept.py guest --os cachyos --gpu nvidia \
+        --pci 10de:2488 --usb 054c:0ce6 --peer 192.168.50.1 \
+        --output guest.json
+
+Use the actual hardware IDs and reachable peer from the test environment.
+The checker verifies OS identity, guest disk read/write integrity, optional
+device presence, GPU driver/renderer and peer connectivity. It records the
+CPU, disk, PCI, USB, Vulkan and network inventory available in that guest.
+Select fedora, debian, windows or openbsd for the other guests. The Windows
+check targets Windows 11 and uses PowerShell PCI/USB inventory. Optional
+VirGL checks require glxinfo in the guest desktop session.
+
+On the installed FreeBSD host, run the profile through repeated recovery
+cycles with a managed QEMU guest-agent port:
+
+    sudo vmaccept cycles --profile gaming --os cachyos --count 100 \
+        --mode vmm-crash --allow-crash --output /var/tmp/cachyos-crash-100
+
+Use a disposable test guest or clone for crash-injection tests. The runner
+starts its own managed instance, verifies the guest OS, identifies the
+monitor's VM worker, kills that worker, and waits for profile recovery.
+It verifies PCI identity and original driver restoration before the next
+cycle. Modes shutdown and poweroff exercise graceful shutdown and abrupt
+guest poweroff, respectively. The JSON report and individual logs record
+every completed cycle, device state, readiness and recovery duration.
+The acceptance runner also supports a trusted guest SSH target and a
+--guest-command that runs vmaccept.py guest --output - in the guest. Use
+--shutdown-command with SSH for graceful shutdown. This permits guest-specific
+tests on OpenBSD and full device checks after each boot on Linux or Windows.

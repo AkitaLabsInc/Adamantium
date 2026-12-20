@@ -1447,6 +1447,14 @@ pcib_attach_common(device_t dev)
       CTLFLAG_RD, &sc->bus.sec, 0, "Secondary bus number");
     SYSCTL_ADD_UINT(sctx, SYSCTL_CHILDREN(soid), OID_AUTO, "subbus",
       CTLFLAG_RD, &sc->bus.sub, 0, "Subordinate bus number");
+    SYSCTL_ADD_UINT(sctx, SYSCTL_CHILDREN(soid), OID_AUTO, "reset_count",
+      CTLFLAG_RD, &sc->reset_count, 0, "Successful conventional bus resets");
+    SYSCTL_ADD_UINT(sctx, SYSCTL_CHILDREN(soid), OID_AUTO, "reset_failures",
+      CTLFLAG_RD, &sc->reset_failures, 0, "Failed bus reset requests");
+    SYSCTL_ADD_INT(sctx, SYSCTL_CHILDREN(soid), OID_AUTO, "reset_method",
+      CTLFLAG_RD, &sc->reset_method, 0, "Last reset (1=link, 2=secondary bus)");
+    SYSCTL_ADD_INT(sctx, SYSCTL_CHILDREN(soid), OID_AUTO, "reset_error",
+      CTLFLAG_RD, &sc->reset_error, 0, "Last reset or child resume error");
 
     /*
      * Quirk handling.
@@ -2745,35 +2753,56 @@ pcib_request_feature_default(device_t pcib, device_t dev,
  * before restoring its saved configuration.
  */
 static int
-pcib_wait_for_devices(device_t bus)
+pcib_wait_for_devices(device_t *devs, int ndevs, int timeout)
 {
-	device_t *devs;
-	int error, i, ms, ndevs;
+	int i, ms;
 
-	if (device_get_children(bus, &devs, &ndevs) != 0)
-		return (ENOMEM);
-	error = 0;
-	ms = 0;
-	for (i = 0; i < ndevs; i++) {
-		while (pci_read_config(devs[i], PCIR_VENDOR, 2) !=
-		    pci_get_vendor(devs[i])) {
-			if (ms >= 1000) {
-				error = ETIMEDOUT;
+	for (ms = 0; ; ms += PCI_RESET_POLL_MS) {
+		for (i = 0; i < ndevs; i++) {
+			if (!pci_config_ready(devs[i]))
 				break;
-			}
-			pause_sbt("pcibrdy", mstosbt(PCI_RESET_POLL_MS), 0, 0);
-			ms += PCI_RESET_POLL_MS;
 		}
+		if (i == ndevs)
+			return (0);
+		if (ms >= timeout)
+			return (ETIMEDOUT);
+		pause_sbt("pcibrdy", mstosbt(PCI_RESET_POLL_MS), 0, 0);
 	}
-	free(devs, M_TEMP);
-	return (error);
 }
+
+static int
+pcib_secondary_reset(device_t dev)
+{
+	uint16_t ctl, readback, after;
+
+	ctl = pci_read_config(dev, PCIR_BRIDGECTL_1, 2);
+	if (ctl == 0xffff || (ctl & PCIB_BCR_SECBUS_RESET) != 0)
+		return (EIO);
+	pci_write_config(dev, PCIR_BRIDGECTL_1, ctl | PCIB_BCR_SECBUS_RESET, 2);
+	readback = pci_read_config(dev, PCIR_BRIDGECTL_1, 2);
+	pause_sbt("pcibsbr", mstosbt(20), 0, 0);
+	pci_write_config(dev, PCIR_BRIDGECTL_1, ctl, 2);
+	pause_sbt("pcibsbr", mstosbt(100), 0, 0);
+	after = pci_read_config(dev, PCIR_BRIDGECTL_1, 2);
+	if (readback == 0xffff || (readback & PCIB_BCR_SECBUS_RESET) == 0 ||
+	    after == 0xffff || (after & PCIB_BCR_SECBUS_RESET) != 0)
+		return (EIO);
+	return (0);
+}
+
+enum pcib_reset_method {
+	PCIB_RESET_LINK = 1,
+	PCIB_RESET_SECONDARY,
+};
 
 static int
 pcib_reset_child(device_t dev, device_t child, int flags)
 {
 	struct pci_devinfo *pdinfo;
-	int error, post_error;
+	struct pcib_softc *sc;
+	device_t *devs;
+	int error, post_error, i, ndevs, timeout;
+	bool nvidia;
 
 	error = 0;
 	if (dev == NULL || device_get_parent(child) != dev)
@@ -2782,20 +2811,50 @@ pcib_reset_child(device_t dev, device_t child, int flags)
 	if (device_get_devclass(child) != devclass_find("pci"))
 		goto out;
 	pdinfo = device_get_ivars(dev);
+	sc = device_get_softc(dev);
 	if (pdinfo->cfg.pcie.pcie_location != 0 &&
 	    (pdinfo->cfg.pcie.pcie_type == PCIEM_TYPE_DOWNSTREAM_PORT ||
 	    pdinfo->cfg.pcie.pcie_type == PCIEM_TYPE_ROOT_PORT)) {
+		error = device_get_children(child, &devs, &ndevs);
+		if (error != 0)
+			goto out;
+		nvidia = false;
+		for (i = 0; i < ndevs; i++) {
+			if (pci_get_vendor(devs[i]) == 0x10de &&
+			    pci_get_class(devs[i]) == PCIC_DISPLAY)
+				nvidia = true;
+		}
+		timeout = nvidia ? 5000 : 1000;
 		error = bus_helper_reset_prepare(child, flags);
 		if (error == 0) {
-			error = pcie_link_reset(dev,
-			    pdinfo->cfg.pcie.pcie_location);
+			/* Prefer a conventional hot reset of the entire NVIDIA card. */
+			sc->reset_method = nvidia ? PCIB_RESET_SECONDARY : PCIB_RESET_LINK;
+			error = nvidia ? pcib_secondary_reset(dev) :
+			    pcie_link_reset(dev, pdinfo->cfg.pcie.pcie_location);
 			if (error == 0)
-				error = pcib_wait_for_devices(child);
-			/* XXXKIB call _post even if error != 0 ? */
+				error = pcib_wait_for_devices(devs, ndevs, timeout);
+			if (error != 0) {
+				/* All downstream drivers remain quiesced during the retry. */
+				sc->reset_method = nvidia ? PCIB_RESET_LINK : PCIB_RESET_SECONDARY;
+				error = nvidia ?
+				    pcie_link_reset(dev, pdinfo->cfg.pcie.pcie_location) :
+				    pcib_secondary_reset(dev);
+				if (error == 0)
+					error = pcib_wait_for_devices(devs, ndevs, timeout);
+			}
+			if (error == 0)
+				for (i = 0; i < ndevs; i++)
+					pci_note_bus_reset(devs[i]);
 			post_error = bus_helper_reset_post(child, flags);
 			if (error == 0)
 				error = post_error;
 		}
+		free(devs, M_TEMP);
+		sc->reset_error = error;
+		if (error == 0)
+			sc->reset_count++;
+		else
+			sc->reset_failures++;
 	}
 out:
 	return (error);

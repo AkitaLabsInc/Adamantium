@@ -44,7 +44,7 @@
 #include <unistd.h>
 #include "hccontrol.h"
 
-static int64_t
+int64_t
 hci_now(void)
 {
 	struct timespec now;
@@ -55,7 +55,7 @@ hci_now(void)
 }
 
 /* Bound waits even when unrelated asynchronous events are arriving. */
-static int
+int
 hci_recv_until(int s, char *buffer, int *size, int64_t deadline)
 {
 	struct pollfd pfd = { .fd = s, .events = POLLIN };

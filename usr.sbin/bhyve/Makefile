@@ -33,6 +33,7 @@ SRCS=	\
 	ctl_scsi_all.c		\
 	ctl_util.c		\
 	display_mem.c		\
+	gpu_renderer_client.c	\
 	hda_codec.c		\
 	iov.c			\
 	ipc.c			\
@@ -86,7 +87,7 @@ SRCS+=	snapshot.c
 
 .include "${MACHINE_CPUARCH}/Makefile.inc"
 
-SUBDIR+= slirp vmframe
+SUBDIR+= slirp vmframe virgl
 
 .if defined(BHYVE_FDT_SUPPORT)
 LIBADD+= fdt

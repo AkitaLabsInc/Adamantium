@@ -43,6 +43,7 @@
 #include "devinfo.h"
 
 static bool	rflag;
+static bool	sflag;
 static bool	vflag;
 
 static void	print_indent(int);
@@ -187,8 +188,12 @@ print_device(struct devinfo_dev *dev, void *arg)
 	bool			printit = vflag || (dev->dd_name[0] != 0 &&
 				    dev->dd_state >= DS_ATTACHED);
 
+	if (sflag)
+		printit = dev->dd_name[0] != 0 && dev->dd_state >= DS_ATTACHED &&
+		    (dev->dd_flags & (DF_ENABLED | DF_SUSPENDED)) ==
+		    (DF_ENABLED | DF_SUSPENDED);
 	if (printit) {
-		indent = (int)(intptr_t)arg;
+		indent = sflag ? 0 : (int)(intptr_t)arg;
 		print_indent(indent);
 		printf("%s", dev->dd_name[0] ? dev->dd_name : "unknown");
 		print_device_props(dev);
@@ -362,8 +367,9 @@ print_path(struct devinfo_dev *root, char *path)
 static void __dead2
 usage(void)
 {
-	fprintf(stderr, "%s\n%s\n%s\n",
+	fprintf(stderr, "%s\n%s\n%s\n%s\n",
 	    "usage: devinfo [-rv]",
+	    "       devinfo -s [-v]",
 	    "       devinfo -u [-v]",
 	    "       devinfo -p dev [-v]");
 	exit(1);
@@ -378,13 +384,16 @@ main(int argc, char *argv[])
 	char			*path = NULL;
 
 	uflag = false;
-	while ((c = getopt(argc, argv, "p:ruv")) != -1) {
+	while ((c = getopt(argc, argv, "p:rsuv")) != -1) {
 		switch(c) {
 		case 'p':
 			path = optarg;
 			break;
 		case 'r':
 			rflag = true;
+			break;
+		case 's':
+			sflag = true;
 			break;
 		case 'u':
 			uflag = true;
@@ -397,7 +406,8 @@ main(int argc, char *argv[])
 		}
 	}
 
-	if (path && (rflag || uflag))
+	if ((path && (rflag || uflag || sflag)) ||
+	    (sflag && (rflag || uflag)))
 		usage();
 
 	if ((rv = devinfo_init()) != 0) {

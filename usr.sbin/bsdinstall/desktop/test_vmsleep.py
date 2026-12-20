@@ -17,13 +17,15 @@ class SleepTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.runtime = self.root / "runtime"
+        self.persistent = self.root / "persistent"
         self.vmm = self.root / "vmm"
         self.vmm.mkdir()
         self.runtime.mkdir()
         self.profiles = self.root / "profiles"
         self.profiles.mkdir()
         self.calls = []
-        for name, value in (("RUNTIME", self.runtime), ("VMM", self.vmm),
+        for name, value in (("RUNTIME", self.runtime), ("PERSISTENT", self.persistent),
+                            ("VMM", self.vmm), ("boot_id", lambda: "first boot"),
                             ("PROFILE_ROOT", self.profiles),
                             ("power_ready", lambda: True), ("command", self.command),
                             ("run_action", self.agent)):
@@ -91,6 +93,19 @@ class SleepTests(unittest.TestCase):
         with self.assertRaises(vmsleep.SleepError):
             vmsleep.preflight()
         self.assertFalse((self.runtime / vmsleep.GUARD).exists())
+
+    def test_cold_boot_recovery(self):
+        self.start("gaming")
+        vmsleep.request("hibernate", True)
+        shutil.rmtree(self.runtime)
+        self.runtime.mkdir()
+        with patch.object(vmsleep, "boot_id", return_value="second boot"):
+            vmsleep.resume()
+            self.assertFalse(list(self.vmm.iterdir()))
+            self.assertIsNotNone(vmsleep.read_transaction())
+            vmsleep.resume(manually=True)
+        self.assertTrue((self.vmm / "gaming").exists())
+        self.assertIsNone(vmsleep.read_transaction())
 
 
 if __name__ == "__main__":

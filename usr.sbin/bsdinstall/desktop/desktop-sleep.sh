@@ -18,6 +18,8 @@ recover_cmd=desktop_recover
 sleep_log=/var/log/freebsd-desktop-sleep
 wifi_state=/var/run/freebsd-desktop-wifi-before
 bluetooth_state=/var/run/freebsd-desktop-bluetooth-before
+wake_lock=/var/run/freebsd-desktop-wake.lock
+device_state=/var/run/freebsd-desktop-devices-before
 
 bluetooth_identity()
 {
@@ -57,17 +59,36 @@ capture()
 
 desktop_suspend()
 {
+	local reason
+	if reason=$(
+		{
+			umask 077
+			exec 7> "$wake_lock" && lockf -t 0 7 && desktop_suspend_locked
+		} 2>&1
+	); then
+		return 0
+	fi
+	logger -t desktop_sleep "$reason"
+	if [ -n "${RC_SUSPEND_VETO:-}" ]; then
+		printf '%s\n' "${reason:-Desktop wake recovery is still active}" > "$RC_SUSPEND_VETO"
+	else
+		/usr/sbin/acpiconf -k 16
+	fi
+	return 1
+}
+
+desktop_suspend_locked()
+{
 	local iface reason node identity
 	if ! reason=$(/usr/local/libexec/freebsd-desktop/vmsleep.py preflight 2>&1); then
-		logger -t desktop_sleep "$reason"
-		if [ -n "${RC_SUSPEND_VETO:-}" ]; then
-			printf '%s\n' "$reason" > "$RC_SUSPEND_VETO"
-		else
-			/usr/sbin/acpiconf -k 16
-		fi
+		printf '%s\n' "$reason" >&2
 		return 1
 	fi
 	umask 077
+	# Record devices that are awake before this transition. Recovery must
+	# leave explicitly suspended devices and changed hardware alone.
+	devinfo -v | sed -e 's/^[[:space:]]*//' -e '/ (suspended)$/d' \
+	    -e '/ (disabled)$/d' > "$device_state"
 	: > "$wifi_state"
 	for iface in $(ifconfig -g wlan 2>/dev/null); do
 		if timeout 1 wpa_cli -i "$iface" status 2>/dev/null | grep -qx 'wpa_state=COMPLETED'; then
@@ -80,7 +101,8 @@ desktop_suspend()
 		identity=$(bluetooth_identity "$node")
 		[ -n "$identity" ] && printf '%s\t%s\n' "$node" "$identity" >> "$bluetooth_state"
 	done
-	capture before
+	capture before || :
+	return 0
 }
 
 desktop_resume()
@@ -92,10 +114,44 @@ desktop_resume()
 }
 
 desktop_recover()
+(
+	umask 077
+	exec 7> "$wake_lock" && lockf -t 0 7 && desktop_recover_locked
+)
+
+recover_devices()
+{
+	local pass pending line identity dev
+	[ -f "$device_state" ] || return 0
+	for pass in 1 2 3; do
+		pending=$(devinfo -s -v 2>/dev/null) || return 1
+		[ -n "$pending" ] || break
+		printf '%s\n' "$pending" | while IFS= read -r line; do
+			identity=${line% (suspended)}
+			dev=${identity%% *}
+			[ -n "$dev" ] && grep -Fxq -- "$identity" "$device_state" || continue
+			# A successful parent resume may already have resumed children.
+			devinfo -s -v | grep -Fxq -- "$line" || continue
+			if timeout -k 2 12 devctl resume "$dev"; then
+				logger -t desktop_sleep "Resumed $dev on attempt $pass"
+			else
+				logger -t desktop_sleep "Resume $dev failed on attempt $pass"
+			fi
+		done
+		[ "$pass" -eq 3 ] || sleep "$pass"
+	done
+	devinfo -s -v > "$sleep_log/pending.devices"
+	# Keep the pre-sleep inventory available for a subsequent explicit retry.
+	[ -s "$sleep_log/pending.devices" ] || rm -f "$device_state"
+}
+
+desktop_recover_locked()
 {
 	local iface status delay node identity current dev result
 	capture after
+	recover_devices || logger -t desktop_sleep 'Unable to enumerate suspended devices'
 	if [ -f "$wifi_state" ]; then
+		: > "$wifi_state.next"
 		while IFS= read -r iface; do
 			[ -n "$iface" ] || continue
 			result=failed
@@ -114,10 +170,13 @@ desktop_recover()
 				result=associated
 			fi
 			logger -t desktop_sleep "Wi-Fi $iface: $result"
+			[ "$result" = associated ] || printf '%s\n' "$iface" >> "$wifi_state.next"
 		done < "$wifi_state"
-		rm -f "$wifi_state"
+		mv -f "$wifi_state.next" "$wifi_state"
+		[ -s "$wifi_state" ] || rm -f "$wifi_state"
 	fi
 	if [ -f "$bluetooth_state" ]; then
+		: > "$bluetooth_state.next"
 		while IFS="$(printf '\t')" read -r node identity; do
 			[ -n "$node" ] && [ -n "$identity" ] || continue
 			dev=${node%hci}
@@ -140,12 +199,15 @@ desktop_recover()
 				result=ready
 			fi
 			logger -t desktop_sleep "Bluetooth $node: $result"
+			[ "$result" = ready ] || printf '%s\t%s\n' "$node" "$identity" >> "$bluetooth_state.next"
 		done < "$bluetooth_state"
-		rm -f "$bluetooth_state"
+		mv -f "$bluetooth_state.next" "$bluetooth_state"
+		[ -s "$bluetooth_state" ] || rm -f "$bluetooth_state"
 	fi
 	{
 		printf '%s ' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-		sysctl -i hw.acpi.sleep_successes hw.acpi.sleep_failures hw.acpi.sleep_bounces |
+		sysctl -i hw.acpi.sleep_successes hw.acpi.sleep_failures hw.acpi.sleep_bounces \
+		    hw.acpi.resume_pending hw.acpi.resume_incomplete |
 		    tr '\n' ' '
 		printf '\n'
 	} >> "$sleep_log/history.log"

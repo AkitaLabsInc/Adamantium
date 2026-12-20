@@ -17,6 +17,7 @@ from vmagent import AgentError, read_state, run_action, valid_name
 
 
 RUNTIME = Path("/var/run/bhyve-profile")
+PERSISTENT = Path("/var/db/freebsd-desktop")
 PROFILE_ROOT = Path("/etc/bhyve")
 VMM = Path("/dev/vmm")
 GUARD = "sleep.guard"
@@ -58,10 +59,14 @@ def lock(name, timeout=5):
 
 
 def read_transaction():
-    try:
-        with (RUNTIME / STATE).open(encoding="utf-8") as file:
-            state = json.load(file)
-    except FileNotFoundError:
+    for directory in (PERSISTENT, RUNTIME):
+        try:
+            with (directory / STATE).open(encoding="utf-8") as file:
+                state = json.load(file)
+            break
+        except FileNotFoundError:
+            continue
+    else:
         return None
     if state.get("version") != 1:
         raise SleepError("Unknown VM sleep journal version")
@@ -69,14 +74,32 @@ def read_transaction():
 
 
 def save(state):
-    temp = RUNTIME / (STATE + ".tmp")
+    PERSISTENT.mkdir(mode=0o700, parents=True, exist_ok=True)
+    temp = PERSISTENT / (STATE + ".tmp")
     fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as file:
         json.dump(state, file)
         file.write("\n")
         file.flush()
         os.fsync(file.fileno())
-    os.replace(temp, RUNTIME / STATE)
+    os.replace(temp, PERSISTENT / STATE)
+    sync_directory(PERSISTENT)
+
+
+def sync_directory(directory):
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def boot_id():
+    return command("/sbin/sysctl", "-n", "-x", "kern.boot_id")
+
+
+def cold_boot(state):
+    return "boot" in state and state["boot"] != boot_id()
 
 
 def guard(state):
@@ -228,6 +251,9 @@ def restart(state, manually=False):
         raise SleepError("; ".join(failures) + ". Run desktopctl sleep-recover after recovery.")
     with lock("lock"):
         (RUNTIME / STATE).unlink(missing_ok=True)
+        (PERSISTENT / STATE).unlink(missing_ok=True)
+        if PERSISTENT.exists():
+            sync_directory(PERSISTENT)
 
 
 def power_ready():
@@ -253,7 +279,7 @@ def request(mode, allow_guests):
                 raise SleepError("Another power transition is in progress")
             guests = collect(allow_guests)
             state = {"version": 1, "mode": mode, "phase": "quiescing",
-                     "created": time.time(), "guests": guests}
+                     "created": time.time(), "boot": boot_id(), "guests": guests}
             guard(state)
         try:
             # Verify every agent before requesting shutdown from any of them.
@@ -292,6 +318,8 @@ def preflight():
     """The suspend rc hook also covers direct zzz and desktop power events."""
     with lock("lock", timeout=1):
         state = read_transaction()
+        if state is not None and cold_boot(state):
+            raise SleepError("A previous boot has a pending workspace recovery")
         if state is not None and state["phase"] != "requested":
             raise SleepError(f"VM sleep transaction in phase {state['phase']}")
         check_quiet()
@@ -299,7 +327,7 @@ def preflight():
             if (RUNTIME / GUARD).exists():
                 raise SleepError("Stale sleep guard; run desktopctl sleep-recover")
             state = {"version": 1, "mode": "external", "phase": "suspending",
-                     "created": time.time(), "guests": []}
+                     "created": time.time(), "boot": boot_id(), "guests": []}
         else:
             state["phase"] = "suspending"
         guard(state)
@@ -315,6 +343,15 @@ def resume(manually=False):
                 return
             if manually and not power_ready():
                 raise SleepError("Power transition is still in progress")
+            if cold_boot(state):
+                if not manually:
+                    return
+                # After a cold boot the old running guests are gone. A new
+                # managed instance can already exist, so check ownership.
+                for guest in state["guests"]:
+                    guest["status"] = "started" if started(guest) else "stopped"
+                state["boot"] = boot_id()
+                save(state)
             if not manually and state["phase"] not in ("requested", "suspending"):
                 return
         restart(state, manually)
@@ -337,7 +374,10 @@ def main():
             preflight()
         elif args.action == "status":
             with lock("lock"):
-                print(json.dumps(read_transaction() or {"phase": "idle"}, indent=2))
+                state = read_transaction()
+                if state is not None:
+                    state["cold_boot"] = cold_boot(state)
+                print(json.dumps(state or {"phase": "idle"}, indent=2))
         else:
             resume(manually=args.action == "recover")
     except (OSError, ValueError, AgentError, SleepError, subprocess.SubprocessError) as exc:

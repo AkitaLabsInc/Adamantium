@@ -13,14 +13,14 @@ and input while the FreeBSD desktop remains available.
 
 | Area | Implementation |
 | --- | --- |
-| GPU and devices | Journalled PCI ownership, NVIDIA-aware reset readiness and error reporting, selected PCIe link resets, Resizable BAR reporting, opt-in write-combining GPU apertures with guest PAT support, IOMMU large pages, interrupt placement and dedicated USB-controller assignment. Managed single-device USB assignment includes physical configuration and alternate-interface changes, two in-flight isochronous batches per endpoint and SuperSpeedPlus reporting. |
+| GPU and devices | Journalled PCI ownership, dedicated NVIDIA secondary-bus and link reset recovery with bounded retries, per-function PCI identity verification and DMA isolation, Resizable BAR reporting, opt-in write-combining GPU apertures with guest PAT support, IOMMU large pages, interrupt placement and dedicated USB-controller assignment. Managed single-device USB assignment includes physical configuration and alternate-interface changes, two in-flight isochronous batches per endpoint and SuperSpeedPlus reporting. |
 | Guest performance | Modern VirtIO block, input, network and console, parallel storage queues, direct TAP reception, bounded netmap TX batching, physical-core placement and wired memory admission |
-| Guest display | Native VM Center with local RFB console, modern VirtIO GPU 2D scanout and cursor up to 4K, integrated console input, shared GPU capture, fullscreen display selection, hardware-stream settings for Moonlight/Sunshine, guest lifecycle controls, jail inventory and host metrics |
+| Guest display | Native VM Center with local RFB console, modern VirtIO GPU 2D and optional isolated VirGL OpenGL rendering with context fences and directly mapped guest backing, scanout and cursor up to 4K, integrated console input, shared GPU capture, fullscreen display selection, hardware-stream settings for Moonlight/Sunshine, guest lifecycle controls, jail inventory and host metrics |
 | Shared memory | Private VirtIO GPU scanout and IVSHMEM regions, latest-frame publication with checked sequence counters, Linux ScreenCast capture and native-versus-guest round-trip measurement. Device regions and VirtIO GPU resource pools are included in host memory admission. |
 | Storage | ZFS snapshots and boot environments, read working-set learning and ARC warming, file-backed disk and firmware-variable locks, profile storage and network reservations |
-| Desktop | Plasma, dark interface, sudo, PipeWire, WirePlumber, cancellable HDA playback/capture, configurable OSS buffers, Vulkan, GEOM Disk Manager, Wi-Fi and Bluetooth recovery, LinuxKPI channel conversion, configurable LE discovery and Bluetooth 7.0 PHY/data-length diagnostics |
-| Power and recovery | Managed guest shutdown before host sleep, guarded workspace restart after wake, kernel transition counters and hibernation request integration |
-| Performance validation | Reproducible frame-time, input latency, shared-memory, fio and iperf3 comparisons with hardware and driver inventories |
+| Desktop | Plasma, dark interface, sudo, PipeWire, WirePlumber, cancellable HDA playback/capture, configurable OSS buffers, Vulkan, GEOM Disk Manager, opt-in Wi-Fi 6 station association, Wi-Fi 7 capability and rate corrections, precise sub-GHz channel inventory, and Bluetooth 7.0 per-connection PHY, timing and data-length controls |
+| Power and recovery | Managed guest shutdown before host sleep, durable workspace journal, PCI configuration readiness after wake, suspended-device enumeration and targeted retry, kernel transition counters and hibernation request integration |
+| Performance validation | Reproducible frame-time, input latency, HID report timing, VR frame counts, shared-memory, fio and iperf3 comparisons with hardware inventories. Guest acceptance and repeated graceful, abrupt poweroff and VMM crash recovery tests for prepared profiles. |
 | Linux applications | LinuxBox with Linux ABI, Debian Linux jails, on-demand SSH/VM application launch and package-manager integration |
 | Communications | Independently assignable wireless and USB radio profiles, Wireshark, MeshCore, Meshtastic, Reticulum and Linux radio gateway integration |
 
@@ -31,12 +31,14 @@ and input while the FreeBSD desktop remains available.
 - [Implementation and hardware acceptance checklist](usr.sbin/bsdinstall/desktop/TODO.md)
 - [Performance engineering research and measurement plan](usr.sbin/bsdinstall/desktop/PERFORMANCE.md)
 
-The source-built base and VMM are developed together. AMD64 cross-builds and
-synthetic protocol, queue and recovery tests cover the new implementation.
-Production acceptance for the target NVIDIA GPU, USB controllers, specific
-Wi-Fi/Bluetooth hardware, guest drivers, streaming, and suspend/resume requires
-the physical FreeBSD workstation and comparison against native Linux performance.
-The checklist records that validation separately.
+The source-built base and VMM are developed together. AMD64 GENERIC kernel
+and userland cross-builds, synthetic protocol and recovery tests, and VirGL
+integration tests against Mesa software rendering and the native RTX 3070
+OpenGL driver exercise the current implementation. The
+hardware acceptance checklist covers NVIDIA restart reliability, accelerated
+guest display, USB/VR latency, radio interoperability and repeated wake cycles.
+Venus Vulkan resource mapping, software hibernation and complete native
+Wi-Fi 7, HaLow and Bluetooth 7.0 integration remain active engineering items.
 
 FreeBSD Source:
 ---------------

@@ -31,6 +31,7 @@
 #include "config.h"
 #include "config_schema.h"
 #include "display_mem.h"
+#include "gpu_renderer.h"
 #include "iov.h"
 #include "pci_emul.h"
 #include "pci_virtio_gpu.h"
@@ -65,6 +66,8 @@ static const struct config_option gpu_config_options[] = {
 	{ "width", CONFIG_OPTION_INTEGER },
 	{ "height", CONFIG_OPTION_INTEGER },
 	{ "fps", CONFIG_OPTION_INTEGER },
+	{ "renderer", CONFIG_OPTION_STRING },
+	{ "rendernode", CONFIG_OPTION_STRING },
 };
 static const struct config_option_set gpu_config_option_set = {
 	.prefix = "pci.B.S.F.",
@@ -81,6 +84,10 @@ static struct {
 	uint32_t height;
 	unsigned int fps;
 	bool viewer;
+	bool virgl;
+	const char *rendernode;
+	int stagefd;
+	void *stage;
 	void *region;
 	uint8_t *pool;
 } gpu_options;
@@ -112,6 +119,7 @@ struct gpu_iov_cursor {
 
 struct pci_gpu_softc {
 	struct virtio_softc vs;
+	struct gpu_renderer *renderer;
 	struct vqueue_info queues[GPU_NQUEUES];
 	pthread_mutex_t mtx;
 	pthread_cond_t cv;
@@ -170,7 +178,7 @@ size_t
 pci_virtio_gpu_configure(void)
 {
 	char path[sizeof("pci.XXX.XX.X")];
-	const char *device;
+	const char *device, *renderer;
 	nvlist_t *nvl;
 	int bus, slot, func;
 
@@ -203,6 +211,18 @@ pci_virtio_gpu_configure(void)
 				gpu_options.fps = parse_number(nvl, "fps", 120, 240);
 				gpu_options.viewer = get_config_bool_node_default(nvl,
 				    "viewer", false);
+				renderer = get_config_value_node(nvl, "renderer");
+				if (renderer != NULL) {
+					if (strcmp(renderer, "virgl") == 0)
+						gpu_options.virgl = true;
+					else if (strcmp(renderer, "2d") != 0)
+						errx(EX_USAGE, "virtio-gpu: renderer must be 2d or virgl");
+				}
+				gpu_options.rendernode = get_config_value_node(nvl, "rendernode");
+				if (gpu_options.rendernode == NULL)
+					gpu_options.rendernode = "/dev/dri/renderD128";
+				if (gpu_options.virgl && gpu_options.rendernode[0] != '/')
+					errx(EX_USAGE, "virtio-gpu: rendernode must be an absolute path");
 				gpu_options.image_size = MIN(gpu_options.region_size / 2,
 				    VMFRAME_MAX_WIDTH * VMFRAME_MAX_HEIGHT * 4UL);
 				if (vmframe_capacity(gpu_options.region_size, gpu_options.width,
@@ -213,7 +233,7 @@ pci_virtio_gpu_configure(void)
 		}
 	}
 	return (gpu_options.region_size + gpu_options.resource_size +
-	    gpu_options.image_size);
+	    (gpu_options.virgl ? GPU_RENDER_STAGE_SIZE : gpu_options.image_size));
 }
 
 int
@@ -228,6 +248,13 @@ pci_virtio_gpu_reserve(struct vmctx *ctx)
 	if (gpu_options.region == MAP_FAILED)
 		return (-1);
 	memset(gpu_options.region, 0, gpu_options.region_size);
+	if (gpu_options.virgl) {
+		if (gpu_renderer_reserve(&gpu_options.stagefd, &gpu_options.stage) != 0)
+			return (-1);
+		if (gpu_options.viewer)
+			return (display_mem_viewer_access(ctx, "gpu"));
+		return (0);
+	}
 	/* MAP_SHARED avoids a second resource pool after monitor-mode fork. */
 	size = gpu_options.resource_size + gpu_options.image_size;
 	gpu_options.pool = mmap(NULL, size, PROT_READ | PROT_WRITE,
@@ -767,7 +794,23 @@ gpu_request(struct pci_gpu_softc *sc, bool cursor_queue, const struct iovec *iov
 	}
 	(void)gpu_iov_read(&cursor, &request, MIN(bytes, sizeof(request)));
 	response.hdr.type = VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER;
-	if ((request.hdr.flags & ~VIRTIO_GPU_FLAG_FENCE) == 0 && request.hdr.ctx_id == 0) {
+	if (sc->renderer != NULL) {
+		bool negotiated = (sc->vs.vs_negotiated_caps &
+		    (UINT64_C(1) << VIRTIO_GPU_F_VIRGL)) != 0;
+		unsigned int features = 0;
+		if (negotiated && (sc->vs.vs_negotiated_caps &
+		    (UINT64_C(1) << VIRTIO_GPU_F_CONTEXT_INIT)) != 0)
+			features = GPU_RENDER_CONTEXT_INIT;
+		if (negotiated || (request.hdr.ctx_id == 0 && (cursor_queue ||
+		    request.hdr.type < VIRTIO_GPU_CMD_GET_CAPSET_INFO))) {
+			if (gpu_renderer_command(sc->renderer, cursor_queue ? GPU_CURSORQ :
+			    GPU_CONTROLQ, features, iov, req->readable, req->writable, &response_size) != 0) {
+				vi_needs_reset(&sc->vs);
+				return (0);
+			}
+			return (response_size);
+		}
+	} else if ((request.hdr.flags & ~VIRTIO_GPU_FLAG_FENCE) == 0 && request.hdr.ctx_id == 0) {
 		if (cursor_queue) {
 			if (bytes >= sizeof(request.cursor) &&
 			    (request.hdr.type == VIRTIO_GPU_CMD_UPDATE_CURSOR ||
@@ -877,22 +920,30 @@ gpu_reset(void *arg)
 {
 	struct pci_gpu_softc *sc = arg;
 	unsigned int i;
+	int error = 0;
 
-	for (i = 0; i < nitems(sc->resources); i++) {
-		if (sc->resources[i].id != 0)
-			gpu_unref(sc, &sc->resources[i]);
-	}
+	if (sc->renderer != NULL)
+		error = gpu_renderer_reset(sc->renderer);
+	else
+		for (i = 0; i < nitems(sc->resources); i++) {
+			if (sc->resources[i].id != 0)
+				gpu_unref(sc, &sc->resources[i]);
+		}
 	sc->cursor_visible = false;
 	sc->pending = 0;
 	sc->next_frame = 0;
 	vi_reset_dev(&sc->vs);
+	if (error != 0)
+		vi_needs_reset(&sc->vs);
 	pthread_cond_signal(&sc->cv);
 }
 
 static int
-gpu_cfgread(void *arg __unused, int offset, int size, uint32_t *value)
+gpu_cfgread(void *arg, int offset, int size, uint32_t *value)
 {
-	const struct virtio_gpu_config config = { .num_scanouts = 1 };
+	struct pci_gpu_softc *sc = arg;
+	const struct virtio_gpu_config config = { .num_scanouts = 1,
+	    .num_capsets = sc->renderer != NULL ? gpu_renderer_capsets(sc->renderer) : 0 };
 
 	if (offset < 0 || size < 1 || (size_t)offset + size > sizeof(config))
 		return (1);
@@ -931,21 +982,35 @@ pci_gpu_init(struct pci_devinst *pi, nvlist_t *nvl __unused)
 	int error;
 
 	if (gpu_options.region == NULL || gpu_options.region == MAP_FAILED ||
-	    gpu_options.pool == NULL || gpu_options.pool == MAP_FAILED)
+	    (!gpu_options.virgl && (gpu_options.pool == NULL || gpu_options.pool == MAP_FAILED)))
 		return (EINVAL);
 	sc = calloc(1, sizeof(*sc));
 	if (sc == NULL)
 		return (ENOMEM);
 	TAILQ_INIT(&sc->allocations);
-	sc->image = gpu_options.pool + gpu_options.resource_size;
 	sc->frame_interval = NS_PER_SECOND / gpu_options.fps;
-	do {
-		arc4random_buf(&epoch, sizeof(epoch));
-	} while (epoch == 0);
-	if (vmframe_writer_init(&sc->writer, gpu_options.region,
-	    gpu_options.region_size, epoch) != 0) {
-		error = errno;
-		goto free_sc;
+	if (gpu_options.virgl) {
+		sc->renderer = gpu_renderer_start(pi->pi_vmctx, gpu_options.rendernode,
+		    gpu_options.stagefd, gpu_options.stage, gpu_options.region_size,
+		    gpu_options.resource_size, gpu_options.width, gpu_options.height, gpu_options.fps);
+		if (sc->renderer == NULL) {
+			error = errno;
+			warn("virtio-gpu: cannot start VirGL renderer");
+			goto free_sc;
+		}
+		gpu_vi_consts.vc_hv_caps |= UINT64_C(1) << VIRTIO_GPU_F_VIRGL;
+		if ((gpu_renderer_features(sc->renderer) & GPU_RENDER_CONTEXT_INIT) != 0)
+			gpu_vi_consts.vc_hv_caps |= UINT64_C(1) << VIRTIO_GPU_F_CONTEXT_INIT;
+	} else {
+		sc->image = gpu_options.pool + gpu_options.resource_size;
+		do {
+			arc4random_buf(&epoch, sizeof(epoch));
+		} while (epoch == 0);
+		if (vmframe_writer_init(&sc->writer, gpu_options.region,
+		    gpu_options.region_size, epoch) != 0) {
+			error = errno;
+			goto free_sc;
+		}
 	}
 	error = pthread_mutex_init(&sc->mtx, NULL);
 	if (error != 0)
@@ -989,6 +1054,7 @@ free_cv:
 free_mtx:
 	pthread_mutex_destroy(&sc->mtx);
 free_sc:
+	gpu_renderer_stop(sc->renderer);
 	free(sc);
 	return (error);
 }

@@ -72,6 +72,8 @@ struct acpi_softc {
     uint64_t		acpi_sleep_successes;
     uint64_t		acpi_sleep_failures;
     uint64_t		acpi_sleep_bounces;
+    uint64_t		acpi_resume_incomplete;
+    u_int		acpi_resume_pending;
 
     /* Supported sleep states and types. */
     bool		acpi_supported_stypes[POWER_STYPE_COUNT];

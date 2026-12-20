@@ -19,7 +19,7 @@ root_required()
 
 usage()
 {
-	fail 'usage: desktopctl status|devices|radios|wifi status|wifi capabilities interface|wifi scan interface|wifi reconnect interface|wifi recover interface|ble-status node|ble-scan node [auto|legacy|extended|coded [interval window [duplicates]]]|vm-cache|audio|audio-stats|audio-latency [auto|frames]|graphics|updates|upgrade|sleep [--guests]|hibernate [--guests]|sleep-status|sleep-recover|wake-report|vm profile|vm-start profile|vm-check profile|vm-log profile|vm-recover vm-name|vm-agent vm-name action'
+	fail 'usage: desktopctl status|devices|radios|wifi status|wifi capabilities interface|wifi scan interface|wifi reconnect interface|wifi recover interface|ble-status node|ble-scan node [auto|legacy|extended|coded [interval window [duplicates]]]|vm-cache|audio|audio-stats|audio-latency [auto|frames]|graphics|updates|upgrade|sleep [--guests]|hibernate [--guests]|sleep-status|sleep-recover|wake-report|wake-recover|vm profile|vm-start profile|vm-check profile|vm-log profile|vm-recover vm-name|vm-agent vm-name action'
 }
 
 known_wlan()
@@ -116,7 +116,7 @@ graphics)
 devices)
 	pciconf -lv
 	usbconfig list 2>/dev/null || :
-	sysctl -i dev.ppt 2>/dev/null | awk '/^dev\.ppt\.[0-9]+\.(vm|available|irq_cpu|reset_error|reset_method):/'
+	sysctl -i dev.ppt 2>/dev/null | awk '/^dev\.ppt\.[0-9]+\.(vm|available|irq_cpu|reset_error|reset_method|needs_bus_reset):/'
 	;;
 vm-cache)
 	[ "$#" -eq 1 ] || usage
@@ -147,6 +147,7 @@ wifi)
 		ifconfig -v "$3" list caps
 		ifconfig -v "$3" list chan
 		ifconfig -v "$3" list regdomain
+		sysctl -i "compat.linuxkpi.80211.$3.radio_caps"
 		for capability in modes key_mgmt; do
 			printf '\nSupplicant %s\n' "$capability"
 			timeout 3 wpa_cli -i "$3" get_capability "$capability" 2>/dev/null || :
@@ -236,10 +237,17 @@ sleep-status|sleep-recover)
 	[ "$#" -eq 1 ] || usage
 	exec /usr/local/libexec/freebsd-desktop/vmsleep.py "${1#sleep-}"
 	;;
+wake-recover)
+	root_required
+	[ "$#" -eq 1 ] || usage
+	exec service desktop_sleep recover
+	;;
 wake-report)
 	root_required
 	[ "$#" -eq 1 ] || usage
-	sysctl -i hw.acpi.sleep_successes hw.acpi.sleep_failures hw.acpi.sleep_bounces
+	sysctl -i hw.acpi.sleep_successes hw.acpi.sleep_failures hw.acpi.sleep_bounces \
+	    hw.acpi.resume_pending hw.acpi.resume_incomplete
+	devinfo -s -v
 	log=/var/log/freebsd-desktop-sleep
 	if [ -r "$log/history.log" ]; then
 		tail -n 30 "$log/history.log"

@@ -471,22 +471,45 @@ out:
 	return (error);
 }
 
-static int le_connection_complete(ng_hci_unit_p unit, struct mbuf *event)
+static int le_connection_complete(ng_hci_unit_p unit, struct mbuf *event,
+	uint8_t subevent)
 {
 	int			 error = 0;
 
-	ng_hci_le_connection_complete_ep	*ep = NULL;
+	ng_hci_le_connection_complete_ep legacy, *ep = &legacy;
+	ng_hci_le_enh_conn_compl_ep enhanced;
 	ng_hci_unit_con_p	 con = NULL;
 	int link_type;
 	uint8_t uclass[3] = {0,0,0};//dummy uclass
 
-	NG_HCI_M_PULLUP(event, sizeof(*ep));
-	if (event == NULL)
-		return (ENOBUFS);
-
-	ep = mtod(event, ng_hci_le_connection_complete_ep *);
-	link_type = (ep->address_type)? NG_HCI_LINK_LE_RANDOM :
-	  NG_HCI_LINK_LE_PUBLIC;
+	if (subevent == NG_HCI_LEEV_CON_COMPL) {
+		if (event->m_pkthdr.len != sizeof(legacy)) {
+			error = EMSGSIZE;
+			goto out;
+		}
+		m_copydata(event, 0, sizeof(legacy), (caddr_t)&legacy);
+	} else {
+		if (event->m_pkthdr.len != (subevent == NG_HCI_LEEV_ENH_CONN_COMPL ?
+		    sizeof(enhanced) : sizeof(ng_hci_le_enh_conn_compl_ep_v2))) {
+			error = EMSGSIZE;
+			goto out;
+		}
+		m_copydata(event, 0, sizeof(enhanced), (caddr_t)&enhanced);
+		legacy = (ng_hci_le_connection_complete_ep){
+			.status = enhanced.status, .handle = enhanced.connection_handle,
+			.role = enhanced.role, .address_type = enhanced.peer_addr_type,
+			.address = enhanced.peer_addr, .interval = enhanced.conn_interval,
+			.latency = enhanced.conn_latency,
+			.supervision_timeout = enhanced.supervision_timeout,
+			.master_clock_accuracy = enhanced.master_clock_accuracy,
+		};
+	}
+	if (ep->status == 0 && (ep->address_type > 3 ||
+	    le16toh(ep->handle) > 0x0eff)) {
+		error = EINVAL;
+		goto out;
+	}
+	link_type = (ep->address_type & 1) ? NG_HCI_LINK_LE_RANDOM : NG_HCI_LINK_LE_PUBLIC;
 	/*
 	 * Find the first connection descriptor that matches the following:
 	 *
@@ -495,9 +518,13 @@ static int le_connection_complete(ng_hci_unit_p unit, struct mbuf *event)
 	 * 3) con->bdaddr == ep->address
 	 */
 	LIST_FOREACH(con, &unit->con_list, next)
-		if (con->link_type == link_type &&
-		    con->state == NG_HCI_CON_W4_CONN_COMPLETE &&
-		    bcmp(&con->bdaddr, &ep->address, sizeof(bdaddr_t)) == 0)
+		if (con->state == NG_HCI_CON_W4_CONN_COMPLETE &&
+		    ((con->link_type == link_type &&
+		    bcmp(&con->bdaddr, &ep->address, sizeof(bdaddr_t)) == 0) ||
+		    (subevent != NG_HCI_LEEV_CON_COMPL &&
+		    con->link_type == NG_HCI_LINK_LE_RANDOM &&
+		    bcmp(&con->bdaddr, &enhanced.peer_res_private_addr,
+		    sizeof(bdaddr_t)) == 0)))
 			break;
 
 	/*
@@ -571,19 +598,11 @@ out:
 
 }
 
-static int le_connection_update(ng_hci_unit_p unit, struct mbuf *event)
-{
-	int error = 0;
-	/*TBD*/
-
-	NG_FREE_M(event);
-	return error;
-
-}
 static int
 le_event(ng_hci_unit_p unit, struct mbuf *event)
 {
 	uint8_t subevent;
+	int expected;
 
 	NG_HCI_M_PULLUP(event, sizeof(ng_hci_le_ep));
 	if (event == NULL)
@@ -592,17 +611,33 @@ le_event(ng_hci_unit_p unit, struct mbuf *event)
 	m_adj(event, sizeof(ng_hci_le_ep));
 	switch (subevent) {
 	case NG_HCI_LEEV_CON_COMPL:
-		return (le_connection_complete(unit, event));
+	case NG_HCI_LEEV_ENH_CONN_COMPL:
+	case NG_HCI_LEEV_ENH_CONN_COMPL_V2:
+		return (le_connection_complete(unit, event, subevent));
 	case NG_HCI_LEEV_ADVREP:
 		return (le_advertizing_report(unit, event, false));
 	case NG_HCI_LEEV_EXT_ADVREP:
 		return (le_advertizing_report(unit, event, true));
 	case NG_HCI_LEEV_CON_UPDATE_COMPL:
-		return (le_connection_update(unit, event));
+		expected = sizeof(ng_hci_connection_update_complete_ep);
+		break;
+	case NG_HCI_LEEV_PHY_UPDATE_COMPLETE:
+		expected = sizeof(ng_hci_le_phy_update_complete_ep);
+		break;
+	case NG_HCI_LEEV_DATA_LENGTH_CHANGE:
+		expected = sizeof(ng_hci_le_data_length_change_ep);
+		break;
+	case NG_HCI_LEEV_DATA_LENGTH_CHANGE_V2:
+		expected = sizeof(ng_hci_le_data_length_change_ep_v2);
+		break;
 	default:
 		NG_FREE_M(event);
 		return (0);
 	}
+	/* The raw HCI socket delivers these negotiated values to applications. */
+	expected = event->m_pkthdr.len == expected ? 0 : EMSGSIZE;
+	NG_FREE_M(event);
+	return (expected);
 }
 
 /* Inquiry result event */

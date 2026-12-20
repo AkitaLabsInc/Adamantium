@@ -5633,6 +5633,20 @@ bus_data_generation_update(void)
 	atomic_add_int(&bus_data_generation, 1);
 }
 
+u_int
+bus_count_suspended(void)
+{
+	device_t dev;
+	u_int count = 0;
+
+	bus_topo_assert();
+	TAILQ_FOREACH(dev, &bus_data_devices, devlink) {
+		if (device_is_attached(dev) && device_is_suspended(dev))
+			count++;
+	}
+	return (count);
+}
+
 int
 bus_free_resource(device_t dev, int type, struct resource *r)
 {

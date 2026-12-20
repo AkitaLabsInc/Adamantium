@@ -64,16 +64,24 @@ results required before declaring the workstation production-ready.
 - [x] NVIDIA-aware configuration readiness checks, bounded reset waits,
   verified PCI power transitions, recorded reset mechanism/error and
   multifunction link recovery.
-- [ ] GPU-specific reset paths for NVIDIA Ampere and newer architectures,
-  including FLR support where exposed, power-state and firmware recovery,
-  multifunction devices and repeated VM termination without host reboot.
+- [x] Prefer conventional secondary-bus reset for dedicated NVIDIA GPU links,
+  fall back to link retraining, verify all functions and command registers,
+  track observed reset generations, and retry failed recovery with DMA gated.
+  Respect NoSoftReset and retain PPT ownership on failed DMA/IOMMU recovery.
+- [ ] Validate NVIDIA Ampere and newer architectures across at least 100 actual
+  guest resets, power losses and VMM crashes. Add device/firmware-specific
+  recovery sequences as required by the hardware results.
 - [x] Modern VirtIO GPU 2D for lightweight guests with bounded resources,
   fragmented backing, fenced transfers, flush, cropped scanout, composited
   cursor and a rate-limited private host-local scanout. Support profile
   selection and automatic firmware/GPU display switching with console
   keyboard and tablet input retained across resolution changes.
-- [ ] Accelerated VirtIO GPU 3D (VirGL/Venus), including renderer isolation,
-  resource sharing, host GPU synchronization and guest-driver validation.
+- [x] Isolated optional VirGL OpenGL rendering with DRM/EGL, negotiated
+  capsets, explicit contexts, coherent guest backing, bounded resource
+  accounting, context/global completion fences, scanout and reset.
+- [ ] Venus Vulkan capset, host-visible blob allocation and mapping, GPU
+  memory import/export and queue synchronization. Validate VirGL and Venus
+  with physical render nodes and current Linux/Windows guest drivers.
 - [x] Accelerated guest display integration through Sunshine inside the
   guest and the native Moonlight client with codec, decoder, display/audio
   options, HDR requests, frame pacing and performance overlay.
@@ -88,6 +96,9 @@ results required before declaring the workstation production-ready.
   p50/p95/p99/p99.9/max scheduled latency and actual round-trip distributions.
   Portable vmbench records and compares frame-time, input-latency,
   shared-memory, fio and iperf3 measurements with hardware inventories.
+- [x] Evdev HID report/arrival intervals and synchronization-drop reporting,
+  VR compositor frame counts, guest hardware/OS acceptance and repeatable
+  managed launch, poweroff and VMM-worker crash recovery tests with logs.
 - [ ] Guest-native NIC and USB radio passthrough benchmarking, including RSS,
   hardware offloads, interrupt affinity and private management links.
 - [ ] End-to-end GPU, USB and interrupt latency measurement against native
@@ -156,6 +167,9 @@ results required before declaring the workstation production-ready.
 - [x] VM-aware host sleep and hibernate workflow with all-agent preflight,
   graceful shutdown, device recovery, registry guard, suspend-hook veto,
   journalled profile restart after wake and explicit interrupted recovery.
+- [x] Durable sleep journal with boot identity and explicit cold-boot guest
+  recovery, bounded PCI configuration readiness before wake restoration,
+  suspended-device counters and parent-first identity-matched wake retries.
 - [ ] Validate complete workspace restoration across actual repeated S3,
   S0ix and future S4OS cycles and failed firmware transitions.
 
@@ -183,6 +197,9 @@ results required before declaring the workstation production-ready.
   including the Bluetooth 7.0 HDT data-length command variants. Validate
   HCI reply lengths and restrict controller-changing commands to privileged
   access. Provide desktopctl controller status and Wi-Fi capability inventory.
+- [x] Per-connection LE PHY and connection interval requests, data-length
+  updates including Bluetooth 7.0 HDT variants, negotiated link event
+  monitoring, enhanced connection-complete handling and corrected timing fields.
 - [x] Automatic LE scan-mode selection from controller feature bits and
   serialized desktop-managed scans per Bluetooth controller.
 - [x] Configurable LE scan interval/window and duplicate report filtering,
@@ -200,6 +217,12 @@ results required before declaring the workstation production-ready.
   provisioning and NetworkManager-based routed guest connectivity.
 - [x] LinuxKPI channel/frequency conversions for 6 GHz, including channel 2,
   60 GHz and conventional 4.9 GHz channel numbering.
+- [x] Integrate the experimental 5 GHz HE station association series,
+  negotiated driver state, bounded HE capability/operation parsing, TX key
+  and WME handling, and opt-in rtw89 HE capability registration.
+- [x] Correct EHT/EML wire masks and PHY rate calculations, preserve received
+  HE/EHT metadata and 320 MHz widths, and represent exact sub-GHz channel
+  frequencies in LinuxKPI driver capability inventories.
 - [ ] Complete native HE (Wi-Fi 6), 6 GHz (Wi-Fi 6E), EHT (Wi-Fi 7), MLO
   and S1G (HaLow) support in net80211 and LinuxKPI with regulatory, channel,
   rate, authentication, aggregation and driver validation.
@@ -306,6 +329,15 @@ results required before declaring the workstation production-ready.
   scheduling checks, mock HCI PHY/data-length commands, LinuxKPI channel tests,
   and profile interrupt/BAR-policy and USB recovery checks. Exercise viewer
   switching and firmware refresh on a synthetic console with local input.
+- [x] Cross-build GENERIC with the VMM, LinuxKPI WLAN, rtw89, iwlwifi and
+  Bluetooth modules. Cross-build bhyve, the isolated renderer, devinfo,
+  ifconfig, hccontrol and the HE parser regression. Exercise malformed HE
+  elements and HE/EHT rates, BLE link commands, transient and persistent
+  NVIDIA recovery failures, cold-boot sleep journal recovery and desktop tests.
+- [x] Run the VirGL command, coherent backing, context fence, cropped scanout
+  and reset integration tests on native Linux Mesa software rendering and
+  the RTX 3070's actual NVIDIA OpenGL renderer. Verify the native CachyOS
+  NVIDIA/Vulkan inventory and guest acceptance tool's disk/device checks.
 - [ ] On installed FreeBSD, exercise the native console through firmware,
   guest installation, resize, disconnect, reconnect, guest reboot and
   malformed-client recovery. Verify wheel-only console permissions,

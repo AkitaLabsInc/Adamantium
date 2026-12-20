@@ -38,8 +38,11 @@ input device through the guest, GPU, display and audio output.
   Measure actual packet timing, jitter, underruns and the remaining physical
   frame-phase differences. [xHCI specification](https://cdrdv2-public.intel.com/625472/625472_xHCI_Rev1_2b.pdf).
 - Modern VirtIO GPU 2D with bounded resource storage, protocol fences,
-  flush-driven scanout updates and a native cursor. Establish Linux driver
-  compatibility and copy/presentation timing before integrating a 3D renderer.
+  flush-driven scanout updates and a native cursor. Optional isolated VirGL
+  uses directly mapped guest resources and real host renderer fences, with
+  explicit context creation and event-driven fence completion when supported.
+  Measure scanout and fence latency on physical render nodes. Venus requires
+  host-visible GPU resource mapping and further queue integration.
   [VirtIO GPU specification](https://docs.oasis-open.org/virtio/virtio/v1.3/virtio-v1.3.html),
   [QEMU GPU rendering backends](https://www.qemu.org/docs/master/system/devices/virtio-gpu.html).
 - Local shared GPU display with the latest-frame IVSHMEM protocol, native Qt
@@ -51,11 +54,13 @@ input device through the guest, GPU, display and audio output.
   existing ZFS ARC for coherent read caching, write ordering and eviction.
   The per-VM hint table can learn hot regions while the host remains under
   memory admission control.
-- Background workspace recovery after S3/suspend-to-idle, including
-  previously active Wi-Fi and Bluetooth controllers. Hibernation image saving
+- Background workspace recovery after S3/suspend-to-idle, including bounded
+  PCI configuration readiness, suspended-device retry and previously active
+  Wi-Fi and Bluetooth controllers. The persistent guest restart journal also
+  supports explicit recovery after a cold boot. Hibernation image saving
   and EFI restoration are active upstream work. The managed sleep transaction
   quiesces guest devices before a supported host transition.
-  [FreeBSD hibernation status](https://www.freebsd.org/status/report-2026-04-2026-06/).
+  [FreeBSD hibernation status](https://freebsdfoundation.github.io/proj-laptop/quarterly-updates/2026-Q3/).
 
 ## Measurement protocol
 
@@ -90,3 +95,11 @@ supported virtual devices. Exercise UEFI boot, clean shutdown, reboot,
 network, disk, audio, guest-agent readiness, GPU driver startup and recovery,
 USB cancellation and hot removal, and concurrent guest operation. Maintain
 the hardware acceptance entries in [TODO.md](TODO.md).
+
+The `vmaccept` runner verifies the selected guest's OS through its agent or a
+guest acceptance command over SSH, records PCI ownership before termination,
+and checks device identity and driver restoration after each cycle. Use 100
+cycles for NVIDIA and USB controller recovery on the intended workstation.
+The `vmbench hid` capture records kernel report timing and host/guest
+userspace arrival cadence. Pair matching runs with external input-to-photon
+samples and VR compositor frame counts using the native-versus-guest workflow.

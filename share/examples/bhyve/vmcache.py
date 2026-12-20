@@ -184,7 +184,13 @@ def warm(args):
             resources = size(config.get(prefix + ".resource_memory", "256M"))
             if resources < 16 * CHUNK or resources > 1024 * CHUNK or resources % 4096:
                 raise ValueError("invalid virtio-gpu resource memory")
-            display_memory += resources + min(region // 2, 3840 * 2160 * 4)
+            renderer = config.get(prefix + ".renderer", "2d")
+            if renderer == "virgl":
+                display_memory += resources + 16 * CHUNK + 64 * 1024
+            elif renderer == "2d":
+                display_memory += resources + min(region // 2, 3840 * 2160 * 4)
+            else:
+                raise ValueError("invalid virtio-gpu renderer")
     needed = guest_memory + reserve + display_memory
     # Coordinate with bhyve's existing memory admission check.
     lock = os.open("/var/run/bhyve-memory.lock", os.O_RDWR | os.O_CREAT |

@@ -1595,6 +1595,9 @@ typedef struct {
 typedef ng_hci_status_rp	ng_hci_le_set_event_mask_rp;
 #define NG_HCI_LE_EVENT_MASK_ALL 0x1f
 #define NG_HCI_LE_EVENT_MASK_EXT_SCAN	0x11000ULL
+#define NG_HCI_LE_EVENT_MASK_LINK_UPDATES (NG_HCI_LEEVMSK_DATA_LENGTH_CHG | \
+	NG_HCI_LEEVMSK_PHY_UPD_COMPL | (1ULL << 56))
+#define NG_HCI_LE_EVENT_MASK_ENH_CONN (NG_HCI_LEEVMSK_ENH_CONN_COMPL | (1ULL << 40))
 #define NG_HCI_LE_FEATURE_CODED_PHY	(1ULL << 11)
 #define NG_HCI_LE_FEATURE_EXT_ADV	(1ULL << 12)
 
@@ -1799,6 +1802,22 @@ typedef struct {
 	u_int16_t connection_handle;
 }__attribute__ ((packed)) ng_hci_le_long_term_key_request_negative_reply_rp;
 
+#define NG_HCI_OCF_LE_SET_DATA_LENGTH			0x0022
+#define NG_HCI_OCF_LE_SET_DATA_LENGTH_V2			0x00aa
+typedef struct {
+	uint16_t connection_handle;
+	uint16_t tx_octets;
+	uint16_t tx_time;
+} __attribute__((packed)) ng_hci_le_set_data_length_cp;
+typedef struct {
+	ng_hci_le_set_data_length_cp v1;
+	uint8_t phys;
+} __attribute__((packed)) ng_hci_le_set_data_length_cp_v2;
+typedef struct {
+	uint8_t status;
+	uint16_t connection_handle;
+} __attribute__((packed)) ng_hci_le_set_data_length_rp;
+
 #define NG_HCI_OCF_LE_READ_SUGGESTED_DATA_LENGTH 	0x0023
 /*No command parameter*/
 typedef struct {
@@ -1844,6 +1863,13 @@ typedef struct {
 	uint8_t tx_phys;
 	uint8_t rx_phys;
 } __attribute__((packed)) ng_hci_le_set_default_phy_cp;
+
+#define NG_HCI_OCF_LE_SET_PHY				0x0032
+typedef struct {
+	uint16_t connection_handle;
+	ng_hci_le_set_default_phy_cp preference;
+	uint16_t phy_options;
+} __attribute__((packed)) ng_hci_le_set_phy_cp;
 
 #define NG_HCI_OCF_LE_READ_MAXIMUM_DATA_LENGTH_V2	0x00b0
 typedef struct {
@@ -2199,7 +2225,7 @@ typedef struct {
 	u_int8_t 	address_type;
 	bdaddr_t	address;
 	u_int16_t 	interval;
-	u_int8_t	latency;
+	u_int16_t	latency;
 	u_int16_t	supervision_timeout;
 	u_int8_t	master_clock_accuracy;
 
@@ -2275,11 +2301,20 @@ typedef struct {
 #define NG_HCI_LEEV_DATA_LENGTH_CHANGE 0x07
 typedef struct {
 	u_int16_t 	connection_handle;
-	u_int16_t 	min_tx_octets;
+	u_int16_t 	max_tx_octets;
 	u_int16_t 	max_tx_time;
 	u_int16_t 	max_rx_octets;
 	u_int16_t 	max_rx_time;
 }__attribute__((packed)) ng_hci_le_data_length_change_ep;
+
+#define NG_HCI_LEEV_DATA_LENGTH_CHANGE_V2	0x39
+typedef struct {
+	ng_hci_le_data_length_change_ep v1;
+	uint8_t phys;
+} __attribute__((packed)) ng_hci_le_data_length_change_ep_v2;
+
+#define NG_HCI_LEEV_PHY_UPDATE_COMPLETE		0x0c
+typedef ng_hci_le_read_phy_rp ng_hci_le_phy_update_complete_ep;
 
 #define NG_HCI_LEEV_READ_LOCAL_P256_PK_COMPL 0x08
 typedef struct {
@@ -2307,6 +2342,13 @@ typedef struct {
 	u_int16_t 	supervision_timeout;
 	u_int8_t	master_clock_accuracy;
 }__attribute__((packed)) ng_hci_le_enh_conn_compl_ep;
+
+#define NG_HCI_LEEV_ENH_CONN_COMPL_V2	0x29
+typedef struct {
+	ng_hci_le_enh_conn_compl_ep v1;
+	uint8_t advertising_handle;
+	uint16_t sync_handle;
+} __attribute__((packed)) ng_hci_le_enh_conn_compl_ep_v2;
 
 #define NG_HCI_EVENT_BT_LOGO			0xfe
 

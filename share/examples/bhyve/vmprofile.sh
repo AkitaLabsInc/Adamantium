@@ -259,28 +259,22 @@ record_for()
 	    $1 == dev { print $2, $3; found = 1 } END { exit !found }'
 }
 
-# A PCIe link reset affects every function on the downstream bus.  Require
-# all of them to be present in this profile and, when resetting, bound to ppt.
-reset_link()
+# A PCIe link reset affects every function on the downstream bus.
+link_members()
 {
-	local device="$1" action="$2" prefix members path bus member record
-	local attempt ready current
-	prefix=${device%:*}
+	local prefix=${1%:*}
 	prefix=${prefix%:*}:
-	path=$(devinfo -p "$device") || return 1
-	set -- $path
-	bus=${2:-}
-	case "$bus" in
-	pci[0-9]*) ;;
-	*) say "Cannot identify the upstream PCI bus of $device"; return 1 ;;
-	esac
-	members=$(pciconf -l | awk -v prefix="$prefix" '
+	pciconf -l | awk -v prefix="$prefix" '
 	    { split($1, a, "@"); sub(/:$/, "", a[2]);
-	      if (index(a[2], prefix) == 1) print a[2] }')
-	[ -n "$members" ] || return 1
+	      if (index(a[2], prefix) == 1) print a[2] }' | sort
+}
+
+check_link_members()
+{
+	local members="$1" action="$2" member record
 	for member in $members; do
 		record=$(record_for "$member") || {
-			say "Refusing link reset of $bus: $member is outside the profile"
+			say "Refusing link reset: $member is outside the profile"
 			return 1
 		}
 		set -- $record
@@ -291,33 +285,103 @@ reset_link()
 			    driver_is "$member" ppt && ppt_idle "$member" || return 1
 		fi
 	done
+}
+
+# Automatically select a dedicated NVIDIA card's downstream PCIe bridge.
+# Every function on the bus must already be reserved by this profile.
+auto_nvidia_links()
+{
+	local inventory device driver id prefix path bus bridge members member complete selected
+	[ -n "$records" ] || return 0
+	inventory=$(pciconf -l) || return 1
+	while read -r device driver id; do
+		case "$id" in *10de) ;; *) continue ;; esac
+		printf '%s\n' "$inventory" | awk -v dev="$device:" '
+		    { split($1, a, "@"); if (a[2] == dev && $2 ~ /^class=0x03/) found=1 }
+		    END { exit !found }' || continue
+		prefix=${device%:*}; prefix=${prefix%:*}:
+		selected=
+		for member in $resets; do
+			case "$member" in "$prefix"*) selected=1 ;; esac
+		done
+		[ -z "$selected" ] || continue
+		path=$(devinfo -p "$device") || continue
+		set -- $path
+		bus=${2:-}; bridge=${3:-}
+		case "$bus:$bridge" in pci[0-9]*:pcib[0-9]*) ;; *) continue ;; esac
+		# An ACPI root bus is not a conventional downstream PCIe bridge.
+		printf '%s\n' "$inventory" | awk -v bridge="$bridge" '
+		    { split($1,a,"@"); if (a[1] == bridge && $2 ~ /^class=0x0604/) found=1 }
+		    END { exit !found }' || continue
+		members=$(link_members "$device") || continue
+		[ -n "$members" ] || continue
+		complete=1
+		for member in $members; do
+			record_for "$member" >/dev/null || complete=0
+		done
+		[ "$complete" -eq 1 ] || continue
+		resets="$resets $device"
+		say "Selected dedicated NVIDIA PCIe link $bus for recovery"
+	done <<EOF
+$records
+EOF
+	return 0
+}
+
+reset_link()
+{
+	local device="$1" action="$2" members path bus member record
+	local attempt round rounds ready current
+	path=$(devinfo -p "$device") || return 1
+	set -- $path
+	bus=${2:-}
+	case "$bus" in
+	pci[0-9]*) ;;
+	*) say "Cannot identify the upstream PCI bus of $device"; return 1 ;;
+	esac
+	members=$(link_members "$device")
+	[ -n "$members" ] || return 1
+	check_link_members "$members" "$action" || return 1
 	[ "$action" = reset ] || return 0
 
-	say "Resetting PCIe link on $bus ($members)"
-	# Keep the devices attached to ppt and DMA-isolated through the link reset.
-	devctl reset "$bus" || return 1
-	# Link training, configuration readiness and driver resume are separate.
-	# Wait for every function, including GPU audio/USB companions.
-	attempt=0
-	while [ "$attempt" -lt 50 ]; do
-		current=$(pciconf -l | awk -v prefix="$prefix" '
-		    { split($1, a, "@"); sub(/:$/, "", a[2]);
-		      if (index(a[2], prefix) == 1) print a[2] }')
+	rounds=1
+	for member in $members; do
+		record=$(record_for "$member") || return 1
+		set -- $record
+		case "$2" in *10de) rounds=3 ;; esac
+	done
+	round=1
+	while [ "$round" -le "$rounds" ]; do
+		current=$(link_members "$device") || return 1
 		[ "$current" = "$members" ] || {
 			say "PCIe topology changed during reset of $bus"
 			return 1
 		}
-		ready=1
-		for member in $members; do
-			record=$(record_for "$member") || return 1
-			set -- $record
-			identity_matches "$member" "$2" check &&
-			    driver_is "$member" ppt && ppt_available "$member" ||
-			    ready=0
-		done
-		[ "$ready" -eq 0 ] || return 0
-		attempt=$((attempt + 1))
-		sleep 0.1
+		check_link_members "$members" reset || return 1
+		say "Resetting PCIe link on $bus, attempt $round/$rounds ($members)"
+		# All devices remain attached to ppt and DMA-isolated during retries.
+		if devctl reset "$bus"; then
+			attempt=0
+			while [ "$attempt" -lt 50 ]; do
+				current=$(link_members "$device") || return 1
+				[ "$current" = "$members" ] || {
+					say "PCIe topology changed during reset of $bus"
+					return 1
+				}
+				ready=1
+				for member in $members; do
+					record=$(record_for "$member") || return 1
+					set -- $record
+					identity_matches "$member" "$2" check &&
+					    driver_is "$member" ppt && ppt_available "$member" || ready=0
+				done
+				[ "$ready" -eq 0 ] || return 0
+				attempt=$((attempt + 1))
+				sleep 0.1
+			done
+		fi
+		round=$((round + 1))
+		[ "$round" -gt "$rounds" ] || sleep 0.25
 	done
 	say "PCIe functions on $bus did not recover; ownership journal retained"
 	return 1
@@ -833,11 +897,12 @@ preflight()
 		fi
 		id=$(pciconf -r "$device" 0) || die "cannot read $device"
 		case "$id" in
-		ffffffff|00000000|''|*[!0-9a-fA-F]*) die "unavailable device $device" ;;
+		ffffffff|00000000|ffff0001|''|*[!0-9a-fA-F]*) die "unavailable device $device" ;;
 		esac
 		records="${records}${device} ${driver} ${id}
 "
 	done
+	auto_nvidia_links || die "cannot inspect NVIDIA PCIe reset topology"
 	reset_links check || die "PCIe reset preflight failed"
 	for dataset in $snapshots; do
 		zfs list -H -o name "$dataset" >/dev/null ||

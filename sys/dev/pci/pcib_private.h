@@ -114,6 +114,10 @@ struct pcib_softc
     struct pcib_window mem;	/* memory window */
     struct pcib_window pmem;	/* prefetchable memory window */
     uint16_t	bridgectl;	/* bridge control register */
+    u_int	reset_count;
+    u_int	reset_failures;
+    int		reset_method;
+    int		reset_error;
     uint16_t	pcie_link_sta;
     uint16_t	pcie_slot_sta;
     uint32_t	pcie_slot_cap;

@@ -7,7 +7,7 @@ ATF_TESTS_SH+=	bhyve_test
 PLAIN_TESTS_C+=	virtio_pci_test block_if_test netmap_tx_test ivshmem_test
 PLAIN_TESTS_C+=	xhci_transfer_test
 PLAIN_TESTS_C+=	virtio_gpu_test
-SRCS.virtio_gpu_test=	virtio_gpu_test.c iov.c
+SRCS.virtio_gpu_test=	virtio_gpu_test.c iov.c gpu_renderer_client.c
 CFLAGS.virtio_gpu_test=	-I${SRCTOP}/usr.sbin/bhyve -I${SRCTOP}/sys \
 	-I${SRCTOP}/share/examples/bhyve -ffunction-sections -fdata-sections
 LDFLAGS.virtio_gpu_test=	-Wl,--gc-sections

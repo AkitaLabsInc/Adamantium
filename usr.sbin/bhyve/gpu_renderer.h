@@ -1,0 +1,80 @@
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ * Private protocol for the unprivileged VirtIO GPU renderer process.
+ */
+#ifndef _BHYVE_GPU_RENDERER_H_
+#define _BHYVE_GPU_RENDERER_H_
+
+#include <stddef.h>
+#include <stdint.h>
+#include <sys/uio.h>
+
+#define GPU_RENDERER_PATH "/usr/libexec/bhyve-virgl-renderer"
+#define GPU_RENDER_PROTOCOL 2
+#define GPU_RENDER_CONTEXT_INIT 1U
+#define GPU_RENDER_MAPS 16
+#define GPU_RENDER_INPUT_SIZE (16U * 1024 * 1024)
+#define GPU_RENDER_OUTPUT_SIZE (64U * 1024)
+#define GPU_RENDER_STAGE_SIZE (GPU_RENDER_INPUT_SIZE + GPU_RENDER_OUTPUT_SIZE)
+#define GPU_RENDER_MAX_ENTRIES 262144U
+
+/* Only these descriptors and the diagnostic streams survive exec. */
+#define GPU_RENDER_SOCKET 3
+#define GPU_RENDER_MEMORY 4
+#define GPU_RENDER_STAGE 5
+#define GPU_RENDER_SCANOUT 6
+#define GPU_RENDER_DRM 7
+
+struct gpu_render_mapping {
+	uint64_t gpa;
+	uint64_t length;
+};
+
+struct gpu_render_init {
+	uint32_t version;
+	uint32_t maps;
+	uint32_t width;
+	uint32_t height;
+	uint32_t fps;
+	uint32_t reserved;
+	uint64_t scanout_size;
+	uint64_t resource_limit;
+	struct gpu_render_mapping memory[GPU_RENDER_MAPS];
+};
+
+enum gpu_render_operation {
+	GPU_RENDER_REQUEST = 1,
+	GPU_RENDER_RESET,
+};
+
+struct gpu_render_message {
+	uint64_t sequence;
+	uint32_t operation;
+	uint32_t length;
+	uint32_t writable;
+	uint32_t queue;
+	uint32_t features;
+	uint32_t reserved;
+};
+
+struct gpu_render_reply {
+	uint64_t sequence;
+	uint32_t length;
+	uint32_t capsets;
+	int32_t error;
+	uint32_t features;
+};
+
+struct vmctx;
+struct gpu_renderer;
+int gpu_renderer_reserve(int *, void **);
+struct gpu_renderer *gpu_renderer_start(struct vmctx *, const char *, int,
+    void *, size_t, size_t, uint32_t, uint32_t, uint32_t);
+unsigned int gpu_renderer_capsets(const struct gpu_renderer *);
+unsigned int gpu_renderer_features(const struct gpu_renderer *);
+int gpu_renderer_command(struct gpu_renderer *, unsigned int, unsigned int,
+    const struct iovec *, unsigned int, unsigned int, size_t *);
+int gpu_renderer_reset(struct gpu_renderer *);
+void gpu_renderer_stop(struct gpu_renderer *);
+
+#endif

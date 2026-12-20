@@ -26,7 +26,7 @@
 .\" (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 .\" THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 .\"
-.Dd March 6, 2026
+.Dd December 20, 2026
 .Dt DEVINFO 8
 .Os
 .Sh NAME
@@ -35,6 +35,8 @@
 .Sh SYNOPSIS
 .Nm
 .Op Fl rv
+.Nm
+.Fl s Op Fl v
 .Nm
 .Fl p Ar dev Op Fl v
 .Nm
@@ -77,6 +79,11 @@ otherwise, a space-separated list of device names is output.
 Causes hardware resource information
 .Pq such as IRQ, I/O ports, I/O memory addresses
 to be also listed, under each device that has reserved those resources.
+.It Fl s
+List enabled, attached devices that remain suspended, in parent-first order.
+With
+.Fl v ,
+include their descriptions and device locations.
 .It Fl u
 Displays the same information as with
 .Fl r

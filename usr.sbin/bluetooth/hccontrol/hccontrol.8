@@ -24,7 +24,7 @@
 .\"
 .\" $Id: hccontrol.8,v 1.6 2003/08/06 21:26:38 max Exp $
 .\"
-.Dd October 28, 2026
+.Dd December 20, 2026
 .Dt HCCONTROL 8
 .Os
 .Sh NAME
@@ -172,6 +172,25 @@ or
 .Cm hdt .
 If the receiver preference is omitted, both directions use the same preference.
 The controller and remote device determine the negotiated PHY.
+.It Cm LE_Set_PHY Ar handle Ar tx_phy Op Ar rx_phy
+Request PHY preferences for an established connection and wait for the
+negotiated transmit and receive PHY.
+The choices are the same as for
+.Cm LE_Set_Default_PHY .
+.It Cm LE_Connection_Update Ar handle Ar min_interval Ar max_interval Ar latency Ar timeout
+Request connection timing and wait for the controller's completion event.
+Intervals use 1.25 ms units, latency counts connection events, and the
+supervision timeout uses 10 ms units.
+.It Cm LE_Set_Data_Length Ar handle Ar octets Ar microseconds Op Cm gfsk | hdt
+Request the maximum transmitted payload and duration on an established
+connection.
+The optional PHY family selects the Bluetooth 7.0 command variant.
+.It Cm LE_Watch_Link Ar handle Op Ar seconds
+Observe negotiated PHY, connection timing, and payload length changes for
+up to the specified number of seconds (default 30).
+Enable LE events with
+.Cm LE_Enable enable
+before using the asynchronous link update commands.
 .It Cm LE_Read_Maximum_Data_Length Op Ar phy
 Report the controller's TX and RX payload and packet duration limits.
 With a PHY argument of

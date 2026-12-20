@@ -60,6 +60,8 @@ int                hci_request         (int, int, char const *, int, char *, int
 int                hci_simple_request  (int, int, char *, int *);
 int                hci_send            (int, char const *, int);
 int                hci_recv            (int, char *, int *);
+int64_t            hci_now             (void);
+int                hci_recv_until      (int, char *, int *, int64_t);
 
 char const *	hci_link2str        (int);
 char const *	hci_pin2str         (int);

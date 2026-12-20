@@ -394,7 +394,7 @@ Plain IVSHMEM-compatible shared memory.
 .It Li virtio-console
 VirtIO console interface.
 .It Li virtio-gpu
-Modern VirtIO PCI 2D graphics device.
+Modern VirtIO PCI graphics device with an optional VirGL renderer.
 .It Li virtio-input
 VirtIO input interface.
 .It Li virtio-net
@@ -961,19 +961,35 @@ Allow a root-managed VM to grant the wheel group read access to its
 IVSHMEM device node for a local display viewer.
 .El
 .Ss VirtIO GPU Device Settings
-One modern VirtIO GPU device per VM provides a 2D scanout and cursor.
+One modern VirtIO GPU device per VM provides a scanout and cursor.
 The completed scanout is accessible to an authorized host viewer through
 .Pa /dev/vmm.io/ Ns Ar vmname Ns Pa .gpu .
-The resource pool, scanout region and image are included in host memory
-admission and populated at VM startup.
-The guest uses the standard 2D resource and fence protocol.
-Hardware 3D rendering and live snapshots are not supported.
+The default renderer implements the standard 2D resource and fence protocol.
+The optional VirGL renderer runs in a separate unprivileged process and
+uses the installed virglrenderer library and DRM render node for OpenGL
+acceleration.
+Guest resource backing is mapped directly into the renderer.
+The host accounts for the scanout, command staging and resource memory
+budget during memory admission.
+Live snapshots and Venus Vulkan resource blobs require further support.
 .Bl -column "resource_memory" "Format" "Default"
 .It Sy Name Ta Sy Format Ta Sy Default Ta Sy Description
 .It Va size Ta string Ta 64M Ta
 A power-of-two scanout region from 1M to 512M.
 .It Va resource_memory Ta string Ta 256M Ta
-Bounded resource pool size from 16M to 1G.
+Resource memory budget from 16M to 1G.
+The 2D renderer preallocates its pool;
+the VirGL renderer allocates resources on demand within the budget.
+.It Va renderer Ta string Ta 2d Ta
+Select
+.Li 2d
+or
+.Li virgl .
+VirGL requires a supported host graphics driver and the
+.Li virglrenderer
+package.
+.It Va rendernode Ta string Ta /dev/dri/renderD128 Ta
+Absolute path of the DRM render node used for VirGL.
 .It Va width Ta integer Ta 1920 Ta
 Preferred scanout width from 1 to 3840 pixels.
 .It Va height Ta integer Ta 1080 Ta

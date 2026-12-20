@@ -118,6 +118,7 @@
  * e.g. device-specific callbacks.
  */
 struct ieee80211vap;
+struct net80211_he_cap;
 typedef void (*ieee80211vap_attach)(struct ieee80211vap *);
 
 struct ieee80211_appie {
@@ -404,7 +405,14 @@ struct ieee80211com {
 	void			(*ic_update_chw)(struct ieee80211com *);
 
 	const struct debugnet80211_methods	*ic_debugnet_meth;
-	uint64_t		ic_spare[7];
+	/* Retain the reserved slot's width on 32-bit targets. */
+	union {
+		int		(*ic_get_hecap)(struct ieee80211vap *,
+				    const struct ieee80211_channel *,
+				    struct net80211_he_cap *);
+		uint64_t	ic_he_spare;
+	};
+	uint64_t		ic_spare[6];
 };
 
 struct ieee80211_aclator;
@@ -725,12 +733,14 @@ MALLOC_DECLARE(M_80211_VAP);
 #define	IEEE80211_FEXT_AMPDU_OFFLOAD	0x02000000	/* CONF: driver/fw handles AMPDU[-TX] itself */
 #define	IEEE80211_FEXT_NO_NULLDATA	0x04000000	/* CONF: don't originate NULL data frames from net80211 */
 
+#define	IEEE80211_FEXT_HE	0x08000000	/* CONF: enable HE STA */
+
 #define	IEEE80211_FEXT_BITS \
 	"\20\2INACT\3SCANWAIT\4BGSCAN\5WPS\6TSN\7SCANREQ\10RESUME" \
 	"\0114ADDR\12NONEPR_PR\13SWBMISS\14DFS\15DOTD\16STATEWAIT\17REINIT" \
 	"\20BPF\21WDSLEGACY\22PROBECHAN\23UNIQMAC\24SCAN_OFFLOAD\25SEQNO_OFFLOAD" \
 	    "\26FRAG_OFFLOAD\27VHT" \
-	"\30QUIET_IE\31UAPSD\32AMPDU_OFFLOAD\33NO_NULLDATA"
+	"\30QUIET_IE\31UAPSD\32AMPDU_OFFLOAD\33NO_NULLDATA\34HE"
 
 /* ic_flags_ht/iv_flags_ht */
 #define	IEEE80211_FHT_NONHT_PR	 0x00000001	/* STATUS: non-HT sta present */

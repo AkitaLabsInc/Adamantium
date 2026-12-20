@@ -770,6 +770,12 @@ acpi_attach(device_t dev)
     SYSCTL_ADD_U64(&sc->acpi_sysctl_ctx, SYSCTL_CHILDREN(sc->acpi_sysctl_tree),
 	OID_AUTO, "sleep_bounces", CTLFLAG_RD, &sc->acpi_sleep_bounces, 0,
 	"Completed diagnostic suspend bounces.");
+    SYSCTL_ADD_U64(&sc->acpi_sysctl_ctx, SYSCTL_CHILDREN(sc->acpi_sysctl_tree),
+	OID_AUTO, "resume_incomplete", CTLFLAG_RD, &sc->acpi_resume_incomplete, 0,
+	"Transitions leaving attached devices suspended.");
+    SYSCTL_ADD_UINT(&sc->acpi_sysctl_ctx, SYSCTL_CHILDREN(sc->acpi_sysctl_tree),
+	OID_AUTO, "resume_pending", CTLFLAG_RD, &sc->acpi_resume_pending, 0,
+	"Attached devices still suspended at the end of the last transition.");
     SYSCTL_ADD_PROC(&sc->acpi_sysctl_ctx, SYSCTL_CHILDREN(sc->acpi_sysctl_tree),
 	OID_AUTO, "power_button_state",
 	CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_MPSAFE,
@@ -3904,6 +3910,9 @@ backout:
     }
     ACPI_LOCK(acpi);
     sc->acpi_next_stype = POWER_STYPE_AWAKE;
+    sc->acpi_resume_pending = bus_count_suspended();
+    if (sc->acpi_resume_pending != 0)
+	sc->acpi_resume_incomplete++;
     if (ACPI_FAILURE(status) || !slept)
 	sc->acpi_sleep_failures++;
     else if (acpi_susp_bounce)
@@ -3915,6 +3924,9 @@ backout:
     if (ACPI_FAILURE(status))
 	device_printf(sc->acpi_dev, "Sleep state %s failed: %s\n",
 	    power_stype_to_name(stype), AcpiFormatException(status));
+    if (sc->acpi_resume_pending != 0)
+	device_printf(sc->acpi_dev, "%u attached devices remain suspended\n",
+	    sc->acpi_resume_pending);
 
     MPASS(slp_state == ACPI_SS_NONE);
 
