@@ -4,19 +4,21 @@ This fork develops FreeBSD as a bare-metal workstation and low-latency bhyve
 host. The native desktop, jails, ZFS and system services provide the daily
 working environment. Dedicated Linux guests provide the complete Linux kernel,
 GPU drivers, Steam, Proton, development tooling, and radio stacks. CachyOS is
-the gaming target, with Fedora, Debian, Windows and OpenBSD also supported by
-the prepared-guest profile workflow.
+the gaming target. The prepared-guest profile workflow also accommodates
+Fedora, Debian, Windows and OpenBSD. The performance goal is native Linux
+driver compatibility and near-bare-metal latency for GPU, storage, networking
+and input while the FreeBSD desktop remains available.
 
 ## Modernization
 
 | Area | Implementation |
 | --- | --- |
-| GPU and devices | Journalled PCI ownership, NVIDIA-aware reset readiness and error reporting, selected PCIe link resets, Resizable BAR reporting, IOMMU large pages, interrupt placement, dedicated USB-controller assignment and asynchronous single-device USB passthrough |
+| GPU and devices | Journalled PCI ownership, NVIDIA-aware reset readiness and error reporting, selected PCIe link resets, Resizable BAR reporting, opt-in write-combining GPU apertures with guest PAT support, IOMMU large pages, interrupt placement and dedicated USB-controller assignment. Managed single-device USB assignment includes physical configuration and alternate-interface changes, two in-flight isochronous batches per endpoint and SuperSpeedPlus reporting. |
 | Guest performance | Modern VirtIO block, input, network and console, parallel storage queues, direct TAP reception, bounded netmap TX batching, physical-core placement and wired memory admission |
-| Guest display | Native VM Center with local RFB console, shared GPU capture, fullscreen display selection, hardware-stream settings for Moonlight/Sunshine, guest lifecycle controls, jail inventory and host metrics |
-| Shared memory | Private IVSHMEM BAR, latest-frame publication with checked sequence counters, Linux ScreenCast capture and native-versus-guest round-trip measurement, included in host memory admission |
+| Guest display | Native VM Center with local RFB console, modern VirtIO GPU 2D scanout and cursor up to 4K, integrated console input, shared GPU capture, fullscreen display selection, hardware-stream settings for Moonlight/Sunshine, guest lifecycle controls, jail inventory and host metrics |
+| Shared memory | Private VirtIO GPU scanout and IVSHMEM regions, latest-frame publication with checked sequence counters, Linux ScreenCast capture and native-versus-guest round-trip measurement. Device regions and VirtIO GPU resource pools are included in host memory admission. |
 | Storage | ZFS snapshots and boot environments, read working-set learning and ARC warming, file-backed disk and firmware-variable locks, profile storage and network reservations |
-| Desktop | Plasma, dark interface, sudo, PipeWire, WirePlumber, cancellable HDA playback/capture, configurable OSS buffers, Vulkan, GEOM Disk Manager, Wi-Fi and Bluetooth recovery and configurable LE discovery |
+| Desktop | Plasma, dark interface, sudo, PipeWire, WirePlumber, cancellable HDA playback/capture, configurable OSS buffers, Vulkan, GEOM Disk Manager, Wi-Fi and Bluetooth recovery, LinuxKPI channel conversion, configurable LE discovery and Bluetooth 7.0 PHY/data-length diagnostics |
 | Power and recovery | Managed guest shutdown before host sleep, guarded workspace restart after wake, kernel transition counters and hibernation request integration |
 | Performance validation | Reproducible frame-time, input latency, shared-memory, fio and iperf3 comparisons with hardware and driver inventories |
 | Linux applications | LinuxBox with Linux ABI, Debian Linux jails, on-demand SSH/VM application launch and package-manager integration |

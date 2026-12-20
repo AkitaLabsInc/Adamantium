@@ -158,6 +158,36 @@ controllers.
 .It Cm LE_Set_Scan_Enable
 .It Cm LE_Read_Supported_States
 .It Cm LE_Read_Buffer_Size
+Read the controller's ACL buffer sizes.
+Use
+.Fl v Ar 2
+to also query the isochronous data buffers on supporting controllers.
+.It Cm LE_Read_PHY Ar connection_handle
+Report the active transmit and receive PHY of an LE connection.
+.It Cm LE_Set_Default_PHY Ar tx_phy Op Ar rx_phy
+Prefer a PHY for subsequent connections.
+Specify
+.Cm auto , 1m , 2m , coded ,
+or
+.Cm hdt .
+If the receiver preference is omitted, both directions use the same preference.
+The controller and remote device determine the negotiated PHY.
+.It Cm LE_Read_Maximum_Data_Length Op Ar phy
+Report the controller's TX and RX payload and packet duration limits.
+With a PHY argument of
+.Cm all , 1m , 2m , coded ,
+or
+.Cm hdt ,
+use the Bluetooth 7.0 version of the command, including payload-window limits.
+.It Cm LE_Read_Suggested_Data_Length Op Cm gfsk | hdt
+Read the suggested payload length in octets and transmission time in microseconds.
+.It Cm LE_Write_Suggested_Data_Length Ar octets Ar microseconds Op Cm gfsk | hdt
+Set the suggested default payload length and packet duration for future LE
+connections.
+The optional PHY argument to either suggested-data-length command selects
+the Bluetooth 7.0 command version for GFSK or High Data Throughput (HDT).
+These commands require support from the controller, and the write commands
+require privileged access.
 .It Cm LE_Scan
 Discover nearby LE advertising devices.
 The

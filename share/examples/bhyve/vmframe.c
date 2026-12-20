@@ -99,16 +99,103 @@ slot_span(size_t size)
 	return (((size - HEADER_SIZE) / 2) & ~(size_t)63);
 }
 
-static size_t
-frame_bytes(uint32_t width, uint32_t height, size_t size)
+size_t
+vmframe_capacity(size_t size, uint32_t width, uint32_t height)
 {
 	size_t bytes;
 
-	if (width == 0 || width > VMFRAME_MAX_WIDTH ||
+	if (!valid_size(size) || width == 0 || width > VMFRAME_MAX_WIDTH ||
 	    height == 0 || height > VMFRAME_MAX_HEIGHT)
 		return (0);
 	bytes = (size_t)width * height * 4;
 	return (bytes <= slot_span(size) - SLOT_HEADER ? bytes : 0);
+}
+
+int
+vmframe_writer_init(struct vmframe_writer *writer, void *mapping, size_t size,
+    uint64_t epoch)
+{
+	struct frame_header *header = mapping;
+	struct frame_slot *slot;
+	int i;
+
+	if (mapping == NULL || mapping == MAP_FAILED ||
+	    ((uintptr_t)mapping & 7) != 0 || !valid_size(size) || epoch == 0) {
+		errno = EINVAL;
+		return (-1);
+	}
+	writer->mapping = mapping;
+	writer->size = size;
+	writer->sequence = 0;
+	STORE(&header->magic, 0);
+	barrier();
+	STORE(&header->epoch, epoch);
+	STORE(&header->published, 0);
+	STORE(&header->region_size, size);
+	STORE(&header->version, VERSION);
+	for (i = 0; i < 2; i++) {
+		slot = (void *)((uint8_t *)header + HEADER_SIZE + i * slot_span(size));
+		STORE(&slot->stamp, 0);
+	}
+	barrier();
+	STORE(&header->magic, FRAME_MAGIC);
+	barrier();
+	return (0);
+}
+
+/* The caller fills the packed BGRA buffer before committing this slot. */
+void *
+vmframe_writer_begin(struct vmframe_writer *writer, uint32_t width,
+    uint32_t height, uint64_t capture_ns)
+{
+	struct frame_slot *slot;
+	uint64_t sequence;
+
+	if (writer->sequence >= UINT64_MAX / 2 ||
+	    vmframe_capacity(writer->size, width, height) == 0)
+		return (NULL);
+	sequence = ++writer->sequence;
+	slot = (void *)((uint8_t *)writer->mapping + HEADER_SIZE +
+	    (sequence & 1) * slot_span(writer->size));
+	STORE(&slot->stamp, sequence * 2 + 1);
+	barrier();
+	STORE(&slot->width, width);
+	STORE(&slot->height, height);
+	STORE(&slot->capture_ns, capture_ns);
+	return ((uint8_t *)slot + SLOT_HEADER);
+}
+
+void
+vmframe_writer_end(struct vmframe_writer *writer)
+{
+	struct frame_header *header = writer->mapping;
+	struct frame_slot *slot;
+	uint64_t sequence = writer->sequence;
+
+	slot = (void *)((uint8_t *)header + HEADER_SIZE +
+	    (sequence & 1) * slot_span(writer->size));
+	barrier();
+	STORE(&slot->stamp, sequence * 2);
+	barrier();
+	STORE(&header->published, sequence);
+	barrier();
+}
+
+/* Invalidate both slots while keeping the next publication sequence unique. */
+void
+vmframe_writer_clear(struct vmframe_writer *writer)
+{
+	struct frame_header *header = writer->mapping;
+	struct frame_slot *slot;
+	unsigned int i;
+
+	STORE(&header->published, 0);
+	barrier();
+	for (i = 0; i < 2; i++) {
+		slot = (void *)((uint8_t *)header + HEADER_SIZE + i * slot_span(writer->size));
+		STORE(&slot->stamp, 0);
+	}
+	barrier();
 }
 
 static void *
@@ -191,6 +278,15 @@ vmframe_alive(struct vmframe_reader *reader)
 	    (!S_ISREG(st.st_mode) || st.st_size == reader->identity.st_size));
 }
 
+static int
+vmframe_unavailable(struct vmframe_reader *reader)
+{
+	if (reader->sequence == 0)
+		return (0);
+	reader->sequence = reader->epoch = 0;
+	return (3);
+}
+
 int
 vmframe_read(struct vmframe_reader *reader, struct vmframe_info *info,
     void *pixels, size_t capacity)
@@ -203,7 +299,7 @@ vmframe_read(struct vmframe_reader *reader, struct vmframe_info *info,
 
 	magic = LOAD(&header->magic);
 	if (magic == 0 || magic == PROBE_MAGIC)
-		return (0);
+		return (vmframe_unavailable(reader));
 	if (magic != FRAME_MAGIC || LOAD(&header->version) != VERSION ||
 	    LOAD(&header->region_size) != reader->size) {
 		errno = EPROTO;
@@ -211,8 +307,9 @@ vmframe_read(struct vmframe_reader *reader, struct vmframe_info *info,
 	}
 	current.epoch = LOAD(&header->epoch);
 	current.sequence = LOAD(&header->published);
-	if (current.epoch == 0 || current.sequence == 0 ||
-	    current.sequence > UINT64_MAX / 2 ||
+	if (current.epoch == 0 || current.sequence == 0)
+		return (vmframe_unavailable(reader));
+	if (current.sequence > UINT64_MAX / 2 ||
 	    (current.epoch == reader->epoch &&
 	    current.sequence == reader->sequence))
 		return (0);
@@ -224,7 +321,7 @@ vmframe_read(struct vmframe_reader *reader, struct vmframe_info *info,
 	current.width = LOAD(&slot->width);
 	current.height = LOAD(&slot->height);
 	current.capture_ns = LOAD(&slot->capture_ns);
-	bytes = frame_bytes(current.width, current.height, reader->size);
+	bytes = vmframe_capacity(reader->size, current.width, current.height);
 	if (bytes != 0 && pixels != NULL && capacity >= bytes)
 		memcpy(pixels, (const uint8_t *)slot + SLOT_HEADER, bytes);
 	/*
@@ -233,6 +330,8 @@ vmframe_read(struct vmframe_reader *reader, struct vmframe_info *info,
 	 * producer session. The newer completed slot will be read next.
 	 */
 	barrier();
+	if (LOAD(&header->published) == 0)
+		return (vmframe_unavailable(reader));
 	if (LOAD(&slot->stamp) != stamp || LOAD(&header->epoch) != current.epoch ||
 	    LOAD(&header->magic) != FRAME_MAGIC)
 		return (0);
@@ -291,40 +390,17 @@ pause_ns(uint64_t ns)
 	(void)nanosleep(&ts, NULL);
 }
 
-static void
-initialize_frames(struct frame_header *header, size_t size)
-{
-	struct frame_slot *slot;
-	uint64_t epoch = new_epoch();
-	int i;
-
-	STORE(&header->magic, 0);
-	barrier();
-	STORE(&header->epoch, epoch);
-	STORE(&header->published, 0);
-	STORE(&header->region_size, size);
-	STORE(&header->version, VERSION);
-	for (i = 0; i < 2; i++) {
-		slot = (void *)((uint8_t *)header + HEADER_SIZE + i * slot_span(size));
-		STORE(&slot->stamp, 0);
-	}
-	barrier();
-	STORE(&header->magic, FRAME_MAGIC);
-	barrier();
-}
-
 static int
 publish(const char *path, size_t size, uint32_t width, uint32_t height)
 {
-	struct frame_header *header;
-	struct frame_slot *slot;
+	struct vmframe_writer writer;
+	void *header, *target;
 	uint8_t *pixels;
-	uint64_t sequence;
 	size_t bytes, count, offset;
 	ssize_t n;
 	int status = 0;
 
-	bytes = frame_bytes(width, height, size);
+	bytes = vmframe_capacity(size, width, height);
 	if (bytes == 0) {
 		fprintf(stderr, "Resolution exceeds shared frame capacity\n");
 		return (1);
@@ -340,8 +416,11 @@ publish(const char *path, size_t size, uint32_t width, uint32_t height)
 		munmap(header, size);
 		return (1);
 	}
-	initialize_frames(header, size);
-	for (sequence = 1; sequence <= UINT64_MAX / 2; sequence++) {
+	if (vmframe_writer_init(&writer, header, size, new_epoch()) != 0) {
+		status = 1;
+		goto done;
+	}
+	for (;;) {
 		/* Consume exactly one packed BGRA frame from the capture pipe. */
 		for (offset = 0; offset < bytes; offset += count) {
 			n = read(STDIN_FILENO, pixels + offset, bytes - offset);
@@ -358,19 +437,13 @@ publish(const char *path, size_t size, uint32_t width, uint32_t height)
 			}
 			count = (size_t)n;
 		}
-		slot = (void *)((uint8_t *)header + HEADER_SIZE +
-		    (sequence & 1) * slot_span(size));
-		STORE(&slot->stamp, sequence * 2 + 1);
-		barrier();
-		STORE(&slot->width, width);
-		STORE(&slot->height, height);
-		STORE(&slot->capture_ns, now_ns());
-		memcpy((uint8_t *)slot + SLOT_HEADER, pixels, bytes);
-		barrier();
-		STORE(&slot->stamp, sequence * 2);
-		barrier();
-		STORE(&header->published, sequence);
-		barrier();
+		target = vmframe_writer_begin(&writer, width, height, now_ns());
+		if (target == NULL) {
+			status = 1;
+			break;
+		}
+		memcpy(target, pixels, bytes);
+		vmframe_writer_end(&writer);
 	}
 done:
 	/* Leave the final complete frame visible until the next producer. */

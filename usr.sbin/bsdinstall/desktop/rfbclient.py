@@ -55,7 +55,7 @@ class ConsoleSession(threading.Thread):
     for guest screen changes.
     """
 
-    def __init__(self, path, compressed=False):
+    def __init__(self, path, compressed=False, display=True):
         super().__init__(name="bhyve-console", daemon=True)
         self.path = str(path)
         self.compressed = compressed
@@ -66,6 +66,8 @@ class ConsoleSession(threading.Thread):
         self._lock = threading.Lock()
         self._input = deque()
         self._connected = False
+        self._display_enabled = display
+        self._full_refresh = False
         self._message = "Connecting to console…"
         self._latest = None
         self._updates = 0
@@ -81,6 +83,20 @@ class ConsoleSession(threading.Thread):
                             self._wire_bytes, self._latest)
             self._latest = None
             return result
+
+    def input_only(self):
+        """Keep the authenticated console and input path across scanout changes."""
+        with self._lock:
+            self._display_enabled = False
+            self._latest = None
+            self._full_refresh = False
+
+    def resume_display(self):
+        """Request the current firmware image on the existing console connection."""
+        with self._lock:
+            self._display_enabled = True
+            self._full_refresh = True
+        self._wake()
 
     def _wake(self):
         try:
@@ -123,6 +139,15 @@ class ConsoleSession(threading.Thread):
         self._enqueue("motion" if motion else "button", buttons,
                       struct.pack(">BBHH", 5, buttons, x, y))
 
+    def pointer_scaled(self, x, y, width, height, buttons, motion=False):
+        # The USB tablet converts coordinates against the firmware framebuffer.
+        with self._lock:
+            target_width, target_height = self._width, self._height
+        if width > 0 and height > 0 and target_width > 0 and target_height > 0:
+            x = min(target_width - 1, max(0, x * target_width // width))
+            y = min(target_height - 1, max(0, y * target_height // height))
+            self.pointer(x, y, buttons, motion=motion)
+
     def _send(self, data):
         view = memoryview(data)
         deadline = time.monotonic() + IO_TIMEOUT
@@ -150,11 +175,16 @@ class ConsoleSession(threading.Thread):
         with self._lock:
             pending = b"".join(item[2] for item in self._input)
             self._input.clear()
+            refresh = self._connected and self._full_refresh
+            if refresh:
+                self._full_refresh = False
         if pending:
             self._send(pending)
             with self._lock:
                 if self._input:
                     self._wake()
+        if refresh:
+            self._request(False)
 
     def _receive_into(self, target, timeout=IO_TIMEOUT):
         view = memoryview(target)
@@ -189,7 +219,8 @@ class ConsoleSession(threading.Thread):
     def _resize(self, width, height):
         if not (0 < width <= MAX_WIDTH and 0 < height <= MAX_HEIGHT):
             raise ProtocolError("Unsupported console dimensions")
-        self._width, self._height = width, height
+        with self._lock:
+            self._width, self._height = width, height
         self._pixels = bytearray(width * height * 4)
 
     def _handshake(self):
@@ -272,9 +303,12 @@ class ConsoleSession(threading.Thread):
             else:
                 self._rectangle(x, y, width, height, encoding)
         if count:
-            frame = Frame(self._width, self._height, bytes(self._pixels))
             with self._lock:
-                self._latest = frame
+                display = self._display_enabled
+            frame = Frame(self._width, self._height, bytes(self._pixels)) if display else None
+            with self._lock:
+                if self._display_enabled:
+                    self._latest = frame
                 self._updates += 1
         self._request(not resized)
 

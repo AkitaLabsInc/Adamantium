@@ -393,6 +393,8 @@ VirtIO block storage interface.
 Plain IVSHMEM-compatible shared memory.
 .It Li virtio-console
 VirtIO console interface.
+.It Li virtio-gpu
+Modern VirtIO PCI 2D graphics device.
 .It Li virtio-input
 VirtIO input interface.
 .It Li virtio-net
@@ -423,7 +425,7 @@ A USB tablet device which provides precise cursor synchronization
 when using VNC.
 .It Li hostusb
 An independently selected physical USB device with asynchronous control,
-bulk and interrupt transfers.
+bulk, interrupt and isochronous transfers.
 Specify the
 .Va bus ,
 .Va address ,
@@ -438,9 +440,15 @@ Managed profiles also set
 .Va plugtime
 to verify the original device connection.
 The host must release the physical interface drivers before launch.
-The current backend supports the already active configuration, alternate
-setting zero and USB speeds through SuperSpeed.
-Isochronous endpoints and streams require PCI controller passthrough.
+The managed USB claim permits physical configuration and alternate-interface
+changes while the guest owns the device.
+A manually detached device without that claim uses the active configuration
+and alternate setting zero.
+Link speeds up to SuperSpeedPlus are reported according to the physical device.
+Isochronous scheduling uses bounded packet batches, with ordered completion
+and a host-monotonic virtual microframe clock.
+Bulk streams, exact physical frame-clock alignment and physical device
+reenumeration require additional support.
 .El
 .Ss HDA Audio Device Settings
 In addition to the playback and capture device paths, the HDA audio
@@ -904,6 +912,17 @@ device to pass through.
 .It Va rom Ta path Ta Ta
 ROM file of the device which will be executed by OVMF to init the device.
 .El
+.Pp
+For compatible display-device BARs, the host PPT driver provides the opt-in
+.Va dev.ppt.N.wc_bars
+write-combining mask.
+The read-only
+.Va dev.ppt.N.wc_supported
+and
+.Va dev.ppt.N.wc_active
+sysctls report the eligible and currently mapped masks.
+Only whole prefetchable memory BARs without MSI-X structures qualify.
+The mask may be changed while the device is idle.
 .Ss VirtIO 9p Settings
 Each VirtIO 9p device exposes a single filesystem from a host path.
 .Bl -column "sharename" "Format" "Default"
@@ -941,6 +960,32 @@ A power-of-two memory size from 1M to 512M.
 Allow a root-managed VM to grant the wheel group read access to its
 IVSHMEM device node for a local display viewer.
 .El
+.Ss VirtIO GPU Device Settings
+One modern VirtIO GPU device per VM provides a 2D scanout and cursor.
+The completed scanout is accessible to an authorized host viewer through
+.Pa /dev/vmm.io/ Ns Ar vmname Ns Pa .gpu .
+The resource pool, scanout region and image are included in host memory
+admission and populated at VM startup.
+The guest uses the standard 2D resource and fence protocol.
+Hardware 3D rendering and live snapshots are not supported.
+.Bl -column "resource_memory" "Format" "Default"
+.It Sy Name Ta Sy Format Ta Sy Default Ta Sy Description
+.It Va size Ta string Ta 64M Ta
+A power-of-two scanout region from 1M to 512M.
+.It Va resource_memory Ta string Ta 256M Ta
+Bounded resource pool size from 16M to 1G.
+.It Va width Ta integer Ta 1920 Ta
+Preferred scanout width from 1 to 3840 pixels.
+.It Va height Ta integer Ta 1080 Ta
+Preferred scanout height from 1 to 2160 pixels.
+.It Va fps Ta integer Ta 120 Ta
+Maximum frame publication rate from 1 to 240.
+.It Va viewer Ta bool Ta false Ta
+Permit a root-managed VM to grant wheel group read access to the scanout.
+.El
+.Pp
+The preferred resolution must fit both the scanout region's two frame slots
+and the resource pool.
 .Ss VirtIO Console Device Settings
 The optional boolean
 .Va modern

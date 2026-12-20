@@ -86,6 +86,7 @@ struct pptseg {
 	vm_paddr_t	gpa;
 	size_t		len;
 	int		wired;
+	int		wc_bar;
 };
 
 struct pptdev {
@@ -96,6 +97,7 @@ struct pptdev {
 	int		reset_error;		/* failed reset requires recovery */
 	int		reset_method;		/* most recent reset mechanism */
 	int		irq_cpu;		/* -1 selects normal interrupt routing */
+	int		wc_bars;		/* explicit prefetchable GPU BAR mask */
 	TAILQ_ENTRY(pptdev)	next;
 	SLIST_ENTRY(pptdev)	vm_next;
 	struct pptseg mmio[MAX_MMIOSEGS];
@@ -210,6 +212,68 @@ ppt_irq_cpu_sysctl(SYSCTL_HANDLER_ARGS)
 	return (error);
 }
 
+/* The host authorizes WC only for complete, prefetchable display BARs. */
+static int
+ppt_wc_mask(struct pptdev *ppt)
+{
+	struct pci_map *pm;
+	int bar, cap, mask = 0;
+	device_t dev = ppt->dev;
+
+	PPT_ASSERT_LOCKED();
+	if (!vm_ppt_wc_supported() || !ppt_config_ready(dev) ||
+	    pci_get_class(dev) != PCIC_DISPLAY)
+		return (0);
+	for (pm = pci_first_bar(dev); pm != NULL; pm = pci_next_bar(pm)) {
+		if (pm->pm_reg < PCIR_BAR(0) || pm->pm_reg > PCIR_BAR(5) ||
+		    !PCI_BAR_MEM(pm->pm_value) ||
+		    (pm->pm_value & PCIM_BAR_MEM_PREFETCH) == 0)
+			continue;
+		bar = (pm->pm_reg - PCIR_BAR(0)) / 4;
+		mask |= 1 << bar;
+	}
+	/* MSI-X table and pending-bit array accesses require device ordering. */
+	if (pci_find_cap(dev, PCIY_MSIX, &cap) == 0) {
+		bar = pci_read_config(dev, cap + PCIR_MSIX_TABLE, 4) & PCIM_MSIX_BIR_MASK;
+		mask &= ~(1 << bar);
+		bar = pci_read_config(dev, cap + PCIR_MSIX_PBA, 4) & PCIM_MSIX_BIR_MASK;
+		mask &= ~(1 << bar);
+	}
+	return (mask);
+}
+
+static int
+ppt_wc_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	struct pptdev *ppt = arg1;
+	int mask, i, error;
+
+	PPT_LOCK();
+	if (arg2 == 1)
+		mask = ppt_wc_mask(ppt);
+	else if (arg2 == 2) {
+		mask = 0;
+		for (i = 0; i < MAX_MMIOSEGS; i++) {
+			if (ppt->mmio[i].len != 0)
+				mask |= ppt->mmio[i].wc_bar;
+		}
+	} else
+		mask = ppt->wc_bars;
+	PPT_UNLOCK();
+	error = sysctl_handle_int(oidp, &mask, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	PPT_LOCK();
+	if (ppt->vm != NULL || ppt->resetting || ppt->suspended)
+		error = EBUSY;
+	else if (mask < 0 || (mask & ~ppt_wc_mask(ppt)) != 0)
+		error = EINVAL;
+	else
+		ppt->wc_bars = mask;
+	PPT_UNLOCK();
+	return (error);
+}
+
 static void
 ppt_bind_irq(struct pptdev *ppt, struct resource *res)
 {
@@ -283,6 +347,7 @@ ppt_attach(device_t dev)
 	TAILQ_INSERT_TAIL(&pptdev_list, ppt, next);
 	ppt->dev = dev;
 	ppt->irq_cpu = -1;
+	ppt->wc_bars = 0;
 	ppt->reset_error = 0;
 	ppt->reset_method = PPT_RESET_NONE;
 	PPT_UNLOCK();
@@ -298,6 +363,18 @@ ppt_attach(device_t dev)
 	    SYSCTL_CHILDREN(device_get_sysctl_tree(dev)), OID_AUTO, "irq_cpu",
 	    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, ppt, 0,
 	    ppt_irq_cpu_sysctl, "I", "Host CPU for MSI/MSI-X (-1 for automatic)");
+	SYSCTL_ADD_PROC(device_get_sysctl_ctx(dev),
+	    SYSCTL_CHILDREN(device_get_sysctl_tree(dev)), OID_AUTO, "wc_bars",
+	    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, ppt, 0,
+	    ppt_wc_sysctl, "I", "Opt-in write-combining GPU BAR mask");
+	SYSCTL_ADD_PROC(device_get_sysctl_ctx(dev),
+	    SYSCTL_CHILDREN(device_get_sysctl_tree(dev)), OID_AUTO, "wc_supported",
+	    CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_MPSAFE, ppt, 1,
+	    ppt_wc_sysctl, "I", "Eligible prefetchable GPU BAR mask");
+	SYSCTL_ADD_PROC(device_get_sysctl_ctx(dev),
+	    SYSCTL_CHILDREN(device_get_sysctl_tree(dev)), OID_AUTO, "wc_active",
+	    CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_MPSAFE, ppt, 2,
+	    ppt_wc_sysctl, "I", "Currently mapped write-combining BAR mask");
 	SYSCTL_ADD_PROC(device_get_sysctl_ctx(dev),
 	    SYSCTL_CHILDREN(device_get_sysctl_tree(dev)), OID_AUTO, "reset_error",
 	    CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_MPSAFE, ppt, 0,
@@ -938,30 +1015,31 @@ ppt_unassign_all(struct vm *vm)
 	return (0);
 }
 
-static bool
+static struct pci_map *
 ppt_valid_bar_mapping(struct pptdev *ppt, vm_paddr_t hpa, size_t len)
 {
 	struct pci_map *pm;
 	pci_addr_t base, size;
 
 	for (pm = pci_first_bar(ppt->dev); pm != NULL; pm = pci_next_bar(pm)) {
-		if (!PCI_BAR_MEM(pm->pm_value))
+		if (!PCI_BAR_MEM(pm->pm_value) || pm->pm_size >= sizeof(pci_addr_t) * NBBY)
 			continue;
 		base = pm->pm_value & PCIM_BAR_MEM_BASE;
 		size = (pci_addr_t)1 << pm->pm_size;
-		if (hpa >= base && hpa + len <= base + size)
-			return (true);
+		if (hpa >= base && len <= size && hpa - base <= size - len)
+			return (pm);
 	}
-	return (false);
+	return (NULL);
 }
 
 int
 ppt_map_mmio(struct vm *vm, int bus, int slot, int func,
 	     vm_paddr_t gpa, size_t len, vm_paddr_t hpa)
 {
-	int i, error;
+	int i, error, wc_bar = 0;
 	struct pptseg *seg;
 	struct pptdev *ppt;
+	struct pci_map *bar;
 
 	if (len % PAGE_SIZE != 0 || len == 0 || gpa % PAGE_SIZE != 0 ||
 	    hpa % PAGE_SIZE != 0 || gpa + len < gpa || hpa + len < hpa)
@@ -972,19 +1050,29 @@ ppt_map_mmio(struct vm *vm, int bus, int slot, int func,
 	if (error)
 		goto out;
 
-	if (!ppt_valid_bar_mapping(ppt, hpa, len)) {
+	bar = ppt_valid_bar_mapping(ppt, hpa, len);
+	if (bar == NULL) {
 		error = EINVAL;
 		goto out;
 	}
+	/* A partially trapped BAR may have a host UC alias. Keep it UC. */
+	if (ppt->wc_bars != 0 && bar->pm_reg >= PCIR_BAR(0) &&
+	    bar->pm_reg <= PCIR_BAR(5) &&
+	    hpa == (bar->pm_value & PCIM_BAR_MEM_BASE) &&
+	    len == ((pci_addr_t)1 << bar->pm_size))
+		wc_bar = (1 << ((bar->pm_reg - PCIR_BAR(0)) / 4)) &
+		    ppt->wc_bars & ppt_wc_mask(ppt);
 
 	error = ENOSPC;
 	for (i = 0; i < MAX_MMIOSEGS; i++) {
 		seg = &ppt->mmio[i];
 		if (seg->len == 0) {
-			error = vm_map_mmio(vm, gpa, len, hpa);
+			error = wc_bar != 0 ? vm_map_mmio_wc(vm, gpa, len, hpa) :
+			    vm_map_mmio(vm, gpa, len, hpa);
 			if (error == 0) {
 				seg->gpa = gpa;
 				seg->len = len;
+				seg->wc_bar = wc_bar;
 			}
 			break;
 		}

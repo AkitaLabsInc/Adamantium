@@ -52,8 +52,8 @@ valid_bdf()
 read_profile()
 {
 	vm_name= config= devices= resets= snapshots= jails= prepare= restore= host_cores=
-	cache_warm= irq_cpus=
-	console=off agent=off shared_view=off stream_host= stream_app=Desktop
+	cache_warm= irq_cpus= wc_bars=
+	console=off agent=off shared_view=off shared_source=auto stream_host= stream_app=Desktop
 	while IFS= read -r line || [ -n "$line" ]; do
 		value=${line#*=}
 		case "$line" in
@@ -67,6 +67,10 @@ read_profile()
 		shared_view=*)
 			case "$value" in managed|off) shared_view=$value ;;
 			*) die "invalid shared view mode: $value" ;; esac
+			;;
+		shared_source=*)
+			case "$value" in auto|gpu|ivshmem) shared_source=$value ;;
+			*) die "invalid shared display source: $value" ;; esac
 			;;
 		agent=*)
 			case "$value" in managed|off) agent=$value ;;
@@ -101,6 +105,21 @@ read_profile()
 			*" $1="*) die "duplicate irq_cpu for $1" ;;
 			esac
 			irq_cpus="$irq_cpus $1=$2"
+			;;
+		wc_bars=*)
+			set -- $value
+			[ "$#" -eq 2 ] && valid_bdf "$1" ||
+			    die "invalid wc_bars entry: $value"
+			case "$2" in
+			0) ;;
+			''|0*|*[!0-9]*) die "invalid GPU BAR mask: $2" ;;
+			esac
+			[ "${#2}" -le 2 ] && [ "$2" -le 63 ] ||
+			    die "invalid GPU BAR mask: $2"
+			case " $wc_bars " in
+			*" $1="*) die "duplicate wc_bars for $1" ;;
+			esac
+			wc_bars="$wc_bars $1=$2"
 			;;
 		host_cores=*)
 			case "$value" in
@@ -153,6 +172,12 @@ read_profile()
 		case " $devices " in
 		*" ${entry%=*}="*) ;;
 		*) die "interrupt CPU specified for a device outside the profile" ;;
+		esac
+	done
+	for entry in $wc_bars; do
+		case " $devices " in
+		*" ${entry%=*}="*) ;;
+		*) die "GPU BAR mask specified for a device outside the profile" ;;
 		esac
 	done
 }
@@ -413,6 +438,7 @@ configure_view()
 	view_dir="$view_root/$vm_name"
 	view_enabled=
 	shared_size=0
+	shared_device=ivshmem
 	if [ "$console" = off ] && [ "$agent" = off ] &&
 	    [ "$shared_view" = off ] && [ -z "$stream_host" ]; then
 		return 0
@@ -424,7 +450,7 @@ configure_view()
 
 	config_dump=$(printf '%s\n' "$config_dump" | awk -F= \
 	    -v dir="$view_dir" -v console="$console" -v agent="$agent" \
-	    -v shared="$shared_view" '
+	    -v shared="$shared_view" -v source="$shared_source" '
 		function setting(k) { return k in cfg ? cfg[k] : ""; }
 		index($0, "=") > 0 && $0 !~ /^#/ {
 		    key = $1; value = substr($0, index($0,"=")+1);
@@ -443,7 +469,10 @@ configure_view()
 		            fb = key; frames++;
 		        }
 		        if (setting(key ".device") == "ivshmem") {
-		            region = key; regions++;
+		            ivshmem = key; regions++;
+		        }
+		        if (setting(key ".device") == "virtio-gpu") {
+		            gpu = key; gpus++;
 		        }
 		        if (setting(key ".device") == "virtio-console")
 		            for (i = 0; i < 16; i++)
@@ -452,7 +481,13 @@ configure_view()
 		                }
 		    }
 		    if (shared == "managed") {
-		        if (regions != 1) exit 1;
+		        if (source == "gpu" || (source == "auto" && gpus > 0)) {
+		            if (gpus != 1) exit 1;
+		            region = gpu;
+		        } else {
+		            if (regions != 1) exit 1;
+		            region = ivshmem;
+		        }
 		        size = toupper(setting(region ".size"));
 		        if (size == "") size = "64M";
 		        sub(/B$/, "", size);
@@ -494,10 +529,16 @@ configure_view()
 		        if (key in cfg) { print key "=" cfg[key]; delete cfg[key]; }
 		    }
 		    for (key in cfg) print key "=" cfg[key];
-		}') || die "invalid managed display or agent configuration (check fbuf, ivshmem and virtio-console settings)"
+		}') || die "invalid managed display or agent configuration (check fbuf, virtio-gpu, ivshmem and virtio-console settings)"
 	if [ "$shared_view" = managed ]; then
-		shared_size=$(printf '%s\n' "$config_dump" | awk -F= '
-		    $2 == "ivshmem" && $1 ~ /\.device$/ {
+		if [ "$shared_source" = gpu ] || { [ "$shared_source" = auto ] &&
+		    printf '%s\n' "$config_dump" | awk -F= '
+		        $1 ~ /\.device$/ && $2 == "virtio-gpu" { found = 1 }
+		        END { exit !found }'; }; then
+			shared_device=gpu
+		fi
+		shared_size=$(printf '%s\n' "$config_dump" | awk -F= -v source="$shared_device" '
+		    $1 ~ /\.device$/ && $2 == (source == "gpu" ? "virtio-gpu" : "ivshmem") {
 		        region = $1; sub(/\.device$/, "", region);
 		    }
 		    { cfg[$1] = $2 }
@@ -671,10 +712,15 @@ prepare_usb()
 		record=$(vmusb plan "$1" "$2" "$3" "$4" "$serial") ||
 		    die "cannot plan hostusb ownership for $slot"
 		set -- $record
-		[ "$#" -eq 7 ] || die "invalid vmusb ownership record"
-		for key in "$@"; do
+		[ "$#" -eq 7 ] || [ "$#" -eq 8 ] || die "invalid vmusb ownership record"
+		for key in "$1" "$2" "$3" "$4" "$5" "$6" "$7"; do
 			case "$key" in ''|*[!0-9]*) die "invalid vmusb identity" ;; esac
 		done
+		if [ "$#" -eq 8 ]; then
+			case "$8" in ''|*[!0-9a-fA-F]*) die "invalid USB alternate settings" ;; esac
+			[ "${#8}" -le 64 ] && [ "$(( ${#8} % 2 ))" -eq 0 ] ||
+			    die "invalid USB alternate settings"
+		fi
 		# Normalize selectors for cross-profile conflicts and give bhyve
 		# the exact generation verified before detaching any driver.
 		config_dump=$(printf '%s\n' "$config_dump" | awk -F= -v slot="$slot" \
@@ -829,33 +875,33 @@ claim_devices()
 	done < "$active/devices"
 }
 
-configure_irqs()
+configure_ppt_setting()
 {
-	local entry device cpu unit previous
-	for entry in $irq_cpus; do
+	local setting="$1" journal="$2" entries="$3" entry device value unit previous
+	for entry in $entries; do
 		device=${entry%=*}
-		cpu=${entry#*=}
+		value=${entry#*=}
 		unit=$(device_unit "$device")
-		previous=$(sysctl -n "dev.ppt.${unit#ppt}.irq_cpu") ||
-		    die "cannot read interrupt affinity for $device"
-		printf '%s\n' "$previous" > "$active/irq-$device" ||
-		    die "cannot record interrupt affinity for $device"
-		sysctl "dev.ppt.${unit#ppt}.irq_cpu=$cpu" ||
-		    die "cannot bind interrupts for $device"
+		previous=$(sysctl -n "dev.ppt.${unit#ppt}.$setting") ||
+		    die "cannot read $setting for $device"
+		printf '%s\n' "$previous" > "$active/$journal-$device" ||
+		    die "cannot record $setting for $device"
+		sysctl "dev.ppt.${unit#ppt}.$setting=$value" ||
+		    die "cannot configure $setting for $device"
 	done
 }
 
-return_irqs()
+return_ppt_setting()
 {
-	local device driver id unit previous
+	local setting="$1" journal="$2" device driver id unit previous
 	while read -r device driver id; do
-		[ -f "$active/irq-$device" ] || continue
+		[ -f "$active/$journal-$device" ] || continue
 		identity_matches "$device" "$id" check &&
 		    driver_is "$device" ppt && ppt_idle "$device" || return 1
 		unit=$(device_unit "$device")
-		read -r previous < "$active/irq-$device" || return 1
-		sysctl "dev.ppt.${unit#ppt}.irq_cpu=$previous" || return 1
-		rm -f "$active/irq-$device" || return 1
+		read -r previous < "$active/$journal-$device" || return 1
+		sysctl "dev.ppt.${unit#ppt}.$setting=$previous" || return 1
+		rm -f "$active/$journal-$device" || return 1
 	done < "$active/devices"
 }
 
@@ -946,7 +992,8 @@ recover_session()
 		reset_links reset || return 1
 		rm -f "$active/needs-reset" || return 1
 	fi
-	return_irqs && return_devices || return 1
+	return_ppt_setting wc_bars wc && return_ppt_setting irq_cpu irq &&
+	    return_devices || return 1
 	if [ -f "$active/needs-restore" ]; then
 		IFS= read -r hook < "$active/restore" || return 1
 		"$hook" 8>&- 9>&- || return 1
@@ -1149,8 +1196,8 @@ if [ -n "$view_enabled" ]; then
 	profile_name=${2##*/}
 	profile_name=${profile_name%.profile}
 	valid_name "$profile_name" || profile_name="$vm_name"
-	printf 'vm=%s\nprofile=%s\nconsole=%s\nagent=%s\nshared_view=%s\nshared_size=%s\nstream_host=%s\nstream_app=%s\n' \
-	    "$vm_name" "$profile_name" "$console" "$agent" "$shared_view" "$shared_size" "$stream_host" "$stream_app" \
+	printf 'vm=%s\nprofile=%s\nconsole=%s\nagent=%s\nshared_view=%s\nshared_size=%s\nshared_device=%s\nstream_host=%s\nstream_app=%s\n' \
+	    "$vm_name" "$profile_name" "$console" "$agent" "$shared_view" "$shared_size" "$shared_device" "$stream_host" "$stream_app" \
 	    > "$staging/view" || die "cannot record managed view settings"
 fi
 mv "$staging" "$active" || die "cannot publish session"
@@ -1176,7 +1223,8 @@ fi
 [ -z "$prepare" ] || "$prepare" 8>&- 9>&- || die "prepare hook failed"
 claim_devices
 claim_usb
-configure_irqs
+configure_ppt_setting irq_cpu irq "$irq_cpus"
+configure_ppt_setting wc_bars wc "$wc_bars"
 start_jails
 
 # Use monitor mode for automatic destruction on exit, including on crashes.

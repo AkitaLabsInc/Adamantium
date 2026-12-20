@@ -119,6 +119,8 @@ typedef int (libusb20_get_power_mode_t)(struct libusb20_device *pdev, uint8_t *p
 typedef int (libusb20_get_power_usage_t)(struct libusb20_device *pdev, uint16_t *power_usage);
 typedef int (libusb20_get_stats_t)(struct libusb20_device *pdev, struct libusb20_device_stats *pstats);
 typedef int (libusb20_set_alt_index_t)(struct libusb20_device *pdev, uint8_t iface_index, uint8_t alt_index);
+typedef int (libusb20_get_alt_index_t)(struct libusb20_device *pdev, uint8_t iface_index, uint8_t *alt_index);
+typedef int (libusb20_set_alt_index_preserve_t)(struct libusb20_device *pdev, uint8_t iface_index, uint8_t alt_index);
 typedef int (libusb20_set_config_index_t)(struct libusb20_device *pdev, uint8_t index);
 typedef int (libusb20_check_connected_t)(struct libusb20_device *pdev);
 
@@ -145,6 +147,8 @@ typedef void (libusb20_tr_cancel_async_t)(struct libusb20_transfer *xfer);
   m(n, get_power_usage) \
   m(n, get_stats) \
   m(n, set_alt_index) \
+  m(n, get_alt_index) \
+  m(n, set_alt_index_preserve) \
   m(n, set_config_index) \
   m(n, tr_cancel_async) \
   m(n, tr_clear_stall_sync) \

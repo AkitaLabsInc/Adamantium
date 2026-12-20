@@ -148,6 +148,7 @@ struct vmx {
 };
 
 extern bool vmx_have_msr_tsc_aux;
+extern bool vmx_have_guest_pat;
 
 #define	VMX_CTR0(vcpu, format)						\
 	VCPU_CTR0((vcpu)->vmx->vm, (vcpu)->vcpuid, format)

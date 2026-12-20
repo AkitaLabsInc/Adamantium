@@ -128,10 +128,13 @@ static MALLOC_DEFINE(M_VMX, "vmx", "vmx");
 static MALLOC_DEFINE(M_VLAPIC, "vlapic", "vlapic");
 
 bool vmx_have_msr_tsc_aux;
+bool vmx_have_guest_pat;
 
 SYSCTL_DECL(_hw_vmm);
 SYSCTL_NODE(_hw_vmm, OID_AUTO, vmx, CTLFLAG_RW | CTLFLAG_MPSAFE, NULL,
     NULL);
+SYSCTL_BOOL(_hw_vmm_vmx, OID_AUTO, guest_pat, CTLFLAG_RD,
+    &vmx_have_guest_pat, 0, "Guest PAT loaded on VM entry");
 
 int vmxon_enabled[MAXCPU];
 static uint8_t *vmxon_region;
@@ -765,6 +768,19 @@ vmx_modinit(int ipinum)
 		return (error);
 	}
 
+	/* Load guest PAT and restore the host PAT atomically on VM transitions.
+	 * Guest WRMSR remains intercepted, so saving PAT on every exit is
+	 * unnecessary. EPT mappings that ignore PAT retain their memory type. */
+	vmx_have_guest_pat =
+	    vmx_set_ctlreg(MSR_VMX_EXIT_CTLS, MSR_VMX_TRUE_EXIT_CTLS,
+	    VM_EXIT_LOAD_PAT, VM_EXIT_SAVE_PAT, &tmp) == 0 &&
+	    vmx_set_ctlreg(MSR_VMX_ENTRY_CTLS, MSR_VMX_TRUE_ENTRY_CTLS,
+	    VM_ENTRY_LOAD_PAT, 0, &tmp) == 0;
+	if (vmx_have_guest_pat) {
+		exit_ctls = (exit_ctls & ~VM_EXIT_SAVE_PAT) | VM_EXIT_LOAD_PAT;
+		entry_ctls |= VM_ENTRY_LOAD_PAT;
+	}
+
 	/*
 	 * Check support for optional features by testing them
 	 * as individual bits
@@ -1177,6 +1193,8 @@ vmx_vcpu_init(void *vmi, struct vcpu *vcpu1, int vcpuid)
 	error += vmwrite(VMCS_SEC_PROC_BASED_CTLS, procbased_ctls2);
 	error += vmwrite(VMCS_EXIT_CTLS, exit_ctls);
 	error += vmwrite(VMCS_ENTRY_CTLS, entry_ctls);
+	if (vmx_have_guest_pat)
+		error += vmwrite(VMCS_GUEST_IA32_PAT, vcpu->guest_msrs[IDX_MSR_PAT]);
 	error += vmwrite(VMCS_MSR_BITMAP, vtophys(vmx->msr_bitmap));
 	error += vmwrite(VMCS_VPID, vpid);
 
@@ -2329,11 +2347,16 @@ static int
 emulate_wrmsr(struct vmx_vcpu *vcpu, u_int num, uint64_t val, bool *retu)
 {
 	int error;
+	uint64_t old_pat;
 
+	old_pat = vcpu->guest_msrs[IDX_MSR_PAT];
 	if (lapic_msr(num))
 		error = lapic_wrmsr(vcpu->vcpu, num, val, retu);
 	else
 		error = vmx_wrmsr(vcpu, num, val, retu);
+	if (num == MSR_PAT && vmx_have_guest_pat && error == 0 &&
+	    old_pat != vcpu->guest_msrs[IDX_MSR_PAT])
+		vmx_invvpid(vcpu->vmx, vcpu, vcpu->vmx->pmap, 1);
 
 	return (error);
 }
@@ -4272,8 +4295,8 @@ vmx_vcpu_snapshot(void *vcpui, struct vm_snapshot_meta *meta)
 	err += vmcs_snapshot_any(vmcs, run, VMCS_GUEST_IA32_SYSENTER_EIP, meta);
 	err += vmcs_snapshot_any(vmcs, run, VMCS_GUEST_INTERRUPTIBILITY, meta);
 	err += vmcs_snapshot_any(vmcs, run, VMCS_GUEST_ACTIVITY, meta);
-	err += vmcs_snapshot_any(vmcs, run, VMCS_ENTRY_CTLS, meta);
-	err += vmcs_snapshot_any(vmcs, run, VMCS_EXIT_CTLS, meta);
+	err += vmcs_snapshot_reg(vmcs, run, VMCS_IDENT(VMCS_ENTRY_CTLS), meta);
+	err += vmcs_snapshot_reg(vmcs, run, VMCS_IDENT(VMCS_EXIT_CTLS), meta);
 	if (err != 0)
 		goto done;
 
@@ -4283,6 +4306,12 @@ vmx_vcpu_snapshot(void *vcpui, struct vm_snapshot_meta *meta)
 		err = vmx_msr_guest_restore(vcpu, guest_msrs);
 		if (err != 0)
 			goto done;
+		if (vmx_have_guest_pat) {
+			err = vmcs_setreg(vmcs, run, VMCS_IDENT(VMCS_GUEST_IA32_PAT),
+			    guest_msrs[IDX_MSR_PAT]);
+			if (err != 0)
+				goto done;
+		}
 	}
 
 	SNAPSHOT_BUF_OR_LEAVE(vcpu->pir_desc,

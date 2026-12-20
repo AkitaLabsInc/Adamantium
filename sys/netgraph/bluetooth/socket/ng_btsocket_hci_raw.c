@@ -883,6 +883,12 @@ ng_btsocket_hci_raw_init(void *arg __unused)
 	bit_set(f, NG_HCI_OCF_LE_READ_ALL_LOCAL_SUPPORTED_FEATURES - 1);
 	bit_set(f, NG_HCI_OCF_LE_READ_LOCAL_SUPPORTED_FEATURES - 1);
 	bit_set(f, NG_HCI_OCF_LE_READ_BUFFER_SIZE - 1);
+	bit_set(f, NG_HCI_OCF_LE_READ_BUFFER_SIZE_V2 - 1);
+	bit_set(f, NG_HCI_OCF_LE_READ_MAXIMUM_DATA_LENGTH - 1);
+	bit_set(f, NG_HCI_OCF_LE_READ_MAXIMUM_DATA_LENGTH_V2 - 1);
+	bit_set(f, NG_HCI_OCF_LE_READ_SUGGESTED_DATA_LENGTH - 1);
+	bit_set(f, NG_HCI_OCF_LE_READ_SUGGESTED_DATA_LENGTH_V2 - 1);
+	bit_set(f, NG_HCI_OCF_LE_READ_PHY - 1);
 	bit_set(f, NG_HCI_OCF_LE_READ_WHITE_LIST_SIZE - 1);
 
 } /* ng_btsocket_hci_raw_init */

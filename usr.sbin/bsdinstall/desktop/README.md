@@ -101,7 +101,8 @@ profile and requests its launch through sudo. Open **Virtual Machines** from
 the application menu or run `vmcenter` to manage configured profiles. Additional
 named profiles in `/etc/bhyve` can launch Fedora, Debian, Windows or OpenBSD.
 The included `development.conf` and `development.profile` show independent
-Linux guests with their own local consoles, storage and network interfaces.
+Linux guests with their own local consoles, VirtIO GPU 2D displays, storage
+and network interfaces.
 Profiles reserve their PCI functions, jails, writable disks, firmware
 variables, cache hint files and network endpoints in a serialized registry.
 Independent profiles run concurrently. Shared read-only installation media
@@ -153,6 +154,42 @@ pixel-size viewing, keyboard/mouse event delivery and automatic reconnection
 when a managed guest reboots. Use Ctrl+Shift+F11 for full screen and
 Ctrl+Shift+F12 to release console input. The local console is suitable for
 firmware, installation and general guest administration.
+
+The development example includes the modern VirtIO GPU device. For another
+Linux development or general desktop guest, configure one at an unused PCI
+slot in its bhyve configuration.
+
+```ini
+pci.0.12.0.device=virtio-gpu
+pci.0.12.0.width=1920
+pci.0.12.0.height=1080
+pci.0.12.0.size=64M
+pci.0.12.0.resource_memory=256M
+pci.0.12.0.fps=120
+```
+
+Retain the firmware framebuffer and its input devices and add the following
+to the managed profile.
+
+```ini
+console=managed
+shared_view=managed
+shared_source=gpu
+```
+
+After the Linux `virtio_gpu` driver establishes a scanout, select its display
+in the guest compositor. VM Center's Auto display follows the first complete
+GPU frame and keeps the firmware console connection for keyboard and tablet
+input. If the guest disables or resets its scanout, Auto returns to the
+firmware display over the same console connection and switches again when
+the next scanout is available. The host reads the private scanout device
+directly, with asynchronously published frames and a composited cursor. Resolution is
+supported up to 3840×2160 with sufficient region and resource memory.
+The device implements the VirtIO 2D resource, transfer, flush and fence
+protocol. Guest composition uses software rendering. VirGL and Venus 3D
+rendering are planned, and the dedicated PCI GPU provides the gaming path.
+[VirtIO GPU specification](https://docs.oasis-open.org/virtio/virtio/v1.3/virtio-v1.3.html),
+[QEMU GPU backends](https://www.qemu.org/docs/master/system/devices/virtio-gpu.html).
 
 The guest-agent port is named `org.qemu.guest_agent.0`. Install the guest's
 QEMU Guest Agent package. The profile adds a modern VirtIO console device at
@@ -207,8 +244,9 @@ while the gaming GPU is assigned to bhyve.
 [Sunshine installation and setup](https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2getting__started.html).
 
 The optional `ivshmem` PCI device exposes a private shared memory region to a
-guest and authorized host process. Add `shared_view=managed` to the profile
-and configure one IVSHMEM device. The native VM Center **Display** tab can
+guest and authorized host process. Add `shared_view=managed` and
+`shared_source=ivshmem` to the profile and configure one IVSHMEM device.
+The native VM Center **Display** tab can
 connect to the shared GPU capture or the firmware console, with automatic
 reconnection, fullscreen viewing, frame rate and skipped-frame statistics.
 When both sources are configured, Auto display starts with the firmware
@@ -327,10 +365,26 @@ Bhyve provides modern VirtIO PCI block, network, input and console devices. The
 gaming profile pins virtual CPU threads to physical siblings, directs I/O
 workers to reserved host cores, wires guest memory, checks memory headroom
 including evictable ZFS ARC and learns disk read working sets. It also
-supports the GPU's physically allocated Resizable BAR and optional
-per-device interrupt affinity. Disjoint passthrough devices can be assigned
+supports the GPU's physically allocated Resizable BAR, optional
+per-device interrupt affinity and opt-in write-combining for eligible
+prefetchable GPU BARs. The Intel VMM loads validated guest PAT state when
+hardware permits, allowing the guest's own driver to select compatible
+cache attributes. Disjoint passthrough devices can be assigned
 to simultaneous guest profiles. The profile recovery journals preserve
-ownership and restore device drivers and interrupt affinity when a VM exits.
+ownership and restore device drivers, interrupt affinity and BAR cache
+policy when a VM exits. The GPU write-combining mask is selected using
+`wc_bars` in the profile after reviewing `dev.ppt.N.wc_supported` for that
+device. The default remains uncached, and selected mappings require physical
+GPU validation. See the [profile instructions](../../../share/examples/bhyve/README.profile).
+
+Single-device USB profiles claim the physical connection until recovery and
+allow the guest to change its configuration and alternate interfaces.
+Isochronous audio or video transfers use two bounded asynchronous batches
+per endpoint, preserving guest event order and packet completion metadata.
+SuperSpeedPlus links report their physical speed and lane count. Exact
+physical/virtual frame-clock alignment, bulk streams, device reset and
+automatic reattachment need further work. Use a dedicated PCI USB controller
+for the VR and high-end HID acceptance tests.
 
 See the bhyve examples for configuration details, cache warming and
 benchmark procedures. On the FreeBSD desktop, use:
@@ -378,6 +432,7 @@ network before transmitting.
 ```
 desktopctl radios
 desktopctl wifi status
+desktopctl wifi capabilities wlan0
 sudo desktopctl wifi scan wlan0
 sudo desktopctl wifi reconnect wlan0
 sudo desktopctl wifi recover wlan0
@@ -389,8 +444,12 @@ rnstatus
 
 Native wireless scans now decode HE channel maps, 6 GHz operation, EHT
 operation and multi-link advertisements, and recognize sub-GHz (HaLow)
-capability elements. A scanned access point's advertised features and the
-host's negotiated mode are distinct measurements. Full 802.11ax, 6 GHz,
+capability elements. LinuxKPI channel/frequency helpers now cover the 6 GHz
+grid (including channel 2 at 5935 MHz), 60 GHz channels and conventional
+4.9 GHz channel numbering. The capabilities command reports the driver's
+channels and regulatory settings together with the supplicant's supported
+modes and authentication methods. A scanned access point's advertised features
+and the host's negotiated mode are distinct measurements. Full 802.11ax, 6 GHz,
 802.11be and 802.11ah native operation requires additional work in net80211,
 LinuxKPI, firmware and drivers.
 [FreeBSD wireless status](https://www.freebsd.org/status/report-2026-07-2026-09/lkpi-wireless/),
@@ -402,9 +461,14 @@ and optional LE Coded PHY. Replace ubt0hci with the node shown by
 `hccontrol read_node_list`.
 
 ```
+desktopctl ble-status ubt0hci
 hccontrol -n ubt0hci read_local_version_information
 hccontrol -n ubt0hci le_read_local_supported_features
 hccontrol -n ubt0hci le_read_all_local_supported_features
+hccontrol -n ubt0hci le_read_buffer_size -v 2
+hccontrol -n ubt0hci le_read_maximum_data_length
+hccontrol -n ubt0hci le_read_maximum_data_length hdt
+hccontrol -n ubt0hci le_read_suggested_data_length
 sudo desktopctl ble-scan ubt0hci auto
 sudo desktopctl ble-scan ubt0hci extended
 sudo desktopctl ble-scan ubt0hci auto 32 32 duplicates
@@ -417,8 +481,16 @@ command modes after a controller reset during an idle session.
 Interval and window are specified in 0.625 ms units. The last example
 requests continuous scanning with a 20 ms window and duplicate reports,
 which makes report timing observable at the cost of additional traffic.
-The new scanning and feature-reporting paths are the foundation for further
-native GATT, SMP, HID, audio and Bluetooth 7.0 data-path development.
+For connected LE devices, `le_read_phy <handle>` reports the negotiated
+transmit and receive PHY, including LE HDT. The Bluetooth 7.0 maximum and
+suggested data-length commands accept PHY selectors on supporting controllers
+and report payload and packet duration limits. Administrators can use
+`sudo hccontrol -n ubt0hci le_set_default_phy 2m` to request 2M for future
+connections, `le_set_default_phy auto` to remove the preference, and
+`le_write_suggested_data_length` to tune the default packet payload and
+duration. The controller and remote device decide the actual link parameters.
+Native GATT, SMP, HID, LE Audio and full Bluetooth 7.0 HDT data-path
+integration remain engineering and hardware-validation work.
 [Bluetooth Core 7.0](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core_v7.0/out/en/index-en.html).
 
 The included radio gateway profile binds dedicated PCI or USB hardware to a

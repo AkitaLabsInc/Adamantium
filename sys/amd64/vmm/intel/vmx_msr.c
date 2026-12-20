@@ -521,9 +521,13 @@ vmx_wrmsr(struct vmx_vcpu *vcpu, u_int num, uint64_t val, bool *retu)
 
 		break;
 	case MSR_PAT:
-		if (pat_valid(val))
-			vcpu->guest_msrs[IDX_MSR_PAT] = val;
-		else
+		if (pat_valid(val)) {
+			if (vmx_have_guest_pat)
+				error = vmcs_setreg(vcpu->vmcs, 1,
+				    VMCS_IDENT(VMCS_GUEST_IA32_PAT), val);
+			if (error == 0)
+				vcpu->guest_msrs[IDX_MSR_PAT] = val;
+		} else
 			vm_inject_gp(vcpu->vcpu);
 		break;
 	case MSR_TSC:

@@ -86,6 +86,20 @@ class FrameTests(unittest.TestCase):
         self.assertFalse(self.session.is_alive())
         self.assertIn("Invalid shared", self.session.snapshot().message)
 
+    def test_unavailable_scanout(self):
+        self.publish(4, 4, b"\x11" * 64)
+        self.frame()
+        with self.region.open("r+b") as file:
+            file.seek(16)
+            file.write(struct.pack("<Q", 0))
+        deadline = time.monotonic() + 3
+        while self.session.snapshot().connected and time.monotonic() < deadline:
+            time.sleep(.005)
+        self.assertFalse(self.session.snapshot().connected)
+        self.assertTrue(self.session.is_alive())
+        self.publish(4, 4, b"\x22" * 64)
+        self.assertEqual(self.frame().pixels, b"\x22" * 64)
+
 
 if __name__ == "__main__":
     unittest.main()

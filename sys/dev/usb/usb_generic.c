@@ -2420,6 +2420,10 @@ ugen_ioctl_post(struct usb_fifo *f, u_long cmd, void *addr, int fflags)
 
 		if (error)
 			break;
+		if (f->udev->passthrough) {
+			error = EBUSY;
+			break;
+		}
 
 		n = *u.pint & 0xFF;
 
@@ -2435,6 +2439,35 @@ ugen_ioctl_post(struct usb_fifo *f, u_long cmd, void *addr, int fflags)
 
 		usb_probe_and_attach(f->udev, n);
 
+		break;
+	case USB_GET_PASSTHROUGH:
+		*u.pint = f->udev->passthrough;
+		break;
+	case USB_SET_PASSTHROUGH:
+		if (!(fflags & FWRITE)) {
+			error = EPERM;
+			break;
+		}
+		error = priv_check(curthread, PRIV_DRIVER);
+		if (error != 0)
+			break;
+		if ((*u.pint != 0 && *u.pint != 1) ||
+		    f->udev->flags.usb_mode != USB_MODE_HOST ||
+		    f->udev->parent_hub == NULL || f->udev->hub != NULL ||
+		    f->udev->ddesc.bDeviceClass == UDCLASS_HUB) {
+			error = EINVAL;
+			break;
+		}
+		if (*u.pint != 0) {
+			for (n = 0; (iface = usbd_get_iface(f->udev, n)) != NULL; n++) {
+				if (iface->subdev != NULL && device_is_alive(iface->subdev)) {
+					error = EBUSY;
+					break;
+				}
+			}
+		}
+		if (error == 0)
+			f->udev->passthrough = *u.pint;
 		break;
 
 	case USB_SET_POWER_MODE:

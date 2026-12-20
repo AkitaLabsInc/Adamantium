@@ -274,7 +274,9 @@ struct usb_gen_quirk {
 #define	USB_GET_PLUGTIME	_IOR ('U', 126, uint32_t)
 #define	USB_READ_DIR		_IOW ('U', 127, struct usb_read_dir)
 #define	USB_IFACE_DRIVER_ATTACH	_IOW('U', 128, int)
-/* 129 - 133 unused */
+#define	USB_SET_PASSTHROUGH	_IOW ('U', 129, int)
+#define	USB_GET_PASSTHROUGH	_IOR ('U', 130, int)
+/* 131 - 133 unused */
 #define	USB_GET_DEV_PORT_PATH	_IOR ('U', 134, struct usb_device_port_path)
 #define	USB_GET_POWER_USAGE	_IOR ('U', 135, int)
 #define	USB_SET_TX_FORCE_SHORT	_IOW ('U', 136, int)

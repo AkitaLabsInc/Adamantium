@@ -868,11 +868,20 @@ int
 libusb_get_configuration(struct libusb20_device *pdev, int *config)
 {
 	struct libusb20_config *pconf;
+	uint8_t index;
+	int error;
 
 	if (pdev == NULL || config == NULL)
 		return (LIBUSB_ERROR_INVALID_PARAM);
 
-	pconf = libusb20_dev_alloc_config(pdev, libusb20_dev_get_config_index(pdev));
+	error = pdev->methods->get_config_index(pdev, &index);
+	if (error != 0)
+		return (error);
+	if (index == UINT8_MAX) {
+		*config = 0;
+		return (0);
+	}
+	pconf = libusb20_dev_alloc_config(pdev, index);
 	if (pconf == NULL)
 		return (LIBUSB_ERROR_NO_MEM);
 
@@ -949,7 +958,7 @@ libusb_claim_interface(struct libusb20_device *pdev, int interface_number)
 	}
 
 	CTX_LOCK(dev->ctx);
-	dev->claimed_interfaces |= (1 << interface_number);
+	dev->claimed_interfaces |= (UINT32_C(1) << interface_number);
 	CTX_UNLOCK(dev->ctx);
 done:
 	return (err);
@@ -975,13 +984,83 @@ libusb_release_interface(struct libusb20_device *pdev, int interface_number)
 	}
 
 	CTX_LOCK(dev->ctx);
-	if (!(dev->claimed_interfaces & (1 << interface_number)))
+	if (!(dev->claimed_interfaces & (UINT32_C(1) << interface_number)))
 		err = LIBUSB_ERROR_NOT_FOUND;
 	else
-		dev->claimed_interfaces &= ~(1 << interface_number);
+		dev->claimed_interfaces &= ~(UINT32_C(1) << interface_number);
 	CTX_UNLOCK(dev->ctx);
 done:
 	return (err);
+}
+
+/* Context lock is held. Only close inactive transfers on the old interface. */
+static int
+libusb10_set_alt_preserve(struct libusb20_device *pdev, libusb_device *dev,
+    int interface_number, int alternate_setting, uint8_t current)
+{
+	struct libusb_super_transfer *sxfer;
+	struct libusb_transfer *uxfer;
+	struct libusb20_transfer *xfer;
+	struct libusb_config_descriptor *config;
+	const struct libusb_interface *iface;
+	const struct libusb_interface_descriptor *old;
+	uint32_t mask = 0;
+	uint8_t endpoint;
+	int i, j, index, error;
+
+	error = libusb_get_active_config_descriptor(dev, &config);
+	if (error != 0)
+		return (error);
+	error = LIBUSB_ERROR_NOT_FOUND;
+	if (interface_number >= config->bNumInterfaces)
+		goto done;
+	iface = &config->interface[interface_number];
+	if (current >= iface->num_altsetting)
+		goto done;
+	for (index = 0; index < iface->num_altsetting; index++) {
+		if (iface->altsetting[index].bAlternateSetting == alternate_setting)
+			break;
+	}
+	if (index == iface->num_altsetting)
+		goto done;
+	if (index == current) {
+		error = 0;
+		goto done;
+	}
+	old = &iface->altsetting[current];
+	for (i = 0; i < old->bNumEndpoints; i++) {
+		endpoint = old->endpoint[i].bEndpointAddress;
+		mask |= UINT32_C(1) << ((endpoint & 0xf) * 2 + (endpoint >> 7));
+		for (j = 0; j < 2; j++) {
+			xfer = libusb10_get_transfer(pdev, endpoint, j);
+			if (xfer != NULL && libusb20_tr_pending(xfer)) {
+				error = LIBUSB_ERROR_BUSY;
+				goto done;
+			}
+		}
+	}
+	TAILQ_FOREACH(sxfer, &dev->tr_head, entry) {
+		uxfer = (struct libusb_transfer *)((uint8_t *)sxfer + sizeof(*sxfer));
+		endpoint = uxfer->endpoint;
+		if ((mask & (UINT32_C(1) << ((endpoint & 0xf) * 2 + (endpoint >> 7)))) != 0) {
+			error = LIBUSB_ERROR_BUSY;
+			goto done;
+		}
+	}
+	for (i = 0; i < old->bNumEndpoints; i++) {
+		endpoint = old->endpoint[i].bEndpointAddress;
+		for (j = 0; j < 2; j++) {
+			xfer = libusb10_get_transfer(pdev, endpoint, j);
+			if (xfer != NULL && xfer->is_opened && libusb20_tr_close(xfer) != 0) {
+				error = LIBUSB_ERROR_IO;
+				goto done;
+			}
+		}
+	}
+	error = pdev->methods->set_alt_index_preserve(pdev, interface_number, index);
+done:
+	libusb_free_config_descriptor(config);
+	return (error);
 }
 
 int
@@ -989,23 +1068,32 @@ libusb_set_interface_alt_setting(struct libusb20_device *pdev,
     int interface_number, int alternate_setting)
 {
 	libusb_device *dev;
+	uint8_t current;
 	int err = 0;
 
 	dev = libusb_get_device(pdev);
 	if (dev == NULL)
 		return (LIBUSB_ERROR_INVALID_PARAM);
 
-	if (interface_number < 0 || interface_number > 31)
+	if (interface_number < 0 || interface_number > 31 ||
+	    alternate_setting < 0 || alternate_setting > UINT8_MAX)
 		return (LIBUSB_ERROR_INVALID_PARAM);
 
 	CTX_LOCK(dev->ctx);
-	if (!(dev->claimed_interfaces & (1 << interface_number)))
+	if (!(dev->claimed_interfaces & (UINT32_C(1) << interface_number)))
 		err = LIBUSB_ERROR_NOT_FOUND;
+	else {
+		err = pdev->methods->get_alt_index(pdev, interface_number, &current);
+		if (err == 0)
+			err = libusb10_set_alt_preserve(pdev, dev, interface_number,
+			    alternate_setting, current);
+	}
 	CTX_UNLOCK(dev->ctx);
 
-	if (err)
+	if (err != LIBUSB_ERROR_NOT_SUPPORTED)
 		return (err);
 
+	/* Compatibility with kernels predating interface-local USBFS changes. */
 	libusb10_cancel_all_transfer(dev);
 
 	libusb10_remove_pollfd(dev->ctx, &dev->dev_poll);
@@ -1360,13 +1448,13 @@ libusb10_isoc_proxy(struct libusb20_transfer *pxfer)
 	struct libusb_super_transfer *sxfer;
 	struct libusb_transfer *uxfer;
 	uint32_t actlen;
+	uint32_t actual_frames;
 	uint16_t iso_packets;
-	uint16_t i;
+	unsigned int i;
 	uint8_t status;
 
 	status = libusb20_tr_get_status(pxfer);
 	sxfer = libusb20_tr_get_priv_sc1(pxfer);
-	actlen = libusb20_tr_get_actual_length(pxfer);
 	iso_packets = libusb20_tr_get_max_frames(pxfer);
 
 	if (sxfer == NULL)
@@ -1381,16 +1469,23 @@ libusb10_isoc_proxy(struct libusb20_transfer *pxfer)
 	if (iso_packets == 0)
 		return; /* nothing to do */
 
-	/* make sure that the number of ISOCHRONOUS packets is valid */
-	uxfer->num_iso_packets = iso_packets;
-
 	switch (status) {
 	case LIBUSB20_TRANSFER_COMPLETED:
-		/* update actual length */
-		uxfer->actual_length = actlen;
-		for (i = 0; i != iso_packets; i++) {
-			uxfer->iso_packet_desc[i].actual_length =
-			    libusb20_tr_get_length(pxfer, i);
+		actual_frames = libusb20_tr_get_actual_frames(pxfer);
+		if (actual_frames > iso_packets)
+			actual_frames = iso_packets;
+		uxfer->actual_length = 0;
+		for (i = 0; i < uxfer->num_iso_packets; i++) {
+			uxfer->iso_packet_desc[i].actual_length = 0;
+			uxfer->iso_packet_desc[i].status = LIBUSB_TRANSFER_ERROR;
+			if (i < actual_frames) {
+				actlen = libusb20_tr_get_length(pxfer, i);
+				uxfer->iso_packet_desc[i].actual_length = actlen >
+				    uxfer->iso_packet_desc[i].length ? uxfer->iso_packet_desc[i].length : actlen;
+				uxfer->iso_packet_desc[i].status = actlen > uxfer->iso_packet_desc[i].length ?
+				    LIBUSB_TRANSFER_OVERFLOW : LIBUSB_TRANSFER_COMPLETED;
+				uxfer->actual_length += uxfer->iso_packet_desc[i].actual_length;
+			}
 		}
 		libusb10_complete_transfer(pxfer, sxfer, LIBUSB_TRANSFER_COMPLETED);
 
@@ -1417,6 +1512,10 @@ libusb10_isoc_proxy(struct libusb20_transfer *pxfer)
 		libusb10_submit_transfer_sub(libusb20_tr_get_priv_sc0(pxfer), uxfer->endpoint);
 		break;
 	default:
+		for (i = 0; i < uxfer->num_iso_packets; i++) {
+			uxfer->iso_packet_desc[i].actual_length = 0;
+			uxfer->iso_packet_desc[i].status = libusb10_convert_error(status);
+		}
 		libusb10_complete_transfer(pxfer, sxfer, libusb10_convert_error(status));
 
 		/* start next queued transfer, if any */

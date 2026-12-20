@@ -48,7 +48,7 @@
 
 int
 vmm_mmio_alloc(struct vmspace *vmspace, vm_paddr_t gpa, size_t len,
-    vm_paddr_t hpa)
+    vm_paddr_t hpa, vm_memattr_t attr)
 {
 	struct sglist *sg;
 	vm_object_t obj;
@@ -63,21 +63,25 @@ vmm_mmio_alloc(struct vmspace *vmspace, vm_paddr_t gpa, size_t len,
 	KASSERT(error == 0, ("error %d appending physaddr to sglist", error));
 
 	obj = vm_pager_allocate(OBJT_SG, sg, len, VM_PROT_RW, 0, NULL);
-	if (obj == NULL)
+	if (obj == NULL) {
+		sglist_free(sg);
 		return (ENOMEM);
+	}
 
 	/*
 	 * VT-x ignores the MTRR settings when figuring out the memory type for
 	 * translations obtained through EPT.
 	 *
-	 * Therefore we explicitly force the pages provided by this object to be
-	 * mapped as uncacheable.
+	 * Explicitly limit device memory to the selected UC or WC memory type.
 	 */
 	VM_OBJECT_WLOCK(obj);
-	error = vm_object_set_memattr(obj, VM_MEMATTR_UNCACHEABLE);
+	error = vm_object_set_memattr(obj, attr);
 	VM_OBJECT_WUNLOCK(obj);
-	if (error != KERN_SUCCESS)
-		panic("vmm_mmio_alloc: vm_object_set_memattr error %d", error);
+	if (error != KERN_SUCCESS) {
+		vm_object_deallocate(obj);
+		sglist_free(sg);
+		return (vm_mmap_to_errno(error));
+	}
 
 	vm_map_lock(&vmspace->vm_map);
 	error = vm_map_insert(&vmspace->vm_map, obj, 0, gpa, gpa + len,

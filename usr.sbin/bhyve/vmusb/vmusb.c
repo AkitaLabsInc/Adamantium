@@ -45,19 +45,23 @@ main(int argc, char **argv)
 	libusb_device_handle *handle;
 	struct libusb_device_descriptor desc;
 	struct libusb_config_descriptor *config;
+	struct usb_alt_interface alt;
 	uint32_t plugtime, expected_plugtime = 0, drivers = 0, expected_drivers = 0;
 	unsigned bus, addr, vendor, product, expected_config = 0;
 	unsigned char serial[256];
+	uint8_t alt_indices[32], expected_alt[32];
+	char hex[3];
 	bool plan, detach;
+	bool supports_claim;
 	ssize_t n, i;
-	int j, active, length, error, status = 0;
+	int j, active, length, error, status = 0, fd, claimed = 0, current_config;
 
 	if (argc < 6)
 		goto usage;
 	plan = strcmp(argv[1], "plan") == 0;
 	detach = strcmp(argv[1], "detach") == 0;
 	if ((plan && (argc < 6 || argc > 7)) ||
-	    (!plan && argc != 9) ||
+	    (!plan && argc != 9 && argc != 10) ||
 	    (!plan && !detach && strcmp(argv[1], "restore") != 0))
 		goto usage;
 	if (geteuid() != 0)
@@ -96,8 +100,8 @@ main(int argc, char **argv)
 	if (libusb_open(physical, &handle) != 0)
 		errx(EX_IOERR, "cannot exclusively open ugen%u.%u", bus, addr);
 	/* FreeBSD's libusb handle is the native libusb20 device object. */
-	if (ioctl(libusb20_dev_get_fd((struct libusb20_device *)(void *)handle),
-	    USB_GET_PLUGTIME, &plugtime) != 0)
+	fd = libusb20_dev_get_fd((struct libusb20_device *)(void *)handle);
+	if (ioctl(fd, USB_GET_PLUGTIME, &plugtime) != 0)
 		err(EX_IOERR, "USB_GET_PLUGTIME");
 	if (!plan && plugtime != expected_plugtime) {
 		if (!detach)
@@ -111,11 +115,39 @@ main(int argc, char **argv)
 		    memcmp(serial, argv[6], length) != 0)
 			errx(EX_UNAVAILABLE, "USB serial does not match");
 	}
+	supports_claim = ioctl(fd, USB_GET_PASSTHROUGH, &claimed) == 0;
+	if (!supports_claim && errno != ENOTTY)
+		err(EX_IOERR, "USB_GET_PASSTHROUGH");
+	if (plan && claimed)
+		errx(EX_UNAVAILABLE, "USB device already has a passthrough owner");
+	/* Only the journalled claim permits a different physical configuration. */
+	if (!plan && !detach && claimed) {
+		if (libusb_get_configuration(handle, &current_config) != 0)
+			errx(EX_IOERR, "cannot read USB configuration");
+		if (current_config != (int)expected_config &&
+		    (libusb_set_configuration(handle, expected_config) != 0 ||
+		    libusb_get_configuration(handle, &current_config) != 0 ||
+		    current_config != (int)expected_config))
+			errx(EX_IOERR, "cannot restore original USB configuration");
+	}
 	if (libusb_get_active_config_descriptor(physical, &config) != 0 ||
 	    config->bConfigurationValue == 0 || config->bNumInterfaces > 32)
 		errx(EX_IOERR, "cannot inspect the active USB configuration");
 	if (!plan && config->bConfigurationValue != expected_config)
 		errx(EX_IOERR, "USB configuration changed");
+	if (!plan && argc == 10) {
+		if (strlen(argv[9]) != 2UL * config->bNumInterfaces ||
+		    strspn(argv[9], "0123456789abcdefABCDEF") != strlen(argv[9]))
+			errx(EX_USAGE, "invalid recorded USB alternate settings");
+		for (j = 0; j < config->bNumInterfaces; j++) {
+			memcpy(hex, argv[9] + j * 2, 2);
+			hex[2] = '\0';
+			expected_alt[j] = strtoul(hex, NULL, 16);
+			if (expected_alt[j] >= config->interface[j].num_altsetting)
+				errx(EX_IOERR, "USB alternate setting no longer exists");
+		}
+	} else
+		memset(expected_alt, 0, sizeof(expected_alt));
 	for (j = 0; j < config->bNumInterfaces; j++) {
 		if (config->interface[j].num_altsetting < 1 ||
 		    config->interface[j].altsetting[0].bInterfaceNumber != j ||
@@ -126,15 +158,39 @@ main(int argc, char **argv)
 			errx(EX_IOERR, "cannot inspect USB interface %d", j);
 		if (active)
 			drivers |= UINT32_C(1) << j;
+		alt.uai_interface_index = j;
+		if (ioctl(fd, USB_GET_ALTINTERFACE, &alt) != 0 ||
+		    alt.uai_alt_index >= config->interface[j].num_altsetting)
+			errx(EX_IOERR, "cannot inspect alternate setting for interface %d", j);
+		alt_indices[j] = alt.uai_alt_index;
 	}
 	if (plan) {
-		printf("%u %u %u %u %" PRIu32 " %u %" PRIu32 "\n",
+		printf("%u %u %u %u %" PRIu32 " %u %" PRIu32 " ",
 		    bus, addr, vendor, product, plugtime,
 		    config->bConfigurationValue, drivers);
+		for (j = 0; j < config->bNumInterfaces; j++)
+			printf("%02x", alt_indices[j]);
+		putchar('\n');
 		goto done;
 	}
 	if (detach && (drivers & ~expected_drivers) != 0)
 		errx(EX_IOERR, "USB interface ownership changed");
+	if (!detach && claimed) {
+		for (j = 0; j < config->bNumInterfaces; j++) {
+			/* Kernel drivers select their own operational alternate mode. */
+			active = (expected_drivers & (UINT32_C(1) << j)) != 0 ? 0 : expected_alt[j];
+			if (alt_indices[j] == active)
+				continue;
+			if (libusb_claim_interface(handle, j) != 0 ||
+			    libusb_set_interface_alt_setting(handle, j,
+			    config->interface[j].altsetting[active].bAlternateSetting) != 0 ||
+			    libusb_release_interface(handle, j) != 0)
+				errx(EX_IOERR, "cannot restore alternate setting for interface %d", j);
+		}
+		claimed = 0;
+		if (ioctl(fd, USB_SET_PASSTHROUGH, &claimed) != 0)
+			err(EX_IOERR, "cannot release USB passthrough ownership");
+	}
 	for (j = 0; j < config->bNumInterfaces; j++) {
 		if ((expected_drivers & (UINT32_C(1) << j)) == 0)
 			continue;
@@ -162,6 +218,11 @@ main(int argc, char **argv)
 		    ((expected_drivers & (UINT32_C(1) << j)) != 0 && active == 0)))
 			status = EX_IOERR;
 	}
+	if (detach && status == 0 && supports_claim) {
+		claimed = 1;
+		if (ioctl(fd, USB_SET_PASSTHROUGH, &claimed) != 0)
+			err(EX_IOERR, "cannot reserve USB device for passthrough");
+	}
 done:
 	libusb_free_config_descriptor(config);
 	libusb_close(handle);
@@ -170,6 +231,6 @@ done:
 	return (status);
 usage:
 	fprintf(stderr, "usage: vmusb plan bus address vendor product [serial]\n"
-	    "       vmusb detach|restore bus address vendor product plugtime config drivers\n");
+	    "       vmusb detach|restore bus address vendor product plugtime config drivers [alternate-settings]\n");
 	return (EX_USAGE);
 }

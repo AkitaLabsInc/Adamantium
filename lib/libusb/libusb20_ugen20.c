@@ -136,6 +136,8 @@ static libusb20_get_config_desc_full_t ugen20_get_config_desc_full;
 static libusb20_get_config_index_t ugen20_get_config_index;
 static libusb20_set_config_index_t ugen20_set_config_index;
 static libusb20_set_alt_index_t ugen20_set_alt_index;
+static libusb20_get_alt_index_t ugen20_get_alt_index;
+static libusb20_set_alt_index_preserve_t ugen20_set_alt_index_preserve;
 static libusb20_reset_device_t ugen20_reset_device;
 static libusb20_check_connected_t ugen20_check_connected;
 static libusb20_set_power_mode_t ugen20_set_power_mode;
@@ -670,6 +672,38 @@ ugen20_set_config_index(struct libusb20_device *pdev, uint8_t cfg_index)
 		return (LIBUSB20_ERROR_OTHER);
 	}
 	return (ugen20_tr_renew(pdev));
+}
+
+static int
+ugen20_get_alt_index(struct libusb20_device *pdev, uint8_t iface_index,
+    uint8_t *alt_index)
+{
+	struct usb_alt_interface alt_iface = { .uai_interface_index = iface_index };
+	int passthrough;
+
+	/* Older kernels invalidate the entire USBFS FIFO on some alternate
+	 * setting changes. Use the previous reconfiguration path there. */
+	if (ioctl(pdev->file_ctrl, IOUSB(USB_GET_PASSTHROUGH), &passthrough) != 0)
+		return (errno == ENOTTY ? LIBUSB20_ERROR_NOT_SUPPORTED :
+		    errno_to_libusb_error(errno));
+	if (ioctl(pdev->file_ctrl, IOUSB(USB_GET_ALTINTERFACE), &alt_iface) != 0)
+		return (errno_to_libusb_error(errno));
+	*alt_index = alt_iface.uai_alt_index;
+	return (0);
+}
+
+/* The caller closed the old interface's USBFS transfers. Other interfaces
+ * continue using the data descriptor and its existing transfer buffers. */
+static int
+ugen20_set_alt_index_preserve(struct libusb20_device *pdev,
+    uint8_t iface_index, uint8_t alt_index)
+{
+	struct usb_alt_interface alt_iface = {
+	    .uai_interface_index = iface_index, .uai_alt_index = alt_index };
+
+	if (ioctl(pdev->file_ctrl, IOUSB(USB_SET_ALTINTERFACE), &alt_iface) != 0)
+		return (errno_to_libusb_error(errno));
+	return (0);
 }
 
 static int

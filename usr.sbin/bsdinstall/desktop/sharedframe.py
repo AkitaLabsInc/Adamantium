@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause
-"""Read the latest complete GPU capture from a managed IVSHMEM region."""
+"""Read complete GPU frames from a managed IVSHMEM or VirtIO scanout."""
 
 import ctypes
 from dataclasses import dataclass
@@ -10,6 +10,7 @@ import threading
 import time
 
 from rfbclient import Frame
+from vmagent import valid_name
 
 
 LIBRARY = "/usr/libexec/vmframe.so"
@@ -43,8 +44,10 @@ def region_size(value):
     return 0
 
 
-def shared_endpoint(vm):
-    path = VMM_IO / (vm + ".ivshmem")
+def shared_endpoint(vm, source="ivshmem"):
+    if not valid_name(vm) or source not in ("ivshmem", "gpu"):
+        return None
+    path = VMM_IO / (vm + "." + source)
     try:
         info = path.lstat()
         if (stat.S_ISCHR(info.st_mode) and info.st_uid == 0 and
@@ -80,7 +83,9 @@ class SharedFrameSession(threading.Thread):
         self._stopping = threading.Event()
         self._lock = threading.Lock()
         self._connected = False
-        self._message = "Waiting for the guest capture producer…"
+        self._waiting = ("Waiting for the VirtIO GPU scanout…" if self.path.endswith(b".gpu")
+                         else "Waiting for the guest capture producer…")
+        self._message = self._waiting
         self._latest = None
         self._updates = self._bytes = self._dropped = 0
         self._last_frame = 0.0
@@ -148,6 +153,12 @@ class SharedFrameSession(threading.Thread):
                             self._updates += 1
                             self._bytes += len(pixels)
                         continue
+                if result == 3:
+                    with self._lock:
+                        self._connected = False
+                        self._latest = None
+                        self._message = self._waiting
+                        self._last_frame = 0.0
                 self._stopping.wait(0.001 if self._connected else 0.010)
         except (OSError, ValueError) as exc:
             with self._lock:

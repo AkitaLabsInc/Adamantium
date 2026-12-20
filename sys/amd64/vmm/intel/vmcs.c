@@ -42,6 +42,7 @@
 #include <machine/vmm_snapshot.h>
 #include "vmm_host.h"
 #include "vmx_cpufunc.h"
+#include "vmx_controls.h"
 #include "vmcs.h"
 #include "ept.h"
 #include "vmx.h"
@@ -66,6 +67,17 @@ vmcs_fix_regval(uint32_t encoding, uint64_t val)
 		break;
 	case VMCS_GUEST_CR4:
 		val = vmx_fix_cr4(val);
+		break;
+	case VMCS_ENTRY_CTLS:
+		/* The destination host selects its own PAT switching controls. */
+		val &= ~VM_ENTRY_LOAD_PAT;
+		if (vmx_have_guest_pat)
+			val |= VM_ENTRY_LOAD_PAT;
+		break;
+	case VMCS_EXIT_CTLS:
+		val &= ~(VM_EXIT_SAVE_PAT | VM_EXIT_LOAD_PAT);
+		if (vmx_have_guest_pat)
+			val |= VM_EXIT_LOAD_PAT;
 		break;
 	default:
 		break;

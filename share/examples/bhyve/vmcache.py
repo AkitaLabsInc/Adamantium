@@ -167,15 +167,25 @@ def warm(args):
                         if re.fullmatch(r"domains\.[0-9]+\.size", key))
     guest_memory = max(guest_memory, domain_memory)
     reserve = size(config.get("memory.host_reserve", "4G"))
-    shared_regions = [size(config.get(key.removesuffix(".device") + ".size", "64M"))
-                      for key, value in config.items()
-                      if re.fullmatch(r"pci\.[0-9]+\.[0-9]+\.[0-9]+\.device", key)
-                      and value == "ivshmem"]
-    if len(shared_regions) > 1 or any(
-            region < CHUNK or region > 512 * CHUNK or region & (region - 1)
-            for region in shared_regions):
-        raise ValueError("invalid ivshmem region")
-    needed = guest_memory + reserve + sum(shared_regions)
+    display_memory = 0
+    displays = set()
+    for key, device in config.items():
+        if (device not in ("ivshmem", "virtio-gpu") or
+                not re.fullmatch(r"pci\.[0-9]+\.[0-9]+\.[0-9]+\.device", key)):
+            continue
+        prefix = key.removesuffix(".device")
+        region = size(config.get(prefix + ".size", "64M"))
+        if (device in displays or region < CHUNK or region > 512 * CHUNK or
+                region & (region - 1)):
+            raise ValueError(f"invalid {device} region")
+        displays.add(device)
+        display_memory += region
+        if device == "virtio-gpu":
+            resources = size(config.get(prefix + ".resource_memory", "256M"))
+            if resources < 16 * CHUNK or resources > 1024 * CHUNK or resources % 4096:
+                raise ValueError("invalid virtio-gpu resource memory")
+            display_memory += resources + min(region // 2, 3840 * 2160 * 4)
+    needed = guest_memory + reserve + display_memory
     # Coordinate with bhyve's existing memory admission check.
     lock = os.open("/var/run/bhyve-memory.lock", os.O_RDWR | os.O_CREAT |
                    os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)

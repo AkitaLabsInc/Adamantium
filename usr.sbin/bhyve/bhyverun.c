@@ -88,6 +88,7 @@
 #include "mevent.h"
 #include "pci_emul.h"
 #include "pci_ivshmem.h"
+#include "pci_virtio_gpu.h"
 #include "pci_virtio_console.h"
 #ifdef __amd64__
 #include "amd64/pci_lpc.h"
@@ -1046,10 +1047,10 @@ main(int argc, char *argv[])
 #endif
 
 	calc_mem_affinity(memsize);
-	shared_size = pci_ivshmem_configure();
+	shared_size = pci_ivshmem_configure() + pci_virtio_gpu_configure();
 #ifdef BHYVE_SNAPSHOT
 	if (restore_file != NULL && shared_size != 0)
-		errx(EX_USAGE, "ivshmem cannot be restored from a VM checkpoint");
+		errx(EX_USAGE, "ivshmem and virtio-gpu cannot be restored from a VM checkpoint");
 #endif
 	if (get_config_bool_default("config.dump", false)) {
 		(void)check_host_memory(false, shared_size);
@@ -1072,6 +1073,8 @@ main(int argc, char *argv[])
 	}
 	if (pci_ivshmem_reserve(ctx) != 0)
 		err(EX_OSERR, "Unable to allocate ivshmem");
+	if (pci_virtio_gpu_reserve(ctx) != 0)
+		err(EX_OSERR, "Unable to allocate virtio-gpu memory");
 	if (admission_fd != -1)
 		close(admission_fd);
 

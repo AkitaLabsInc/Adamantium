@@ -9014,14 +9014,23 @@ uint32_t
 linuxkpi_ieee80211_channel_to_frequency(uint32_t channel,
     enum nl80211_band band)
 {
-
+	if (channel == 0)
+		return (0);
 	switch (band) {
 	case NL80211_BAND_2GHZ:
 		return (ieee80211_ieee2mhz(channel, IEEE80211_CHAN_2GHZ));
 		break;
 	case NL80211_BAND_5GHZ:
+		if (channel >= 182 && channel <= 196)
+			return (4000 + 5 * channel);
 		return (ieee80211_ieee2mhz(channel, IEEE80211_CHAN_5GHZ));
-		break;
+	case NL80211_BAND_6GHZ:
+		/* Channel 2 is at 5935 MHz, below the regular 6 GHz grid. */
+		if (channel == 2)
+			return (5935);
+		return (channel <= 253 ? 5950 + 5 * channel : 0);
+	case NL80211_BAND_60GHZ:
+		return (channel <= 6 ? 56160 + 2160 * channel : 0);
 	default:
 		/* XXX abort, retry, error, panic? */
 		break;
@@ -9033,7 +9042,16 @@ linuxkpi_ieee80211_channel_to_frequency(uint32_t channel,
 uint32_t
 linuxkpi_ieee80211_frequency_to_channel(uint32_t freq, uint32_t flags __unused)
 {
-
+	if (freq >= 4910 && freq <= 4980 && freq % 5 == 0)
+		return ((freq - 4000) / 5);
+	if (freq == 5935)
+		return (2);
+	if (freq >= 5955 && freq <= 7215 && freq % 5 == 0)
+		return ((freq - 5950) / 5);
+	if (freq >= 58320 && freq <= 70200 && (freq - 56160) % 2160 == 0)
+		return ((freq - 56160) / 2160);
+	if (freq >= 5925)
+		return (0);
 	return (ieee80211_mhz2ieee(freq, 0));
 }
 

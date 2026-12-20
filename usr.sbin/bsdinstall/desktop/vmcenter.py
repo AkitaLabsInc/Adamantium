@@ -250,6 +250,7 @@ class ConsoleCanvas(QWidget):
         self.image = QImage()
         self.frame_bytes = None
         self.session = None
+        self.scaled_input = False
         self.pressed = {}
         self.button_mask = 0
         self.last_point = (0, 0)
@@ -308,7 +309,14 @@ class ConsoleCanvas(QWidget):
         if point is not None:
             self.last_point = point
             self.button_mask = pointer_buttons(event.buttons())
-            self.session.pointer(*point, self.button_mask, motion=motion)
+            self.send_pointer(*point, self.button_mask, motion=motion)
+
+    def send_pointer(self, x, y, buttons, motion=False):
+        if self.scaled_input:
+            self.session.pointer_scaled(x, y, self.image.width(), self.image.height(),
+                                        buttons, motion=motion)
+        else:
+            self.session.pointer(x, y, buttons, motion=motion)
 
     def mousePressEvent(self, event):
         self.setFocus(Qt.FocusReason.MouseFocusReason)
@@ -330,8 +338,8 @@ class ConsoleCanvas(QWidget):
         for value, positive, negative in ((delta.y(), 8, 16), (delta.x(), 32, 64)):
             if value:
                 for _ in range(min(16, max(1, abs(value) // 120))):
-                    self.session.pointer(*point, self.button_mask | (positive if value > 0 else negative))
-                    self.session.pointer(*point, self.button_mask)
+                    self.send_pointer(*point, self.button_mask | (positive if value > 0 else negative))
+                    self.send_pointer(*point, self.button_mask)
         event.accept()
 
     def event(self, event):
@@ -367,7 +375,7 @@ class ConsoleCanvas(QWidget):
             for symbol in self.pressed.values():
                 self.session.key(symbol, False)
             if self.button_mask:
-                self.session.pointer(*self.last_point, 0)
+                self.send_pointer(*self.last_point, 0)
         self.pressed.clear()
         self.button_mask = 0
 
@@ -432,6 +440,8 @@ class VMCenter(QMainWindow):
         self.session = None
         self.shared_probe = None
         self.shared_retry_at = 0.0
+        self.input_session = None
+        self.input_retry_at = 0.0
         self.want_console = False
         self.retry_at = 0.0
         self.launches = {}
@@ -723,18 +733,21 @@ class VMCenter(QMainWindow):
                 and not self.shared_mode and self.shared_probe is None
                 and guest.managed and guest.present and time.monotonic() >= self.shared_retry_at):
             size = region_size(guest.settings.get("shared_size"))
-            endpoint = shared_endpoint(guest.vm)
+            endpoint = shared_endpoint(guest.vm, guest.settings.get("shared_device", "ivshmem"))
             if endpoint and size:
                 self.shared_probe = SharedFrameSession(endpoint, size)
                 self.shared_probe.start()
         if self.want_console and guest and self.session is None and time.monotonic() >= self.retry_at:
             if self.shared_mode and guest.managed and guest.present:
                 size = region_size(guest.settings.get("shared_size"))
-                endpoint = shared_endpoint(guest.vm)
+                endpoint = shared_endpoint(guest.vm, guest.settings.get("shared_device", "ivshmem"))
                 if endpoint and size and guest.settings.get("shared_view") == "managed":
                     self.open_shared_display(endpoint, size)
             elif not self.shared_mode and guest.endpoint:
                 self.open_console(guest.endpoint)
+        if (self.want_console and guest and isinstance(self.session, SharedFrameSession)
+                and self.input_session is None and time.monotonic() >= self.input_retry_at):
+            self.open_shared_input(guest)
 
     @property
     def shared_mode(self):
@@ -764,7 +777,8 @@ class VMCenter(QMainWindow):
         if guest and guest.settings.get("console") == "managed":
             self.display_source.addItem("Firmware console", "console")
         if guest and guest.settings.get("shared_view") == "managed":
-            self.display_source.addItem("Shared GPU display", "shared")
+            gpu = guest.settings.get("shared_device", guest.settings.get("shared_source")) == "gpu"
+            self.display_source.addItem("VirtIO GPU display" if gpu else "Shared GPU display", "shared")
         self.display_source.blockSignals(False)
         self.display_source.setEnabled(self.display_source.count() > 1)
         if guest:
@@ -812,7 +826,7 @@ class VMCenter(QMainWindow):
             "shared_view" if self.shared_mode else "console") == "managed")
         self.connect_button.setEnabled(console)
         self.connect_button.setText("Disconnect" if self.want_console else "Connect")
-        self.cad_button.setEnabled(self.session is not None and not self.shared_mode)
+        self.cad_button.setEnabled(self.canvas.session is not None)
         self.compression.setEnabled(not self.shared_mode and console)
         if not self.session:
             if not guest:
@@ -844,6 +858,7 @@ class VMCenter(QMainWindow):
     def open_console(self, endpoint):
         self.session = ConsoleSession(endpoint, self.compression.isChecked())
         self.canvas.session = self.session
+        self.canvas.scaled_input = False
         self.last_rates = (0, 0, time.monotonic())
         self.canvas.notice = "Connecting to console…"
         self.canvas.update()
@@ -853,19 +868,47 @@ class VMCenter(QMainWindow):
 
     def open_shared_display(self, endpoint, size):
         self.session = SharedFrameSession(endpoint, size)
-        # Physical passthrough HID or the GPU stream handles input; the
-        # shared frame device is opened read-only by this unprivileged GUI.
         self.canvas.session = None
+        guest = self.current_guest()
+        self.open_shared_input(guest)
         self.last_rates = (0, 0, time.monotonic())
-        self.canvas.notice = "Waiting for the guest capture producer…"
+        self.canvas.notice = ("Waiting for the guest VirtIO GPU scanout…"
+                              if guest and guest.settings.get("shared_device") == "gpu"
+                              else "Waiting for the guest capture producer…")
         self.canvas.update()
         self.display_timer.setInterval(4)
         self.session.start()
         self.update_controls()
 
+    def open_shared_input(self, guest, firmware=None):
+        # VirtIO scanout accepts input through the authenticated firmware
+        # console and its USB tablet/keyboard. IVSHMEM guests can use
+        # exclusive physical HID devices or the GPU stream instead.
+        if (guest and guest.settings.get("shared_device") == "gpu" and guest.endpoint):
+            if firmware is None:
+                firmware = ConsoleSession(guest.endpoint, display=False)
+                firmware.start()
+            else:
+                firmware.input_only()
+            self.input_session = firmware
+            self.canvas.session = firmware
+            self.canvas.scaled_input = True
+            self.update_controls()
+        elif firmware is not None:
+            firmware.stop()
+
+    def close_shared_input(self):
+        if self.input_session is not None:
+            self.canvas.release_input()
+            self.input_session.stop()
+            self.input_session = None
+            self.canvas.session = None
+            self.canvas.scaled_input = False
+
     def disconnect_console(self, clear=True):
         self.want_console = False
         self.canvas.release_input()
+        self.close_shared_input()
         if self.session is not None:
             self.session.stop()
             self.session = None
@@ -873,7 +916,9 @@ class VMCenter(QMainWindow):
             self.shared_probe.stop()
             self.shared_probe = None
         self.shared_retry_at = 0.0
+        self.input_retry_at = 0.0
         self.canvas.session = None
+        self.canvas.scaled_input = False
         self.display_timer.setInterval(16)
         self.console_status.setText("Disconnected")
         if clear:
@@ -899,11 +944,11 @@ class VMCenter(QMainWindow):
             ready = self.shared_probe.snapshot()
             if ready.frame is not None and self.shared_probe.is_alive():
                 self.canvas.release_input()
-                if self.session is not None:
-                    self.session.stop()
+                firmware = self.session
                 self.session = self.shared_probe
                 self.shared_probe = None
                 self.canvas.session = None
+                self.open_shared_input(self.current_guest(), firmware)
                 self.canvas.show_frame(ready.frame)
                 self.last_rates = (ready.updates, ready.wire_bytes, time.monotonic())
                 self.display_timer.setInterval(4)
@@ -913,11 +958,40 @@ class VMCenter(QMainWindow):
                 self.shared_retry_at = time.monotonic() + 2
         if self.session is None:
             return
+        if self.input_session is not None and not self.input_session.is_alive():
+            self.close_shared_input()
+            self.input_retry_at = time.monotonic() + 2
+            self.update_controls()
         snapshot = self.session.snapshot()
+        guest = self.current_guest()
+        if (isinstance(self.session, SharedFrameSession) and not snapshot.connected
+                and self.display_source.currentData() == "auto" and guest and guest.endpoint):
+            self.canvas.release_input()
+            self.shared_probe = self.session
+            self.session = None
+            firmware = self.input_session
+            self.input_session = None
+            self.canvas.session = None
+            self.canvas.scaled_input = False
+            self.canvas.clear_frame()
+            if firmware is not None and firmware.is_alive():
+                self.session = firmware
+                self.canvas.session = firmware
+                firmware.resume_display()
+                self.last_rates = (0, 0, time.monotonic())
+                self.canvas.notice = "Returning to firmware console…"
+                self.display_timer.setInterval(16)
+                self.update_controls()
+            else:
+                self.open_console(guest.endpoint)
+            return
         if snapshot.frame is not None:
             self.canvas.show_frame(snapshot.frame)
+        elif self.shared_mode and not snapshot.connected and not self.canvas.image.isNull():
+            self.canvas.clear_frame()
         notice = "" if snapshot.connected and not self.canvas.image.isNull() else snapshot.message
-        if self.shared_mode and snapshot.connected and snapshot.age > 2:
+        if (self.shared_mode and snapshot.connected and snapshot.age > 2 and
+                guest and guest.settings.get("shared_device", "ivshmem") != "gpu"):
             notice = "Waiting for the next captured frame…"
         if notice != self.canvas.notice:
             self.canvas.notice = notice
@@ -930,7 +1004,8 @@ class VMCenter(QMainWindow):
             if snapshot.connected:
                 if self.shared_mode:
                     transport = (f"{mbps / 8:.1f} MB/s shared   ·   "
-                                 f"{snapshot.dropped} skipped frames   ·   View only")
+                                 f"{snapshot.dropped} skipped frames   ·   "
+                                 f"{'Console input' if self.input_session else 'View only'}")
                 else:
                     transport = (f"{mbps:.1f} Mb/s   ·   "
                                  f"{'Zlib' if self.compression.isChecked() else 'Raw'}")
@@ -940,7 +1015,9 @@ class VMCenter(QMainWindow):
             self.last_rates = (snapshot.updates, snapshot.wire_bytes, time.monotonic())
         if not self.session.is_alive():
             self.canvas.release_input()
+            self.close_shared_input()
             self.canvas.session = None
+            self.canvas.scaled_input = False
             self.session = None
             self.retry_at = time.monotonic() + 2
             self.console_status.setText(snapshot.message)

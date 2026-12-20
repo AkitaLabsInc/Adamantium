@@ -19,7 +19,7 @@ root_required()
 
 usage()
 {
-	fail 'usage: desktopctl status|devices|radios|wifi status|wifi scan interface|wifi reconnect interface|wifi recover interface|ble-scan node [auto|legacy|extended|coded [interval window [duplicates]]]|vm-cache|audio|audio-stats|audio-latency [auto|frames]|graphics|updates|upgrade|sleep [--guests]|hibernate [--guests]|sleep-status|sleep-recover|wake-report|vm profile|vm-start profile|vm-check profile|vm-log profile|vm-recover vm-name|vm-agent vm-name action'
+	fail 'usage: desktopctl status|devices|radios|wifi status|wifi capabilities interface|wifi scan interface|wifi reconnect interface|wifi recover interface|ble-status node|ble-scan node [auto|legacy|extended|coded [interval window [duplicates]]]|vm-cache|audio|audio-stats|audio-latency [auto|frames]|graphics|updates|upgrade|sleep [--guests]|hibernate [--guests]|sleep-status|sleep-recover|wake-report|vm profile|vm-start profile|vm-check profile|vm-log profile|vm-recover vm-name|vm-agent vm-name action'
 }
 
 known_wlan()
@@ -141,6 +141,17 @@ wifi)
 		[ "$#" -le 2 ] || usage
 		wifi_status
 		;;
+	capabilities)
+		[ "$#" -eq 3 ] || usage
+		ifconfig -g wlan | grep -Fxq -- "$3" || fail 'select a current wireless interface'
+		ifconfig -v "$3" list caps
+		ifconfig -v "$3" list chan
+		ifconfig -v "$3" list regdomain
+		for capability in modes key_mgmt; do
+			printf '\nSupplicant %s\n' "$capability"
+			timeout 3 wpa_cli -i "$3" get_capability "$capability" 2>/dev/null || :
+		done
+		;;
 	scan|reconnect|recover)
 		[ "$#" -eq 3 ] || usage
 		root_required
@@ -156,6 +167,20 @@ wifi)
 		;;
 	*) usage ;;
 	esac
+	;;
+ble-status)
+	[ "$#" -eq 2 ] || usage
+	case "$2" in
+	''|.|..|-*|*[!a-zA-Z0-9_.-]*) fail 'invalid Bluetooth controller name' ;;
+	esac
+	hccontrol -n "$2" read_local_version_information
+	for command in le_read_local_supported_features le_read_all_local_supported_features \
+	    le_read_supported_states le_read_maximum_data_length le_read_suggested_data_length; do
+		printf '\n%s\n' "$command"
+		hccontrol -n "$2" "$command" || :
+	done
+	printf '\nController ACL and ISO buffer sizes\n'
+	hccontrol -n "$2" le_read_buffer_size -v 2 || hccontrol -n "$2" le_read_buffer_size
 	;;
 ble-scan)
 	case "$#" in 2|3|5|6) ;; *) usage ;; esac

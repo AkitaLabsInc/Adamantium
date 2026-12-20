@@ -1049,18 +1049,20 @@ usb_error_t
 usbd_set_alt_interface_index(struct usb_device *udev,
     uint8_t iface_index, uint8_t alt_index)
 {
-	struct usb_interface *iface = usbd_get_iface(udev, iface_index);
+	struct usb_interface *iface;
 	usb_error_t err;
-	uint8_t do_unlock;
+	uint8_t do_unlock, previous_alt;
 
 	/* Prevent re-enumeration */
 	do_unlock = usbd_enum_lock(udev);
+	iface = usbd_get_iface(udev, iface_index);
 
-	if (iface == NULL) {
+	if (iface == NULL || alt_index >= iface->num_altsetting) {
 		err = USB_ERR_INVAL;
 		goto done;
 	}
-	if (iface->alt_index == alt_index) {
+	previous_alt = iface->alt_index;
+	if (previous_alt == alt_index) {
 		/* 
 		 * Optimise away duplicate setting of
 		 * alternate setting in USB Host Mode!
@@ -1082,12 +1084,19 @@ usbd_set_alt_interface_index(struct usb_device *udev,
 	}
 	if (iface->alt_index != alt_index) {
 		/* the alternate setting does not exist */
+		(void)usb_config_parse(udev, iface_index, previous_alt);
 		err = USB_ERR_INVAL;
 		goto done;
 	}
 
 	err = usbd_req_set_alt_interface_no(udev, NULL, iface_index,
 	    iface->idesc->bAlternateSetting);
+	if (err != 0) {
+		/* Restore the software endpoint layout after a failed request. */
+		if (usb_config_parse(udev, iface_index, previous_alt) == 0)
+			(void)usbd_req_set_alt_interface_no(udev, NULL, iface_index,
+			    iface->idesc->bAlternateSetting);
+	}
 
 done:
 	if (do_unlock)
@@ -1467,6 +1476,10 @@ usb_probe_and_attach(struct usb_device *udev, uint8_t iface_index)
 	}
 	/* Prevent re-enumeration */
 	do_unlock = usbd_enum_lock(udev);
+	/* A root-managed raw-device session owns every interface, including
+	 * interfaces exposed by later SET_CONFIGURATION/SET_INTERFACE requests. */
+	if (udev->passthrough)
+		goto done;
 
 	if (udev->curr_config_index == USB_UNCONFIG_INDEX) {
 		/* do nothing - no configuration has been set */
@@ -2829,9 +2842,10 @@ usb_fifo_free_wrap(struct usb_device *udev,
 				 */
 				continue;
 			}
-			if ((f->dev_ep_index == 0) &&
-			    (f->fs_ep_max == 0)) {
-				/* no need to free this FIFO */
+			if (f->dev_ep_index == 0) {
+				/* Preserve the USBFS control FIFO on an interface-only
+				 * change. usb_config_parse() rejects any still-open
+				 * transfer for an endpoint in the target interface. */
 				continue;
 			}
 		} else if (iface_index == USB_IFACE_INDEX_ANY) {

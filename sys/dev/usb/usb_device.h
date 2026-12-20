@@ -245,6 +245,7 @@ struct usb_device {
 	uint8_t next_config_index;	/* used by USB_RE_ENUM_SET_CONFIG */
 	uint8_t	curr_config_index;	/* current configuration index */
 	uint8_t	curr_config_no;		/* current configuration number */
+	uint8_t passthrough;		/* raw device ownership; enum_sx protects */
 	uint8_t	depth;			/* distance from root HUB */
 	uint8_t	port_index;		/* parent HUB port index */
 	uint8_t	port_no;		/* parent HUB port number */

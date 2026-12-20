@@ -88,6 +88,7 @@
 #include "vmm_stat.h"
 #include "vmm_lapic.h"
 #include "x86.h"
+#include "intel/vmx.h"
 
 #include "io/ppt.h"
 #include "io/iommu.h"
@@ -459,7 +460,24 @@ vm_reset(struct vm *vm)
 int
 vm_map_mmio(struct vm *vm, vm_paddr_t gpa, size_t len, vm_paddr_t hpa)
 {
-	return (vmm_mmio_alloc(vm_vmspace(vm), gpa, len, hpa));
+	return (vmm_mmio_alloc(vm_vmspace(vm), gpa, len, hpa,
+	    VM_MEMATTR_UNCACHEABLE));
+}
+
+bool
+vm_ppt_wc_supported(void)
+{
+	return (pmap_is_valid_memattr(kernel_pmap, VM_MEMATTR_WRITE_COMBINING) &&
+	    (vmm_is_svm() || (vmm_is_intel() && vmx_have_guest_pat)));
+}
+
+int
+vm_map_mmio_wc(struct vm *vm, vm_paddr_t gpa, size_t len, vm_paddr_t hpa)
+{
+	if (!vm_ppt_wc_supported())
+		return (EOPNOTSUPP);
+	return (vmm_mmio_alloc(vm_vmspace(vm), gpa, len, hpa,
+	    VM_MEMATTR_WRITE_COMBINING));
 }
 
 int

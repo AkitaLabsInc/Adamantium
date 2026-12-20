@@ -129,6 +129,10 @@ class ConsoleTests(PeerTest):
                 payload = compressor.compress(b"\x99" * 16) + compressor.flush(zlib.Z_SYNC_FLUSH)
                 fragmented(sock, struct.pack(">BBHHHHHiI", 0, 0, 1, 0, 0, 2, 2, 6,
                                              len(payload)) + payload)
+                self.assertEqual(exact(sock, 10)[1], 1)
+                self.assertEqual(struct.unpack(">BBHHHH", exact(sock, 10)), (3, 0, 0, 0, 2, 2))
+                fragmented(sock, struct.pack(">BBHHHHHi", 0, 0, 1, 0, 0, 2, 2, 0)
+                           + b"\x42" * 16)
                 self.assertTrue(third_ready.wait(5))
 
             peer = self.peer(server, conn)
@@ -136,7 +140,7 @@ class ConsoleTests(PeerTest):
             self.assertEqual(first.pixels, bytes(range(48)))
             client.key(0x61, True)
             client.key(0x61, False)
-            client.pointer(2, 1, 1)
+            client.pointer_scaled(4, 2, 8, 6, 1)
             client.pointer(2, 1, 0)
             first_ready.set()
             second = self.wait_frame(client, 2)
@@ -145,6 +149,9 @@ class ConsoleTests(PeerTest):
             second_ready.set()
             last = self.wait_frame(client, 4)
             self.assertEqual((last.width, last.height, last.pixels), (2, 2, b"\x99" * 16))
+            client.input_only()
+            client.resume_display()
+            self.assertEqual(self.wait_frame(client, 5).pixels, b"\x42" * 16)
             third_ready.set()
             self.finish_peer(peer)
             client.stop()
@@ -233,14 +240,25 @@ class ViewerTests(unittest.TestCase):
         from vmcenter import QApplication, Guest, VMCenter
 
         class Console:
-            def __init__(self, *args):
+            def __init__(self, *args, **kwargs):
                 self.stopped = False
+                self.input_mode = False
+                self.points = []
 
             def start(self):
                 pass
 
             def stop(self):
                 self.stopped = True
+
+            def input_only(self):
+                self.input_mode = True
+
+            def resume_display(self):
+                self.input_mode = False
+
+            def pointer_scaled(self, *args, **kwargs):
+                self.points.append(args)
 
             def snapshot(self):
                 return Status(True, "", 0, 0, None)
@@ -252,32 +270,52 @@ class ViewerTests(unittest.TestCase):
             def __init__(self, *args):
                 super().__init__()
                 self.frame = Frame(2, 2, b"\x00\x00\xff\xff" * 4)
+                self.connected = True
 
             def snapshot(self):
                 frame, self.frame = self.frame, None
-                return SharedStatus(True, "", 1, 16, frame, 0, 0)
+                return SharedStatus(self.connected, "", 1, 16, frame, 0, 0)
 
         class Window(VMCenter):
             def refresh_metrics(self):
                 pass
 
         app = QApplication.instance() or QApplication([])
-        guest = Guest("profile/gaming", "cachyos", "gaming",
-                      {"console": "managed", "shared_view": "managed",
-                       "shared_size": str(64 * 1024 ** 2)}, (), (), True,
-                      "running", True, Path("/tmp/console.sock"))
-        with patch("vmcenter.ConsoleSession", Console), patch("vmcenter.SharedFrameSession", Shared), \
-                patch("vmcenter.shared_endpoint", return_value=Path("/tmp/shared")):
-            window = Window("gaming", discovery=lambda: [guest])
-            firmware = window.session
-            self.assertIsInstance(firmware, Console)
-            self.assertFalse(window.shared_mode)
-            window.display_update()
-            self.assertTrue(firmware.stopped)
-            self.assertTrue(window.shared_mode)
-            self.assertEqual(window.canvas.image.width(), 2)
-            self.assertFalse(window.cad_button.isEnabled())
-            window.close()
+        for source in ("ivshmem", "gpu"):
+            with self.subTest(source=source):
+                guest = Guest("profile/gaming", "cachyos", "gaming",
+                              {"console": "managed", "shared_view": "managed",
+                               "shared_device": source, "shared_size": str(64 * 1024 ** 2)},
+                              (), (), True, "running", True, Path("/tmp/console.sock"))
+                with patch("vmcenter.ConsoleSession", Console), patch("vmcenter.SharedFrameSession", Shared), \
+                        patch("vmcenter.shared_endpoint", return_value=Path("/tmp/shared")) as endpoint:
+                    window = Window("gaming", discovery=lambda: [guest])
+                    firmware = window.session
+                    self.assertIsInstance(firmware, Console)
+                    self.assertFalse(window.shared_mode)
+                    window.display_update()
+                    endpoint.assert_called_with("cachyos", source)
+                    self.assertEqual(firmware.stopped, source == "ivshmem")
+                    self.assertTrue(window.shared_mode)
+                    self.assertEqual(window.canvas.image.width(), 2)
+                    self.assertEqual(window.cad_button.isEnabled(), source == "gpu")
+                    if source == "gpu":
+                        self.assertTrue(firmware.input_mode)
+                        window.canvas.send_pointer(1, 0, 1)
+                        self.assertEqual(firmware.points, [(1, 0, 2, 2, 1)])
+                        scanout = window.session
+                        scanout.connected = False
+                        window.display_update()
+                        self.assertIs(window.session, firmware)
+                        self.assertFalse(firmware.input_mode)
+                        self.assertIs(window.shared_probe, scanout)
+                        scanout.connected = True
+                        scanout.frame = Frame(2, 2, b"\x33" * 16)
+                        window.display_update()
+                        self.assertIs(window.session, scanout)
+                        self.assertTrue(firmware.input_mode)
+                    window.close()
+                    self.assertTrue(firmware.stopped)
 
     def test_stream_arguments(self):
         from vmcenter import stream_args

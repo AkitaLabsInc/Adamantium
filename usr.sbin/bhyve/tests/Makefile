@@ -6,6 +6,12 @@ ATF_TESTS_SH+=	bhyve_test
 
 PLAIN_TESTS_C+=	virtio_pci_test block_if_test netmap_tx_test ivshmem_test
 PLAIN_TESTS_C+=	xhci_transfer_test
+PLAIN_TESTS_C+=	virtio_gpu_test
+SRCS.virtio_gpu_test=	virtio_gpu_test.c iov.c
+CFLAGS.virtio_gpu_test=	-I${SRCTOP}/usr.sbin/bhyve -I${SRCTOP}/sys \
+	-I${SRCTOP}/share/examples/bhyve -ffunction-sections -fdata-sections
+LDFLAGS.virtio_gpu_test=	-Wl,--gc-sections
+LIBADD.virtio_gpu_test=	pthread util
 SRCS.xhci_transfer_test=	xhci_transfer_test.c usb_emul.c
 CFLAGS.xhci_transfer_test=	-I${SRCTOP}/usr.sbin/bhyve -I${SRCTOP}/sys \
 	-I${SRCTOP}/sys/dev/usb/controller -ffunction-sections -fdata-sections
@@ -13,6 +19,7 @@ LDFLAGS.xhci_transfer_test=	-Wl,--gc-sections
 LIBADD.xhci_transfer_test=	pthread
 SRCS.netmap_tx_test=	netmap_tx_test.c iov.c
 CFLAGS.netmap_tx_test=	-I${SRCTOP}/usr.sbin/bhyve -I${SRCTOP}/sys
+SRCS.ivshmem_test=	ivshmem_test.c display_mem.c
 CFLAGS.ivshmem_test=	-I${SRCTOP}/usr.sbin/bhyve -I${SRCTOP}/sys
 LIBADD.ivshmem_test=	util
 .if ${MK_USB} != "no"

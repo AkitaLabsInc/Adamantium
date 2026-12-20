@@ -19,7 +19,7 @@ input device through the guest, GPU, display and audio output.
 | [PC-Optimization-Hub](https://github.com/BoringBoredom/PC-Optimization-Hub) collects frame-time, input, audio and Windows scheduling measurement tools. | Use matching native and guest driver, display, polling and game settings. Capture frame-time tails, HID report timing, audio underruns and input-to-photon latency. Apply Windows-specific tuning inside a Windows guest when testing it. |
 | [FastBinaryEncoding](https://github.com/chronoxor/FastBinaryEncoding) defines binary layouts for efficient interprocess communication. | Use a fixed, versioned, little-endian frame header and naturally aligned counters. Validate sizes and sequence numbers in the native reader. This keeps high-rate display data in the shared region without JSON serialization. |
 | [Backhaul](https://github.com/Musixal/Backhaul) exposes reverse-tunnel transports, connection parameters and buffering controls. | Use direct host-to-guest TAP or physical NIC paths for latency-sensitive traffic. Remote access can use optional tunneling with bounded buffers, timeouts and measured RTT. Test queue buildup and head-of-line delay. |
-| [USBridge-Remote](https://github.com/USBridge-Technologies/USBridge-Remote) combines guest streaming and USB device forwarding. | Expose a single physical USB device through xHCI and its guest-native driver, with explicit ownership and recovery. The whole PCI controller is the path for the highest-end VR, isochronous and USB stream requirements. |
+| [USBridge-Remote](https://github.com/USBridge-Technologies/USBridge-Remote) combines guest streaming and USB device forwarding. | Expose a single physical USB device through xHCI and its guest-native driver, with exclusive ownership and recovery across configuration changes. Pipeline isochronous transfers with two bounded lanes per endpoint and publish completions in guest order. Test the whole PCI controller for the highest-end VR and bulk-stream requirements. |
 | [ScaleCube Services](https://github.com/scalecube/scalecube-services) uses asynchronous service communication and reactive backpressure. | Bound outstanding work and recover each VM independently. The profile registry, guest-agent handoff and sleep journal preserve exclusive resources and restart intent even during failures. |
 | [Open-Local](https://github.com/alibaba/open-local) integrates local volumes, scheduling, snapshots, capacity and metrics. | Reserve storage and memory across concurrent guests, keep game data on local ZFS pools, and combine per-volume read working sets with ARC metrics. Benchmark raw zvol and file-backed storage under the same workload, including flush and discard behaviour. |
 
@@ -28,10 +28,20 @@ input device through the guest, GPU, display and audio output.
 - Direct physical GPU, USB controller and NIC assignment, with a separate
   management link. Keep the GPU's allocated BARs, IOMMU mappings and interrupt
   routing correct through repeated guest shutdowns and crash recovery.
-- Native xHCI single-device assignment where the device's currently active
-  configuration suffices. This removes a network-proxy hop for compatible
-  HID, bulk and interrupt devices. The USB backend copies between bounded
-  host buffers and guest DMA under controller ownership.
+  Measure the opt-in cache policy for a complete prefetchable GPU aperture
+  with the guest driver's PAT setting. [Intel system programming reference](https://www.intel.com/content/dam/support/us/en/documents/processors/pentium4/sb/253669.pdf).
+- Native xHCI single-device assignment with managed physical configuration,
+  alternate settings and asynchronous transfers. The USB backend copies
+  between bounded host buffers and guest DMA under controller ownership.
+  The isochronous path schedules bounded packet batches with a monotonic
+  microframe clock, reports missed service and preserves guest event order.
+  Measure actual packet timing, jitter, underruns and the remaining physical
+  frame-phase differences. [xHCI specification](https://cdrdv2-public.intel.com/625472/625472_xHCI_Rev1_2b.pdf).
+- Modern VirtIO GPU 2D with bounded resource storage, protocol fences,
+  flush-driven scanout updates and a native cursor. Establish Linux driver
+  compatibility and copy/presentation timing before integrating a 3D renderer.
+  [VirtIO GPU specification](https://docs.oasis-open.org/virtio/virtio/v1.3/virtio-v1.3.html),
+  [QEMU GPU rendering backends](https://www.qemu.org/docs/master/system/devices/virtio-gpu.html).
 - Local shared GPU display with the latest-frame IVSHMEM protocol, native Qt
   presentation and no video encode/decode stage. Measure CPU readback and
   copies at 1080p, 1440p and 4K. Physical display output and the accelerated
@@ -58,10 +68,10 @@ and resolution, input device and polling mode, and active host workloads.
 | Workload | Measures |
 | --- | --- |
 | CachyOS game on direct GPU, shared display and Moonlight | Frame time p50/p95/p99/p99.9 and maximum, sustained FPS, skipped/presented frames, capture/encode/decode timing |
-| HID and VR | Native versus guest report intervals, missed/late reports, external input-to-photon timing, headset compositor missed frames |
+| HID and VR | Native versus guest report intervals, missed/late reports, isochronous packet status and jitter, external input-to-photon timing, headset compositor missed frames |
 | Shared memory | Fixed-rate request deadlines, miss rate, scheduled latency, actual round trip and frame copy bandwidth |
 | Audio | Actual OSS buffer geometry, PipeWire graph period/rate and ERR counters, recording dropouts, audio loopback RTT |
-| Guest NIC and wireless gateway | TCP throughput, UDP throughput/jitter/loss, RTT tails under simultaneous game and disk traffic, real negotiated radio capabilities |
+| Guest NIC and wireless gateway | TCP throughput, UDP throughput/jitter/loss, RTT tails under simultaneous game and disk traffic, actual Wi-Fi bands and channels, BLE PHY/data-length capabilities and negotiated connection parameters |
 | ZFS and VM disk | fio per-job completion latency tails, IOPS, throughput, cold/warm launches, ARC hits, reclaim, host memory headroom, and concurrent guest effects |
 | Power and PCI/USB recovery | At least 100 controlled sleep/wake and guest power cycles, kernel counters, device inventories, agent readiness, recovery journal completion and restored driver identity |
 

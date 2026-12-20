@@ -42,25 +42,38 @@ results required before declaring the workstation production-ready.
   interrupt moderation.
 - [ ] IOMMU-backed device interrupt remapping into posted interrupt
   descriptors where hardware permits it. Measure the existing APICv/AVIC
-  fast paths first. Investigate safe write-combining of discrete GPU
-  framebuffer apertures with validated guest PAT attributes.
+  fast paths first.
+- [x] Opt-in write-combining of complete eligible GPU framebuffer BARs,
+  guest PAT validation and VMCS loading/restoration on supported Intel VMX,
+  EPT cache-type combination, idle PPT policy with eligible/active masks,
+  and profile recovery of the previous setting.
 - [x] Single USB device assignment through xHCI for the active physical
   configuration, control/bulk/interrupt transfers, asynchronous cancellation
   and disconnect. Validate TD addresses and lengths, publish transfer events
   in order, and journal USB driver handoff by physical plug generation.
-- [ ] Extend physical USB coverage to configuration changes, alternate
-  settings, isochronous packet scheduling, bulk streams, USB 3.2 speeds,
-  physical reset and identity-safe automatic reattachment. Validate VR and
-  advanced controller features on real hardware.
+- [x] Exclusive managed USB claim across configuration changes, original
+  configuration/alternate-interface recovery, interface-local native libusb
+  alternate-setting changes and SuperSpeedPlus speed/lane reporting.
+- [x] Two independent bounded isochronous transfer lanes per endpoint,
+  monotonic xHCI frame clock, explicit frame lead/late detection, ordered
+  packet completions, cancellation, event-ring backpressure and event
+  interrupt suppression for block-event-interrupt TDs.
+- [ ] Extend physical USB coverage to bulk streams, precise physical/virtual
+  microframe synchronization, physical reset and identity-safe automatic
+  reattachment. Validate VR and advanced controller features on real hardware.
 - [x] NVIDIA-aware configuration readiness checks, bounded reset waits,
   verified PCI power transitions, recorded reset mechanism/error and
   multifunction link recovery.
 - [ ] GPU-specific reset paths for NVIDIA Ampere and newer architectures,
   including FLR support where exposed, power-state and firmware recovery,
   multifunction devices and repeated VM termination without host reboot.
-- [ ] Accelerated VirtIO GPU for lightweight guests. Implement resource
-  mapping, rendering/presentation, scanout, fences and guest-driver protocols
-  before selecting a shared renderer backend.
+- [x] Modern VirtIO GPU 2D for lightweight guests with bounded resources,
+  fragmented backing, fenced transfers, flush, cropped scanout, composited
+  cursor and a rate-limited private host-local scanout. Support profile
+  selection and automatic firmware/GPU display switching with console
+  keyboard and tablet input retained across resolution changes.
+- [ ] Accelerated VirtIO GPU 3D (VirGL/Venus), including renderer isolation,
+  resource sharing, host GPU synchronization and guest-driver validation.
 - [x] Accelerated guest display integration through Sunshine inside the
   guest and the native Moonlight client with codec, decoder, display/audio
   options, HDR requests, frame pacing and performance overlay.
@@ -104,8 +117,9 @@ results required before declaring the workstation production-ready.
   variables, cache hints, input devices and network endpoints, with canonical
   path and inode checks. Shared read-only media and file-backed disk/UEFI
   advisory locking protect cooperating concurrent launches.
-- [x] Account for IVSHMEM device-memory allocation in host admission and
-  ARC warming budgets. Cache warming takes a shared lock on regular disks.
+- [x] Account for IVSHMEM and VirtIO GPU scanout, resource and image memory in
+  host admission and ARC warming budgets. Cache warming takes a shared lock
+  on regular disks.
 - [ ] Host resource broker coordinating multiple VMs, jails and desktop
   workloads. Track admission/reservations for concurrent starts, per-domain
   memory pressure, CPU ownership/topology, and I/O prioritization.
@@ -164,6 +178,11 @@ results required before declaring the workstation production-ready.
 - [x] Bluetooth version recognition through Core 7.0, extended controller
   feature queries, legacy and extended LE scans, coded PHY option, bounded
   command/scan waits and length-checked advertising decoders.
+- [x] Bluetooth LE controller data-length and buffer diagnostics, negotiated
+  PHY reporting, configurable default PHY and suggested TX payload/duration,
+  including the Bluetooth 7.0 HDT data-length command variants. Validate
+  HCI reply lengths and restrict controller-changing commands to privileged
+  access. Provide desktopctl controller status and Wi-Fi capability inventory.
 - [x] Automatic LE scan-mode selection from controller feature bits and
   serialized desktop-managed scans per Bluetooth controller.
 - [x] Configurable LE scan interval/window and duplicate report filtering,
@@ -179,6 +198,8 @@ results required before declaring the workstation production-ready.
   Meshtastic CLI launcher, plus serial access via the dialer group.
 - [x] Dedicated Linux radio gateway profile, private Ethernet bridge
   provisioning and NetworkManager-based routed guest connectivity.
+- [x] LinuxKPI channel/frequency conversions for 6 GHz, including channel 2,
+  60 GHz and conventional 4.9 GHz channel numbering.
 - [ ] Complete native HE (Wi-Fi 6), 6 GHz (Wi-Fi 6E), EHT (Wi-Fi 7), MLO
   and S1G (HaLow) support in net80211 and LinuxKPI with regulatory, channel,
   rate, authentication, aggregation and driver validation.
@@ -189,7 +210,7 @@ results required before declaring the workstation production-ready.
 - [ ] Wireless roaming, captive portals, connection credential management,
   WPA3 and multi-adapter selection validation across supported Wi-Fi drivers.
 - [ ] Bluetooth SMP/GATT, HID over GATT, Secure Simple Pairing, LE Audio,
-  Bluetooth 7.0 higher-rate PHY and connection feature integration, audio
+  Bluetooth 7.0 HDT data path and connection feature integration, audio
   codecs, DualSense full features and reliable reconnect on wake.
 - [ ] Audio backend testing and improvements for USB audio, multiple channels,
   low-period real-time graphs, JACK, microphone, Bluetooth and screen capture.
@@ -278,6 +299,13 @@ results required before declaring the workstation production-ready.
   input delivery during idle updates, guest-agent synchronization and
   shutdown errors, Qt viewer selection and Moonlight argument construction
   using synthetic peers. Render VM Center offscreen.
+- [x] Cross-build the modern VirtIO GPU, write-combining VMM and PPT changes,
+  USB core/libusb, xHCI/hostusb, LinuxKPI WLAN and LE command updates, including
+  snapshot-enabled VMX, xHCI and bhyve objects. Run sanitizer-backed fenced GPU
+  command and scanout invalidation tests, ordered isochronous packet and frame
+  scheduling checks, mock HCI PHY/data-length commands, LinuxKPI channel tests,
+  and profile interrupt/BAR-policy and USB recovery checks. Exercise viewer
+  switching and firmware refresh on a synthetic console with local input.
 - [ ] On installed FreeBSD, exercise the native console through firmware,
   guest installation, resize, disconnect, reconnect, guest reboot and
   malformed-client recovery. Verify wheel-only console permissions,
@@ -291,6 +319,11 @@ results required before declaring the workstation production-ready.
   verify frame and probe data integrity, reboot and BAR-remap behavior,
   memory headroom and isolation from other guests. Benchmark the latest-frame
   protocol and compare GPU readback/capture/presentation with direct output.
+- [ ] Boot the modern VirtIO GPU in CachyOS, Fedora and Debian; test compositor
+  output selection, mode changes, cursor, fences, memory exhaustion, resets,
+  automatic viewer switching and shared display input. Exercise GPU BAR
+  write-combining with supported NVIDIA/AMD hardware and compare actual
+  framebuffer and PCIe bandwidth, frame times and reset behavior.
 
 - [ ] Boot and install an amd64 desktop image from this source tree on actual
   FreeBSD hardware with the selected GPU driver and package repository.

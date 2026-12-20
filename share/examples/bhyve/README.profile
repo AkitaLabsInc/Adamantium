@@ -143,6 +143,22 @@ to host CPU 0 during the guest session. The previous PPT interrupt affinity
 is recorded and restored. A CPU value of -1 selects automatic interrupt
 routing. Binding support depends on the host interrupt controller.
 
+An explicitly selected prefetchable display-device BAR can use write-combining
+instead of the default uncached host MMIO mapping. Inspect the actual GPU
+BARs and the eligible mask using pciconf -lb and dev.ppt.N.wc_supported.
+For example, if BAR1 is the framebuffer aperture and bit 1 is eligible:
+
+    wc_bars=pci0:2:0:0 2
+
+This is a decimal mask of BAR indices 0 to 5. The profile journals the old
+mask and restores it on shutdown or recovery. The kernel also exposes
+dev.ppt.N.wc_bars (idle-only policy) and dev.ppt.N.wc_active (mapped mask).
+The policy requires a complete prefetchable GPU memory BAR and excludes BARs
+containing MSI-X tables or pending-bit arrays. The effective cache type also
+depends on the guest driver's PAT choice and the VMM's hardware support.
+Validate GPU initialization, read/write throughput and repeated guest resets
+before enabling it for a daily gaming profile. Zero selects the default.
+
 For a single host-attached standard gamepad, mouse, keyboard or joystick, use
 the virtio-input device with the corresponding /dev/input/eventX node.  The
 host evdev device is exclusively grabbed while the VM runs.  A modern Linux
@@ -236,6 +252,48 @@ needs its own usable display adapter.
 Moonlight port: https://www.freshports.org/games/moonlight-qt/
 Sunshine setup: https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2getting__started.html
 
+VirtIO GPU 2D display
+--------------------
+
+For a development or administration VM, the modern VirtIO GPU device
+provides a single Linux-compatible 2D scanout with a host-local display.
+Choose an unused PCI slot, retaining the fbuf console and its input device:
+
+    pci.0.12.0.device=virtio-gpu
+    pci.0.12.0.width=1920
+    pci.0.12.0.height=1080
+    pci.0.12.0.size=64M
+    pci.0.12.0.resource_memory=256M
+    pci.0.12.0.fps=120
+
+The size is a power of two between 1M and 512M. Resource memory ranges
+from 16M to 1G. The preferred resolution can be up to 3840x2160 if the
+two-slot scanout region and resource pool have sufficient capacity. The fps
+setting limits publication to 1 through 240 frames per second. A frame is
+published only when the scanout or cursor changes. Guest 2D resources and
+backing lists share the bounded pool. The region, pool and separate scanout
+image are populated before bhyve releases memory admission.
+
+Add these settings to the existing profile:
+
+    console=managed
+    shared_view=managed
+    shared_source=gpu
+
+The profile enables the GPU viewer and publishes its region length. VM Center
+opens /dev/vmm.io/<vm>.gpu read-only with wheel access, follows the first valid
+scanout in Auto mode, and retains the local console connection for keyboard
+and tablet input, including after a guest resolution change. Auto returns
+to the firmware display when the scanout is disabled or reset and follows
+the next available GPU frame. Select the
+VirtIO GPU output in the guest compositor if it uses another output initially.
+The modern virtio_gpu Linux driver uses the 2D control and cursor queues,
+fenced transfers, scanout rectangles and flushes. Guest 3D rendering currently
+uses software. VirGL/Venus rendering and coordinated save/restore are future
+work. Use a passed-through GPU for gaming or GPU compute.
+
+Specification: https://docs.oasis-open.org/virtio/virtio/v1.3/virtio-v1.3.html
+
 IVSHMEM-compatible shared memory
 --------------------------------
 
@@ -263,8 +321,11 @@ process. To view the GPU-accelerated Linux desktop through VM Center, select
 a region such as 128M and add to the profile:
 
     shared_view=managed
+    shared_source=ivshmem
 
-The runner enables ivshmem.viewer and publishes the actual region length.
+The default shared_source=auto selects virtio-gpu when configured, otherwise
+ivshmem. The runner enables ivshmem.viewer when IVSHMEM is selected and
+publishes the actual region length.
 The device node is readable by wheel and writable by root. The guest
 producer and viewer implement a versioned two-slot BGRA frame protocol with
 ordered publication and sequence validation. The viewer skips stale frames
@@ -317,20 +378,34 @@ For example, after finding a device with usbconfig:
 
 Substitute the actual device identity. The managed profile reserves the
 USB address, records its plug generation and original driver mask using
-vmusb, detaches the selected device's interface drivers, and restores them
-after shutdown or recovery. If the device disappears, the journal cannot
+vmusb, records the original configuration and alternate settings, detaches
+the selected device's interface drivers, and exclusively claims it in the
+USB core. After shutdown or recovery the journal releases the claim and
+restores the native configuration, alternate settings and drivers.
+If the device disappears, the journal cannot
 reattach a replacement device at the same address. For manual bhyve use,
-release its native interface drivers before launch.
+release its native interface drivers before launch. A manually detached
+device without the managed claim uses its fixed active configuration and
+alternate setting zero.
 
-The backend queues control, interrupt and bulk transfers asynchronously
+The backend queues control, interrupt, bulk and isochronous transfers asynchronously
 using native libusb. Guest buffers stay within xHCI ownership, and only
 bounded private buffers are held by the physical transfer worker. Endpoint
 stop/reset cancels pending physical submissions, and removal updates the
-virtual port. Current device support is through SuperSpeed with the active
-physical configuration and alternate setting zero. For VR headsets,
-isochronous audio/video, USB streams and devices requiring physical
-reenumeration or alternate setting changes, assign the whole PCI USB
-controller and use its native Linux driver.
+virtual port. Managed devices support SET_CONFIGURATION and SET_INTERFACE,
+with endpoint cancellation and interface-local alternate-setting changes.
+The USB 3 root ports report SuperSpeed and SuperSpeedPlus Gen2x1, Gen1x2
+and Gen2x2 links according to the native device information.
+
+The isochronous path queues up to two batches of 32 packets per endpoint,
+publishes packet results in guest TD order, and honors event-ring backpressure.
+The guest frame counter uses a monotonic 125 us microframe clock. For explicitly
+scheduled frames, the worker submits with a bounded lead time and reports
+late packets as missed service. Exact physical-controller clock alignment,
+bulk streams, physical reset and identity-safe reenumeration need further
+work. Camera, audio, controller and VR compatibility require hardware
+testing. The complete PCI USB controller remains the preferred gaming/VR
+assignment for all native device-driver features.
 
 ZFS read working set
 --------------------
@@ -344,7 +419,8 @@ Install vmcache.py as /usr/local/sbin/vmcache or use the desktop installer.
 With cache_warm=2G in a VM profile, the runner pre-reads the hottest regions
 before the first guest boot. The tool checks that the backing store uses ZFS
 primarycache=all, coordinates with bhyve's memory admission lock, subtracts
-guest memory, any IVSHMEM allocation and the host reserve, and applies both a byte budget and a read
+guest memory, any IVSHMEM and VirtIO GPU memory allocation and the host
+reserve, and applies both a byte budget and a read
 rate limit (512 MiB/s by default). The first run learns the working set.
 Use vmcache status to inspect ARC size, hits, misses and estimated reclaimable
 memory. A missing or invalid profile is skipped. ZFS remains responsible for

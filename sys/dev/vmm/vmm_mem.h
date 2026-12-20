@@ -24,6 +24,7 @@ enum {
         VM_FRAMEBUFFER,
         VM_PCIROM,
         VM_IVSHMEM,
+        VM_GPU_SCANOUT,
         VM_MEMSEG_END
 };
 

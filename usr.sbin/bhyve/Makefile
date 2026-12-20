@@ -12,7 +12,8 @@ BHYVE_SYSDIR?=${SRCTOP}
 
 .PATH:	${.CURDIR}/${MACHINE_CPUARCH}	\
 	${SRCTOP}/sys/libkern		\
-	${SRCTOP}/sys/cam/ctl
+	${SRCTOP}/sys/cam/ctl		\
+	${SRCTOP}/share/examples/bhyve
 
 SRCS=	\
 	acpi.c			\
@@ -31,6 +32,7 @@ SRCS=	\
 	ctl_nvme_all.c		\
 	ctl_scsi_all.c		\
 	ctl_util.c		\
+	display_mem.c		\
 	hda_codec.c		\
 	iov.c			\
 	ipc.c			\
@@ -52,6 +54,7 @@ SRCS=	\
 	pci_virtio_9p.c		\
 	pci_virtio_block.c	\
 	pci_virtio_console.c	\
+	pci_virtio_gpu.c	\
 	pci_virtio_input.c	\
 	pci_virtio_net.c	\
 	pci_virtio_rnd.c	\
@@ -74,6 +77,7 @@ SRCS=	\
 	virtio.c		\
 	virtio_pci.c		\
 	vmexit.c		\
+	vmframe.c		\
 	vmgenc.c
 
 .if ${MK_BHYVE_SNAPSHOT} != "no"
@@ -100,7 +104,9 @@ SUBDIR+= gdb
 
 CFLAGS+=-I${.CURDIR}		\
 	-I${.CURDIR}/../../contrib/lib9p \
+	-I${SRCTOP}/share/examples/bhyve \
 	-I${SRCTOP}/sys
+CFLAGS.vmframe.c+= -DVMFRAME_LIBRARY
 
 LIBADD+= vmmapi md nv uvmem pthread z util sbuf cam 9p
 

@@ -30,11 +30,14 @@
 #define _USB_EMUL_H_
 
 #include <sys/nv.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <sys/linker_set.h>
 #include <pthread.h>
 
 #define	USB_MAX_XFER_BLOCKS	8
+#define	USB_ISO_BATCH_PACKETS	32
+#define	USB_ISO_BATCH_LANES	2
 
 #define	USB_XFER_OUT		0
 #define	USB_XFER_IN		1
@@ -43,6 +46,7 @@
 struct usb_hci;
 struct usb_device_request;
 struct usb_data_xfer;
+struct usb_iso_batch;
 struct vm_snapshot_meta;
 
 /* Device emulation handlers */
@@ -59,6 +63,7 @@ struct usb_devemu {
 	int	(*ue_request)(void *sc, struct usb_data_xfer *xfer);
 	int	(*ue_data)(void *sc, struct usb_data_xfer *xfer, int dir,
 	                   int epctx);
+	int	(*ue_iso)(void *sc, struct usb_iso_batch *, int dir, int epctx);
 	int	(*ue_reset)(void *sc);
 	int	(*ue_remove)(void *sc);
 	int	(*ue_stop)(void *sc);
@@ -119,9 +124,21 @@ struct usb_data_xfer {
 	int	completed;
 	uint32_t completed_bytes;
 	uint32_t residual;
+	uint32_t iso_flags;
 	int	short_reported;
 	int	short_seen;
 	pthread_mutex_t mtx;
+};
+
+/* Each isochronous guest TD represents one physical service interval. */
+struct usb_iso_batch {
+	struct usb_data_xfer packets[USB_ISO_BATCH_PACKETS];
+	int results[USB_ISO_BATCH_PACKETS];
+	unsigned int lane;
+	unsigned int count;
+	unsigned int next;
+	uint64_t start_ns;
+	bool completed;
 };
 
 enum USB_ERRCODE {
@@ -151,6 +168,7 @@ enum USB_ERRCODE {
 			(x)->head = (x)->tail = 0;			\
 			(x)->completed = 0;				\
 			(x)->completed_bytes = (x)->residual = 0;	\
+			(x)->iso_flags = 0;				\
 			(x)->short_reported = 0;			\
 			(x)->short_seen = 0;				\
 		} while (0)

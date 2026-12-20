@@ -662,63 +662,255 @@ le_set_advertising_data(int s, int argc, char *argv[])
 
 	return (OK);
 }
+/* Validate complete HCI replies, including status-only error replies. */
+static int
+le_command(int s, int ocf, const void *cp, int cp_size, void *rp, int rp_size)
+{
+	uint8_t reply[UINT8_MAX];
+	int n = sizeof(reply);
+
+	if (hci_request(s, NG_HCI_OPCODE(NG_HCI_OGF_LE, ocf), cp, cp_size,
+	    (void *)reply, &n) == ERROR)
+		return (ERROR);
+	if (n > 0 && reply[0] != 0) {
+		fprintf(stderr, "LE command %#x: %s [%#02x]\n", ocf,
+		    hci_status2str(reply[0]), reply[0]);
+		return (FAILED);
+	}
+	if (n != rp_size) {
+		errno = EMSGSIZE;
+		return (ERROR);
+	}
+	memcpy(rp, reply, rp_size);
+	return (OK);
+}
+
 static int
 le_read_buffer_size(int s, int argc, char *argv[])
 {
 	union {
-		ng_hci_le_read_buffer_size_rp 		v1;
-		ng_hci_le_read_buffer_size_rp_v2	v2;
+		ng_hci_le_read_buffer_size_rp v1;
+		ng_hci_le_read_buffer_size_rp_v2 v2;
 	} rp;
+	const char *version;
+	bool v2 = false;
+	int error;
 
-	int n, ch;
-	uint8_t v;
-	uint16_t cmd;
-
-	optreset = 1;
-	optind = 0;
-
-	/* Default to version 1*/
-	v = 1;
-	cmd = NG_HCI_OCF_LE_READ_BUFFER_SIZE;
-
-	while ((ch = getopt(argc, argv , "v:")) != -1) {
-		switch(ch) {
-		case 'v':
-			v = (uint8_t)strtol(optarg, NULL, 16);	 
-			if (v == 2) 
-				cmd = NG_HCI_OCF_LE_READ_BUFFER_SIZE_V2;
-			else if (v > 2)
-				return (USAGE);
-			break;
-		default:
-			v = 1;
-		}
+	if (argc != 0) {
+		if (argc == 2 && strcmp(argv[0], "-v") == 0)
+			version = argv[1];
+		else if (argc == 1 && strncmp(argv[0], "-v", 2) == 0)
+			version = argv[0] + 2;
+		else
+			return (USAGE);
+		if (strcmp(version, "2") == 0)
+			v2 = true;
+		else if (strcmp(version, "1") != 0)
+			return (USAGE);
 	}
+	error = le_command(s, v2 ? NG_HCI_OCF_LE_READ_BUFFER_SIZE_V2 :
+	    NG_HCI_OCF_LE_READ_BUFFER_SIZE, NULL, 0, &rp,
+	    v2 ? sizeof(rp.v2) : sizeof(rp.v1));
+	if (error != OK)
+		return (error);
 
-	n = sizeof(rp);
-	if (hci_simple_request(s, NG_HCI_OPCODE(NG_HCI_OGF_LE, cmd), 
-		(void *)&rp, &n) == ERROR)
-		return (ERROR);
-			
-	if (rp.v1.status != 0x00) {
-		fprintf(stdout, "Status: %s [%#02x]\n", 
-			hci_status2str(rp.v1.status), rp.v1.status);
-		return (FAILED);
+	printf("ACL data packet length: %u\n",
+	    le16toh(rp.v1.hc_le_data_packet_length));
+	printf("Number of ACL data packets: %u\n",
+	    rp.v1.hc_total_num_le_data_packets);
+	if (v2) {
+		printf("ISO data packet length: %u\n",
+		    le16toh(rp.v2.hc_iso_data_packet_length));
+		printf("Number of ISO data packets: %u\n",
+		    rp.v2.hc_total_num_iso_data_packets);
 	}
-
-	fprintf(stdout, "ACL data packet length: %d\n",
-		rp.v1.hc_le_data_packet_length);
-	fprintf(stdout, "Number of ACL data packets: %d\n",
-		rp.v1.hc_total_num_le_data_packets);
-
-	if (v == 2) {
-		fprintf(stdout, "ISO data packet length: %d\n",
-			rp.v2.hc_iso_data_packet_length);
-		fprintf(stdout, "Number of ISO data packets: %d\n",
-			rp.v2.hc_total_num_iso_data_packets);
-	}
-
 	return (OK);
+}
+
+static int
+le_phy_value(const char *name)
+{
+	if (strcmp(name, "1m") == 0)
+		return (NG_HCI_LE_PHY_1M);
+	if (strcmp(name, "2m") == 0)
+		return (NG_HCI_LE_PHY_2M);
+	if (strcmp(name, "coded") == 0)
+		return (NG_HCI_LE_PHY_CODED);
+	if (strcmp(name, "hdt") == 0)
+		return (NG_HCI_LE_PHY_HDT);
+	return (-1);
+}
+
+static const char *
+le_phy_name(uint8_t phy)
+{
+	switch (phy) {
+	case NG_HCI_LE_PHY_1M: return ("LE 1M");
+	case NG_HCI_LE_PHY_2M: return ("LE 2M");
+	case NG_HCI_LE_PHY_CODED: return ("LE Coded");
+	case NG_HCI_LE_PHY_HDT: return ("LE HDT");
+	default: return ("Unknown");
+	}
+}
+
+static int
+le_uint16(const char *arg, unsigned int min, unsigned int max, uint16_t *value)
+{
+	char *end;
+	unsigned long n;
+
+	errno = 0;
+	n = strtoul(arg, &end, 0);
+	if (arg[0] == '-' || end == arg || *end != '\0' || errno != 0 ||
+	    n < min || n > max)
+		return (USAGE);
+	*value = n;
+	return (OK);
+}
+
+static int
+le_read_phy(int s, int argc, char *argv[])
+{
+	ng_hci_le_read_phy_cp cp;
+	ng_hci_le_read_phy_rp rp;
+	uint16_t handle;
+	int error;
+
+	if (argc != 1 || le_uint16(argv[0], 0, 0x0eff, &handle) != OK)
+		return (USAGE);
+	cp.connection_handle = htole16(handle);
+	error = le_command(s, NG_HCI_OCF_LE_READ_PHY, &cp, sizeof(cp),
+	    &rp, sizeof(rp));
+	if (error != OK)
+		return (error);
+	if (le16toh(rp.connection_handle) != handle) {
+		errno = EPROTO;
+		return (ERROR);
+	}
+	printf("Connection handle: %u\n", handle);
+	printf("TX PHY: %s (%#x)\n", le_phy_name(rp.tx_phy), rp.tx_phy);
+	printf("RX PHY: %s (%#x)\n", le_phy_name(rp.rx_phy), rp.rx_phy);
+	return (OK);
+}
+
+static int
+le_set_default_phy(int s, int argc, char *argv[])
+{
+	ng_hci_le_set_default_phy_cp cp = {0};
+	ng_hci_status_rp rp;
+	int tx, rx;
+
+	if (argc != 1 && argc != 2)
+		return (USAGE);
+	tx = strcmp(argv[0], "auto") == 0 ? 0 : le_phy_value(argv[0]);
+	rx = argc == 1 ? tx : (strcmp(argv[1], "auto") == 0 ?
+	    0 : le_phy_value(argv[1]));
+	if (tx < 0 || rx < 0)
+		return (USAGE);
+	if (tx == 0)
+		cp.all_phys |= 1;
+	else
+		cp.tx_phys = 1U << (tx - 1);
+	if (rx == 0)
+		cp.all_phys |= 2;
+	else
+		cp.rx_phys = 1U << (rx - 1);
+	return (le_command(s, NG_HCI_OCF_LE_SET_DEFAULT_PHY, &cp, sizeof(cp),
+	    &rp, sizeof(rp)));
+}
+
+static int
+le_read_maximum_data_length(int s, int argc, char *argv[])
+{
+	ng_hci_le_read_maximum_data_length_rp_v2 rp;
+	uint8_t phy;
+	int value, error;
+
+	if (argc == 0) {
+		error = le_command(s, NG_HCI_OCF_LE_READ_MAXIMUM_DATA_LENGTH,
+		    NULL, 0, &rp.v1, sizeof(rp.v1));
+	} else if (argc == 1) {
+		value = strcmp(argv[0], "all") == 0 ? 0 : le_phy_value(argv[0]);
+		if (value < 0)
+			return (USAGE);
+		phy = value;
+		error = le_command(s, NG_HCI_OCF_LE_READ_MAXIMUM_DATA_LENGTH_V2,
+		    &phy, sizeof(phy), &rp, sizeof(rp));
+	} else
+		return (USAGE);
+	if (error != OK)
+		return (error);
+	printf("Maximum TX payload: %u octets\n", le16toh(rp.v1.max_tx_octets));
+	printf("Maximum TX time: %u us\n", le16toh(rp.v1.max_tx_time));
+	printf("Maximum RX payload: %u octets\n", le16toh(rp.v1.max_rx_octets));
+	printf("Maximum RX time: %u us\n", le16toh(rp.v1.max_rx_time));
+	if (argc == 1) {
+		printf("Maximum TX payload window: %u\n", rp.max_tx_window);
+		printf("Maximum RX payload window: %u\n", rp.max_rx_window);
+		printf("Maximum RX octets per packet: %u\n",
+		    le16toh(rp.max_rx_octets_per_packet));
+	}
+	return (OK);
+}
+
+static int
+le_read_suggested_data_length(int s, int argc, char *argv[])
+{
+	ng_hci_le_read_suggested_data_length_rp rp;
+	uint8_t phys;
+	int error;
+
+	if (argc == 0) {
+		error = le_command(s, NG_HCI_OCF_LE_READ_SUGGESTED_DATA_LENGTH,
+		    NULL, 0, &rp, sizeof(rp));
+	} else if (argc == 1) {
+		if (strcmp(argv[0], "gfsk") == 0)
+			phys = 0;
+		else if (strcmp(argv[0], "hdt") == 0)
+			phys = 1;
+		else
+			return (USAGE);
+		error = le_command(s, NG_HCI_OCF_LE_READ_SUGGESTED_DATA_LENGTH_V2,
+		    &phys, sizeof(phys), &rp, sizeof(rp));
+	} else
+		return (USAGE);
+	if (error != OK)
+		return (error);
+	printf("Suggested TX payload: %u octets\n",
+	    le16toh(rp.suggested_max_tx_octets));
+	printf("Suggested TX time: %u us\n", le16toh(rp.suggested_max_tx_time));
+	return (OK);
+}
+
+static int
+le_write_suggested_data_length(int s, int argc, char *argv[])
+{
+	ng_hci_le_write_suggested_data_length_cp_v2 cp;
+	ng_hci_status_rp rp;
+	uint16_t octets, time;
+	unsigned int max_octets = 251, min_time = 328;
+	int ocf = NG_HCI_OCF_LE_WRITE_SUGGESTED_DATA_LENGTH;
+	int size = sizeof(cp.v1);
+
+	if (argc == 3) {
+		if (strcmp(argv[2], "gfsk") == 0)
+			cp.phys = 0;
+		else if (strcmp(argv[2], "hdt") == 0) {
+			cp.phys = 1;
+			max_octets = 0x1fef;
+			min_time = 0x0109;
+		} else
+			return (USAGE);
+		ocf = NG_HCI_OCF_LE_WRITE_SUGGESTED_DATA_LENGTH_V2;
+		size = sizeof(cp);
+	} else if (argc != 2)
+		return (USAGE);
+	if (le_uint16(argv[0], 27, max_octets, &octets) != OK ||
+	    le_uint16(argv[1], min_time, 0x4290, &time) != OK)
+		return (USAGE);
+	cp.v1.suggested_max_tx_octets = htole16(octets);
+	cp.v1.suggested_max_tx_time = htole16(time);
+	return (le_command(s, ocf, &cp, size, &rp, sizeof(rp)));
 }
 
 static volatile sig_atomic_t scan_interrupted;
@@ -733,21 +925,8 @@ static int
 scan_command(int s, int ocf, const void *cp, int len)
 {
 	ng_hci_status_rp rp;
-	int n = sizeof(rp);
 
-	if (hci_request(s, NG_HCI_OPCODE(NG_HCI_OGF_LE, ocf), cp, len,
-	    (void *)&rp, &n) == ERROR)
-		return (ERROR);
-	if (n != sizeof(rp)) {
-		errno = EMSGSIZE;
-		return (ERROR);
-	}
-	if (rp.status != 0) {
-		fprintf(stderr, "LE command %#x: %s [%#02x]\n", ocf,
-		    hci_status2str(rp.status), rp.status);
-		return (FAILED);
-	}
-	return (OK);
+	return (le_command(s, ocf, cp, len, &rp, sizeof(rp)));
 }
 
 /* An event can contain several reports with distinct payload lengths. */
@@ -1588,6 +1767,36 @@ struct hci_command le_commands[] = {
 	  "le_read_buffer_size [-v 1|2]\n"
 	  "Read the maximum size of ACL and ISO data packets",
 	  &le_read_buffer_size
+  },
+  {
+	  "le_read_phy",
+	  "le_read_phy <connection_handle>\n"
+	  "Read the current connection's transmit and receive PHY",
+	  &le_read_phy
+  },
+  {
+	  "le_set_default_phy",
+	  "le_set_default_phy auto|1m|2m|coded|hdt [rx_phy]\n"
+	  "Set PHY preferences for subsequent LE connections",
+	  &le_set_default_phy
+  },
+  {
+	  "le_read_maximum_data_length",
+	  "le_read_maximum_data_length [all|1m|2m|coded|hdt]\n"
+	  "Read controller payload and packet-duration capabilities",
+	  &le_read_maximum_data_length
+  },
+  {
+	  "le_read_suggested_data_length",
+	  "le_read_suggested_data_length [gfsk|hdt]\n"
+	  "Read the suggested default payload size and TX duration",
+	  &le_read_suggested_data_length
+  },
+  {
+	  "le_write_suggested_data_length",
+	  "le_write_suggested_data_length <octets> <microseconds> [gfsk|hdt]\n"
+	  "Set suggested default TX payload and duration",
+	  &le_write_suggested_data_length
   },
   {
 	  "le_scan",

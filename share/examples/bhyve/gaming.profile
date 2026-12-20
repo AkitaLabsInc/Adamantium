@@ -20,6 +20,8 @@ device=pci0:2:0:0 vgapci
 reset=pci0:2:0:0
 # Optional host CPU for the GPU's MSI/MSI-X interrupts (choose an I/O CPU).
 #irq_cpu=pci0:2:0:0 0
+# Optional GPU VRAM aperture: mask 2 selects BAR 1 if wc_supported permits it.
+#wc_bars=pci0:2:0:0 2
 
 # A dedicated USB controller, separate from the host's keyboard and storage.
 device=pci0:6:0:0 xhci

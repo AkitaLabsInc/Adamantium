@@ -513,6 +513,13 @@ The device supports the optional
 VirtIO PCI transport.
 .It Cm virtio-input
 Virtio input interface.
+.It Cm virtio-gpu
+Modern VirtIO PCI 2D graphics device with a single scanout and cursor queue.
+The host can access the latest completed scanout through
+.Pa /dev/vmm.io/ Ns Ar vmname Ns Pa .gpu .
+See
+.Xr bhyve_config 5
+for resolution, memory and display-viewer settings.
 .It Cm ahci
 AHCI controller attached to arbitrary devices.
 .It Cm ahci-cd

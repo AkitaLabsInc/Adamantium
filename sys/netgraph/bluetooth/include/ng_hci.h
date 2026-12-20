@@ -1814,6 +1814,52 @@ typedef struct {
 }__attribute__ ((packed)) ng_hci_le_write_suggested_data_length_cp;
 typedef ng_hci_status_rp	ng_hci_le_write_suggested_data_length_rp;
 
+#define NG_HCI_OCF_LE_READ_MAXIMUM_DATA_LENGTH		0x002f
+typedef struct {
+	uint8_t status;
+	uint16_t max_tx_octets;
+	uint16_t max_tx_time;
+	uint16_t max_rx_octets;
+	uint16_t max_rx_time;
+} __attribute__((packed)) ng_hci_le_read_maximum_data_length_rp;
+
+#define NG_HCI_OCF_LE_READ_PHY				0x0030
+#define NG_HCI_LE_PHY_1M					0x01
+#define NG_HCI_LE_PHY_2M					0x02
+#define NG_HCI_LE_PHY_CODED				0x03
+#define NG_HCI_LE_PHY_HDT				0x05
+typedef struct {
+	uint16_t connection_handle;
+} __attribute__((packed)) ng_hci_le_read_phy_cp;
+typedef struct {
+	uint8_t status;
+	uint16_t connection_handle;
+	uint8_t tx_phy;
+	uint8_t rx_phy;
+} __attribute__((packed)) ng_hci_le_read_phy_rp;
+
+#define NG_HCI_OCF_LE_SET_DEFAULT_PHY			0x0031
+typedef struct {
+	uint8_t all_phys;
+	uint8_t tx_phys;
+	uint8_t rx_phys;
+} __attribute__((packed)) ng_hci_le_set_default_phy_cp;
+
+#define NG_HCI_OCF_LE_READ_MAXIMUM_DATA_LENGTH_V2	0x00b0
+typedef struct {
+	ng_hci_le_read_maximum_data_length_rp v1;
+	uint8_t max_tx_window;
+	uint8_t max_rx_window;
+	uint16_t max_rx_octets_per_packet;
+} __attribute__((packed)) ng_hci_le_read_maximum_data_length_rp_v2;
+
+#define NG_HCI_OCF_LE_READ_SUGGESTED_DATA_LENGTH_V2	0x00b1
+#define NG_HCI_OCF_LE_WRITE_SUGGESTED_DATA_LENGTH_V2	0x00b2
+typedef struct {
+	ng_hci_le_write_suggested_data_length_cp v1;
+	uint8_t phys;
+} __attribute__((packed)) ng_hci_le_write_suggested_data_length_cp_v2;
+
 #define NG_HCI_OCF_LE_READ_BUFFER_SIZE_V2		0x0060
 /*No command parameter */
 typedef struct {

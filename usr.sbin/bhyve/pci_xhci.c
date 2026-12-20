@@ -46,6 +46,7 @@
 #include <string.h>
 #include <errno.h>
 #include <pthread.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <dev/usb/usbdi.h>
@@ -163,6 +164,14 @@ struct pci_xhci_trb_ring {
 	uint32_t ccs;			/* consumer cycle state */
 };
 
+struct pci_xhci_iso_queue {
+	struct usb_iso_batch batches[USB_ISO_BATCH_LANES];
+	unsigned int head;
+	unsigned int count;
+	uint64_t scan_addr;
+	uint32_t scan_ccs;
+};
+
 /* device endpoint transfer/stream rings */
 struct pci_xhci_dev_ep {
 	union {
@@ -188,6 +197,7 @@ struct pci_xhci_dev_ep {
 #define	ep_sctx_trbs	_ep_trb_rings._epu_sctx_trbs
 
 	struct usb_data_xfer *ep_xfer;	/* transfer chain */
+	struct pci_xhci_iso_queue *ep_iso;
 };
 
 /* device context base address array: maps slot->device context */
@@ -222,6 +232,7 @@ struct pci_xhci_opregs {
 /* xHC runtime registers */
 struct pci_xhci_rtsregs {
 	uint32_t	mfindex;	/* microframe index */
+	uint64_t	mfindex_start;	/* monotonic time of base index */
 	struct {			/* interrupter register set */
 		uint32_t	iman;	/* interrupter management */
 		uint32_t	imod;	/* interrupter moderation */
@@ -291,6 +302,7 @@ struct pci_xhci_softc {
 
 	int		usb2_port_start;
 	int		usb3_port_start;
+	uint8_t		usb3_minor;
 };
 
 
@@ -370,6 +382,29 @@ pci_xhci_cancel_ep(struct pci_xhci_dev_emu *dev, int epid)
 		dev->dev_ue->ue_cancel(dev->dev_sc, pci_xhci_ep_address(epid));
 	if (xfer != NULL)
 		USB_DATA_XFER_RESET(xfer);
+	if (dev->eps[epid].ep_iso != NULL) {
+		dev->eps[epid].ep_iso->head = 0;
+		dev->eps[epid].ep_iso->count = 0;
+	}
+}
+
+static uint64_t
+pci_xhci_now_ns(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((uint64_t)ts.tv_sec * 1000000000 + ts.tv_nsec);
+}
+
+static uint32_t
+pci_xhci_mfindex(struct pci_xhci_softc *sc)
+{
+	uint64_t elapsed = 0;
+
+	if ((sc->opregs.usbcmd & XHCI_CMD_RS) != 0)
+		elapsed = (pci_xhci_now_ns() - sc->rtsregs.mfindex_start) / 125000;
+	return ((sc->rtsregs.mfindex + elapsed) & 0x3fff);
 }
 
 static void
@@ -391,6 +426,8 @@ pci_xhci_reset(struct pci_xhci_softc *sc)
 	sc->rtsregs.er_enq_idx = 0;
 	sc->rtsregs.er_events_cnt = 0;
 	sc->rtsregs.event_pcs = 1;
+	sc->rtsregs.mfindex = 0;
+	sc->rtsregs.mfindex_start = pci_xhci_now_ns();
 
 	for (i = 1; i <= XHCI_MAX_SLOTS; i++) {
 		pci_xhci_reset_slot(sc, i);
@@ -405,6 +442,8 @@ pci_xhci_usbcmd_write(struct pci_xhci_softc *sc, uint32_t cmd)
 
 	if (cmd & XHCI_CMD_RS) {
 		do_intr = (sc->opregs.usbcmd & XHCI_CMD_RS) == 0;
+		if (do_intr)
+			sc->rtsregs.mfindex_start = pci_xhci_now_ns();
 
 		sc->opregs.usbcmd |= XHCI_CMD_RS;
 		sc->opregs.usbsts &= ~XHCI_STS_HCH;
@@ -445,6 +484,7 @@ pci_xhci_usbcmd_write(struct pci_xhci_softc *sc, uint32_t cmd)
 					break;
 			}
 	} else {
+		sc->rtsregs.mfindex = pci_xhci_mfindex(sc);
 		sc->opregs.usbcmd &= ~XHCI_CMD_RS;
 		sc->opregs.usbsts |= XHCI_STS_HCH;
 		sc->opregs.usbsts &= ~XHCI_STS_PCD;
@@ -667,7 +707,7 @@ pci_xhci_deassert_interrupt(struct pci_xhci_softc *sc)
 {
 
 	if (!pci_msi_enabled(sc->xsc_pi))
-		pci_lintr_assert(sc->xsc_pi);
+		pci_lintr_deassert(sc->xsc_pi);
 }
 
 static void
@@ -737,6 +777,7 @@ pci_xhci_disable_ep(struct pci_xhci_dev_emu *dev, int epid)
 		free(devep->ep_xfer);
 		devep->ep_xfer = NULL;
 	}
+	free(devep->ep_iso);
 
 	memset(devep, 0, sizeof(struct pci_xhci_dev_ep));
 }
@@ -1598,6 +1639,14 @@ pci_xhci_dump_trb(struct xhci_trb *trb)
 	         trb->qwTrb0, trb->dwTrb2, trb->dwTrb3));
 }
 
+static bool
+pci_xhci_isoc_endpoint(const struct xhci_endp_ctx *ep_ctx)
+{
+	uint32_t type = XHCI_EPCTX_1_EPTYPE_GET(ep_ctx->dwEpCtx1);
+
+	return (type == 1 || type == 5);
+}
+
 /*
  * Complete a TD once. Keep the remaining entries if the event ring fills;
  * a subsequent doorbell or ERDP update must not submit the physical I/O again.
@@ -1665,7 +1714,9 @@ pci_xhci_xfer_complete(struct pci_xhci_softc *sc, struct usb_data_xfer *xfer,
 			err = pci_xhci_insert_event(sc, &event, 0);
 			if (err != XHCI_TRB_ERROR_SUCCESS)
 				return (err);
-			*do_intr = 1;
+			if (failed || (flags & XHCI_TRB_3_IOC_BIT) == 0 ||
+			    (flags & XHCI_TRB_3_BEI_BIT) == 0)
+				*do_intr = 1;
 			if (code != XHCI_TRB_ERROR_SUCCESS)
 				xfer->short_reported = 1;
 		}
@@ -1676,7 +1727,7 @@ pci_xhci_xfer_complete(struct pci_xhci_softc *sc, struct usb_data_xfer *xfer,
 		pci_xhci_update_ep_ring(sc, dev, devep, ep_ctx,
 		    block->streamid, block->trbnext, block->ccs);
 	}
-	if (failed)
+	if (failed && !pci_xhci_isoc_endpoint(ep_ctx))
 		ep_ctx->dwEpCtx0 = FIELD_REPLACE(ep_ctx->dwEpCtx0,
 		    XHCI_ST_EPCTX_HALTED, 0x7, 0);
 	return (XHCI_TRB_ERROR_SUCCESS);
@@ -1758,7 +1809,7 @@ pci_xhci_try_usb_xfer(struct pci_xhci_softc *sc,
 
 	do_intr = 0;
 	err = pci_xhci_xfer_complete(sc, xfer, slot, epid, &do_intr);
-	if (do_intr)
+	if (do_intr || err == XHCI_TRB_ERROR_EV_RING_FULL)
 		pci_xhci_assert_interrupt(sc);
 	if (err == XHCI_TRB_ERROR_SUCCESS)
 		USB_DATA_XFER_RESET(xfer);
@@ -1766,12 +1817,10 @@ pci_xhci_try_usb_xfer(struct pci_xhci_softc *sc,
 }
 
 static int
-pci_xhci_handle_transfer(struct pci_xhci_softc *sc,
-    struct pci_xhci_dev_emu *dev, struct pci_xhci_dev_ep *devep,
-    struct xhci_endp_ctx *ep_ctx, struct xhci_trb *trb, uint32_t slot,
-    uint32_t epid, uint64_t addr, uint32_t ccs, uint32_t streamid)
+pci_xhci_build_td(struct pci_xhci_softc *sc, struct usb_data_xfer *xfer,
+    struct xhci_trb *trb, uint32_t epid, uint64_t addr, uint32_t ccs,
+    uint32_t streamid, bool isoc)
 {
-	struct usb_data_xfer *xfer = devep->ep_xfer;
 	struct usb_data_xfer_block *block;
 	uint32_t flags, type, len, control_length = 0;
 	uint64_t value;
@@ -1817,9 +1866,14 @@ pci_xhci_handle_transfer(struct pci_xhci_softc *sc,
 				goto invalid;
 			/* FALLTHROUGH */
 		case XHCI_TRB_TYPE_NORMAL:
-		case XHCI_TRB_TYPE_ISOCH:
-			if (epid == 1 && (!setup || status || type == XHCI_TRB_TYPE_ISOCH))
+			if ((isoc && !has_transfer) || (epid == 1 && (!setup || status)))
 				goto invalid;
+			goto data_trb;
+		case XHCI_TRB_TYPE_ISOCH:
+			if (!isoc || epid == 1 || has_transfer)
+				goto invalid;
+			xfer->iso_flags = flags;
+		data_trb:
 			has_transfer = true;
 			len = trb->dwTrb2 & 0x1ffff;
 			if (flags & XHCI_TRB_3_IDT_BIT) {
@@ -1883,11 +1937,209 @@ pci_xhci_handle_transfer(struct pci_xhci_softc *sc,
 		xfer->completed = 1;
 		xfer->completion = XHCI_TRB_ERROR_SUCCESS;
 	}
-	return (pci_xhci_try_usb_xfer(sc, dev, devep, ep_ctx, slot, epid));
+	return (XHCI_TRB_ERROR_SUCCESS);
 
 invalid:
 	USB_DATA_XFER_RESET(xfer);
 	return (XHCI_TRB_ERROR_TRB);
+}
+
+static int
+pci_xhci_handle_transfer(struct pci_xhci_softc *sc,
+    struct pci_xhci_dev_emu *dev, struct pci_xhci_dev_ep *devep,
+    struct xhci_endp_ctx *ep_ctx, struct xhci_trb *trb, uint32_t slot,
+    uint32_t epid, uint64_t addr, uint32_t ccs, uint32_t streamid)
+{
+	int error;
+
+	error = pci_xhci_build_td(sc, devep->ep_xfer, trb, epid, addr, ccs,
+	    streamid, pci_xhci_isoc_endpoint(ep_ctx));
+	if (error == XHCI_TRB_ERROR_SUCCESS && devep->ep_xfer->ndata > 0)
+		error = pci_xhci_try_usb_xfer(sc, dev, devep, ep_ctx, slot, epid);
+	return (error);
+}
+
+static void
+pci_xhci_iso_complete_batch(struct usb_iso_batch *batch, int result)
+{
+	unsigned int i;
+
+	if (result != USB_ERR_NORMAL_COMPLETION) {
+		for (i = 0; i < batch->count; i++)
+			batch->results[i] = result;
+	}
+	batch->completed = true;
+}
+
+static void
+pci_xhci_iso_submit(struct pci_xhci_dev_emu *dev, struct usb_iso_batch *batch,
+    uint32_t epid)
+{
+	int result;
+
+	if (batch->completed)
+		return;
+	result = dev->dev_ue->ue_iso(dev->dev_sc, batch,
+	    epid & 1 ? USB_XFER_IN : USB_XFER_OUT, epid / 2);
+	if (result != USB_ERR_PENDING_REQUESTS)
+		pci_xhci_iso_complete_batch(batch, result);
+}
+
+/* Commit transfer events in ring order, regardless of native lane order. */
+static int
+pci_xhci_iso_finish(struct pci_xhci_softc *sc, struct pci_xhci_dev_emu *dev,
+    struct usb_iso_batch *batch, uint32_t slot, uint32_t epid)
+{
+	struct usb_data_xfer *packet;
+	int result, error = XHCI_TRB_ERROR_SUCCESS, i, index, do_intr;
+	bool interrupt = false;
+
+	pci_xhci_iso_submit(dev, batch, epid);
+	if (!batch->completed)
+		return (XHCI_TRB_ERROR_SUCCESS);
+	while (batch->next < batch->count) {
+		packet = &batch->packets[batch->next];
+		if (!packet->completed) {
+			result = batch->results[batch->next];
+			if (result == USB_ERR_TIMEOUT)
+				packet->completion = XHCI_TRB_ERROR_MISSED_SERVICE;
+			else if (result == USB_ERR_IOERROR)
+				packet->completion = XHCI_TRB_ERROR_XACT;
+			else
+				packet->completion = USB_TO_XHCI_ERR(result);
+			for (i = 0, index = packet->head; i < packet->ndata; i++) {
+				packet->residual += MAX(packet->data[index].blen, 0);
+				index = (index + 1) % USB_MAX_XFER_BLOCKS;
+			}
+			packet->completed = 1;
+		}
+		do_intr = 0;
+		error = pci_xhci_xfer_complete(sc, packet, slot, epid, &do_intr);
+		interrupt |= do_intr != 0;
+		if (error != XHCI_TRB_ERROR_SUCCESS)
+			break;
+		USB_DATA_XFER_RESET(packet);
+		batch->next++;
+	}
+	if (interrupt || error == XHCI_TRB_ERROR_EV_RING_FULL)
+		pci_xhci_assert_interrupt(sc);
+	return (error);
+}
+
+/* Assemble consecutive service intervals without moving the guest dequeue
+ * pointer until their completion events have been published. */
+static int
+pci_xhci_iso_prepare(struct pci_xhci_softc *sc, struct pci_xhci_iso_queue *queue,
+    struct usb_iso_batch *batch, struct xhci_endp_ctx *ep_ctx, uint32_t epid)
+{
+	struct usb_data_xfer *packet;
+	struct usb_data_xfer_block *last;
+	struct xhci_trb *trb;
+	uint32_t frame, first_frame = 0, mfindex, delta, interval;
+	uint64_t addr, now;
+	uint32_t ccs;
+	int error;
+
+	batch->count = batch->next = 0;
+	batch->completed = false;
+	batch->start_ns = 0;
+	interval = 1U << MIN(XHCI_EPCTX_0_IVAL_GET(ep_ctx->dwEpCtx0), 15);
+	addr = queue->scan_addr;
+	ccs = queue->scan_ccs;
+	while (batch->count < USB_ISO_BATCH_PACKETS) {
+		packet = &batch->packets[batch->count];
+		USB_DATA_XFER_RESET(packet);
+		trb = XHCI_GADDR(sc, addr);
+		if (trb == NULL)
+			return (batch->count == 0 ? XHCI_TRB_ERROR_TRB : XHCI_TRB_ERROR_SUCCESS);
+		if (XHCI_TRB_3_TYPE_GET(atomic_load_32(&trb->dwTrb3)) == XHCI_TRB_TYPE_RESERVED)
+			break;
+		error = pci_xhci_build_td(sc, packet, trb, epid, addr, ccs, 0, true);
+		if (error != XHCI_TRB_ERROR_SUCCESS)
+			return (batch->count == 0 ? error : XHCI_TRB_ERROR_SUCCESS);
+		if (packet->ndata == 0)
+			break;
+		if (packet->completed) {
+			if (batch->count != 0)
+				break;
+			batch->completed = true;
+			batch->results[0] = USB_ERR_NORMAL_COMPLETION;
+		} else if ((packet->iso_flags & XHCI_TRB_3_ISO_SIA_BIT) == 0) {
+			frame = XHCI_TRB_3_FRID_GET(packet->iso_flags);
+			if (batch->count == 0) {
+				mfindex = pci_xhci_mfindex(sc);
+				delta = (frame - (mfindex >> 3)) & 0x7ff;
+				if (delta > 1024) {
+					batch->completed = true;
+					batch->results[0] = USB_ERR_TIMEOUT;
+				} else {
+					first_frame = frame;
+					now = pci_xhci_now_ns();
+					batch->start_ns = now + (uint64_t)delta * 1000000;
+					if (delta != 0)
+						batch->start_ns -= (mfindex & 7) * 125000;
+				}
+			} else if (batch->start_ns == 0 || frame !=
+			    ((first_frame + (batch->count * interval) / 8) & 0x7ff))
+				break;
+		}
+		last = &packet->data[(packet->tail + USB_MAX_XFER_BLOCKS - 1) % USB_MAX_XFER_BLOCKS];
+		addr = queue->scan_addr = last->trbnext;
+		ccs = queue->scan_ccs = last->ccs;
+		batch->count++;
+		if (batch->completed)
+			break;
+	}
+	return (XHCI_TRB_ERROR_SUCCESS);
+}
+
+static int
+pci_xhci_iso_doorbell(struct pci_xhci_softc *sc, struct pci_xhci_dev_emu *dev,
+    struct pci_xhci_dev_ep *devep, struct xhci_endp_ctx *ep_ctx,
+    uint32_t slot, uint32_t epid)
+{
+	struct pci_xhci_iso_queue *queue;
+	struct usb_iso_batch *batch;
+	unsigned int budget, lane;
+	int error;
+
+	if (devep->ep_iso == NULL) {
+		devep->ep_iso = calloc(1, sizeof(*devep->ep_iso));
+		if (devep->ep_iso == NULL)
+			return (XHCI_TRB_ERROR_RESOURCE);
+	}
+	queue = devep->ep_iso;
+	ep_ctx->dwEpCtx0 = FIELD_REPLACE(ep_ctx->dwEpCtx0, XHCI_ST_EPCTX_RUNNING, 0x7, 0);
+	for (budget = 0; budget < USB_ISO_BATCH_LANES * 4; budget++) {
+		if (queue->count != 0) {
+			batch = &queue->batches[queue->head];
+			error = pci_xhci_iso_finish(sc, dev, batch, slot, epid);
+			if (error != XHCI_TRB_ERROR_SUCCESS)
+				return (error);
+			if (batch->next == batch->count) {
+				queue->head = (queue->head + 1) % USB_ISO_BATCH_LANES;
+				queue->count--;
+				continue;
+			}
+		}
+		if (queue->count == USB_ISO_BATCH_LANES)
+			break;
+		if (queue->count == 0) {
+			queue->scan_addr = devep->ep_ringaddr;
+			queue->scan_ccs = devep->ep_ccs;
+		}
+		lane = (queue->head + queue->count) % USB_ISO_BATCH_LANES;
+		batch = &queue->batches[lane];
+		batch->lane = lane;
+		error = pci_xhci_iso_prepare(sc, queue, batch, ep_ctx, epid);
+		if (error != XHCI_TRB_ERROR_SUCCESS)
+			return (queue->count == 0 ? error : XHCI_TRB_ERROR_SUCCESS);
+		if (batch->count == 0)
+			break;
+		queue->count++;
+		pci_xhci_iso_submit(dev, batch, epid);
+	}
+	return (XHCI_TRB_ERROR_SUCCESS);
 }
 
 static void
@@ -1939,6 +2191,12 @@ pci_xhci_device_doorbell(struct pci_xhci_softc *sc, uint32_t slot,
 	    XHCI_EPCTX_0_EPSTATE_GET(ep_ctx->dwEpCtx0) == XHCI_ST_EPCTX_DISABLED ||
 	    XHCI_EPCTX_0_EPSTATE_GET(ep_ctx->dwEpCtx0) == XHCI_ST_EPCTX_HALTED)
 		return;
+	if (pci_xhci_isoc_endpoint(ep_ctx) && dev->dev_ue->ue_iso != NULL &&
+	    streamid == 0 && devep->ep_MaxPStreams == 0) {
+		error = pci_xhci_iso_doorbell(sc, dev, devep, ep_ctx, slot, epid);
+		ringaddr = devep->ep_ringaddr;
+		goto transfer_error;
+	}
 
 	/* A completion can make the next queued TD ready without a new doorbell. */
 	if (devep->ep_xfer->ndata > 0) {
@@ -1991,7 +2249,8 @@ pci_xhci_device_doorbell(struct pci_xhci_softc *sc, uint32_t slot,
 
 	error = pci_xhci_handle_transfer(sc, dev, devep, ep_ctx, trb, slot, epid,
 	    ringaddr, ccs, streamid);
-	if (error == XHCI_TRB_ERROR_TRB) {
+transfer_error:
+	if (error == XHCI_TRB_ERROR_TRB || error == XHCI_TRB_ERROR_RESOURCE) {
 		struct xhci_trb event = {
 			.qwTrb0 = ringaddr,
 			.dwTrb2 = XHCI_TRB_2_ERROR_SET(error),
@@ -2053,6 +2312,13 @@ pci_xhci_update_erdp(struct pci_xhci_softc *sc)
 		if (dev == NULL || dev->dev_ctx == NULL || dev->disconnected)
 			continue;
 		for (ep = 1; ep < XHCI_MAX_ENDPOINTS; ep++) {
+			struct pci_xhci_iso_queue *queue = dev->eps[ep].ep_iso;
+			if (queue != NULL && queue->count != 0 &&
+			    queue->batches[queue->head].completed) {
+				pci_xhci_device_doorbell(sc, slot, ep, 0);
+				if (rts->er_events_cnt == rts->er_size)
+					return;
+			}
 			xfer = dev->eps[ep].ep_xfer;
 			if (xfer != NULL && xfer->completed && xfer->ndata != 0) {
 				pci_xhci_device_doorbell(sc, slot, ep,
@@ -2069,6 +2335,7 @@ pci_xhci_rtsregs_write(struct pci_xhci_softc *sc, uint64_t offset,
     uint64_t value)
 {
 	struct pci_xhci_rtsregs *rts;
+	uint32_t old_iman;
 
 	offset -= sc->rtsoff;
 
@@ -2086,13 +2353,17 @@ pci_xhci_rtsregs_write(struct pci_xhci_softc *sc, uint64_t offset,
 
 	switch (offset) {
 	case 0x00:
+		old_iman = rts->intrreg.iman;
 		if (value & XHCI_IMAN_INTR_PEND)
 			rts->intrreg.iman &= ~XHCI_IMAN_INTR_PEND;
 		rts->intrreg.iman = (value & XHCI_IMAN_INTR_ENA) |
 		                    (rts->intrreg.iman & XHCI_IMAN_INTR_PEND);
 
-		if (!(value & XHCI_IMAN_INTR_ENA))
+		if ((rts->intrreg.iman & (XHCI_IMAN_INTR_ENA | XHCI_IMAN_INTR_PEND)) !=
+		    (XHCI_IMAN_INTR_ENA | XHCI_IMAN_INTR_PEND))
 			pci_xhci_deassert_interrupt(sc);
+		else if ((old_iman & XHCI_IMAN_INTR_ENA) == 0)
+			pci_xhci_assert_interrupt(sc);
 
 		break;
 
@@ -2158,6 +2429,7 @@ pci_xhci_rtsregs_write(struct pci_xhci_softc *sc, uint64_t offset,
 		if (value & XHCI_ERDP_LO_BUSY) {
 			rts->intrreg.erdp &= ~XHCI_ERDP_LO_BUSY;
 			rts->intrreg.iman &= ~XHCI_IMAN_INTR_PEND;
+			pci_xhci_deassert_interrupt(sc);
 		}
 
 		rts->er_deq_seg = XHCI_ERDP_LO_SINDEX(value);
@@ -2232,6 +2504,7 @@ static void
 pci_xhci_hostop_write(struct pci_xhci_softc *sc, uint64_t offset,
     uint64_t value)
 {
+	uint32_t old_cmd;
 	offset -= XHCI_CAPLEN;
 
 	if (offset < 0x400)
@@ -2240,7 +2513,13 @@ pci_xhci_hostop_write(struct pci_xhci_softc *sc, uint64_t offset,
 
 	switch (offset) {
 	case XHCI_USBCMD:
+		old_cmd = sc->opregs.usbcmd;
 		sc->opregs.usbcmd = pci_xhci_usbcmd_write(sc, value & 0x3F0F);
+		if ((sc->opregs.usbcmd & XHCI_CMD_INTE) == 0)
+			pci_xhci_deassert_interrupt(sc);
+		else if ((old_cmd & XHCI_CMD_INTE) == 0 &&
+		    (sc->rtsregs.intrreg.iman & XHCI_IMAN_INTR_PEND) != 0)
+			pci_xhci_assert_interrupt(sc);
 		break;
 
 	case XHCI_USBSTS:
@@ -2466,7 +2745,7 @@ pci_xhci_rtsregs_read(struct pci_xhci_softc *sc, uint64_t offset)
 	value = 0;
 
 	if (offset == XHCI_MFINDEX) {
-		value = sc->rtsregs.mfindex;
+		value = pci_xhci_mfindex(sc);
 	} else if (offset >= 0x20) {
 		int item;
 		uint32_t *p;
@@ -2512,7 +2791,7 @@ pci_xhci_xecp_read(struct pci_xhci_softc *sc, uint64_t offset)
 		break;
 	case 16:
 		/* rev major | rev minor | next-cap | cap-id */
-		value = (0x03 << 24) | XHCI_ID_PROTOCOLS;
+		value = (0x03 << 24) | ((uint32_t)sc->usb3_minor << 16) | XHCI_ID_PROTOCOLS;
 		break;
 	case 20:
 		/* name string = "USB" */
@@ -2593,6 +2872,7 @@ pci_xhci_reset_port(struct pci_xhci_softc *sc, int portn, int warm)
 
 	port = XHCI_PORTREG_PTR(sc, portn);
 	dev = XHCI_DEVINST_PTR(sc, portn);
+	port->portli &= ~0xffffU;
 	if (dev && !dev->disconnected) {
 		port->portsc &= ~(XHCI_PS_PLS_MASK | XHCI_PS_PR | XHCI_PS_PRC);
 		port->portsc |= XHCI_PS_PED |
@@ -2624,6 +2904,7 @@ pci_xhci_init_port(struct pci_xhci_softc *sc, int portn)
 
 	port = XHCI_PORTREG_PTR(sc, portn);
 	dev = XHCI_DEVINST_PTR(sc, portn);
+	port->portli = 0;
 	if (dev && !dev->disconnected) {
 		port->portsc = XHCI_PS_CCS |		/* connected */
 		               XHCI_PS_PP;		/* port power */
@@ -2635,6 +2916,9 @@ pci_xhci_init_port(struct pci_xhci_softc *sc, int portn)
 			port->portsc |= XHCI_PS_PLS_SET(UPS_PORT_LS_U0) |
 			    XHCI_PS_PED | /* enabled */
 			    XHCI_PS_SPEED_SET(dev->hci.hci_speed);
+			if (dev->hci.hci_speed == XHCI_PS_SPEED_SS_PLUS_GEN1_x2 ||
+			    dev->hci.hci_speed == XHCI_PS_SPEED_SS_PLUS_GEN2_x2)
+				port->portli = (1U << 16) | (1U << 20);
 		}
 
 		DPRINTF(("Init port %d 0x%x", portn, port->portsc));
@@ -2913,6 +3197,12 @@ pci_xhci_parse_devices(struct pci_xhci_softc *sc, nvlist_t *nvl)
 		dev->dev_ue = ue;
 		if (dev->hci.hci_speed == USB_SPEED_MAX)
 			dev->hci.hci_speed = ue->ue_usbspeed;
+		if (dev->hci.hci_usbver == 3) {
+			if (dev->hci.hci_speed >= XHCI_PS_SPEED_SS_PLUS_GEN1_x2)
+				sc->usb3_minor = 0x20;
+			else if (dev->hci.hci_speed == XHCI_PS_SPEED_SS_PLUS_GEN2)
+				sc->usb3_minor = MAX(sc->usb3_minor, 0x10);
+		}
 
 		XHCI_SLOTDEV_PTR(sc, slot) = dev;
 		ndevices++;
@@ -3129,6 +3419,7 @@ pci_xhci_snapshot(struct vm_snapshot_meta *meta)
 	int i, j;
 	int ret;
 	int restore_idx;
+	uint32_t mfindex;
 	struct pci_devinst *pi;
 	struct pci_xhci_softc *sc;
 	struct pci_xhci_portregs *port;
@@ -3172,7 +3463,12 @@ pci_xhci_snapshot(struct vm_snapshot_meta *meta)
 		XHCI_GADDR_SIZE(sc->opregs.dcbaa_p), true, meta, ret, done);
 
 	/* rtsregs */
-	SNAPSHOT_VAR_OR_LEAVE(sc->rtsregs.mfindex, meta, ret, done);
+	mfindex = pci_xhci_mfindex(sc);
+	SNAPSHOT_VAR_OR_LEAVE(mfindex, meta, ret, done);
+	if (meta->op == VM_SNAPSHOT_RESTORE) {
+		sc->rtsregs.mfindex = mfindex & 0x3fff;
+		sc->rtsregs.mfindex_start = pci_xhci_now_ns();
+	}
 
 	/* rtsregs.intrreg */
 	SNAPSHOT_VAR_OR_LEAVE(sc->rtsregs.intrreg.iman, meta, ret, done);

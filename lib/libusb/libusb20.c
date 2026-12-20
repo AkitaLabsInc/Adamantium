@@ -73,6 +73,8 @@ dummy_callback(struct libusb20_transfer *xfer)
 #define	dummy_get_config_index (void *)dummy_int
 #define	dummy_set_config_index (void *)dummy_int
 #define	dummy_set_alt_index (void *)dummy_int
+#define	dummy_get_alt_index (void *)dummy_int
+#define	dummy_set_alt_index_preserve (void *)dummy_int
 #define	dummy_reset_device (void *)dummy_int
 #define	dummy_check_connected (void *)dummy_int
 #define	dummy_set_power_mode (void *)dummy_int
