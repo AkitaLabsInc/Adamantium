@@ -32,6 +32,7 @@ DESKTOP=	desktop/setup.sh \
 		desktop/vmsleep.py \
 		desktop/hoststate.py \
 		desktop/hostsettings.py \
+		desktop/wifi-profiles.sh \
 		desktop/leaudio.py \
 		desktop/desktop-admin.py \
 		desktop/plasma-login.py \

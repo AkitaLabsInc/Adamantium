@@ -33,6 +33,32 @@ command_args="-B -i $ifn -c $conf_file -D $driver -P $pidfile"
 required_files=$conf_file
 required_modules="wlan_wep wlan_tkip wlan_ccmp wlan_gcmp"
 
+# Keep desktop-managed networks separate from administrator-supplied ones.
+# The secondary file is read-only to wpa_supplicant. A failed trial connection
+# can be discarded without ever changing the saved networks in /etc.
+desktop_wifi_start()
+{
+	local saved
+	saved="/etc/desktop-wifi/$ifn.conf"
+	install -d -m 0700 /var/run/desktop-wifi || return 1
+	[ -e "$saved" ] || saved=/dev/null
+	install -S -m 0600 "$saved" "$desktop_wifi_live"
+}
+
+if [ "$driver" = bsd ] && [ -d /etc/desktop-wifi ]; then
+	case "$ifn" in
+	*[!a-zA-Z0-9_.-]*|.|..) return 1 ;;
+	esac
+	case " $wpa_supplicant_flags " in
+	*" -I"*) ;;
+	*)
+		desktop_wifi_live="/var/run/desktop-wifi/$ifn.conf"
+		command_args="$command_args -I $desktop_wifi_live"
+		start_precmd=desktop_wifi_start
+		;;
+	esac
+fi
+
 # doesn't make sense to run in a svcj: nojail keyword
 wpa_supplicant_svcj="NO"
 

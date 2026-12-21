@@ -217,6 +217,14 @@ ownership through a failed recovery. Set `passthruN_wc_bars=auto` and
 `passthruN_irq_cpu=N` in vm-bhyve to select eligible write-combining BARs and
 an interrupt CPU; the previous idle-device settings are restored on release.
 
+For network workloads with concurrent flows, try `network0_queues=2` in
+vm-bhyve or `pci.0.4.0.queues=2` on the modern VirtIO NIC in the gaming
+example. The manager's `network0_queues=auto` uses up to eight vCPUs when
+supported. Existing profiles keep one pair. Linux can program the receive
+hash key and queue table. Multiple active receive queues require a buffered
+TAP read for packet classification. Benchmark both settings against the
+same workload. See [nested Linux results](PERFORMANCE.md#nested-linux-guest-results).
+
 Install the QEMU guest agent inside supported guests and enable its service.
 For an existing vm-bhyve guest, select **Native display** in the Plasma app
 or configure it from the command line.
@@ -530,7 +538,7 @@ recovery. Detailed logs reside in
 `/var/log/freebsd-desktop-sleep`. After wake the recovery service checks
 previously connected WLAN interfaces with bounded reassociation retries and
 reinitializes an unresponsive USB Bluetooth stack when its recorded hardware
-identity matches. The desktop uses the existing Wi-Fi Manager application
+identity matches. The desktop includes Workstation Settings, Wi-Fi Manager
 and the native `bluetooth-config` pairing utility. The Bluetooth Devices
 menu item opens the pairing utility in a terminal.
 
@@ -716,6 +724,33 @@ approaches with bhyve, LinuxBox, ZFS ARC, boot environments and jails.
 
 ## Wireless and mesh communications
 
+Open **Workstation Settings → Network & Bluetooth**, select the station
+interface, then choose **Join network** or **Hidden network**. The list
+shows the security mode, frequency and signal for the strongest matching
+access point. Use **Saved networks** to reconnect or forget a desktop
+profile. The dialog supports WPA2 personal, WPA3 SAE, transition mode,
+enhanced open and open networks. Keep administrator-managed networks,
+including enterprise credentials, in the main supplicant configuration.
+
+Desktop setup creates a root-only `/etc/desktop-wifi` directory.
+The rc service loads an extra file for each wireless interface unless
+an administrator has already supplied `-I`. The desktop passes the
+password over standard input to the authorized helper. A trial profile
+stays under `/var/run/desktop-wifi` until the supplicant reports the
+selected profile, SSID and key management method. Failure restores the
+previous networks. Only interfaces configured for DHCP trigger a lease
+restart. Forgetting a desktop network leaves the primary configuration
+untouched, so an independently configured entry there can still connect.
+
+To repeat the [Wi-Fi regression](../../../tools/regression/net80211/assoc/desktop_wifi.sh),
+use a disposable FreeBSD installation before desktop setup, without a
+supplicant configuration or wireless devices. Build `tools/tools/wtap`,
+put `wtap` and `vis_map` on the root shell's search path, and run
+`sh tools/regression/net80211/assoc/desktop_wifi.sh` from the source root.
+It starts a WPA2/CCMP access point and two stations, tests independent
+profiles, restarts the supplicant, and verifies that an incorrect password
+leaves the working credentials intact.
+
 The installer requests Wireshark, MeshCore CLI, Reticulum, serial tools and
 pipx from Ports. The Meshtastic launcher installs the Python CLI in a
 private user environment on first use, retaining it for subsequent offline
@@ -729,6 +764,8 @@ network before transmitting.
 desktopctl radios
 desktopctl wifi status
 desktopctl wifi capabilities wlan0
+sudo desktopctl wifi nearby wlan0
+sudo desktopctl wifi saved wlan0
 sudo desktopctl wifi scan wlan0
 sudo desktopctl wifi scan6 wlan0
 sudo desktopctl wifi reconnect wlan0

@@ -12,7 +12,7 @@ import sys
 from PyQt6.QtCore import Qt, QProcess, QSettings, QTimer
 from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import (QApplication, QComboBox, QFormLayout, QGroupBox,
-                             QHBoxLayout, QInputDialog, QLabel, QMainWindow,
+                             QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
                              QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
                              QScrollArea, QTabWidget, QVBoxLayout, QWidget)
 
@@ -20,6 +20,35 @@ from PyQt6.QtWidgets import (QApplication, QComboBox, QFormLayout, QGroupBox,
 CTL = "/usr/local/sbin/desktopctl"
 ADMIN = "/usr/local/libexec/freebsd-desktop/desktop-admin"
 PAGES = ("system", "network", "sound", "power")
+WIFI_MODES = {"sae": "WPA3", "transition": "WPA2/WPA3", "psk": "WPA2",
+              "owe": "Enhanced Open", "open": "Open"}
+
+
+def wifi_choices(output, saved):
+    """Keep byte-exact SSIDs and security modes separate from display text."""
+    networks = {}
+    for row in output.splitlines():
+        fields = row.split()
+        if len(fields) != (2 if saved else 4):
+            continue
+        ssid, mode = fields[:2]
+        if mode not in WIFI_MODES or not re.fullmatch(r"(?:[0-9a-f]{2}){1,32}", ssid):
+            continue
+        if not saved and not re.fullmatch(r"[0-9]{3,5} -?[0-9]{1,3}", " ".join(fields[2:])):
+            continue
+        # The scan can report many BSSIDs for the same network.
+        signal = 0 if saved else int(fields[3])
+        if (ssid, mode) in networks and networks[ssid, mode][0] >= signal:
+            continue
+        name = bytes.fromhex(ssid).decode("utf-8", "surrogateescape")
+        if not name.isprintable() or not name.strip():
+            name = f"SSID 0x{ssid}"
+        detail = "" if saved else f" · {fields[2]} MHz · {signal} dBm"
+        networks[ssid, mode] = (signal, f"{name} · {WIFI_MODES[mode]}{detail}")
+    choices = {}
+    for key, (_, title) in sorted(networks.items(), key=lambda entry: -entry[1][0]):
+        choices[f"{len(choices) + 1}. {title}"] = key
+    return choices
 
 
 def size(value):
@@ -50,6 +79,8 @@ class Workstation(QMainWindow):
         self.inventory = {}
         self.admin_controls = []
         self.wifi_controls = []
+        self.wifi_query = None
+        self.wifi_results = ""
         self.ble_controls = []
         self.fields = {}
         self.status_process = QProcess(self)
@@ -174,6 +205,10 @@ class Workstation(QMainWindow):
         wifi.addRow("Interface", self.wifi)
         self.data(wifi, "Connection", "wifi")
         start = len(self.admin_controls)
+        self.actions(wifi,
+                     self.button("Join network…", lambda: self.wifi_action("nearby"), admin=True),
+                     self.button("Saved networks…", lambda: self.wifi_action("saved"), admin=True),
+                     self.button("Hidden network…", self.hidden_network, admin=True))
         self.actions(wifi,
                      self.button("Scan", lambda: self.wifi_action("scan"), "network-wireless", True),
                      self.button("Scan 6 GHz", lambda: self.wifi_action("scan6"), admin=True),
@@ -350,38 +385,110 @@ class Workstation(QMainWindow):
         self.update_controls()
         self.statusBar().showMessage(message)
 
-    def run(self, program, *args):
+    def run(self, program, *args, input_data=None):
         if self.job.state() != QProcess.ProcessState.NotRunning:
             return
         self.details.clear()
         self.details.show()
         self.statusBar().showMessage("Operation in progress…")
         self.job.start(program, list(args))
+        if input_data is not None:
+            self.job.write(input_data)
+            self.job.closeWriteChannel()
         self.update_controls()
 
-    def privileged(self, *args):
+    def privileged(self, *args, input_data=None):
         if os.access(ADMIN, os.X_OK):
-            self.run("pkexec", "--disable-internal-agent", ADMIN, *args)
+            self.run("pkexec", "--disable-internal-agent", ADMIN, *args, input_data=input_data)
 
     def job_output(self):
         data = bytes(self.job.readAllStandardOutput()).decode("utf-8", "replace")
-        if data:
+        if self.wifi_query:
+            self.wifi_results += data
+        elif data:
             self.details.appendPlainText(data.rstrip())
 
     def job_finished(self, code, status):
         self.job_output()
-        self.statusBar().showMessage("Completed" if code == 0 and status == QProcess.ExitStatus.NormalExit else "Operation failed or was cancelled")
+        success = code == 0 and status == QProcess.ExitStatus.NormalExit
+        self.statusBar().showMessage("Completed" if success else "Operation failed or was cancelled")
+        query, output = self.wifi_query, self.wifi_results
+        self.wifi_query, self.wifi_results = None, ""
         self.update_controls()
         self.refresh()
+        if query and success:
+            self.select_network(*query, output)
+        elif query:
+            self.details.appendPlainText(output.rstrip())
 
     def job_error(self, error):
         if error == QProcess.ProcessError.FailedToStart:
+            self.wifi_query, self.wifi_results = None, ""
             self.details.appendPlainText(self.job.errorString())
             self.update_controls()
 
     def wifi_action(self, action):
-        if self.wifi.currentText():
-            self.privileged("wifi", action, self.wifi.currentText())
+        iface = self.wifi.currentText()
+        if iface and self.admin_ready():
+            if action in ("nearby", "saved"):
+                self.wifi_query = (iface, action == "saved")
+            self.privileged("wifi", action, iface)
+
+    def select_network(self, iface, saved, output):
+        choices = wifi_choices(output, saved)
+        if not choices:
+            self.details.appendPlainText("No desktop networks saved on this interface." if saved else
+                                         "No supported networks found. For enterprise networks use Wi-Fi manager.")
+            return
+        selected, ok = QInputDialog.getItem(self, "Saved networks" if saved else "Join network",
+                                            f"Network on {iface}", list(choices), 0, False)
+        if not ok:
+            return
+        ssid, mode = choices[selected]
+        if not saved:
+            self.join_network(iface, ssid, mode)
+            return
+        action, ok = QInputDialog.getItem(self, "Saved network", "Action",
+                                          ["Connect", "Forget"], 0, False)
+        if not ok:
+            return
+        if action == "Forget" and QMessageBox.question(
+                self, "Forget network", "Remove the selected desktop profile and its credentials?",
+                defaultButton=QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        if iface == self.wifi.currentText():
+            self.privileged("wifi", action.lower(), iface, input_data=f"{ssid}\n".encode())
+
+    def hidden_network(self):
+        iface = self.wifi.currentText()
+        name, ok = QInputDialog.getText(self, "Hidden network", "Network name (SSID)")
+        if not ok:
+            return
+        if not 1 <= len(name.encode()) <= 32:
+            QMessageBox.warning(self, "Hidden network", "Enter a name of 1 to 32 UTF-8 bytes.")
+            return
+        modes = {title: mode for mode, title in WIFI_MODES.items()}
+        title, ok = QInputDialog.getItem(self, "Hidden network", "Security", list(modes), 0, False)
+        if ok:
+            self.join_network(iface, name.encode().hex(), modes[title], hidden=True)
+
+    def join_network(self, iface, ssid, mode, hidden=False):
+        secret = ""
+        if mode == "open":
+            if QMessageBox.question(self, "Open network", "Connect without wireless encryption?",
+                                   defaultButton=QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                return
+        elif mode != "owe":
+            secret, ok = QInputDialog.getText(self, "Join network", f"{WIFI_MODES[mode]} password",
+                                              QLineEdit.EchoMode.Password)
+            if not ok:
+                return
+            if not secret or any(char in secret for char in "\r\n\0"):
+                QMessageBox.warning(self, "Join network", "Enter a single-line password.")
+                return
+        if iface == self.wifi.currentText():
+            payload = f"{ssid} {mode} {int(hidden)}\n{secret}\n".encode()
+            self.privileged("wifi", "join", iface, input_data=payload)
 
     def ble_action(self, action, *args):
         if self.ble.currentText():

@@ -14,7 +14,7 @@ and input while the FreeBSD desktop remains available.
 | Area | Implementation |
 | --- | --- |
 | GPU and devices | Journalled PCI ownership, dedicated NVIDIA secondary-bus and link reset recovery with bounded retries, per-function PCI identity verification and DMA isolation, Resizable BAR reporting, opt-in write-combining GPU apertures with guest PAT support, IOMMU large pages, interrupt placement and dedicated USB-controller assignment. Managed single-device USB assignment includes physical configuration and alternate-interface changes, two in-flight isochronous batches per endpoint and SuperSpeedPlus reporting. |
-| Guest performance | Modern VirtIO block, input, network and console, parallel storage queues, direct TAP reception, bounded netmap TX batching, physical-core placement, wired memory admission, and live VirtIO balloon control and free-page reclamation for unwired guests |
+| Guest performance | Modern VirtIO block, input, network and console, parallel storage queues, direct TAP reception, optional network multiqueue and RSS, per-pair netmap/VALE rings, physical-core placement, wired memory admission, and live VirtIO balloon control and free-page reclamation for unwired guests |
 | VM management | Companion [vm-bhyve](https://github.com/sh4un-dot-com/vm-bhyve) Plasma manager, session D-Bus VM controls, live panel and tray actions, workspace shortcuts, suspend inhibition, native capability detection, optimized Linux templates, shared PCI/USB, storage and CPU reservations, guest-agent lifecycle control, coordinated sleep and a local VirtIO GPU or IVSHMEM capture viewer |
 | Guest display | Native VM Center with local RFB console, modern VirtIO GPU 2D, isolated VirGL OpenGL and experimental Venus Vulkan rendering, host-visible DMA-BUF, SHM and renderer-owned memory mappings, EGL import of GPU-only linear DMA-BUF scanouts, asynchronous context/queue fences, PCI aperture relocation, scanout up to 4K, integrated input, shared GPU capture, fullscreen display selection and Moonlight/Sunshine streaming |
 | Shared memory | Private VirtIO GPU scanout and IVSHMEM regions, latest-frame publication with checked sequence counters, Linux ScreenCast capture and native-versus-guest round-trip measurement. Device regions and VirtIO GPU resource pools are included in host memory admission. |
@@ -91,7 +91,7 @@ mapping and S1G geometry checks, LE private-address resolution against
 persisted bonds and ASCS endpoint states. Native scan results now carry beacon
 TSF and age, and the SDIO bridge passed a simulated multi-function card's
 attachment, register and FIFO transfers, interrupt dispatch and detach.
-All 52 desktop Python regressions passed. An isolated real PipeWire and
+All 53 desktop Python regressions passed. An isolated real PipeWire and
 WirePlumber session selected the new LE Audio sink and source automatically
 and transferred nonzero PCM in both directions. The companion vm-bhyve
 workstation-native regression also passed its hibernation capability and
@@ -108,13 +108,20 @@ admission, Morse HaLow SDIO address-window and firmware staging tests, and
 stereo duplex LC3 transport through the native HCI ISO interface. The
 workstation ISO booted through UEFI in QEMU/KVM and the live installer
 completed a WPA2/CCMP association between two simulated native radios.
+Plasma Workstation Settings can join, remember, reconnect to and forget
+personal networks separately on each interface. Simulated FreeBSD radios
+passed the restart and incorrect-password rollback tests.
 An isolated PipeWire and WirePlumber session also exchanged stereo
 playback and microphone PCM concurrently.
 The test ISO installed onto a new GPT/UFS virtual disk, installed pkg,
 CA roots, Intel Wi-Fi and Bluetooth firmware without network downloads,
 and booted from its installed EFI partition. The installed bhyve and VMM
 passed nested CachyOS kernel, shared-memory, SMP, VirtIO storage and network
-checks. The local test release omits the bundled compiler toolchain,
+checks. Installed Debian 13 and Fedora 45 cloud guests also initialized
+the VirtIO GPU framebuffer and USB tablet, switched queue counts and
+reprogrammed RSS. Both missed some 1 kHz shared-memory deadlines. See
+[guest measurements and limits](usr.sbin/bsdinstall/desktop/PERFORMANCE.md#nested-linux-guest-results).
+The local test release omits the bundled compiler toolchain,
 32-bit compatibility libraries, manual pages, test distributions and
 debug files. Desktop applications and GPU packages are selected by the
 installer and downloaded through pkg.

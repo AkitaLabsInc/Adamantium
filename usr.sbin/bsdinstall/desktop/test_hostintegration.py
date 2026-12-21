@@ -152,6 +152,13 @@ class DesktopAuthorization(unittest.TestCase):
     def test_action_validation(self):
         self.assertEqual(admin.operation(["sleep"]), ["sleep", "--guests"])
         self.assertEqual(admin.operation(["wifi", "scan6", "wlan0"]), ["wifi", "scan6", "wlan0"])
+        for action in ("saved", "nearby", "join", "connect", "forget"):
+            request = ["wifi", action, "wlan10"]
+            self.assertEqual(admin.operation(request), request)
+            for invalid in (request + ["secret"], ["wifi", action, "wlan1/../file"],
+                            ["wifi", action, "tap0"], ["wifi", action, "wlan1\n"]):
+                with self.assertRaises(ValueError):
+                    admin.operation(invalid)
         self.assertEqual(admin.operation(["ble-link", "ubt0hci", "3839"]), ["ble-link", "ubt0hci", "3839"])
         self.assertEqual(admin.operation(["hibernate-test", "image"]), ["hibernate-test", "image"])
         for invalid in (["upgrade"], ["sleep", "--force"], ["wifi", "scan", "-a"],
@@ -189,6 +196,38 @@ class DesktopAuthorization(unittest.TestCase):
         self.assertEqual(engine.evaluate("primary.widgets('org.freebsd.vmbhyve')[0].index").toInt(), 3)
         self.assertEqual(engine.evaluate("secondary.widgets('org.freebsd.vmbhyve').length").toInt(), 0)
         del engine
+
+    def test_wifi_choices_and_credentials(self):
+        try:
+            from PyQt6.QtWidgets import QApplication, QInputDialog, QLineEdit
+        except ImportError:
+            self.skipTest("PyQt6 unavailable")
+        gui = load("hostsettings", "hostsettings.py")
+        app = QApplication.instance() or QApplication([])
+        choices = gui.wifi_choices(
+            "4142 psk 2412 -85\n4142 psk 5180 -40\n4142 sae 5955 -30\n"
+            "00ff owe 2437 -91\n12 unknown 2412 -39\n0 open 2412 -52\n"
+            "4142 open malformed -10\nextra line\n", False)
+        self.assertEqual(list(choices.values()), [("4142", "sae"), ("4142", "psk"), ("00ff", "owe")])
+        self.assertIn("5180 MHz", list(choices)[1])
+        self.assertIn("0x00ff", list(choices)[2])
+        self.assertEqual(list(gui.wifi_choices("00ff open\n", True).values()), [("00ff", "open")])
+        setting = gui.Workstation(initial_refresh=False)
+        setting.wifi.addItem("wlan1")
+        with patch.object(gui.os, "access", return_value=True), patch.object(setting, "run") as run, \
+                patch.object(QInputDialog, "getText", return_value=("a $tricky' secret", True)) as ask:
+            setting.join_network("wlan1", "4142", "psk", hidden=True)
+            self.assertEqual(ask.call_args.args[-1], QLineEdit.EchoMode.Password)
+            run.assert_called_once_with("pkexec", "--disable-internal-agent", gui.ADMIN,
+                                        "wifi", "join", "wlan1", input_data=b"4142 psk 1\na $tricky' secret\n")
+            run.reset_mock()
+            setting.join_network("wlan0", "4142", "sae")
+            ask.return_value = ("", False)
+            setting.join_network("wlan1", "4142", "sae")
+            run.assert_not_called()
+        setting.timer.stop()
+        setting.deleteLater()
+        app.processEvents()
 
     def test_gui_updates(self):
         try:

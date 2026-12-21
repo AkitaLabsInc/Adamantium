@@ -21,6 +21,10 @@ def operation(args):
     if len(args) == 3 and args[0] == "wifi" and args[1] in ("scan", "scan6", "reconnect", "recover", "capabilities"):
         if INTERFACE.fullmatch(args[2]):
             return args
+    if (len(args) == 3 and args[0] == "wifi" and
+            args[1] in ("nearby", "saved", "join", "connect", "forget") and
+            re.fullmatch(r"wlan[0-9]{1,11}", args[2])):
+        return args
     if len(args) == 2 and args[0] == "ble-status" and NODE.fullmatch(args[1]):
         return args
     if len(args) == 3 and args[0] == "ble-scan" and NODE.fullmatch(args[1]) and args[2] in ("auto", "legacy", "extended", "coded"):

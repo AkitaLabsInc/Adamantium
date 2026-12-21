@@ -22,8 +22,8 @@ results required before declaring the workstation production-ready.
   management frames, BLE bond reuse and private-address resolution, actual
   evdev HID delivery, connected HCI ISO and LC3 PCM exchange, configured CIG
   tracking, versioned native scan timing and a simulated multi-function
-  LinuxKPI SDIO card. Pass 52 desktop Python regressions on CachyOS, including
-  LE Audio route negotiation and the full acceptance report evaluator.
+  LinuxKPI SDIO card. Pass 53 desktop Python regressions on CachyOS, including
+  Wi-Fi credential handling, LE Audio routes and the acceptance report evaluator.
 - [x] Publish playback and capture LE Audio nodes in real PipeWire and
   WirePlumber, select them automatically and exchange nonzero PCM with
   application streams in an isolated local audio session.
@@ -100,9 +100,13 @@ results required before declaring the workstation production-ready.
 - [x] Expose the GPU's allocated Resizable BAR size through a read-only
   PCIe capability. Add idle PPT interrupt affinity and profile restoration
   of the previous IRQ placement.
-- [ ] VirtIO network multiqueue/RSS with independently scheduled backend
-  queues, zero-copy host networking where supported, and measured adaptive
-  interrupt moderation.
+- [x] Implement opt-in modern VirtIO network multiqueue, per-pair TX workers,
+  individual netmap/VALE ring descriptors, flow steering and guest-configured
+  RSS. Expose the queue count in vm-bhyve with capability detection. Check
+  channel changes, RSS writes and readback with Linux drivers.
+- [ ] Schedule backend RX queues independently, add zero-copy host networking
+  where supported and measure adaptive interrupt moderation. Compare CPU use
+  and tail latency against direct single-queue TAP on physical hardware.
 - [ ] IOMMU-backed device interrupt remapping into posted interrupt
   descriptors where hardware permits it. Measure the existing APICv/AVIC
   fast paths first.
@@ -508,8 +512,14 @@ results required before declaring the workstation production-ready.
   authenticated GPT create/add/grow/delete/empty-table operations.
 - [x] Authenticated native UFS/FAT32 creation and UFS filesystem expansion
   for inactive partitions, with geometry and identity revalidation.
-- [ ] Wireless roaming, captive portals, connection credential management,
-  WPA3 and multi-adapter selection validation across supported Wi-Fi drivers.
+- [x] Add per-interface saved personal networks in Workstation Settings,
+  including hidden SSIDs and authenticated join, reconnect and forget actions.
+  Test WPA2/CCMP scan, join, restart, bad-password rollback, saved reconnect
+  and removal on FreeBSD wtap. Join and forget the same network on a second
+  simulated adapter while preserving the first connection and primary
+  supplicant configuration. Handle station mode explicitly in wtap.
+- [ ] Validate wireless roaming, captive portals, WPA3 and multi-adapter
+  selection across physical Wi-Fi drivers.
 - [x] Native LE Secure Connections SMP initiator with P-256 ECDH, numeric
   comparison, explicit Just Works, per-controller/per-peer bond persistence,
   controller encryption and ATT reuse, HCI encryption change v1/v2/v3 and
@@ -742,11 +752,13 @@ results required before declaring the workstation production-ready.
   with Sunshine/Moonlight at 1080p/1440p/4K, high refresh rates and supported
   HDR/audio modes. Compare end-to-end input, capture, encode, transport,
   decode and presentation latency with direct GPU output.
-- [ ] Map the IVSHMEM BAR in real Linux and its matching FreeBSD host device,
-  verify frame and probe data integrity, reboot and BAR-remap behavior,
+- [x] Map the same 16 MiB IVSHMEM BAR through the Linux guest and the
+  FreeBSD host device. Exchange probes at 1 kHz under nested KVM. Record
+  missed deadlines and completed-probe percentiles in [PERFORMANCE.md](PERFORMANCE.md).
+- [ ] Verify frame integrity, reboot and BAR-remap behavior,
   memory headroom and isolation from other guests. Benchmark the latest-frame
   protocol and compare GPU readback/capture/presentation with direct output.
-- [ ] Boot the modern VirtIO GPU in CachyOS, Fedora and Debian; test compositor
+- [ ] Boot the modern VirtIO GPU in CachyOS. Test compositor
   output selection, mode changes, cursor, fences, memory exhaustion, resets,
   automatic viewer switching and shared display input. Exercise GPU BAR
   write-combining with supported NVIDIA/AMD hardware and compare actual
@@ -754,8 +766,14 @@ results required before declaring the workstation production-ready.
 
 - [ ] Boot and install an amd64 desktop image from this source tree on actual
   FreeBSD hardware with the selected GPU driver and package repository.
-- [ ] Boot CachyOS, Fedora and Debian guests with the modern VirtIO transport
-  and verify storage, network, USB/HID, audio and GPU driver operation. Verify
+- [x] Boot installed Debian 13 and Fedora 45 cloud images on the nested
+  FreeBSD host. Verify two vCPUs, VirtIO disk fsync and readback, switching
+  network channels 2→1→2 with ICMP, a 128-entry RSS table rewrite, VirtIO
+  GPU framebuffer initialization, emulated xHCI HID tablet and shutdown.
+- [x] Repeat two rounds of queue changes and ICMP exchanges on the CachyOS
+  kernel fixture using both direct-enabled TAP and separate VALE rings.
+- [ ] Boot a full CachyOS installation. Verify desktop graphics, input,
+  physical USB and audio workloads across the three Linux guests. Verify
   Windows 11 and OpenBSD with compatible guest drivers and firmware settings.
 - [x] Provide the release acceptance manifest and matrix evaluator for CachyOS,
   Fedora, Debian, Windows 11 and OpenBSD. Validate booted guest hypervisor

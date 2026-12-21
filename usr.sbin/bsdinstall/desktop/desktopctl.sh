@@ -19,7 +19,7 @@ root_required()
 
 usage()
 {
-	fail 'usage: desktopctl status|status-json|devices|radios|wifi status|wifi capabilities interface|wifi scan interface|wifi scan6 interface|wifi reconnect interface|wifi recover interface|ble-status node|ble-link node handle|ble-scan node [auto|legacy|extended|coded [interval window [duplicates]]]|vm-cache|audio|audio-stats|audio-latency [auto|frames]|graphics|updates|upgrade|sleep [--guests]|hibernate [--guests]|hibernate-storage [provider|off]|hibernate-test sector|image|sleep-status|sleep-recover|wake-report|wake-recover|vm profile|vm-start profile|vm-check profile|vm-log profile|vm-recover vm-name|vm-agent vm-name action'
+	fail 'usage: desktopctl status|status-json|devices|radios|wifi status|wifi nearby interface|wifi saved interface|wifi join interface|wifi connect interface|wifi forget interface|wifi capabilities interface|wifi scan interface|wifi scan6 interface|wifi reconnect interface|wifi recover interface|ble-status node|ble-link node handle|ble-scan node [auto|legacy|extended|coded [interval window [duplicates]]]|vm-cache|audio|audio-stats|audio-latency [auto|frames]|graphics|updates|upgrade|sleep [--guests]|hibernate [--guests]|hibernate-storage [provider|off]|hibernate-test sector|image|sleep-status|sleep-recover|wake-report|wake-recover|vm profile|vm-start profile|vm-check profile|vm-log profile|vm-recover vm-name|vm-agent vm-name action'
 }
 
 known_wlan()
@@ -143,6 +143,11 @@ radios)
 	;;
 wifi)
 	case "${2:-status}" in
+	nearby|saved|join|connect|forget)
+		[ "$#" -eq 3 ] || usage
+		root_required
+		exec /usr/local/libexec/freebsd-desktop/wifi-profiles "$2" "$3"
+		;;
 	status)
 		[ "$#" -le 2 ] || usage
 		wifi_status

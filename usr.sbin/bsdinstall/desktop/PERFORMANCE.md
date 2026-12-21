@@ -87,6 +87,37 @@ native direct output with the virtual guest's direct output, then separately
 measure each viewer path. Input-to-photon, VR stability and hardware wake
 require measurements on the target physical machine.
 
+## Nested Linux guest results
+
+The local test ran FreeBSD amd64 in a four-vCPU Q35 KVM guest with outer
+APICv disabled. FreeBSD ran bhyve with two vCPUs, 1536 MiB RAM and UEFI.
+The installed [Debian 13](https://cloud.debian.org/images/cloud/trixie/latest/)
+and [Fedora 45](https://fedoraproject.org/cloud/download/index.html)
+cloud images identified bhyve, passed a 1 MiB file write, fsync and
+readback, and initialized the VirtIO GPU framebuffer and xHCI HID tablet.
+Each guest switched its modern VirtIO network device from two queue pairs
+to one and back to two, exchanged ICMP with the TAP peer after each change,
+read a 40-byte RSS key and rewrote and read back a 128-entry indirection
+table. The separate CachyOS 7.3.9 kernel fixture exercised two to one to
+two pairs twice on TAP and on a two-ring VALE port.
+
+With a 16 MiB IVSHMEM region, run `vmframe pong` on the Linux PCI
+`resource2` BAR and `vmframe ping /dev/vmm.io/NAME.ivshmem 16 3 1000`
+on FreeBSD, replacing NAME with the guest name. Each run schedules 3,000
+requests in three seconds. The deadline is 1 ms from the scheduled send.
+
+| Guest kernel | Completed | Missed | Round trip p50 / p99 (µs) | Scheduled p50 / p99 (µs) |
+| --- | ---: | ---: | ---: | ---: |
+| Debian 6.12.122+deb13-amd64 | 2,962 | 38 | 26.431 / 674.733 | 47.895 / 721.452 |
+| Fedora 7.2.11-300.fc45.x86_64 | 2,930 | 70 | 35.952 / 379.445 | 71.757 / 405.958 |
+
+Percentiles cover completed probes only. Scheduled latency includes
+sender scheduling delay. An earlier Debian run missed 2,152 deadlines
+out of 3,000, showing considerable run-to-run variation. The probe uses
+shared memory and bypasses the virtual NIC. These results cannot establish
+an RSS speedup, physical input latency or frame delivery performance.
+Repeat on a physical host under matched CPU placement and workload.
+
 ## Guest acceptance
 
 Run the matching workload and device inventory in CachyOS, Fedora, Debian

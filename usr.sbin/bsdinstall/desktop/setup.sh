@@ -259,6 +259,12 @@ install -m 0555 "$assets/vmsleep.py" "$localbase/libexec/freebsd-desktop/vmsleep
 install -m 0555 "$assets/hoststate.py" "$localbase/libexec/freebsd-desktop/hoststate"
 install -m 0555 "$assets/desktop-admin.py" "$localbase/libexec/freebsd-desktop/desktop-admin"
 install -m 0555 "$assets/hostsettings.py" "$localbase/bin/desktop-settings"
+install -m 0555 "$assets/wifi-profiles.sh" "$localbase/libexec/freebsd-desktop/wifi-profiles"
+install -d -m 0700 "$target/etc/desktop-wifi"
+if [ ! -e "$target/etc/wpa_supplicant.conf" ] && [ ! -L "$target/etc/wpa_supplicant.conf" ]; then
+	(umask 077; set -C; printf '%s\n' 'ctrl_interface=/var/run/wpa_supplicant' \
+	    'update_config=0' > "$target/etc/wpa_supplicant.conf")
+fi
 install -m 0555 "$assets/leaudio.py" "$localbase/bin/desktop-leaudio"
 install -m 0555 "$assets/plasma-login.py" "$localbase/libexec/freebsd-desktop/plasma-login"
 if [ -f "$localbase/share/plasma/plasmoids/org.freebsd.vmbhyve/metadata.json" ]; then

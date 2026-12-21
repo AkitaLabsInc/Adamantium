@@ -1677,6 +1677,17 @@ to the
 .Va ifconfig_ Ns Aq Ar interface
 variable.
 .Pp
+When desktop setup creates
+.Pa /etc/desktop-wifi ,
+the wireless supplicant service also loads saved networks for each
+interface from that directory through a private runtime copy.
+An explicit
+.Fl I
+in
+.Va wpa_supplicant_flags
+takes precedence.
+Desktop profiles do not modify the main supplicant configuration.
+.Pp
 On the other hand, if you want to configure your wireless interface with
 .Xr hostapd 8 ,
 you need to add

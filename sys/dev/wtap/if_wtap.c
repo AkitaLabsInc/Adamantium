@@ -334,6 +334,9 @@ wtap_newstate(struct ieee80211vap *vap, enum ieee80211_state nstate, int arg)
 		ieee80211_free_node(ni);
 		ni = ieee80211_ref_node(vap->iv_bss);
 		switch (vap->iv_opmode) {
+		case IEEE80211_M_STA:
+			/* The AP owns the beacon timer for an associated station. */
+			break;
 		case IEEE80211_M_IBSS:
 		case IEEE80211_M_MBSS:
 		case IEEE80211_M_HOSTAP:
