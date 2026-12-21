@@ -567,11 +567,18 @@ def performance_evidence(native, guest, requirement):
     if not required or not required <= a.keys() & b.keys():
         raise EvidencePending("Matching required workload measurements are missing")
     if requirement.get("same_gpu"):
-        uuids = [set(re.findall(r"GPU-[0-9a-f-]+", report["inventory"].get("gpu", {}).get("output", ""), re.I))
-                 for report in (native, guest)]
-        if not uuids[0] or not uuids[1]:
-            raise EvidencePending("NVIDIA GPU UUID evidence is missing")
-        if not uuids[0] & uuids[1]:
+        selected = []
+        for report in (native, guest):
+            uuids = set(re.findall(r"GPU-[0-9a-f-]+", report["inventory"].get("gpu", {}).get("output", ""), re.I))
+            uuid = report.get("gpu_uuid")
+            if uuid is None and len(uuids) == 1:
+                uuid = next(iter(uuids))
+            if uuid is None:
+                raise EvidencePending("Record the measured GPU UUID when the inventory is ambiguous")
+            if uuid not in uuids:
+                raise AcceptanceError("Selected GPU UUID is absent from the capture inventory")
+            selected.append(uuid)
+        if selected[0] != selected[1]:
             raise AcceptanceError("The native and guest captures use different GPUs")
     if "shared_probe" in required:
         for field in ("rate_hz", "scheduled"):
@@ -591,8 +598,8 @@ def performance_evidence(native, guest, requirement):
                     any(type(metric.get(key)) is not int or not 0 <= metric[key] <= metric["frames"]
                         for key in ("dropped", "reprojected"))):
                 raise AcceptanceError("Invalid VR compositor counts")
-        if (a["vr"]["hmd_serial"], a["vr"]["refresh_hz"]) != (b["vr"]["hmd_serial"], b["vr"]["refresh_hz"]):
-            raise AcceptanceError("The VR headset or refresh rate differs between captures")
+        if any(a["vr"][key] != b["vr"][key] for key in ("source", "hmd_serial", "refresh_hz")):
+            raise AcceptanceError("The VR compositor, headset or refresh rate differs between captures")
     limits = requirement.get("limits", {})
     if not limits or any(not any(key.startswith(metric + ".") for key in limits) for metric in required):
         raise EvidencePending("Acceptance limits need to be specified for each required measurement")

@@ -10,6 +10,7 @@ import math
 import os
 import platform
 from pathlib import Path
+import re
 import select
 import shutil
 import struct
@@ -205,9 +206,18 @@ def record(args):
             key: info["end"][key] for key in ("sum", "sum_sent", "sum_received")
             if key in info["end"]
         }
+    machine = inventory()
     result = {"version": 1, "target": args.target, "workload": args.workload,
               "settings": args.settings, "timestamp": time.time(),
-              "inventory": inventory(), "measurements": measurements}
+              "inventory": machine, "measurements": measurements}
+    uuids = set(re.findall(r"GPU-[0-9a-f-]+", machine.get("gpu", {}).get("output", ""), re.I))
+    selected = getattr(args, "gpu_uuid", None)
+    if selected:
+        if selected not in uuids:
+            raise ValueError("Selected GPU UUID is absent from the NVIDIA inventory")
+        result["gpu_uuid"] = selected
+    elif len(uuids) == 1:
+        result["gpu_uuid"] = next(iter(uuids))
     args.output.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
     print(f"Recorded {args.target} {args.workload} in {args.output}")
 
@@ -346,6 +356,7 @@ def main():
     capture.add_argument("--target", choices=("native", "guest"), required=True)
     capture.add_argument("--workload", required=True)
     capture.add_argument("--settings", required=True, help="matching resolution, driver and test settings")
+    capture.add_argument("--gpu-uuid", help="NVIDIA GPU measured when multiple GPUs are present")
     capture.add_argument("--output", type=Path, required=True)
     capture.add_argument("--frametimes", type=Path)
     capture.add_argument("--latency", type=Path)

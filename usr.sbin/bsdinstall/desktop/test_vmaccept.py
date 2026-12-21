@@ -58,6 +58,11 @@ class AcceptanceTests(unittest.TestCase):
         requirement = {"required": ["frame_ms", "latency_us"], "same_gpu": True,
                        "limits": {"frame_ms.p99": {"max_ratio": 1.15}, "latency_us.p99": {"max": 120}}}
         self.assertTrue(vmaccept.performance_evidence(native, guest, requirement)["passed"])
+        native["inventory"]["gpu"]["output"] += "\nGPU 1 (UUID: GPU-c-d)"
+        with self.assertRaises(vmaccept.EvidencePending):
+            vmaccept.performance_evidence(native, guest, requirement)
+        native["gpu_uuid"] = "GPU-a-b"
+        self.assertTrue(vmaccept.performance_evidence(native, guest, requirement)["passed"])
         guest["measurements"]["frame_ms"]["p99"] = 20
         self.assertFalse(vmaccept.performance_evidence(native, guest, requirement)["passed"])
         guest["inventory"]["virtualization"]["output"] = "kvm"

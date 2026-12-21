@@ -712,5 +712,12 @@ remain pending. Each failure and missing result is recorded in the matrix.
 Use vmbench record to create the native and guest performance reports with
 matching workload names and settings, GPU identity, probe rate and duration,
 evdev identity and headset identity. The example limits are editable numeric
-acceptance targets. The matrix exits successfully when all required OS checks,
+acceptance targets. On a multi-GPU system specify the measured NVIDIA device
+with `vmbench record --gpu-uuid` using its UUID from `nvidia-smi -L`.
+The matrix exits successfully when all required OS checks,
 recovery cycles and native-to-guest performance limits pass.
+
+The source-tree `tools/regression/vmm/linux-smoke` test also constructs a
+minimal EFI image from an installed Linux kernel and exercises SMP, memory,
+VirtIO block and network operation and guest shutdown. Use it for a quick
+kernel-level regression before the full installed-guest acceptance run.
