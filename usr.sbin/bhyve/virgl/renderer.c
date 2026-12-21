@@ -29,6 +29,7 @@
 
 #include "gpu_renderer.h"
 #include "virgl_abi.h"
+#include "scanout_egl.h"
 #include "vmframe.h"
 
 #ifndef VIRGL_LIBRARY
@@ -81,6 +82,7 @@ struct render_state {
 	uint32_t scanout;
 	struct virtio_gpu_rect visible;
 	void *scanout_map;
+	struct egl_scanout *scanout_gpu;
 	uint32_t scanout_width, scanout_height, scanout_stride, scanout_offset;
 	uint32_t scanout_format;
 	uint8_t cursor[CURSOR_SIZE * CURSOR_SIZE * 4];
@@ -471,6 +473,8 @@ clear_scanout(struct render_state *s)
 {
 	struct render_resource *r = find_resource(s, s->scanout);
 
+	egl_scanout_destroy(s->scanout_gpu);
+	s->scanout_gpu = NULL;
 	s->scanout_map = NULL;
 	s->scanout = 0;
 	if (r != NULL)
@@ -750,7 +754,7 @@ set_scanout(struct render_state *s, const struct virtio_gpu_set_scanout *cmd)
 	    r->args.depth != 1 || r->args.array_size != 1 ||
 	    vmframe_capacity(s->init.scanout_size, cmd->r.width, cmd->r.height) == 0)
 		return (RESP_PARAMETER);
-	if (s->scanout_map != NULL)
+	if (s->scanout != cmd->resource_id)
 		clear_scanout(s);
 	s->scanout = cmd->resource_id;
 	s->visible = cmd->r;
@@ -764,7 +768,9 @@ set_scanout_blob(struct render_state *s, const struct virtio_gpu_set_scanout_blo
 	struct render_resource *r;
 	uint64_t end;
 	void *map = NULL;
-	int red, green, blue;
+	struct egl_scanout *gpu = NULL;
+	uint32_t type;
+	int red, green, blue, fd = -1;
 
 	if (cmd->scanout_id != 0)
 		return (VIRTIO_GPU_RESP_ERR_INVALID_SCANOUT_ID);
@@ -787,14 +793,46 @@ set_scanout_blob(struct render_state *s, const struct virtio_gpu_set_scanout_blo
 	    cmd->strides[0] + (uint64_t)cmd->width * 4;
 	if (end > r->blob_size)
 		return (RESP_PARAMETER);
-	/* Guest blobs are scattered guest RAM. Host blobs need a CPU mapping. */
+	/* The scanout command describes a packed single-plane layout. */
+	for (unsigned int i = 1; i < 4; i++) {
+		if (cmd->strides[i] != 0 || cmd->offsets[i] != 0)
+			return (RESP_PARAMETER);
+	}
 	if (r->blob_mem != VIRTIO_GPU_BLOB_MEM_GUEST) {
-		if (!resource_host_map(s, r))
-			return (RESP_FAIL);
-		map = r->hostmap;
+		if ((r->blob_flags & VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE) != 0 &&
+		    resource_host_map(s, r)) {
+			map = r->hostmap;
+		} else if (s->scanout == cmd->resource_id && s->scanout_gpu != NULL &&
+		    s->scanout_width == cmd->width && s->scanout_height == cmd->height &&
+		    s->scanout_stride == cmd->strides[0] && s->scanout_offset == cmd->offsets[0] &&
+		    s->scanout_format == cmd->format) {
+			gpu = s->scanout_gpu;
+		} else {
+			/* GPU-only memory may be exported without a CPU mapping. */
+			if (s->api.resource_export_blob(r->args.handle, &type, &fd) == 0 &&
+			    fd >= 0 && type == GPU_RENDER_FD_DMABUF) {
+				s->api.force_ctx_0();
+				gpu = egl_scanout_create(fd, cmd->format, cmd->width,
+				    cmd->height, cmd->strides[0], cmd->offsets[0]);
+			}
+			if (fd >= 0)
+				close(fd);
+			if (gpu == NULL) {
+				if (!resource_host_map(s, r))
+					return (RESP_FAIL);
+				map = r->hostmap;
+			}
+		}
 	}
 	if (s->scanout != cmd->resource_id)
 		clear_scanout(s);
+	else {
+		if (s->scanout_gpu != gpu)
+			egl_scanout_destroy(s->scanout_gpu);
+		s->scanout_map = map;
+		release_host_map(s, r);
+	}
+	s->scanout_gpu = gpu;
 	s->scanout = cmd->resource_id;
 	s->scanout_map = map;
 	s->scanout_width = cmd->width;
@@ -918,7 +956,14 @@ present(struct render_state *s, uint64_t now)
 	if (image == NULL)
 		return;
 	iov = (struct iovec){ image, (size_t)v->width * v->height * 4 };
-	if (r->blob_mem != 0) {
+	if (s->scanout_gpu != NULL) {
+		if (!egl_scanout_read(s->scanout_gpu, v->x, v->y, v->width,
+		    v->height, image)) {
+			vmframe_writer_clear(&s->writer);
+			return;
+		}
+		red = 0; green = 1; blue = 2;
+	} else if (r->blob_mem != 0) {
 		struct blob_copy_cursor cursor = {0};
 		for (uint32_t y = 0; y < v->height; y++) {
 			uint64_t off = (uint64_t)s->scanout_offset +

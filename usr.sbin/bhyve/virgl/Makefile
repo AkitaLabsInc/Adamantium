@@ -6,7 +6,7 @@ BINDIR= /usr/libexec
 MAN=
 
 .PATH: ${SRCTOP}/share/examples/bhyve
-SRCS= renderer.c vmframe.c
+SRCS= renderer.c scanout_egl.c vmframe.c
 CFLAGS+= -I${.CURDIR}/.. -I${SRCTOP}/sys -I${SRCTOP}/share/examples/bhyve
 CFLAGS.vmframe.c+= -DVMFRAME_LIBRARY
 

@@ -7,7 +7,7 @@ import struct
 import time
 
 
-def run_vulkan(command, retire, reply_stream, display):
+def run_vulkan(command, retire, reply_stream, display, gpu_scanout=False):
     """The caller owns the Venus context and mapped command/reply resource 22."""
     def pack(fmt, *values):
         return struct.pack("<" + fmt, *values)
@@ -174,6 +174,65 @@ def run_vulkan(command, retire, reply_stream, display):
 
     command(0x209, pack("II", 23, 0), context=3, ring=0)
     command(0x102, pack("II", 23, 0), context=3, ring=0)
+    if gpu_scanout:
+        # Request cross-device DMA-BUF storage in device-local memory.
+        # The scanout is deliberately non-mappable and has two distinct row
+        # colors. Verify cropped readback and replacement of the current image.
+        gpu_buffer, gpu_memory, gpu_cmd = 0x310, 0x311, 0x312
+        export = structure(1000072000, pack("I", 0x200))
+        info = structure(12, pack("IQIIIQ", 0, length, 2, 0, 0, 0), export)
+        assert struct.unpack_from("<QQ", call(50, pack("QQ", device, 1) + info +
+                                  pack("QQQ", 0, 1, gpu_buffer))) == (1, gpu_buffer)
+        present, size, _, mask = struct.unpack_from(
+            "<QQQI", call(30, pack("QQQ", device, gpu_buffer, 1), result=False))
+        assert present == 1 and size >= length
+        local = [i for i in range(types) if mask & (1 << i) and
+                 struct.unpack_from("<I", reply, 20 + i * 8)[0] & 3 == 1]
+        assert local, "No non-host-visible device-local memory type"
+        export = structure(1000072002, pack("I", 0x200))
+        info = structure(5, pack("QI", size, local[0]), export)
+        assert struct.unpack_from("<QQ", call(21, pack("QQ", device, 1) + info +
+                                  pack("QQQ", 0, 1, gpu_memory))) == (1, gpu_memory)
+        call(28, pack("4Q", device, gpu_buffer, gpu_memory, 0))
+        command(0x10c, pack("4I2Q", 24, 2, 6, 0, gpu_memory, size), context=3, ring=0)
+        command(0x208, pack("IIQ", 24, 0, 0), context=3, ring=0, expect=0x1205)
+        call(88, pack("QQ", device, 1) + command_info + pack("QQ", 1, gpu_cmd))
+        call(90, pack("QQ", gpu_cmd, 1) + structure(42, pack("IQ", 1, 0)))
+        colors = (0xff3496e2, 0xffdb4621)
+        for half, color in enumerate(colors):
+            call(118, pack("4QI", gpu_cmd, gpu_buffer, half * length // 2,
+                           length // 2, color), reply=False)
+        barrier = structure(44, pack("4I3Q", 0x1000, 0, queue_family, 0xfffffffe,
+                                     gpu_buffer, 0, length))
+        call(126, pack("Q4IQ", gpu_cmd, 0x1000, 0x10000, 0, 0, 0) +
+             pack("IQ", 1, 1) + barrier + pack("IQ", 0, 0), reply=False)
+        call(91, pack("Q", gpu_cmd))
+        info = structure(4, pack("IQQIQQIQ", 0, 0, 0, 1, 1, gpu_cmd, 0, 0))
+        call(18, pack("QIQ", queue, 1, 1) + info + pack("Q", 0), ring=1)
+        for x, y, w, h in ((0, 0, width, height), (5, 13, 17, 7)):
+            previous = struct.unpack_from("<Q", display, 16)[0]
+            command(0x10d, pack("18I", x, y, w, h, 0, 24, width, height, 1, 0,
+                                 width * 4, 0, 0, 0, 0, 0, 0, 0), context=3, ring=0)
+            command(0x104, pack("6I", x, y, w, h, 24, 0), context=3, ring=0)
+            expected = b"".join(pack("I", colors[row >= height // 2]) * w
+                                for row in range(y, y + h))
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                published = struct.unpack_from("<Q", display, 16)[0]
+                span = ((len(display) - 4096) // 2) & ~63
+                slot = 4096 + (published & 1) * span
+                stamp, _, sw, sh = struct.unpack_from("<QQII", display, slot)
+                if published != previous and stamp == published * 2 and (sw, sh) == (w, h):
+                    actual = display[slot + 64:slot + 64 + w * h * 4]
+                    assert actual == expected, (actual[:16].hex(), expected[:16].hex())
+                    break
+                time.sleep(.005)
+            else:
+                raise AssertionError("GPU-only DMA-BUF scanout never published")
+        command(0x102, pack("II", 24, 0), context=3, ring=0)
+        call(51, pack("3Q", device, gpu_buffer, 0), reply=False)
+        call(22, pack("3Q", device, gpu_memory, 0), reply=False)
+        print("Venus non-mappable device-local DMA-BUF, full and cropped GPU scanout passed")
     call(86, pack("3Q", device, pool, 0), reply=False)
     call(51, pack("3Q", device, buffer, 0), reply=False)
     call(22, pack("3Q", device, memory, 0), reply=False)

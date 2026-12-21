@@ -22,7 +22,7 @@ REPLY = struct.Struct("<QIIiIQIIQ")
 MAX_PENDING = 64
 
 
-def run(helper, render_node, venus=False, venus_vulkan=False):
+def run(helper, render_node, venus=False, venus_vulkan=False, gpu_scanout=False):
     with (tempfile.TemporaryFile() as memory,
           tempfile.TemporaryFile() as stage_file,
           tempfile.TemporaryFile() as scanout_file,
@@ -277,7 +277,7 @@ def run(helper, render_node, venus=False, venus_vulkan=False):
                             command(0x209, struct.pack("<II", 22, 0), context=3, ring=0)
                             if venus_vulkan:
                                 from venus_vulkan_test import run_vulkan
-                                run_vulkan(command, retire, blob_view, display)
+                                run_vulkan(command, retire, blob_view, display, gpu_scanout)
                         command(0x102, struct.pack("<II", 22, 0), context=3, fence=False)
                     finally:
                         os.close(exported)
@@ -318,5 +318,8 @@ if __name__ == "__main__":
     parser.add_argument("--venus", action="store_true")
     parser.add_argument("--venus-vulkan", action="store_true",
                         help="also allocate Vulkan memory and execute a real GPU transfer")
+    parser.add_argument("--venus-gpu-scanout", action="store_true",
+                        help="test non-mappable device-local DMA-BUF scanout")
     args = parser.parse_args()
-    run(args.helper, args.render_node, args.venus or args.venus_vulkan, args.venus_vulkan)
+    run(args.helper, args.render_node, args.venus or args.venus_vulkan or args.venus_gpu_scanout,
+        args.venus_vulkan or args.venus_gpu_scanout, args.venus_gpu_scanout)
