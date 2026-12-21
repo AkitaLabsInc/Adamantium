@@ -1,0 +1,68 @@
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+#ifndef _NET80211_IEEE80211_PMF_H_
+#define _NET80211_IEEE80211_PMF_H_
+
+#include <sys/types.h>
+#ifndef _KERNEL
+#include <stdbool.h>
+#include <stdint.h>
+#endif
+
+#define IEEE80211_IGTK_FIRST	4
+#define IEEE80211_IGTK_COUNT	2
+#define IEEE80211_BIP_IPN_MAX	UINT64_C(0xffffffffffff)
+#define IEEE80211_BIP_MMIE_ID	76
+#define IEEE80211_BIP_MMIE_128	18
+#define IEEE80211_BIP_MMIE_256	26
+
+struct ieee80211_pmf_rsn {
+	uint16_t caps;
+	uint8_t group_management_cipher;
+	bool secure_6ghz;
+	bool secure_pairwise;
+};
+
+struct ieee80211_bip_key {
+	uint8_t key[32];
+	size_t keylen;
+	uint64_t rx_ipn;
+};
+
+/* Strict RSN IE parsing, including the optional group management cipher. */
+bool ieee80211_pmf_parse_rsn(const uint8_t *, size_t, struct ieee80211_pmf_rsn *);
+bool ieee80211_pmf_robust(const uint8_t *, size_t);
+/* Sign or verify a complete, unencrypted group-addressed robust frame. */
+bool ieee80211_bip_sign(const uint8_t *, size_t, uint16_t, uint64_t,
+    uint8_t *, size_t *, size_t);
+bool ieee80211_bip_verify(struct ieee80211_bip_key *, uint16_t,
+    const uint8_t *, size_t);
+bool ieee80211_bip_install(struct ieee80211_bip_key *, const uint8_t *, size_t, uint64_t);
+
+#ifdef _KERNEL
+#include <sys/_mutex.h>
+struct ieee80211_node;
+struct ieee80211vap;
+struct ieee80211req_key;
+struct mbuf;
+
+struct ieee80211_pmf_state {
+	struct mtx lock;
+	struct ieee80211_bip_key igtk[IEEE80211_IGTK_COUNT];
+	uint8_t peer[6];
+	bool negotiated;
+};
+
+void ieee80211_pmf_vattach(struct ieee80211vap *);
+void ieee80211_pmf_vdetach(struct ieee80211vap *);
+void ieee80211_pmf_reset(struct ieee80211vap *);
+bool ieee80211_pmf_associate(struct ieee80211_node *);
+bool ieee80211_pmf_active(struct ieee80211_node *);
+bool ieee80211_pmf_robust_mbuf(struct mbuf *);
+int ieee80211_pmf_setkey(struct ieee80211vap *, const struct ieee80211req_key *);
+int ieee80211_pmf_getkey(struct ieee80211vap *, struct ieee80211req_key *, bool);
+int ieee80211_pmf_delkey(struct ieee80211vap *, uint16_t);
+bool ieee80211_pmf_group_rx(struct ieee80211_node *, struct mbuf *);
+#endif
+#endif

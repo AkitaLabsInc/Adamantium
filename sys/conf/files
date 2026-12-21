@@ -694,9 +694,9 @@ crypto/openssl/ossl_sha256.c	optional ossl
 crypto/openssl/ossl_sha512.c	optional ossl
 crypto/rc4/rc4.c		optional netgraph_mppc_encryption
 crypto/rijndael/rijndael-alg-fst.c optional crypto | ekcd | \
-	!random_loadable | wlan_ccmp
+	!random_loadable | wlan
 crypto/rijndael/rijndael-api-fst.c optional ekcd | !random_loadable
-crypto/rijndael/rijndael-api.c	optional crypto | wlan_ccmp
+crypto/rijndael/rijndael-api.c	optional crypto | wlan
 crypto/sha1.c			optional carp | crypto | ether | \
 	netgraph_mppc_encryption | sctp
 crypto/sha2/sha256c.c		optional crypto | ekcd | \
@@ -4364,6 +4364,9 @@ net80211/ieee80211_crypto_ccmp.c optional wlan wlan_ccmp
 net80211/ieee80211_crypto_gcmp.c optional wlan wlan_gcmp
 net80211/ieee80211_crypto_gcm.c	optional wlan wlan_gcmp
 net80211/ieee80211_crypto_none.c optional wlan
+net80211/ieee80211_pmf.c	optional wlan
+net80211/ieee80211_pmf_rsn.c	optional wlan
+net80211/ieee80211_pmf_sta.c	optional wlan
 net80211/ieee80211_crypto_tkip.c optional wlan wlan_tkip
 net80211/ieee80211_crypto_wep.c	optional wlan wlan_wep
 net80211/ieee80211_ddb.c	optional wlan ddb

@@ -78,6 +78,7 @@
 #include <net80211/ieee80211_mesh.h>
 #include <net80211/ieee80211_wps.h>
 #include <net80211/ieee80211_s1g.h>
+#include "ieee80211_pmf.h"
 
 #include <assert.h>
 #include <ctype.h>
@@ -3395,9 +3396,17 @@ rsn_cipher(const u_int8_t *sel)
 		return "AES-CCMP-256";
 	case RSN_SEL(RSN_CSE_GCMP_256):
 		return "AES-GCMP-256";
+	case RSN_SEL(RSN_CSE_BIP_CMAC_128):
+		return "BIP-CMAC-128";
+	case RSN_SEL(RSN_CSE_BIP_CMAC_256):
+		return "BIP-CMAC-256";
+	case RSN_SEL(RSN_CSE_BIP_GMAC_128):
+		return "BIP-GMAC-128";
+	case RSN_SEL(RSN_CSE_BIP_GMAC_256):
+		return "BIP-GMAC-256";
 	}
 	return "?";
-#undef WPA_SEL
+#undef RSN_SEL
 }
 
 static const char *
@@ -3435,72 +3444,66 @@ rsn_keymgmt(const u_int8_t *sel)
 static void
 printrsnie(if_ctx *ctx, const char *tag, const u_int8_t *ie, size_t ielen)
 {
+	struct ieee80211_pmf_rsn rsn;
+	const char *sep;
+	int n;
+
 	printf("%s", tag);
-	if (ctx->args->verbose) {
-		const char *sep;
-		int n;
-
-		if (ielen < 2 + 8) {
-			printf("<truncated>");
-			return;
-		}
-		ie += 2, ielen -= 2;
-
-		printf("<v%u", LE_READ_2(ie));
-		if (ielen < 2 + 8) {
-			printf("<truncated>");
-			return;
-		}
-		ie += 2, ielen -= 2;
-
-		printf(" mc:%s", rsn_cipher(ie));
-		ie += 4, ielen -= 4;
-
-		/* unicast ciphers */
-		n = LE_READ_2(ie);
-		if (ielen < 2 + 8) {
-			printf("<truncated>");
-			return;
-		}
-		ie += 2, ielen -= 2;
-		if ((size_t)n > ielen / 4) {
-			printf(" truncated>");
-			return;
-		}
-		sep = " uc:";
-		for (; n > 0; n--) {
-			printf("%s%s", sep, rsn_cipher(ie));
-			ie += 4, ielen -= 4;
-			sep = "+";
-		}
-
-		/* key management algorithms */
-		if (ielen < 2) {
-			printf(" truncated>");
-			return;
-		}
-		n = LE_READ_2(ie);
-		if (ielen < 2 + 8) {
-			printf("<truncated>");
-			return;
-		}
-		ie += 2, ielen -= 2;
-		if ((size_t)n > ielen / 4) {
-			printf(" truncated>");
-			return;
-		}
-		sep = " km:";
-		for (; n > 0; n--) {
-			printf("%s%s", sep, rsn_keymgmt(ie));
-			ie += 4, ielen -= 4;
-			sep = "+";
-		}
-
-		if (ielen >= 2)		/* optional capabilities */
-			printf(", caps 0x%x", LE_READ_2(ie));
-		/* XXXPMKID */
-		printf(">");
+	if (!ieee80211_pmf_parse_rsn(ie, ielen, &rsn)) {
+		printf("<invalid>");
+		return;
 	}
+	if (!ctx->args->verbose)
+		return;
+	printf("<v%u", LE_READ_2(ie + 2));
+	ie += 4;
+	ielen -= 4;
+	if (ielen == 0) {
+		printf(" defaults>");
+		return;
+	}
+	printf(" mc:%s", rsn_cipher(ie));
+	ie += 4;
+	ielen -= 4;
+	if (ielen == 0) {
+		printf(" defaults>");
+		return;
+	}
+	n = LE_READ_2(ie);
+	ie += 2;
+	ielen -= 2;
+	sep = " uc:";
+	for (; n > 0; n--) {
+		printf("%s%s", sep, rsn_cipher(ie));
+		ie += 4;
+		ielen -= 4;
+		sep = "+";
+	}
+	if (ielen == 0) {
+		printf(" defaults>");
+		return;
+	}
+	n = LE_READ_2(ie);
+	ie += 2;
+	ielen -= 2;
+	sep = " km:";
+	for (; n > 0; n--) {
+		printf("%s%s", sep, rsn_keymgmt(ie));
+		ie += 4;
+		ielen -= 4;
+		sep = "+";
+	}
+	if (ielen >= 2)
+		printf(", caps 0x%x", rsn.caps);
+	if ((rsn.caps & RSN_CAP_MFP_CAPABLE) != 0) {
+		uint8_t management[] = {0, 0x0f, 0xac, rsn.group_management_cipher};
+
+		printf(", pmf:%s mgmt:%s", (rsn.caps & RSN_CAP_MFP_REQUIRED) != 0 ?
+		    "required" : "capable", rsn_cipher(management));
+	}
+	if (rsn.secure_6ghz)
+		printf(", 6ghz-rsn:compatible");
+	printf(">");
 }
 
 static void

@@ -1080,6 +1080,8 @@ ieee80211_sta_leave(struct ieee80211_node *ni)
 {
 	struct ieee80211com *ic = ni->ni_ic;
 
+	if (ni->ni_vap->iv_opmode == IEEE80211_M_STA)
+		ieee80211_pmf_reset(ni->ni_vap);
 	ic->ic_node_cleanup(ni);
 	ieee80211_notify_node_leave(ni);
 }

@@ -46,6 +46,7 @@
 #include <net80211/ieee80211.h>
 #include <net80211/ieee80211_ageq.h>
 #include <net80211/ieee80211_crypto.h>
+#include <net80211/ieee80211_pmf.h>
 #include <net80211/ieee80211_dfs.h>
 #include <net80211/ieee80211_ioctl.h>		/* for ieee80211_stats */
 #include <net80211/ieee80211_phy.h>
@@ -661,6 +662,7 @@ struct ieee80211vap {
 	struct ieee80211_tx_histogram	*tx_histogram;
 
 	uint64_t		iv_spare[36];
+	struct ieee80211_pmf_state iv_pmf;
 };
 MALLOC_DECLARE(M_80211_VAP);
 

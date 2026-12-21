@@ -229,6 +229,7 @@ ieee80211_crypto_vattach(struct ieee80211vap *vap)
 	int i;
 
 	/* NB: we assume everything is pre-zero'd */
+	ieee80211_pmf_vattach(vap);
 	vap->iv_max_keyix = IEEE80211_WEP_NKID;
 	vap->iv_def_txkey = IEEE80211_KEYIX_NONE;
 	for (i = 0; i < IEEE80211_WEP_NKID; i++)
@@ -252,6 +253,7 @@ void
 ieee80211_crypto_vdetach(struct ieee80211vap *vap)
 {
 	ieee80211_crypto_delglobalkeys(vap);
+	ieee80211_pmf_vdetach(vap);
 }
 
 /*

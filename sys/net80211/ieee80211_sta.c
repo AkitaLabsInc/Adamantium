@@ -549,6 +549,7 @@ sta_input(struct ieee80211_node *ni, struct mbuf *m,
 
 	/* Early init in case of early error case. */
 	type = -1;
+	m->m_flags &= ~M_PMF_VERIFIED;
 
 	/*
 	 * Bit of a cheat here, we use a pointer for a 3-address
@@ -931,8 +932,30 @@ sta_input(struct ieee80211_node *ni, struct mbuf *m,
 		 * Again, having encrypted flag set check would be good, but
 		 * then we have to also handle crypto_decap() like above.
 		 */
-		if (IEEE80211_IS_PROTECTED(wh)) {
-			if (subtype != IEEE80211_FC0_SUBTYPE_AUTH) {
+		bool pmf = ieee80211_pmf_active(ni) && ieee80211_pmf_robust_mbuf(m);
+		if (pmf) {
+			if (!IEEE80211_ADDR_EQ(wh->i_addr2, ni->ni_bssid) ||
+			    !IEEE80211_ADDR_EQ(wh->i_addr3, ni->ni_bssid))
+				goto out;
+			if (IEEE80211_IS_MULTICAST(wh->i_addr1)) {
+				if (!ieee80211_pmf_group_rx(ni, m))
+					goto out;
+				m->m_flags |= M_PMF_VERIFIED;
+				vap->iv_recv_mgmt(ni, m, subtype, rxs, rssi, nf);
+				goto out;
+			}
+			if (!IEEE80211_ADDR_EQ(wh->i_addr1, vap->iv_myaddr))
+				goto out;
+			/* Some hardware removes both the IV and the protected bit. */
+			if (!IEEE80211_IS_PROTECTED(wh) &&
+			    (!is_hw_decrypted || (rxs->c_pktflags & IEEE80211_RX_F_IV_STRIP) == 0))
+				goto out;
+			if (rxs != NULL && (rxs->c_pktflags & IEEE80211_RX_F_IV_STRIP) != 0 &&
+			    (rxs->c_pktflags & IEEE80211_RX_F_PN_VALIDATED) == 0)
+				goto out;
+		}
+		if (IEEE80211_IS_PROTECTED(wh) || pmf) {
+			if (subtype != IEEE80211_FC0_SUBTYPE_AUTH && !pmf) {
 				/*
 				 * Only shared key auth frames with a challenge
 				 * should be encrypted, discard all others.
@@ -961,6 +984,11 @@ sta_input(struct ieee80211_node *ni, struct mbuf *m,
 			if (ieee80211_crypto_decap(ni, m, hdrspace, &key) == 0) {
 				/* NB: stats+msgs handled in crypto_decap */
 				goto out;
+			}
+			if (pmf) {
+				if (key != NULL && key != &ni->ni_ucastkey)
+					goto out;
+				m->m_flags |= M_PMF_VERIFIED;
 			}
 			has_decrypted = 1;
 			wh = mtod(m, struct ieee80211_frame *);
@@ -1389,6 +1417,29 @@ compare_quiet_ie(const struct ieee80211_quiet_ie *q1,
 #endif
 
 static void
+sta_sa_query_response(struct ieee80211_node *ni, const uint8_t *request)
+{
+	struct ieee80211_bpf_params params = {0};
+	struct mbuf *m;
+	uint8_t *frm;
+
+	m = ieee80211_getmgtframe(&frm, ni->ni_ic->ic_headroom +
+	    sizeof(struct ieee80211_frame), 4);
+	if (m == NULL)
+		return;
+	frm[0] = IEEE80211_ACTION_CAT_SA_QUERY;
+	frm[1] = 1;		/* SA Query Response */
+	memcpy(frm + 2, request + 2, 2);
+	m->m_len = m->m_pkthdr.len = 4;
+	params.ibp_pri = WME_AC_VO;
+	params.ibp_rate0 = ni->ni_txparms->mgmtrate;
+	params.ibp_try0 = ni->ni_txparms->maxretry;
+	params.ibp_power = ni->ni_txpower;
+	ieee80211_ref_node(ni);
+	(void)ieee80211_mgmt_output(ni, m, IEEE80211_FC0_SUBTYPE_ACTION, &params);
+}
+
+static void
 sta_recv_mgmt(struct ieee80211_node *ni, struct mbuf *m0, int subtype,
     const struct ieee80211_rx_stats *rxs,
     int rssi, int nf)
@@ -1408,6 +1459,11 @@ sta_recv_mgmt(struct ieee80211_node *ni, struct mbuf *m0, int subtype,
 	wh = mtod(m0, struct ieee80211_frame *);
 	frm = (uint8_t *)&wh[1];
 	efrm = mtod(m0, uint8_t *) + m0->m_len;
+	if (ieee80211_pmf_active(ni) && ieee80211_pmf_robust_mbuf(m0) &&
+	    (m0->m_flags & M_PMF_VERIFIED) == 0) {
+		vap->iv_stats.is_rx_mgtdiscard++;
+		return;
+	}
 	switch (subtype) {
 	case IEEE80211_FC0_SUBTYPE_PROBE_RESP:
 	case IEEE80211_FC0_SUBTYPE_BEACON: {
@@ -2007,6 +2063,11 @@ sta_recv_mgmt(struct ieee80211_node *ni, struct mbuf *m0, int subtype,
 		    IEEE80211_ATH_CAP(vap, ni, IEEE80211_NODE_TURBOP) ?
 			", turbo" : ""
 		);
+		if (!ieee80211_pmf_associate(ni)) {
+			vap->iv_stats.is_rx_mgtdiscard++;
+			ieee80211_new_state(vap, IEEE80211_S_SCAN, 0);
+			break;
+		}
 		ieee80211_new_state(vap, IEEE80211_S_RUN, subtype);
 		break;
 	}
@@ -2018,7 +2079,9 @@ sta_recv_mgmt(struct ieee80211_node *ni, struct mbuf *m0, int subtype,
 			vap->iv_stats.is_rx_mgtdiscard++;
 			return;
 		}
-		if (!IEEE80211_ADDR_EQ(wh->i_addr1, vap->iv_myaddr)) {
+		if (!IEEE80211_ADDR_EQ(wh->i_addr1, vap->iv_myaddr) &&
+		    !(IEEE80211_IS_MULTICAST(wh->i_addr1) &&
+		    (m0->m_flags & M_PMF_VERIFIED) != 0)) {
 			/* NB: can happen when in promiscuous mode */
 			vap->iv_stats.is_rx_mgtdiscard++;
 			break;
@@ -2052,7 +2115,9 @@ sta_recv_mgmt(struct ieee80211_node *ni, struct mbuf *m0, int subtype,
 			vap->iv_stats.is_rx_mgtdiscard++;
 			return;
 		}
-		if (!IEEE80211_ADDR_EQ(wh->i_addr1, vap->iv_myaddr)) {
+		if (!IEEE80211_ADDR_EQ(wh->i_addr1, vap->iv_myaddr) &&
+		    !(IEEE80211_IS_MULTICAST(wh->i_addr1) &&
+		    (m0->m_flags & M_PMF_VERIFIED) != 0)) {
 			/* NB: can happen when in promiscuous mode */
 			vap->iv_stats.is_rx_mgtdiscard++;
 			break;
@@ -2088,6 +2153,12 @@ sta_recv_mgmt(struct ieee80211_node *ni, struct mbuf *m0, int subtype,
 			    wh, NULL, "wrong state %s",
 			    ieee80211_state_name[vap->iv_state]);
 			vap->iv_stats.is_rx_mgtdiscard++;
+		} else if (efrm - frm >= 1 && frm[0] == IEEE80211_ACTION_CAT_SA_QUERY) {
+			/* Answer only a verified unicast request from our AP. */
+			if (subtype == IEEE80211_FC0_SUBTYPE_ACTION && efrm - frm == 4 &&
+			    frm[1] == 0 && (m0->m_flags & M_PMF_VERIFIED) != 0 &&
+			    IEEE80211_ADDR_EQ(wh->i_addr1, vap->iv_myaddr))
+				sta_sa_query_response(ni, frm);
 		} else {
 			if (ieee80211_parse_action(ni, m0) == 0)
 				(void)ic->ic_recv_action(ni, wh, frm, efrm);

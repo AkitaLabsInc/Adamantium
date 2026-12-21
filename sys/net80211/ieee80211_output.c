@@ -1023,6 +1023,15 @@ ieee80211_mgmt_output(struct ieee80211_node *ni, struct mbuf *m, int type,
 	ieee80211_send_setup(ni, m,
 	     IEEE80211_FC0_TYPE_MGT | type, IEEE80211_NONQOS_TID,
 	     vap->iv_myaddr, ni->ni_macaddr, ni->ni_bssid);
+	if (ieee80211_pmf_active(ni) && ieee80211_pmf_robust_mbuf(m)) {
+		if (IEEE80211_IS_MULTICAST(wh->i_addr1)) {
+			IEEE80211_TX_UNLOCK(ic);
+			ieee80211_free_node(ni);
+			m_freem(m);
+			return (EINVAL);
+		}
+		params->ibp_flags |= IEEE80211_BPF_CRYPTO;
+	}
 	if (params->ibp_flags & IEEE80211_BPF_CRYPTO) {
 		IEEE80211_NOTE_MAC(vap, IEEE80211_MSG_AUTH, wh->i_addr1,
 		    "encrypting frame (%s)", __func__);

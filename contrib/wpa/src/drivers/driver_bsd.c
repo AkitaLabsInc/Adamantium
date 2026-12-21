@@ -356,6 +356,8 @@ bsd_set_key(void *priv, struct wpa_driver_set_key_params *params)
 
 	if (params->key_flag & KEY_FLAG_NEXT)
 		return -1;
+	if (key_len > sizeof(wk.ik_keydata) || seq_len > sizeof(wk.ik_keyrsc))
+		return -1;
 
 	wpa_printf(MSG_DEBUG, "%s: alg=%d addr=%p key_idx=%d set_tx=%d "
 		   "seq_len=%zu key_len=%zu", __func__, alg, addr, key_idx,
@@ -393,6 +395,11 @@ bsd_set_key(void *priv, struct wpa_driver_set_key_params *params)
 	case WPA_ALG_BIP_CMAC_128:
 		wk.ik_type = IEEE80211_CIPHER_BIP_CMAC_128;
 		break;
+#ifdef IEEE80211_CIPHER_BIP_CMAC_256
+	case WPA_ALG_BIP_CMAC_256:
+		wk.ik_type = IEEE80211_CIPHER_BIP_CMAC_256;
+		break;
+#endif
 	default:
 		wpa_printf(MSG_ERROR, "%s: unknown alg=%d", __func__, alg);
 		return -1;
@@ -405,6 +412,8 @@ bsd_set_key(void *priv, struct wpa_driver_set_key_params *params)
 	if (addr == NULL) {
 		os_memset(wk.ik_macaddr, 0xff, IEEE80211_ADDR_LEN);
 		wk.ik_keyix = key_idx;
+		if (alg == WPA_ALG_BIP_CMAC_128 || alg == WPA_ALG_BIP_CMAC_256)
+			wk.ik_flags |= IEEE80211_KEY_GROUP;
 	} else {
 		os_memcpy(wk.ik_macaddr, addr, IEEE80211_ADDR_LEN);
 		/*
@@ -1618,6 +1627,10 @@ static int wpa_driver_bsd_capa(struct bsd_driver_data *drv)
 		drv->capa.enc |= WPA_DRIVER_CAPA_ENC_GCMP_256;
 	if (devcaps.dc_cryptocaps & IEEE80211_CRYPTO_BIP_CMAC_128)
 		drv->capa.enc |= WPA_DRIVER_CAPA_ENC_BIP;
+#ifdef IEEE80211_CRYPTO_BIP_CMAC_256
+	if (devcaps.dc_cryptocaps & IEEE80211_CRYPTO_BIP_CMAC_256)
+		drv->capa.enc |= WPA_DRIVER_CAPA_ENC_BIP_CMAC_256;
+#endif
 
 	if (devcaps.dc_drivercaps & IEEE80211_C_HOSTAP)
 		drv->capa.flags |= WPA_DRIVER_FLAGS_AP;

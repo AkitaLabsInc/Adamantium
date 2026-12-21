@@ -89,6 +89,14 @@ ieee80211_ioctl_getkey(u_long cmd, struct ieee80211vap *vap,
 	if (error)
 		return error;
 	kid = ik.ik_keyix;
+	if (kid >= IEEE80211_IGTK_FIRST && kid < IEEE80211_IGTK_FIRST + IEEE80211_IGTK_COUNT) {
+		error = ieee80211_pmf_getkey(vap, &ik,
+		    ieee80211_priv_check_vap_getkey(cmd, vap, NULL) == 0);
+		if (error == 0)
+			error = copyout(&ik, ireq->i_data, sizeof(ik));
+		explicit_bzero(&ik, sizeof(ik));
+		return (error);
+	}
 	if (kid == IEEE80211_KEYIX_NONE) {
 		ni = ieee80211_find_vap_node(&ic->ic_sta, vap, ik.ik_macaddr);
 		if (ni == NULL)
@@ -1305,6 +1313,14 @@ ieee80211_ioctl_setkey(struct ieee80211vap *vap, struct ieee80211req *ireq)
 	if (ik.ik_keylen > sizeof(ik.ik_keydata))
 		return E2BIG;
 	kid = ik.ik_keyix;
+	if (kid >= IEEE80211_IGTK_FIRST && kid < IEEE80211_IGTK_FIRST + IEEE80211_IGTK_COUNT) {
+		error = ieee80211_pmf_setkey(vap, &ik);
+		explicit_bzero(&ik, sizeof(ik));
+		return (error);
+	}
+	if (ik.ik_type >= IEEE80211_CIPHER_BIP_CMAC_128 &&
+	    ik.ik_type <= IEEE80211_CIPHER_BIP_GMAC_256)
+		return (EINVAL);
 	if (kid == IEEE80211_KEYIX_NONE) {
 		/* XXX unicast keys currently must be tx/rx */
 		if (ik.ik_flags != (IEEE80211_KEY_XMIT | IEEE80211_KEY_RECV))
@@ -1336,6 +1352,15 @@ ieee80211_ioctl_setkey(struct ieee80211vap *vap, struct ieee80211req *ireq)
 	}
 	error = 0;
 	ieee80211_key_update_begin(vap);
+	/* A retransmitted PTK install must retain both the data and protected
+	 * management replay domains, as well as the transmit packet number. */
+	if (ni != NULL && ieee80211_pmf_active(ni) &&
+	    wk->wk_cipher->ic_cipher == ik.ik_type && wk->wk_keylen == ik.ik_keylen &&
+	    timingsafe_bcmp(wk->wk_key, ik.ik_keydata, ik.ik_keylen) == 0) {
+		for (i = 0; i < IEEE80211_TID_SIZE; i++)
+			wk->wk_keyrsc[i] = MAX(wk->wk_keyrsc[i], ik.ik_keyrsc);
+		goto finish;
+	}
 	if (ieee80211_crypto_newkey(vap, ik.ik_type, ik.ik_flags, wk)) {
 		uint32_t key_len;
 
@@ -1423,6 +1448,7 @@ finish:
 	ieee80211_key_update_end(vap);
 	if (ni != NULL)
 		ieee80211_free_node(ni);
+	explicit_bzero(&ik, sizeof(ik));
 	return error;
 }
 
@@ -1438,6 +1464,8 @@ ieee80211_ioctl_delkey(struct ieee80211vap *vap, struct ieee80211req *ireq)
 	if (error)
 		return error;
 	kid = dk.idk_keyix;
+	if (kid >= IEEE80211_IGTK_FIRST && kid < IEEE80211_IGTK_FIRST + IEEE80211_IGTK_COUNT)
+		return (ieee80211_pmf_delkey(vap, kid));
 	/* XXX uint8_t -> uint16_t */
 	if (dk.idk_keyix == (uint8_t) IEEE80211_KEYIX_NONE) {
 		struct ieee80211_node *ni;
@@ -2609,7 +2637,7 @@ static void
 setwparsnie(struct ieee80211vap *vap, uint8_t *ie, int space)
 {
 	/* validate data is present as best we can */
-	if (space == 0 || 2+ie[1] > space)
+	if (space < 2 || 2+ie[1] > space)
 		return;
 	if (ie[0] == IEEE80211_ELEMID_VENDOR)
 		vap->iv_wpa_ie = ie;
@@ -2671,9 +2699,11 @@ ieee80211_ioctl_setappie_locked(struct ieee80211vap *vap,
 				uint8_t *data = appie->ie_data;
 
 				/* XXX ie length validate is painful, cheat */
-				setwparsnie(vap, data, appie->ie_len);
-				setwparsnie(vap, data + 2 + data[1],
-				    appie->ie_len - (2 + data[1]));
+				if (appie->ie_len >= 2 && 2 + data[1] <= appie->ie_len) {
+					setwparsnie(vap, data, appie->ie_len);
+					setwparsnie(vap, data + 2 + data[1],
+					    appie->ie_len - (2 + data[1]));
+				}
 			}
 			if (vap->iv_opmode == IEEE80211_M_HOSTAP ||
 			    vap->iv_opmode == IEEE80211_M_IBSS) {

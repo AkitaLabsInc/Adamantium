@@ -40,6 +40,9 @@ CFLAGS+=	-I${SRCTOP}/lib/libifconfig -I${OBJTOP}/lib/libifconfig
 
 .if ${MK_WIRELESS_SUPPORT} != "no"
 SRCS+=	ifieee80211.c		# SIOC[GS]IEEE80211 support
+.PATH: ${SRCTOP}/sys/net80211
+SRCS+=	ieee80211_pmf_rsn.c
+CFLAGS+=	-I${SRCTOP}/sys/net80211
 LIBADD+=	80211
 .endif
 

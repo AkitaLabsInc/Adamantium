@@ -61,6 +61,7 @@ struct ccmp_ctx {
 	struct ieee80211vap *cc_vap;	/* for diagnostics+statistics */
 	struct ieee80211com *cc_ic;
 	rijndael_ctx	     cc_aes;
+	uint64_t cc_mgmtrsc;	/* management replay domain */
 };
 
 static	void *ccmp_attach(struct ieee80211vap *, struct ieee80211_key *);
@@ -206,7 +207,8 @@ ccmp_setkey(struct ieee80211_key *k)
 			__func__, k->wk_keylen, keylen/NBBY);
 		return 0;
 	}
-	if (k->wk_flags & IEEE80211_KEY_SWENCRYPT)
+	ctx->cc_mgmtrsc = k->wk_keyrsc[IEEE80211_NONQOS_TID];
+	if (k->wk_flags & IEEE80211_KEY_SWCRYPT)
 		rijndael_set_key(&ctx->cc_aes, k->wk_key, k->wk_keylen*NBBY);
 	return 1;
 }
@@ -312,7 +314,7 @@ ccmp_decap(struct ieee80211_key *k, struct mbuf *m, int hdrlen)
 	struct ieee80211vap *vap = ctx->cc_vap;
 	struct ieee80211_frame *wh;
 	uint8_t *ivp, tid;
-	uint64_t pn;
+	uint64_t pn, *rsc;
 	bool noreplaycheck;
 
 	rxs = ieee80211_get_rx_params_ptr(m);
@@ -336,11 +338,12 @@ ccmp_decap(struct ieee80211_key *k, struct mbuf *m, int hdrlen)
 		return 0;
 	}
 	tid = ieee80211_gettid(wh);
+	rsc = IEEE80211_IS_MGMT(wh) ? &ctx->cc_mgmtrsc : &k->wk_keyrsc[tid];
 	pn = READ_6(ivp[0], ivp[1], ivp[4], ivp[5], ivp[6], ivp[7]);
 
 	noreplaycheck = (k->wk_flags & IEEE80211_KEY_NOREPLAY) != 0;
 	noreplaycheck |= (rxs != NULL) && (rxs->c_pktflags & IEEE80211_RX_F_PN_VALIDATED) != 0;
-	if (pn <= k->wk_keyrsc[tid] && !noreplaycheck) {
+	if (pn <= *rsc && !noreplaycheck) {
 		/*
 		 * Replay violation.
 		 */
@@ -384,8 +387,8 @@ finish:
 		 * reordered (e.g., LinuxKPI drivers doing RSS which we are
 		 * not prepared for at all).
 		 */
-		if (pn > k->wk_keyrsc[tid])
-			k->wk_keyrsc[tid] = pn;
+		if (pn > *rsc)
+			*rsc = pn;
 	}
 
 	return 1;
@@ -419,10 +422,7 @@ xor_block(uint8_t *b, const uint8_t *a, size_t len)
  * The AES-CCM nonce flags field is defined in 802.11-2020 12.5.3.3.4
  * (Construct CCM nonce).
  *
- * TODO: net80211 currently doesn't support MFP (management frame protection)
- * and so bit 4 is never set.  This routine and ccmp_init_blocks() will
- * need a pointer to the ieee80211_node or a flag that explicitly states
- * the frame will be sent w/ MFP encryption / received w/ MFP decryption.
+ * Protected management frames use a distinct nonce domain.
  *
  * @param wh	the 802.11 header to populate
  * @param b0	the CCM nonce to update (remembering b0[0] is the CCM
@@ -478,7 +478,8 @@ ieee80211_crypto_ccmp_init_nonce_flags(const struct ieee80211_frame *wh,
 			b0[1] = 0;
 		}
 	}
-	/* TODO: populate MFP flag */
+	if (IEEE80211_IS_MGMT(wh))
+		b0[1] |= 0x10;
 }
 
 /*

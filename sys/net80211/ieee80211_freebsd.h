@@ -306,10 +306,11 @@ struct mbuf *ieee80211_getmgtframe(uint8_t **frm, int headroom, int pktlen);
 /* rx path usage */
 #define	M_AMPDU		M_PROTO1		/* A-MPDU subframe */
 #define	M_WEP		M_PROTO2		/* WEP done by hardware */
+#define	M_PMF_VERIFIED	M_PROTO3		/* authenticated robust management RX */
 #if 0
 #define	M_AMPDU_MPDU	M_PROTO8		/* A-MPDU re-order done */
 #endif
-#define	M_80211_RX	(M_AMPDU|M_WEP|M_AMPDU_MPDU)
+#define	M_80211_RX	(M_AMPDU|M_WEP|M_PMF_VERIFIED|M_AMPDU_MPDU)
 
 #define	IEEE80211_MBUF_TX_FLAG_BITS \
 	M_FLAG_BITS \
@@ -318,7 +319,7 @@ struct mbuf *ieee80211_getmgtframe(uint8_t **frm, int headroom, int pktlen);
 
 #define	IEEE80211_MBUF_RX_FLAG_BITS \
 	M_FLAG_BITS \
-	"\15M_AMPDU\16M_WEP\24M_AMPDU_MPDU"
+	"\15M_AMPDU\16M_WEP\17M_PMF_VERIFIED\24M_AMPDU_MPDU"
 
 /*
  * Store WME access control bits in the vlan tag.

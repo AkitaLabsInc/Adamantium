@@ -68,6 +68,7 @@ struct gcmp_ctx {
 	struct ieee80211vap *cc_vap;	/* for diagnostics+statistics */
 	struct ieee80211com *cc_ic;
 	rijndael_ctx	     cc_aes;
+	uint64_t cc_mgmtrsc;	/* management replay domain */
 };
 
 static	void *gcmp_attach(struct ieee80211vap *, struct ieee80211_key *);
@@ -187,7 +188,8 @@ gcmp_setkey(struct ieee80211_key *k)
 			__func__, k->wk_keylen, keylen/NBBY);
 		return (0);
 	}
-	if (k->wk_flags & IEEE80211_KEY_SWENCRYPT)
+	ctx->cc_mgmtrsc = k->wk_keyrsc[IEEE80211_NONQOS_TID];
+	if (k->wk_flags & IEEE80211_KEY_SWCRYPT)
 		rijndael_set_key(&ctx->cc_aes, k->wk_key, k->wk_keylen*NBBY);
 	return (1);
 }
@@ -292,7 +294,7 @@ gcmp_decap(struct ieee80211_key *k, struct mbuf *m, int hdrlen)
 	struct ieee80211vap *vap = ctx->cc_vap;
 	struct ieee80211_frame *wh;
 	uint8_t *ivp, tid;
-	uint64_t pn;
+	uint64_t pn, *rsc;
 	bool noreplaycheck;
 
 	rxs = ieee80211_get_rx_params_ptr(m);
@@ -316,12 +318,13 @@ gcmp_decap(struct ieee80211_key *k, struct mbuf *m, int hdrlen)
 		return (0);
 	}
 	tid = ieee80211_gettid(wh);
+	rsc = IEEE80211_IS_MGMT(wh) ? &ctx->cc_mgmtrsc : &k->wk_keyrsc[tid];
 	pn = READ_6(ivp[0], ivp[1], ivp[4], ivp[5], ivp[6], ivp[7]);
 
 	noreplaycheck = (k->wk_flags & IEEE80211_KEY_NOREPLAY) != 0;
 	noreplaycheck |= (rxs != NULL) &&
 	    (rxs->c_pktflags & IEEE80211_RX_F_PN_VALIDATED) != 0;
-	if (pn <= k->wk_keyrsc[tid] && !noreplaycheck) {
+	if (pn <= *rsc && !noreplaycheck) {
 		/*
 		 * Replay violation.
 		 */
@@ -364,8 +367,8 @@ finish:
 		 * reordered (e.g., LinuxKPI drivers doing RSS which we are
 		 * not prepared for at all).
 		 */
-		if (pn > k->wk_keyrsc[tid])
-			k->wk_keyrsc[tid] = pn;
+		if (pn > *rsc)
+			*rsc = pn;
 	}
 
 	return (1);
