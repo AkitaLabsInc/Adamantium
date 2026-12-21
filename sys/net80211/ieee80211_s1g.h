@@ -5,6 +5,7 @@
 #define _NET80211_IEEE80211_S1G_H_
 
 #include <sys/endian.h>
+#include <net80211/ieee80211.h>
 #ifndef _KERNEL
 #include <string.h>
 #endif

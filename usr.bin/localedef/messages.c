@@ -85,7 +85,7 @@ void
 dump_messages(void)
 {
 	FILE *f;
-	char *ptr;
+	const char *ptr;
 
 	if (msgs.yesstr == NULL) {
 		warn("missing field 'yesstr'");
@@ -99,11 +99,12 @@ dump_messages(void)
 	/*
 	 * CLDR likes to add : separated lists for yesstr and nostr.
 	 * Legacy Solaris code does not seem to grok this.  Fix it.
+	 * Nonempty response strings were allocated by to_mb_string().
 	 */
 	if ((ptr = strchr(msgs.yesstr, ':')) != NULL)
-		*ptr = 0;
+		*__DECONST(char *, ptr) = 0;
 	if ((ptr = strchr(msgs.nostr, ':')) != NULL)
-		*ptr = 0;
+		*__DECONST(char *, ptr) = 0;
 
 	if ((f = open_category()) == NULL) {
 		return;

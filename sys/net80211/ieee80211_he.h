@@ -30,6 +30,11 @@
 #ifndef _NET80211_IEEE80211_HE_H_
 #define _NET80211_IEEE80211_HE_H_
 
+#include <net80211/ieee80211.h>
+
+struct net80211_he_cap;
+struct ieee80211_he_operation;
+
 /*
  * Parse one complete HE Capability IE into caller-owned storage.  Input and
  * output must not overlap.  Clear output on failure; unadvertised bandwidth
@@ -114,6 +119,7 @@ int	ieee80211_6ghz_channel(const struct net80211_he_6ghz_operation *,
 	    const struct net80211_eht_operation *, unsigned int,
 	    struct net80211_6ghz_channel *);
 
+#if defined(_KERNEL) || defined(WANT_NET80211)
 struct ieee80211_he_state {
 	struct net80211_he_cap local;
 	struct net80211_he_cap peer;
@@ -131,6 +137,7 @@ struct ieee80211_he_state {
 	struct mtx lock;
 #endif
 };
+#endif /* _KERNEL || WANT_NET80211 */
 
 #ifdef _KERNEL
 struct ieee80211vap;

@@ -31,6 +31,7 @@
 #endif
 
 #include <sys/cdefs.h>
+#include <sys/stat.h>
 __RCSID("$NetBSD: specspec.c,v 1.5 2023/12/02 13:24:00 christos Exp $");
 
 #include <err.h>

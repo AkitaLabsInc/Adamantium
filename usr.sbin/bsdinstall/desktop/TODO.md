@@ -241,8 +241,8 @@ results required before declaring the workstation production-ready.
   suspension, PCI DMA fencing, saved CPU context, actual poweroff and
   cold EFI restoration. Restore low memory through staging after EFI boot
   services exit, discover the dedicated storage device, and consume the
-  transaction exactly once. Pass three consecutive Q35 KVM poweroff/resume
-  cycles with the original shell PID, live memory and fresh disk I/O.
+  transaction exactly once. Pass two sets of three consecutive Q35 KVM
+  poweroff/resume cycles with the original shell PID, live memory and fresh disk I/O.
 - [ ] Extend software S4 to physical NVMe, SATA and other storage transports,
   IOMMU and remaining DMA sources, full physical chipset and peripheral
   restoration, authenticated/encrypted images and Secure Boot. Validate

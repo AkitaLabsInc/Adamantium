@@ -575,7 +575,7 @@ suspends secondary CPUs and captures the live kernel on a reserved writer
 stack. The loader discovers the dedicated storage device, verifies the
 transaction and stages overlapping firmware memory including low memory.
 After real poweroff it restores the original CPU continuation and resumes
-drivers. Three consecutive cold-restoration cycles preserved the live shell
+drivers. Two sets of three consecutive cold-restoration cycles preserved the live shell
 PID and memory and completed fresh disk I/O. Physical NVMe/SATA transports,
 IOMMU restoration, hardware-specific GPU/USB wake, Secure Boot authentication
 and encrypted image support remain under development.
