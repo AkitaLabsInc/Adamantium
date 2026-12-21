@@ -177,7 +177,7 @@ ieee80211_chan_init(struct ieee80211com *ic)
 		/*
 		 * Identify mode capabilities.
 		 */
-		if (IEEE80211_IS_CHAN_A(c))
+		if (IEEE80211_IS_CHAN_A(c) || IEEE80211_IS_CHAN_6GHZ(c))
 			setbit(ic->ic_modecaps, IEEE80211_MODE_11A);
 		if (IEEE80211_IS_CHAN_B(c))
 			setbit(ic->ic_modecaps, IEEE80211_MODE_11B);
@@ -1054,6 +1054,13 @@ int
 ieee80211_mhz2ieee(u_int freq, u_int flags)
 {
 #define	IS_FREQ_IN_PSB(_freq) ((_freq) > 4940 && (_freq) < 4990)
+	if (flags & IEEE80211_CHAN_6GHZ) {
+		if (freq == 5935)
+			return (2);
+		if (freq >= 5955 && freq <= 7115 && (freq - 5950) % 5 == 0)
+			return ((freq - 5950) / 5);
+		return (0);
+	}
 	if (flags & IEEE80211_CHAN_GSM)
 		return mapgsm(freq, flags);
 	if (flags & IEEE80211_CHAN_2GHZ) {	/* 2GHz band */
@@ -1111,6 +1118,11 @@ ieee80211_chan2ieee(struct ieee80211com *ic, const struct ieee80211_channel *c)
 u_int
 ieee80211_ieee2mhz(u_int chan, u_int flags)
 {
+	if (flags & IEEE80211_CHAN_6GHZ) {
+		if (chan == 2)
+			return (5935);
+		return (chan >= 1 && chan <= 233 ? 5950 + 5 * chan : 0);
+	}
 	if (flags & IEEE80211_CHAN_GSM)
 		return 907 + 5 * (chan / 10);
 	if (flags & IEEE80211_CHAN_2GHZ) {	/* 2GHz band */
@@ -1328,6 +1340,20 @@ addchan(struct ieee80211_channel chans[], int maxchans, int *nchans,
 	set_vht_extchan(c);
 
 	return (0);
+}
+
+/* Register a receive-only 20 MHz channel supplied by a radio driver. */
+int
+ieee80211_add_channel_6ghz(struct ieee80211_channel chans[], int maxchans,
+    int *nchans, uint16_t freq, int8_t maxregpower)
+{
+	int ieee;
+
+	ieee = ieee80211_mhz2ieee(freq, IEEE80211_CHAN_6GHZ);
+	if (ieee == 0 || (ieee != 2 && (ieee - 1) % 4 != 0))
+		return (EINVAL);
+	return (addchan(chans, maxchans, nchans, ieee, freq, maxregpower,
+	    IEEE80211_CHAN_6GHZ_SCAN));
 }
 
 static int
@@ -1862,6 +1888,9 @@ ieee80211_lookup_channel_rxstatus(struct ieee80211vap *vap,
 	case IEEE80211_CHAN_5GHZ:
 		flags = IEEE80211_CHAN_A;
 		break;
+	case IEEE80211_CHAN_6GHZ:
+		flags = IEEE80211_CHAN_6GHZ_SCAN;
+		break;
 	default:
 		if (rxs->c_freq < 3000) {
 			flags = IEEE80211_CHAN_G;
@@ -2355,7 +2384,7 @@ ieee80211_chan2mode(const struct ieee80211_channel *chan)
 		return IEEE80211_MODE_HALF;
 	else if (IEEE80211_IS_CHAN_QUARTER(chan))
 		return IEEE80211_MODE_QUARTER;
-	else if (IEEE80211_IS_CHAN_A(chan))
+	else if (IEEE80211_IS_CHAN_A(chan) || IEEE80211_IS_CHAN_6GHZ(chan))
 		return IEEE80211_MODE_11A;
 	else if (IEEE80211_IS_CHAN_ANYG(chan))
 		return IEEE80211_MODE_11G;
@@ -2670,6 +2699,8 @@ ieee80211_mac_hash(const struct ieee80211com *ic,
 char
 ieee80211_channel_type_char(const struct ieee80211_channel *c)
 {
+	if (IEEE80211_IS_CHAN_6GHZ(c))
+		return '6';
 	if (IEEE80211_IS_CHAN_ST(c))
 		return 'S';
 	if (IEEE80211_IS_CHAN_108A(c))

@@ -77,6 +77,7 @@
 #include <net80211/ieee80211_tdma.h>
 #include <net80211/ieee80211_mesh.h>
 #include <net80211/ieee80211_wps.h>
+#include <net80211/ieee80211_s1g.h>
 
 #include <assert.h>
 #include <ctype.h>
@@ -4099,8 +4100,18 @@ printies(if_ctx *ctx, const u_int8_t *vp, int ielen, unsigned int maxcols)
 		case IEEE80211_ELEMID_EXTFIELD:
 			printexties(ctx, vp, maxcols);
 			break;
+		case IEEE80211_ELEMID_SIG_OP: {
+			struct net80211_s1g_operation op;
+
+			if (ieee80211_parse_s1g_oper(vp, 2 + vp[1], &op))
+				printf(" S1GOPER/%uMHz primary=%u center=%u class=%u",
+				    op.width_mhz, op.primary_1mhz, op.center_channel,
+				    op.operating_class);
+			else if (verbose)
+				printie(ctx, " S1GOPER", vp, 2 + vp[1], maxcols);
+			break;
+		}
 		case IEEE80211_ELEMID_SIG_CAPS:
-		case IEEE80211_ELEMID_SIG_OP:
 			if (verbose)
 				printie(ctx, iename(vp[0], vp), vp, 2 + vp[1], maxcols);
 			else
@@ -4157,7 +4168,7 @@ printbssidname(const struct ether_addr *n)
 }
 
 static void
-list_scan(if_ctx *ctx)
+list_scan(if_ctx *ctx, bool scan6)
 {
 	uint8_t buf[24*1024];
 	char ssid[IEEE80211_NWID_LEN+1];
@@ -4194,6 +4205,11 @@ list_scan(if_ctx *ctx)
 			warnx("malformed wireless scan result");
 			break;
 		}
+		if (scan6 && (sr->isr_freq < 5935 || sr->isr_freq > 7115)) {
+			cp += sr->isr_len;
+			len -= sr->isr_len;
+			continue;
+		}
 		vp = cp + sr->isr_ie_off;
 		if (sr->isr_meshid_len) {
 			idp = vp + sr->isr_ssid_len;
@@ -4215,6 +4231,8 @@ list_scan(if_ctx *ctx)
 		);
 		printies(ctx, vp + sr->isr_ssid_len + sr->isr_meshid_len,
 		    sr->isr_ie_len, 24);
+		if (sr->isr_freq >= 5935 && sr->isr_freq <= 7115)
+			printf(" 6GHz/%uMHz", sr->isr_freq);
 		printbssidname((const struct ether_addr *)sr->isr_bssid);
 		printf("\n");
 		cp += sr->isr_len, len -= sr->isr_len;
@@ -4222,7 +4240,7 @@ list_scan(if_ctx *ctx)
 }
 
 static void
-scan_and_wait(if_ctx *ctx)
+scan_and_wait(if_ctx *ctx, bool scan6)
 {
 	struct ieee80211_scan_req sr;
 	struct ieee80211req ireq;
@@ -4246,6 +4264,10 @@ scan_and_wait(if_ctx *ctx)
 	sr.sr_flags = IEEE80211_IOC_SCAN_ACTIVE |
 	    IEEE80211_IOC_SCAN_BGSCAN | IEEE80211_IOC_SCAN_NOPICK |
 	    IEEE80211_IOC_SCAN_ONCE;
+	if (scan6) {
+		sr.sr_flags &= ~IEEE80211_IOC_SCAN_ACTIVE;
+		sr.sr_flags |= IEEE80211_IOC_SCAN_6GHZ;
+	}
 	sr.sr_duration = 60000;	/* milliseconds */
 	ireq.i_data = &sr;
 	ireq.i_len = sizeof(sr);
@@ -4253,7 +4275,12 @@ scan_and_wait(if_ctx *ctx)
 	 * A cached result is still useful when the caller cannot initiate
 	 * a scan.  Only wait for completion of a successfully started scan.
 	 */
-	if (ioctl_ctx(ctx, SIOCS80211, &ireq) == 0 &&
+	n = ioctl_ctx(ctx, SIOCS80211, &ireq);
+	if (n != 0 && scan6) {
+		close(sroute);
+		err(1, "6 GHz passive scan");
+	}
+	if (n == 0 &&
 	    clock_gettime(CLOCK_MONOTONIC, &start) == 0) {
 		pfd = (struct pollfd){ .fd = sroute, .events = POLLIN };
 		for (;;) {
@@ -4295,10 +4322,16 @@ scan_and_wait(if_ctx *ctx)
 static void
 set80211scan(if_ctx *ctx, const char *val __unused, int dummy __unused)
 {
-	scan_and_wait(ctx);
-	list_scan(ctx);
+	scan_and_wait(ctx, false);
+	list_scan(ctx, false);
 }
 
+static void
+set80211scan6(if_ctx *ctx, const char *val __unused, int dummy __unused)
+{
+	scan_and_wait(ctx, true);
+	list_scan(ctx, true);
+}
 static enum ieee80211_opmode get80211opmode(if_ctx *ctx);
 
 static int
@@ -4459,7 +4492,9 @@ get_chaninfo(const struct ieee80211_channel *c, int precise,
 	buf[0] = '\0';
 	if (IEEE80211_IS_CHAN_FHSS(c))
 		strlcat(buf, " FHSS", bsize);
-	if (IEEE80211_IS_CHAN_A(c))
+	if (IEEE80211_IS_CHAN_6GHZ(c))
+		strlcat(buf, " 6GHz scan", bsize);
+	else if (IEEE80211_IS_CHAN_A(c))
 		strlcat(buf, " 11a", bsize);
 	else if (IEEE80211_IS_CHAN_ANYG(c))
 		strlcat(buf, " 11g", bsize);
@@ -4567,7 +4602,6 @@ print_channels(if_ctx *ctx, const struct ieee80211req_chaninfo *chans,
 	int allchans, int verb)
 {
 	struct ieee80211req_chaninfo *achans;
-	uint8_t reported[IEEE80211_CHAN_BYTES];
 	const struct ieee80211_channel *c;
 	unsigned int i, half;
 
@@ -4575,7 +4609,6 @@ print_channels(if_ctx *ctx, const struct ieee80211req_chaninfo *chans,
 	if (achans == NULL)
 		errx(1, "no space for active channel list");
 	achans->ic_nchans = 0;
-	memset(reported, 0, sizeof(reported));
 	if (!allchans) {
 		struct ieee80211req_chanlist active;
 
@@ -4591,27 +4624,25 @@ print_channels(if_ctx *ctx, const struct ieee80211req_chaninfo *chans,
 			 * complete channel list which has separate
 			 * entries for 11g/11b and 11a/turbo.
 			 */
-			if (isset(reported, c->ic_ieee) && !verb) {
-				/* XXX we assume duplicates are adjacent */
+			if (!verb && achans->ic_nchans != 0 &&
+			    achans->ic_chans[achans->ic_nchans - 1].ic_freq == c->ic_freq) {
 				achans->ic_chans[achans->ic_nchans-1] = *c;
 			} else {
 				achans->ic_chans[achans->ic_nchans++] = *c;
-				setbit(reported, c->ic_ieee);
 			}
 		}
 	} else {
 		for (i = 0; i < chans->ic_nchans; i++) {
 			c = &chans->ic_chans[i];
 			/* suppress duplicates as above */
-			if (isset(reported, c->ic_ieee) && !verb) {
-				/* XXX we assume duplicates are adjacent */
+			if (!verb && achans->ic_nchans != 0 &&
+			    achans->ic_chans[achans->ic_nchans - 1].ic_freq == c->ic_freq) {
 				struct ieee80211_channel *a =
 				    &achans->ic_chans[achans->ic_nchans-1];
 				if (chanpref(c) > chanpref(a))
 					*a = *c;
 			} else {
 				achans->ic_chans[achans->ic_nchans++] = *c;
-				setbit(reported, c->ic_ieee);
 			}
 		}
 	}
@@ -5112,7 +5143,7 @@ set80211list(if_ctx *ctx, const char *arg, int dummy __unused)
 	if (iseq(arg, "sta"))
 		list_stations(ctx);
 	else if (iseq(arg, "scan") || iseq(arg, "ap"))
-		list_scan(ctx);
+		list_scan(ctx, false);
 	else if (iseq(arg, "chan") || iseq(arg, "freq"))
 		list_channels(ctx, 1);
 	else if (iseq(arg, "active"))
@@ -6408,6 +6439,7 @@ static struct cmd ieee80211_cmds[] = {
 	DEF_CMD_ARG("bssid",		set80211bssid),
 	DEF_CMD_ARG("ap",		set80211bssid),
 	DEF_CMD("scan",	0,		set80211scan),
+	DEF_CMD("scan6",	0,		set80211scan6),
 	DEF_CMD_ARG("list",		set80211list),
 	DEF_CMD_ARG2("cwmin",		set80211cwmin),
 	DEF_CMD_ARG2("cwmax",		set80211cwmax),

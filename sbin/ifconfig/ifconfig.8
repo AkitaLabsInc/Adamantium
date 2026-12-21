@@ -2175,6 +2175,10 @@ The
 .Cm list scan
 request can be used to show recent scan results without
 initiating a new scan.
+.It Cm scan6
+Perform a passive scan of the 6 GHz band using a supported firmware scan
+offload implementation and display the cached 6 GHz BSS entries.
+The scan sends no probe requests and does not select a BSS for association.
 .It Cm scanvalid Ar threshold
 Set the maximum time the scan cache contents are considered valid;
 i.e., will be used without first triggering a scan operation to

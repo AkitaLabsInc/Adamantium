@@ -2181,6 +2181,9 @@ setcurchan(struct ieee80211vap *vap, struct ieee80211_channel *c)
 	int error;
 
 	if (c != IEEE80211_CHAN_ANYC) {
+		/* 6 GHz channels currently support receive-only discovery. */
+		if (IEEE80211_IS_CHAN_6GHZ(c))
+			return EOPNOTSUPP;
 		if (IEEE80211_IS_CHAN_RADAR(c))
 			return EBUSY;	/* XXX better code? */
 		if (vap->iv_opmode == IEEE80211_M_HOSTAP) {
@@ -2749,7 +2752,7 @@ ieee80211_scanreq(struct ieee80211vap *vap, struct ieee80211_scan_req *sr)
 	(IEEE80211_IOC_SCAN_NOPICK | IEEE80211_IOC_SCAN_ACTIVE | \
 	 IEEE80211_IOC_SCAN_PICK1ST | IEEE80211_IOC_SCAN_BGSCAN | \
 	 IEEE80211_IOC_SCAN_ONCE | IEEE80211_IOC_SCAN_NOBCAST | \
-	 IEEE80211_IOC_SCAN_NOJOIN | IEEE80211_IOC_SCAN_FLUSH | \
+	 IEEE80211_IOC_SCAN_NOJOIN | IEEE80211_IOC_SCAN_6GHZ | IEEE80211_IOC_SCAN_FLUSH | \
 	 IEEE80211_IOC_SCAN_CHECK)
 	struct ieee80211com *ic = vap->iv_ic;
 	int error, i;
@@ -2776,6 +2779,28 @@ ieee80211_scanreq(struct ieee80211vap *vap, struct ieee80211_scan_req *sr)
 			return EINVAL;
 	/* cleanse flags just in case, could reject if invalid flags */
 	sr->sr_flags &= IEEE80211_IOC_SCAN_FLAGS;
+	if ((sr->sr_flags & IEEE80211_IOC_SCAN_6GHZ) != 0) {
+		bool available = false;
+
+		if (vap->iv_opmode != IEEE80211_M_STA ||
+		    (vap->iv_flags_ext & IEEE80211_FEXT_SCAN_OFFLOAD) == 0)
+			return (EOPNOTSUPP);
+		for (i = 0; i < ic->ic_nchans; i++) {
+			const struct ieee80211_channel *c = &ic->ic_channels[i];
+
+			if (IEEE80211_IS_CHAN_6GHZ(c) && isset(ic->ic_chan_active, c->ic_ieee)) {
+				available = true;
+				break;
+			}
+		}
+		if (!available)
+			return (EOPNOTSUPP);
+		/* No directed probes, cache shortcut, or connection selection. */
+		sr->sr_flags &= IEEE80211_IOC_SCAN_6GHZ | IEEE80211_IOC_SCAN_BGSCAN;
+		sr->sr_flags |= IEEE80211_IOC_SCAN_NOPICK | IEEE80211_IOC_SCAN_ONCE |
+		    IEEE80211_IOC_SCAN_NOJOIN;
+		sr->sr_nssid = 0;
+	}
 
 	/*
 	 * If the driver does not support BGSCAN, or BGSCAN is disabled

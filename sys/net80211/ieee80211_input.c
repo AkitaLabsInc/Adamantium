@@ -523,6 +523,7 @@ int
 ieee80211_parse_beacon(struct ieee80211_node *ni, struct mbuf *m,
 	struct ieee80211_channel *rxchan, struct ieee80211_scanparams *scan)
 {
+	static uint8_t empty_rates[] = { IEEE80211_ELEMID_RATES, 0 };
 	struct ieee80211vap *vap = ni->ni_vap;
 	struct ieee80211com *ic = ni->ni_ic;
 	struct ieee80211_frame *wh;
@@ -696,6 +697,19 @@ ieee80211_parse_beacon(struct ieee80211_node *ni, struct mbuf *m,
 			break;
 		}
 		frm += frm[1] + 2;
+	}
+	/* 6 GHz beacons use HE operation instead of legacy DS/rate elements. */
+	if (rxchan != NULL && rxchan != IEEE80211_CHAN_ANYC &&
+	    IEEE80211_IS_CHAN_6GHZ(rxchan)) {
+		struct net80211_he_6ghz_operation op;
+
+		if (!scan->hecap.has_he || scan->heoper == NULL ||
+		    ieee80211_parse_he_6ghz_oper(scan->heoper, scan->heoper[1] + 2,
+		    &op) != 0 || op.primary != scan->bchan)
+			return (scan->status = IEEE80211_BPARSE_CHAN_INVALID);
+		scan->chan = op.primary;
+		if (scan->rates == NULL)
+			scan->rates = empty_rates;
 	}
 	IEEE80211_VERIFY_ELEMENT(scan->rates, IEEE80211_RATE_MAXSIZE,
 	    scan->status |= IEEE80211_BPARSE_RATES_INVALID);

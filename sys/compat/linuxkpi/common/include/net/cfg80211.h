@@ -46,6 +46,7 @@
 #include <net/regulatory.h>
 
 #include <net80211/ieee80211.h>
+#include <net80211/ieee80211_s1g.h>
 
 /* linux_80211.c */
 extern int linuxkpi_debug_80211;
@@ -1349,6 +1350,9 @@ struct linuxkpi_ieee80211_channel *
     linuxkpi_ieee80211_get_channel_khz(struct wiphy *, uint32_t);
 bool linuxkpi_cfg80211_chandef_valid(const struct cfg80211_chan_def *);
 bool linuxkpi_cfg80211_chandef_usable(struct wiphy *, const struct cfg80211_chan_def *, uint32_t);
+bool linuxkpi_cfg80211_s1g_chandef(struct wiphy *, const uint8_t *, size_t,
+    uint8_t, uint32_t, struct cfg80211_chan_def *);
+int linuxkpi_cfg80211_he_6ghz_channel(const uint8_t *, size_t);
 struct cfg80211_bss *linuxkpi_cfg80211_get_bss(struct wiphy *,
     struct linuxkpi_ieee80211_channel *, const uint8_t *,
     const uint8_t *, size_t, enum ieee80211_bss_type, enum ieee80211_privacy);
@@ -2157,13 +2161,9 @@ ieee80211_get_hdrlen_from_skb(struct sk_buff *skb)
 static __inline bool
 cfg80211_channel_is_psc(struct linuxkpi_ieee80211_channel *channel)
 {
-
-	/* Only 6Ghz. */
-	if (channel->band != NL80211_BAND_6GHZ)
-		return (false);
-
-	TODO();
-	return (false);
+	return (channel->band == NL80211_BAND_6GHZ && channel->freq_offset == 0 &&
+	    channel->center_freq >= 5975 && channel->center_freq <= 7115 &&
+	    (channel->center_freq - 5975) % 80 == 0);
 }
 
 static inline int
@@ -2174,8 +2174,16 @@ cfg80211_get_ies_channel_number(const uint8_t *ie, size_t len,
 
 	switch (band) {
 	case NL80211_BAND_6GHZ:
-		TODO();
+		return (linuxkpi_cfg80211_he_6ghz_channel(ie, len));
+	case NL80211_BAND_S1GHZ: {
+		struct net80211_s1g_operation op;
+
+		elem = cfg80211_find_elem(IEEE80211_ELEMID_SIG_OP, ie, len);
+		if (elem != NULL && ieee80211_parse_s1g_oper((const uint8_t *)elem,
+		    elem->datalen + 2, &op))
+			return (op.primary_1mhz);
 		break;
+	}
 	case NL80211_BAND_5GHZ:
 	case NL80211_BAND_2GHZ:
 		/* DSPARAMS has the channel number. */

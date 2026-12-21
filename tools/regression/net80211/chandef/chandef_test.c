@@ -28,12 +28,19 @@ test_channels(void)
 	struct cfg80211_chan_def cd = { .chan = &channels[3],
 	    .width = NL80211_CHAN_WIDTH_320, .center_freq1 = 6105 };
 	struct cfg80211_chan_def other;
+	uint8_t he6[] = { IEEE80211_ELEMID_EXTFIELD, 12,
+	    IEEE80211_ELEMID_EXT_HE_OPER, 0, 0, 2, 0, 0, 0, 5, 0, 5, 0, 12 };
+	uint8_t s1g[] = { IEEE80211_ELEMID_SIG_OP, 6, 0x26, 1, 12, 14, 0, 0 };
 
 	for (unsigned int i = 0; i < nitems(channels); i++) {
 		channels[i].center_freq = 5955 + i * 20;
 		channels[i].band = NL80211_BAND_6GHZ;
 	}
 	wiphy.bands[NL80211_BAND_6GHZ] = &band;
+	CHECK(cfg80211_channel_is_psc(&channels[1]));
+	CHECK(!cfg80211_channel_is_psc(&channels[0]));
+	CHECK(cfg80211_get_ies_channel_number(he6, sizeof(he6), NL80211_BAND_6GHZ) == 5);
+	CHECK(cfg80211_get_ies_channel_number(he6, sizeof(he6) - 1, NL80211_BAND_6GHZ) == -1);
 	CHECK(cfg80211_chandef_valid(&cd));
 	CHECK(!cfg80211_chandef_usable(&wiphy, &cd, 0));
 	iftype.eht_cap.has_eht = true;
@@ -63,6 +70,7 @@ test_channels(void)
 		channels[i].center_freq = 915 + i;
 		channels[i].freq_offset = 250;
 		channels[i].band = NL80211_BAND_S1GHZ;
+		channels[i].hw_value = 11 + 2 * i;
 	}
 	cd = (struct cfg80211_chan_def){ .chan = &channels[1],
 	    .width = NL80211_CHAN_WIDTH_4, .center_freq1 = 916,
@@ -70,6 +78,13 @@ test_channels(void)
 	CHECK(cfg80211_chandef_valid(&cd));
 	CHECK(cfg80211_s1g_get_primary_sibling(&wiphy, &cd) == &channels[0]);
 	CHECK(cfg80211_chandef_usable(&wiphy, &cd, 0));
+	CHECK(linuxkpi_cfg80211_s1g_chandef(&wiphy, s1g, sizeof(s1g), 1, 0, &other));
+	CHECK(cfg80211_chandef_identical(&cd, &other));
+	CHECK(cfg80211_get_ies_channel_number(s1g, sizeof(s1g), NL80211_BAND_S1GHZ) == 13);
+	CHECK(!linuxkpi_cfg80211_s1g_chandef(&wiphy, s1g, sizeof(s1g), 2, 0, &other));
+	s1g[2] = 0x28;
+	CHECK(!linuxkpi_cfg80211_s1g_chandef(&wiphy, s1g, sizeof(s1g), 1, 0, &other));
+	s1g[2] = 0x26;
 	other = cd;
 	CHECK(cfg80211_chandef_identical(&cd, &other));
 	other.freq1_offset--;
@@ -80,6 +95,7 @@ test_channels(void)
 	channels[0].flags = 0;
 	channels[2].flags = IEEE80211_CHAN_NO_4MHZ;
 	CHECK(!cfg80211_chandef_usable(&wiphy, &cd, 0));
+	CHECK(!linuxkpi_cfg80211_s1g_chandef(&wiphy, s1g, sizeof(s1g), 1, 0, &other));
 	wiphy.bands[NL80211_BAND_S1GHZ] = NULL;
 	printf("LinuxKPI EHT 320 MHz, puncturing, regulatory and fractional S1G channel checks passed\n");
 	return (0);

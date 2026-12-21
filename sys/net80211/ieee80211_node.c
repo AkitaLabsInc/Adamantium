@@ -944,6 +944,8 @@ ieee80211_sta_join(struct ieee80211vap *vap, struct ieee80211_channel *chan,
 	struct ieee80211_node *ni;
 	bool do_ht;
 
+	if (IEEE80211_IS_CHAN_6GHZ(chan))
+		return (0);
 	ni = ieee80211_alloc_node(&ic->ic_sta, vap, se->se_macaddr,
 	    __func__, __LINE__);
 	if (ni == NULL) {

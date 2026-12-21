@@ -419,7 +419,12 @@ struct ieee80211com {
 				    struct net80211_eht_cap *);
 		uint64_t	ic_eht_spare;
 	};
-	uint64_t		ic_spare[5];
+	union {
+		int		(*ic_check_ehtoper)(struct ieee80211vap *,
+				    const struct ieee80211_channel *, uint16_t);
+		uint64_t	ic_ehtoper_spare;
+	};
+	uint64_t		ic_spare[4];
 };
 
 struct ieee80211_aclator;
@@ -868,6 +873,8 @@ int	ieee80211_add_channels_default_2ghz(struct ieee80211_channel[], int,
 	    int *, const uint8_t[], int);
 int	ieee80211_add_channel_list_5ghz(struct ieee80211_channel[], int, int *,
 	    const uint8_t[], int, const uint8_t[], int);
+int	ieee80211_add_channel_6ghz(struct ieee80211_channel[], int, int *,
+	    uint16_t, int8_t);
 struct ieee80211_channel *ieee80211_find_channel(struct ieee80211com *,
 		int freq, int flags);
 struct ieee80211_channel *ieee80211_find_channel_byieee(struct ieee80211com *,

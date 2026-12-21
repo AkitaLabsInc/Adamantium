@@ -55,6 +55,32 @@ main(void)
 	op[1] = 1 + sizeof(operation);
 	op[2] = IEEE80211_ELEMID_EXT_HE_OPER;
 	assert(ieee80211_parse_heoper(op, op[1] + 2, &operation) == 0);
+	struct net80211_he_6ghz_operation op6;
+	assert(ieee80211_parse_he_6ghz_oper(op, op[1] + 2, &op6) != 0);
+	/* Optional VHT, co-hosted BSSID and 6 GHz operation fields. */
+	op[1] += 3 + 1 + 5;
+	op[4] = 0xc0;
+	op[5] = 2;
+	op[13] = 5;
+	op[14] = 3;
+	op[15] = 7;
+	op[16] = 15;
+	op[17] = 12;
+	assert(ieee80211_parse_he_6ghz_oper(op, op[1] + 2, &op6) == 0);
+	assert(op6.primary == 5 && op6.center0 == 7 && op6.center1 == 15);
+	for (size_t i = 0; i < (size_t)op[1] + 2; i++)
+		assert(ieee80211_parse_he_6ghz_oper(op, i, &op6) != 0);
+	op[16] = 23;
+	assert(ieee80211_parse_he_6ghz_oper(op, op[1] + 2, &op6) != 0);
+	op[13] = 2;
+	op[14] = 0;
+	op[15] = 2;
+	op[16] = 0;
+	assert(ieee80211_parse_he_6ghz_oper(op, op[1] + 2, &op6) == 0);
+	memset(op, 0, sizeof(op));
+	op[0] = IEEE80211_ELEMID_EXTFIELD;
+	op[1] = 1 + sizeof(operation);
+	op[2] = IEEE80211_ELEMID_EXT_HE_OPER;
 	assert(ieee80211_eht_mcs_size(0, 0, false) == 4);
 	assert(ieee80211_eht_mcs_size(0, 0, true) == 3);
 	assert(ieee80211_eht_mcs_size(IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_40MHZ_IN_2G, 0, false) == 3);
@@ -78,6 +104,53 @@ main(void)
 	    3, 0x11, 0x11, 0, 0, 2, 42, 0, 4, 0 };
 	assert(ieee80211_parse_ehtoper(eht_op, sizeof(eht_op), &eht_oper) == 0);
 	assert(eht_oper.has_info && eht_oper.width == 2 && eht_oper.punctured == 4);
+	uint16_t punctured;
+	assert(ieee80211_eht_oper_channel(&eht_oper, 5180, 5210, 80, false, &punctured) == 0 &&
+	    punctured == 4);
+	assert(ieee80211_eht_oper_channel(&eht_oper, 5180, 5190, 40, false, &punctured) == 0 &&
+	    punctured == 0);
+	assert(ieee80211_eht_oper_channel(&eht_oper, 5220, 5210, 80, false, &punctured) != 0);
+	struct net80211_eht_operation wide = { .has_info = true, .width = 3,
+	    .center0 = 42, .center1 = 50, .punctured = 0x30, .basic = {0x11, 0x11, 0, 0} };
+	assert(ieee80211_eht_oper_channel(&wide, 5180, 5250, 160, false, &punctured) == 0 &&
+	    punctured == 0x30);
+	assert(ieee80211_eht_oper_channel(&wide, 5180, 5210, 80, false, &punctured) == 0 &&
+	    punctured == 0);
+	assert(ieee80211_eht_oper_channel(&wide, 5260, 5250, 160, false, &punctured) != 0);
+	wide.center0 = 15;
+	wide.center1 = 31;
+	wide.width = 4;
+	wide.punctured = 0xf000;
+	assert(ieee80211_eht_oper_channel(&wide, 5955, 6105, 320, true, &punctured) == 0 &&
+	    punctured == 0xf000);
+	assert(ieee80211_eht_oper_channel(&wide, 5955, 6105, 320, false, &punctured) != 0);
+	struct net80211_eht_cap wide_cap = { .phy = {2, 0xff, 0xff, 1, 0, 8},
+	    .mcs = {0x22, 0x22, 0x11, 0x11, 0x11, 0x11, 0x22, 0x22, 0x22},
+	    .mcs_len = 9, .ppe_len = 6, .ppe = {0x91, 1} };
+	/* Two NSS, RU 0, 3 and 4 (six bits per tuple). */
+	for (unsigned int i = 0; i < 6; i++)
+		for (unsigned int bit = 0; bit < 6; bit++) {
+			unsigned int offset = 9 + 6 * i + bit;
+			wide_cap.ppe[offset / 8] |= (((i + 9) >> bit) & 1) << (offset % 8);
+		}
+	assert(ieee80211_eht_limit_width(&wide_cap, 160, false) == 0);
+	assert(wide_cap.mcs_len == 6 && wide_cap.ppe_len == 5 &&
+	    wide_cap.ppe[0] == 0x91 && (wide_cap.ppe[1] & 1) == 0 &&
+	    (wide_cap.phy[1] & 0x1c) == 0x1c && (wide_cap.phy[1] & 0xe0) == 0);
+	for (unsigned int i = 0; i < 4; i++) {
+		unsigned int tuple = 0;
+		for (unsigned int bit = 0; bit < 6; bit++) {
+			unsigned int offset = 9 + 6 * i + bit;
+			tuple |= ((wide_cap.ppe[offset / 8] >> (offset % 8)) & 1) << bit;
+		}
+		assert(tuple == 9 + (i / 2) * 3 + i % 2);
+	}
+	struct net80211_eht_cap common = wide_cap;
+	assert(ieee80211_eht_match(&common, &wide_cap, &wide));
+	common.mcs[3] = 0;
+	assert(!ieee80211_eht_match(&common, &wide_cap, &wide));
+	assert(ieee80211_eht_limit_width(&wide_cap, 80, false) == 0 &&
+	    wide_cap.mcs_len == 3 && wide_cap.ppe_len == 3);
 	assert(ieee80211_eht_puncturing_valid(80, 8));
 	assert(!ieee80211_eht_puncturing_valid(80, 3));
 	assert(ieee80211_eht_puncturing_valid(160, 0x30));

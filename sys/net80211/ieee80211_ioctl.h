@@ -817,6 +817,7 @@ struct ieee80211_scan_req {
 #define	IEEE80211_IOC_SCAN_ONCE		0x00010	/* do one complete pass */
 #define	IEEE80211_IOC_SCAN_NOBCAST	0x00020	/* don't send bcast probe req */
 #define	IEEE80211_IOC_SCAN_NOJOIN	0x00040	/* no auto-sequencing */
+#define	IEEE80211_IOC_SCAN_6GHZ		0x00080	/* 6 GHz passive discovery */
 #define	IEEE80211_IOC_SCAN_FLUSH	0x10000	/* flush scan cache first */
 #define	IEEE80211_IOC_SCAN_CHECK	0x20000	/* check scan cache first */
 	u_int		sr_duration;		/* duration (ms) */

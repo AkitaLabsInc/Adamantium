@@ -54,6 +54,12 @@ bool	ieee80211_he_mcs_supports_basic(uint16_t, uint16_t);
 int	ieee80211_parse_heoper(const uint8_t *, size_t,
 	    struct ieee80211_he_operation *);
 
+struct net80211_he_6ghz_operation {
+	uint8_t primary, control, center0, center1, min_rate;
+};
+int	ieee80211_parse_he_6ghz_oper(const uint8_t *, size_t,
+	    struct net80211_he_6ghz_operation *);
+
 #ifdef _KERNEL
 #include <sys/lock.h>
 #include <sys/mutex.h>
@@ -83,6 +89,11 @@ struct net80211_eht_operation {
 size_t ieee80211_eht_mcs_size(uint8_t, uint8_t, bool);
 size_t ieee80211_eht_ppe_size(const uint8_t *);
 bool ieee80211_eht_puncturing_valid(unsigned int, uint16_t);
+int ieee80211_eht_oper_channel(const struct net80211_eht_operation *,
+    unsigned int, unsigned int, unsigned int, bool, uint16_t *);
+int ieee80211_eht_limit_width(struct net80211_eht_cap *, unsigned int, bool);
+bool ieee80211_eht_match(struct net80211_eht_cap *, const struct net80211_eht_cap *,
+    const struct net80211_eht_operation *);
 int ieee80211_parse_ehtcap(const uint8_t *, size_t, uint8_t, bool,
     struct net80211_eht_cap *);
 int ieee80211_parse_ehtoper(const uint8_t *, size_t, struct net80211_eht_operation *);
@@ -93,6 +104,8 @@ struct ieee80211_he_state {
 	struct net80211_he_cap peer;
 	struct ieee80211_he_operation oper;
 	struct net80211_eht_cap eht_local, eht_peer;
+	uint16_t eht_punctured;
+	uint16_t eht_width;
 	bool eht_advertised, eht_negotiated;
 	uint16_t freq;
 	bool advertised;

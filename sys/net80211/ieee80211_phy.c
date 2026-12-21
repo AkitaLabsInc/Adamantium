@@ -389,7 +389,7 @@ ieee80211_get_ratetable(struct ieee80211_channel *c)
 		rt = &ieee80211_turboa_table;
 	else if (IEEE80211_IS_CHAN_TURBO(c))
 		rt = &ieee80211_turboa_table;
-	else if (IEEE80211_IS_CHAN_A(c))
+	else if (IEEE80211_IS_CHAN_A(c) || IEEE80211_IS_CHAN_6GHZ(c))
 		rt = &ieee80211_11a_table;
 	else if (IEEE80211_IS_CHAN_ANYG(c))
 		rt = &ieee80211_11g_table;

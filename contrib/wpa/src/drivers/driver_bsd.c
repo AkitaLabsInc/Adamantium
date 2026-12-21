@@ -1556,6 +1556,10 @@ wpa_driver_bsd_get_scan_results2(void *priv)
 	rest = len;
 	while (rest >= sizeof(struct ieee80211req_scan_result)) {
 		sr = (struct ieee80211req_scan_result *)pos;
+#if defined(__FreeBSD__) && defined(IEEE80211_CHAN_6GHZ)
+		/* Native 6 GHz discovery is receive-only until PMF is supported. */
+		if (sr->isr_freq < 5935 || sr->isr_freq > 7115)
+#endif
 		wpa_driver_bsd_add_scan_entry(res, sr);
 		pos += sr->isr_len;
 		rest -= sr->isr_len;

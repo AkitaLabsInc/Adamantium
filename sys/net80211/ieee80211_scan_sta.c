@@ -559,7 +559,8 @@ sweepchannels(struct ieee80211_scan_state *ss, struct ieee80211vap *vap,
 		 * for HT/VHT channels, they get scanned using
 		 * legacy rates.
 		 */
-		if (IEEE80211_IS_CHAN_DTURBO(c) || IEEE80211_IS_CHAN_HT(c) ||
+		if (IEEE80211_IS_CHAN_6GHZ(c) ||
+		    IEEE80211_IS_CHAN_DTURBO(c) || IEEE80211_IS_CHAN_HT(c) ||
 		    IEEE80211_IS_CHAN_VHT(c))
 			continue;
 
@@ -598,7 +599,7 @@ sweepchannels(struct ieee80211_scan_state *ss, struct ieee80211vap *vap,
 	 * mechanisms would otherwise elide it (e.g HT, turbo).
 	 */
 	c = vap->iv_des_chan;
-	if (c != IEEE80211_CHAN_ANYC &&
+	if (c != IEEE80211_CHAN_ANYC && !IEEE80211_IS_CHAN_6GHZ(c) &&
 	    !onscanlist(ss, c) &&
 	    (vap->iv_des_mode == IEEE80211_MODE_AUTO ||
 	     vap->iv_des_mode == ieee80211_chan2mode(c)) &&
@@ -747,8 +748,18 @@ static int
 sta_start(struct ieee80211_scan_state *ss, struct ieee80211vap *vap)
 {
 	struct sta_table *st = ss->ss_priv;
+	struct ieee80211com *ic = vap->iv_ic;
+	struct ieee80211_channel *c;
 
-	makescanlist(ss, vap, staScanTable);
+	if ((ss->ss_flags & IEEE80211_SCAN_6GHZ) != 0) {
+		ss->ss_last = 0;
+		for (int i = 0; i < ic->ic_nchans; i++) {
+			c = &ic->ic_channels[i];
+			if (IEEE80211_IS_CHAN_6GHZ(c) && !isexcluded(vap, c))
+				ss->ss_chans[ss->ss_last++] = c;
+		}
+	} else
+		makescanlist(ss, vap, staScanTable);
 
 	if (ss->ss_mindwell == 0)
 		ss->ss_mindwell = msecs_to_ticks(20);	/* 20ms */
@@ -1020,7 +1031,8 @@ match_bss(struct ieee80211vap *vap,
         int fail;
 
 	fail = 0;
-	if (isclr(ic->ic_chan_active, ieee80211_chan2ieee(ic, se->se_chan)))
+	if (IEEE80211_IS_CHAN_6GHZ(se->se_chan) ||
+	    isclr(ic->ic_chan_active, ieee80211_chan2ieee(ic, se->se_chan)))
 		fail |= MATCH_CHANNEL;
 	/*
 	 * NB: normally the desired mode is used to construct

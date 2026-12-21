@@ -557,6 +557,19 @@ lkpi_rx_bw_to_cw(enum ieee80211_sta_rx_bandwidth rx_bw)
 	}
 }
 
+static const struct ieee80211_eht_mcs_nss_supp_bw *
+lkpi_eht_active_mcs(const struct ieee80211_sta *sta)
+{
+	const struct ieee80211_eht_mcs_nss_supp *mcs =
+	    &sta->deflink.eht_cap.eht_mcs_nss_supp;
+
+	if (sta->deflink.bandwidth == IEEE80211_STA_RX_BW_320)
+		return (&mcs->bw._320);
+	if (sta->deflink.bandwidth == IEEE80211_STA_RX_BW_160)
+		return (&mcs->bw._160);
+	return (&mcs->bw._80);
+}
+
 static enum ieee80211_bss_changed
 lkpi_sta_supp_rates(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
     struct ieee80211_node *ni,
@@ -699,12 +712,30 @@ lkpi_sta_supp_rates(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 		uint16_t map;
 		unsigned int nss, code;
 
-		map = le16toh(sta->deflink.he_cap.he_mcs_nss_supp.rx_mcs_80);
+		map = le16toh(sta->deflink.bandwidth >= IEEE80211_STA_RX_BW_160 ?
+		    sta->deflink.he_cap.he_mcs_nss_supp.rx_mcs_160 :
+		    sta->deflink.he_cap.he_mcs_nss_supp.rx_mcs_80);
 		for (nss = 0; nss < 8; nss++) {
 			code = (map >> (2 * nss)) & 3;
 			if (code != IEEE80211_HE_MCS_NOT_SUPPORTED)
 				lvif->br_mask.control[band].he_mcs[nss] =
 				    (1U << (8 + 2 * code)) - 1;
+		}
+	}
+	memset(lvif->br_mask.control[band].eht_mcs, 0,
+	    sizeof(lvif->br_mask.control[band].eht_mcs));
+	if (sta->deflink.eht_cap.has_eht) {
+		const struct ieee80211_eht_mcs_nss_supp_bw *mcs = lkpi_eht_active_mcs(sta);
+
+		for (unsigned int nss = 1; nss <= 8; nss++) {
+			uint16_t mask = 0;
+			if ((mcs->rx_tx_mcs9_max_nss & 15) >= nss)
+				mask |= 0x03ff;
+			if ((mcs->rx_tx_mcs11_max_nss & 15) >= nss)
+				mask |= 0x0c00;
+			if ((mcs->rx_tx_mcs13_max_nss & 15) >= nss)
+				mask |= 0x3000;
+			lvif->br_mask.control[band].eht_mcs[nss - 1] = mask;
 		}
 	}
 
@@ -973,16 +1004,19 @@ skip_bw:
 #endif
 
 static enum ieee80211_bss_changed
-lkpi_sync_he_bss(struct ieee80211_vif *vif, struct ieee80211_node *ni)
+lkpi_sync_he_bss(struct ieee80211_hw *hw, struct ieee80211_vif *vif, struct ieee80211_node *ni)
 {
 	struct ieee80211_he_state snapshot, *state = &snapshot;
+	struct ieee80211_chanctx_conf *chanctx;
 	uint32_t params;
+	uint16_t punctured;
 	int color, enabled;
 	bool he, eht, ldpc;
 	enum ieee80211_bss_changed changed = BSS_CHANGED_HE_BSS_COLOR;
 
 	he = ieee80211_he_get_state(ni, state) == 0;
 	eht = he && state->eht_negotiated;
+	punctured = eht ? state->eht_punctured : 0;
 	params = he ? le32toh(state->oper.he_oper_params) : 0;
 	color = (params >> 24) & 63;
 	enabled = he && !(params & IEEE80211_HE_OPERATION_BSS_COLOR_DISABLED);
@@ -993,14 +1027,22 @@ lkpi_sync_he_bss(struct ieee80211_vif *vif, struct ieee80211_node *ni)
 	    vif->bss_conf.he_oper.params == (params & 0xffffff) &&
 	    vif->bss_conf.he_bss_color.color == color &&
 	    vif->bss_conf.he_bss_color.enabled == enabled &&
-	    vif->bss_conf.he_ldpc == ldpc)
+	    vif->bss_conf.he_ldpc == ldpc &&
+	    vif->bss_conf.chanreq.oper.punctured == punctured)
 		return (0);
-	if (vif->bss_conf.eht_support != eht)
+	if (vif->bss_conf.eht_support != eht ||
+	    vif->bss_conf.chanreq.oper.punctured != punctured)
 		changed |= BSS_CHANGED_EHT_PUNCTURING;
 	vif->bss_conf.he_support = he;
 	vif->bss_conf.eht_support = eht;
-	if (eht)
-		vif->bss_conf.chanreq.oper.punctured = 0;
+	vif->bss_conf.chanreq.oper.punctured = punctured;
+	chanctx = rcu_dereference_protected(vif->bss_conf.chanctx_conf,
+	    lockdep_is_held(&hw->wiphy->mtx));
+	if (chanctx != NULL && chanctx->def.punctured != punctured) {
+		chanctx->def.punctured = punctured;
+		chanctx->min_def.punctured = punctured;
+		lkpi_80211_mo_change_chanctx(hw, chanctx, IEEE80211_CHANCTX_CHANGE_PUNCTURING);
+	}
 	vif->bss_conf.he_oper.params = params & 0xffffff;
 	vif->bss_conf.he_bss_color.color = color;
 	vif->bss_conf.he_bss_color.enabled = enabled;
@@ -1025,10 +1067,19 @@ lkpi_sta_sync_he_from_ni(struct ieee80211_sta *sta,
 	memcpy(sta->deflink.he_cap.ppe_thres, state->peer.ppe_thres,
 	    sizeof(sta->deflink.he_cap.ppe_thres));
 	sta->deflink.he_cap.has_he = true;
-	rx = le16toh(state->peer.he_mcs_nss_supp.rx_mcs_80);
+	if (IEEE80211_IS_CHAN_VHT160(ni->ni_chan))
+		sta->deflink.bandwidth = IEEE80211_STA_RX_BW_160;
+	else if (IEEE80211_IS_CHAN_VHT80(ni->ni_chan))
+		sta->deflink.bandwidth = IEEE80211_STA_RX_BW_80;
+	else if (IEEE80211_IS_CHAN_HT40(ni->ni_chan))
+		sta->deflink.bandwidth = IEEE80211_STA_RX_BW_40;
+	else
+		sta->deflink.bandwidth = IEEE80211_STA_RX_BW_20;
+	rx = le16toh(sta->deflink.bandwidth >= IEEE80211_STA_RX_BW_160 ?
+	    state->peer.he_mcs_nss_supp.rx_mcs_160 : state->peer.he_mcs_nss_supp.rx_mcs_80);
 	for (i = 0; i < 8; i++)
 		if (((rx >> (2 * i)) & 3) != IEEE80211_HE_MCS_NOT_SUPPORTED)
-			sta->deflink.rx_nss = i + 1;
+			sta->deflink.rx_nss = MAX(sta->deflink.rx_nss, i + 1);
 	if (state->eht_negotiated) {
 		struct ieee80211_sta_eht_cap *cap = &sta->deflink.eht_cap;
 		memcpy(cap->eht_cap_elem.mac_cap_info, state->eht_peer.mac, sizeof(state->eht_peer.mac));
@@ -1036,8 +1087,9 @@ lkpi_sta_sync_he_from_ni(struct ieee80211_sta *sta,
 		memcpy(&cap->eht_mcs_nss_supp, state->eht_peer.mcs, state->eht_peer.mcs_len);
 		memcpy(cap->eht_ppe_thres, state->eht_peer.ppe, state->eht_peer.ppe_len);
 		cap->has_eht = true;
-		for (i = 0; i < state->eht_peer.mcs_len; i++)
-			sta->deflink.rx_nss = MAX(sta->deflink.rx_nss, state->eht_peer.mcs[i] & 0xf);
+		const struct ieee80211_eht_mcs_nss_supp_bw *mcs = lkpi_eht_active_mcs(sta);
+		for (i = 0; i < nitems(mcs->rx_tx_max_nss); i++)
+			sta->deflink.rx_nss = MAX(sta->deflink.rx_nss, mcs->rx_tx_max_nss[i] & 0xf);
 	}
 }
 
@@ -1076,7 +1128,7 @@ lkpi_sta_sync_from_ni(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 #endif
 	lkpi_sta_sync_he_from_ni(sta, ni);
 	if (updchnctx)
-		bss_changed |= lkpi_sync_he_bss(vif, ni);
+		bss_changed |= lkpi_sync_he_bss(hw, vif, ni);
 
 	/*
 	 * We are also called from node allocation which net80211
@@ -1358,9 +1410,9 @@ lkpi_net80211_chan_to_nl80211_band(const struct ieee80211_channel *c)
 		return (NL80211_BAND_2GHZ);
 	else if (IEEE80211_IS_CHAN_5GHZ(c))
 		return (NL80211_BAND_5GHZ);
-#ifdef __notyet__
-	else if ()
+	else if (IEEE80211_IS_CHAN_6GHZ(c))
 		return (NL80211_BAND_6GHZ);
+#ifdef __notyet__
 	else if ()
 		return (NL80211_BAND_60GHZ);
 	else if (IEEE80211_IS_CHAN_GSM(c))
@@ -1387,6 +1439,7 @@ lkpi_nl80211_band_to_net80211_band(enum nl80211_band band)
 	case NL80211_BAND_60GHZ:
 		break;
 	case NL80211_BAND_6GHZ:
+		return (IEEE80211_CHAN_6GHZ);
 	case NL80211_BAND_S1GHZ:
 	case NL80211_BAND_LC:
 		break;
@@ -2704,7 +2757,7 @@ lkpi_80211_flush_tx(struct lkpi_hw *lhw, struct lkpi_sta *lsta)
 static void
 lkpi_init_chandef(struct ieee80211com *ic __unused,
     struct cfg80211_chan_def *chandef,
-    struct linuxkpi_ieee80211_channel *chan, struct ieee80211_channel *c,
+    struct linuxkpi_ieee80211_channel *chan, const struct ieee80211_channel *c,
     bool can_ht)
 {
 
@@ -4491,7 +4544,7 @@ lkpi_iv_sta_recv_mgmt(struct ieee80211_node *ni, struct mbuf *m0,
 	wiphy_lock(hw->wiphy);
 	bss_changed = lkpi_update_dtim_tsf(vif, ni, ni->ni_vap, __func__, __LINE__);
 	if (vif->cfg.assoc && ni == ni->ni_vap->iv_bss)
-		bss_changed |= lkpi_sync_he_bss(vif, ni);
+		bss_changed |= lkpi_sync_he_bss(hw, vif, ni);
 	lkpi_bss_info_change(hw, vif, bss_changed);
 	wiphy_unlock(hw->wiphy);
 }
@@ -5296,15 +5349,20 @@ lkpi_ic_scan_start(struct ieee80211com *ic)
 #endif
 		uint32_t band_mask;
 		uint8_t *ie, *ieend;
-		bool running;
+		bool running, scan6;
 
-		ssid_count = min(ss->ss_nssid, hw->wiphy->max_scan_ssids);
+		scan6 = (ss->ss_flags & IEEE80211_SCAN_6GHZ) != 0;
+		ssid_count = scan6 ? 0 : min(ss->ss_nssid, hw->wiphy->max_scan_ssids);
 		ssids_len = ssid_count * sizeof(*ssids);
 		s6ghzlen = 0 * (sizeof(*s6gp));			/* XXX-BZ */
 
 		band_mask = 0;
 		nchan = 0;
-		if (ieee80211_hw_check(hw, SINGLE_SCAN_ON_ALL_BANDS)) {
+		if (scan6) {
+			/* The station scanner has already selected the 6 GHz band. */
+			nchan = ss->ss_last - ss->ss_next;
+			band_mask = 1U << NL80211_BAND_6GHZ;
+		} else if (ieee80211_hw_check(hw, SINGLE_SCAN_ON_ALL_BANDS)) {
 #ifdef LKPI_80211_USE_SCANLIST
 		/* Avoid net80211 scan lists until it has proper scan offload support. */
 			for (i = ss->ss_next; i < ss->ss_last; i++) {
@@ -5383,7 +5441,7 @@ lkpi_ic_scan_start(struct ieee80211com *ic)
 		 * Setting duration_mandatory makes this the maximum dwell
 		 * time (otherwise may be shorter).  Duration is in TU.
 		 */
-		if ((ic->ic_flags_ext & IEEE80211_FEXT_BGSCAN) != 0) {
+		if (!scan6 && (ic->ic_flags_ext & IEEE80211_FEXT_BGSCAN) != 0) {
 			unsigned long dwell;
 
 			if ((ic->ic_caps & IEEE80211_C_BGSCAN) == 0 ||
@@ -5411,6 +5469,27 @@ lkpi_ic_scan_start(struct ieee80211com *ic)
 		hw_req->req.n_channels = nchan;
 		cpp = (struct linuxkpi_ieee80211_channel **)(hw_req + 1);
 		lc = (struct linuxkpi_ieee80211_channel *)(cpp + nchan);
+		if (scan6) {
+			unsigned int count = 0;
+
+			for (i = ss->ss_next; i < ss->ss_last; i++) {
+				struct linuxkpi_ieee80211_channel *chan;
+				const struct ieee80211_channel *c = ss->ss_chans[i];
+
+				if (!IEEE80211_IS_CHAN_6GHZ(c))
+					continue;
+				chan = lkpi_find_lkpi80211_chan(lhw, c);
+				if (chan != NULL && (chan->flags & (IEEE80211_CHAN_DISABLED |
+				    IEEE80211_CHAN_NO_20MHZ | IEEE80211_CHAN_NO_HE)) == 0)
+					cpp[count++] = chan;
+			}
+			if (count == 0) {
+				free(hw_req, M_LKPI80211);
+				ieee80211_cancel_scan(vap);
+				return;
+			}
+			hw_req->req.n_channels = count;
+		} else {
 #ifdef LKPI_80211_USE_SCANLIST
 		for (i = 0; i < nchan; i++) {
 			*(cpp + i) =
@@ -5469,6 +5548,7 @@ lkpi_ic_scan_start(struct ieee80211com *ic)
 			printf("\n");
 		}
 #endif
+		}
 
 		hw_req->req.n_ssids = ssid_count;
 		if (hw_req->req.n_ssids > 0) {
@@ -5485,15 +5565,22 @@ lkpi_ic_scan_start(struct ieee80211com *ic)
 			s6gp = (struct cfg80211_scan_6ghz_params *)lc;
 		}
 
-		/* 6GHz one day. */
+		/* A dedicated passive 6 GHz scan has no directed short-SSID hints. */
 		hw_req->req.n_6ghz_params = 0;
 		hw_req->req.scan_6ghz_params = NULL;
-		hw_req->req.scan_6ghz = false;	/* Weird boolean; not what you think. */
-		/* s6gp->... */
+		hw_req->req.scan_6ghz = scan6 &&
+		    (hw->wiphy->flags & WIPHY_FLAG_SPLIT_SCAN_6GHZ) != 0;
 
 		ie = ieend = (uint8_t *)s6gp;
 		/* Copy per-band IEs, copy common IEs */
-		ieend = lkpi_scan_ies_add(ie, &hw_req->ies, band_mask, vap, hw);
+		if (!scan6)
+			ieend = lkpi_scan_ies_add(ie, &hw_req->ies, band_mask, vap, hw);
+		else {
+			/* Do not append legacy probe request IEs to a passive scan. */
+			for (band = 0; band < NUM_NL80211_BANDS; band++)
+				hw_req->ies.ies[band] = ie;
+			hw_req->ies.common_ies = ie;
+		}
 		hw_req->req.ie = ie;
 		hw_req->req.ie_len = ieend - ie;
 		hw_req->req.scan_start = jiffies;
@@ -5590,7 +5677,7 @@ lkpi_ic_scan_start(struct ieee80211com *ic)
 			 * rtw88 has a magic "return 1" if offloading scan is
 			 * not possible.  Fall back to sw scan in that case.
 			 */
-			if (error == 1) {
+			if (error == 1 && !scan6) {
 				/*
 				 * We need to put this into some defered context
 				 * the net80211 scan may not be done yet
@@ -7270,6 +7357,7 @@ lkpi_ic_get_hecap(struct ieee80211vap *vap,
 	struct lkpi_hw *lhw;
 	struct ieee80211_hw *hw;
 	struct linuxkpi_ieee80211_channel *driver_chan;
+	struct cfg80211_chan_def cd;
 	uint8_t widths;
 
 	/* Native HE STA uses the matching band's firmware capabilities. */
@@ -7285,6 +7373,9 @@ lkpi_ic_get_hecap(struct ieee80211vap *vap,
 	    (IEEE80211_CHAN_DISABLED | IEEE80211_CHAN_NO_HE)) != 0)
 		return (ENOTSUP);
 	hw = LHW_TO_HW(lhw);
+	lkpi_init_chandef(vap->iv_ic, &cd, driver_chan, chan, true);
+	if (!cfg80211_chandef_usable(hw->wiphy, &cd, IEEE80211_CHAN_NO_HE))
+		return (ENOTSUP);
 	band = hw->wiphy->bands[IEEE80211_IS_CHAN_2GHZ(chan) ?
 	    NL80211_BAND_2GHZ : NL80211_BAND_5GHZ];
 	if (band == NULL)
@@ -7349,6 +7440,31 @@ lkpi_ic_get_ehtcap(struct ieee80211vap *vap, const struct ieee80211_channel *cha
 		memcpy(out->ppe, eht->eht_ppe_thres, ppe_len);
 	}
 	return (0);
+}
+
+static int
+lkpi_ic_check_ehtoper(struct ieee80211vap *vap, const struct ieee80211_channel *chan,
+    uint16_t punctured)
+{
+	struct lkpi_hw *lhw = vap->iv_ic->ic_softc;
+	struct linuxkpi_ieee80211_channel *driver_chan;
+	struct ieee80211_hw *hw;
+	struct cfg80211_chan_def cd;
+
+	if (lhw == NULL)
+		return (ENOTSUP);
+	driver_chan = lkpi_find_lkpi80211_chan(lhw, chan);
+	if (driver_chan == NULL)
+		return (ENOTSUP);
+	hw = LHW_TO_HW(lhw);
+	if (punctured != 0 && (ieee80211_hw_check(hw, DISALLOW_PUNCTURING) ||
+	    (driver_chan->band == NL80211_BAND_5GHZ &&
+	    ieee80211_hw_check(hw, DISALLOW_PUNCTURING_5GHZ))))
+		return (ENOTSUP);
+	lkpi_init_chandef(vap->iv_ic, &cd, driver_chan, chan, true);
+	cd.punctured = punctured;
+	return (cfg80211_chandef_usable(hw->wiphy, &cd,
+	    IEEE80211_CHAN_NO_HE | IEEE80211_CHAN_NO_EHT) ? 0 : ENOTSUP);
 }
 
 static void
@@ -7501,6 +7617,29 @@ lkpi_ic_getradiocaps(struct ieee80211com *ic, int maxchan,
 				    channels[i].center_freq, channels[i].flags,
 				    nflags, chan_flags, cflags, error);
 			if (error != 0)
+				break;
+		}
+	}
+
+	/*
+	 * Register 6 GHz discovery channels only when firmware can do a
+	 * passive scan.  Normal association stays on 2.4 and 5 GHz until
+	 * net80211 implements protected management frames and WPA3.
+	 */
+	if (*n != 0 && lhw->ops->hw_scan != NULL &&
+	    hw->wiphy->bands[NL80211_BAND_6GHZ] != NULL) {
+		const struct ieee80211_supported_band *supband;
+
+		supband = hw->wiphy->bands[NL80211_BAND_6GHZ];
+		channels = supband->channels;
+		for (i = 0; i < supband->n_channels && *n < maxchan; i++) {
+			if ((channels[i].flags & (IEEE80211_CHAN_DISABLED |
+			    IEEE80211_CHAN_NO_20MHZ | IEEE80211_CHAN_NO_HE)) != 0 ||
+			    channels[i].freq_offset != 0)
+				continue;
+			error = ieee80211_add_channel_6ghz(c, maxchan, n,
+			    channels[i].center_freq, channels[i].max_power);
+			if (error == ENOBUFS)
 				break;
 		}
 	}
@@ -7949,6 +8088,7 @@ linuxkpi_ieee80211_ifattach(struct ieee80211_hw *hw)
 	ic->ic_getradiocaps = lkpi_ic_getradiocaps;
 	ic->ic_get_hecap = lkpi_ic_get_hecap;
 	ic->ic_get_ehtcap = lkpi_ic_get_ehtcap;
+	ic->ic_check_ehtoper = lkpi_ic_check_ehtoper;
 	ic->ic_wme.wme_update = lkpi_ic_wme_update;
 
 	lhw->ic_scan_curchan = ic->ic_scan_curchan;
@@ -9686,6 +9826,79 @@ linuxkpi_cfg80211_chandef_usable(struct wiphy *wiphy, const struct cfg80211_chan
 				return (false);
 		}
 	}
+	return (true);
+}
+
+int
+linuxkpi_cfg80211_he_6ghz_channel(const uint8_t *ie, size_t len)
+{
+	struct net80211_he_6ghz_operation op;
+	size_t size;
+
+	while (ie != NULL && len >= 2) {
+		size = (size_t)ie[1] + 2;
+		if (size > len)
+			break;
+		if (ie[0] == IEEE80211_ELEMID_EXTFIELD && size >= 3 &&
+		    ie[2] == IEEE80211_ELEMID_EXT_HE_OPER) {
+			if (ieee80211_parse_he_6ghz_oper(ie, size, &op) == 0)
+				return (op.primary);
+			break;
+		}
+		ie += size;
+		len -= size;
+	}
+	return (-1);
+}
+
+/* Resolve the S1G element against the driver's regional channel table. */
+bool
+linuxkpi_cfg80211_s1g_chandef(struct wiphy *wiphy, const uint8_t *ie, size_t len,
+    uint8_t operating_class, uint32_t prohibited, struct cfg80211_chan_def *out)
+{
+	struct net80211_s1g_operation op;
+	struct cfg80211_chan_def cd = {0};
+	struct ieee80211_supported_band *band;
+	struct linuxkpi_ieee80211_channel *chan;
+	int64_t center;
+
+	if (out == NULL)
+		return (false);
+	memset(out, 0, sizeof(*out));
+	if (wiphy == NULL || !ieee80211_parse_s1g_oper(ie, len, &op) ||
+	    op.operating_class != operating_class)
+		return (false);
+	band = wiphy->bands[NL80211_BAND_S1GHZ];
+	if (band == NULL)
+		return (false);
+	for (int i = 0; i < band->n_channels; i++) {
+		chan = &band->channels[i];
+		if (chan->hw_value != op.primary_1mhz || chan->band != NL80211_BAND_S1GHZ)
+			continue;
+		if (cd.chan != NULL)
+			return (false);	/* Ambiguous regional channel number. */
+		cd.chan = chan;
+	}
+	if (cd.chan == NULL || cd.chan->freq_offset >= 1000)
+		return (false);
+	center = (int64_t)ieee80211_channel_to_khz(cd.chan) +
+	    ((int)op.center_channel - op.primary_1mhz) * 500;
+	if (center < 750000 || center >= 1000000)
+		return (false);
+	cd.center_freq1 = center / 1000;
+	cd.freq1_offset = center % 1000;
+	cd.s1g_primary_2mhz = op.primary_2mhz;
+	switch (op.width_mhz) {
+	case 1: cd.width = NL80211_CHAN_WIDTH_1; break;
+	case 2: cd.width = NL80211_CHAN_WIDTH_2; break;
+	case 4: cd.width = NL80211_CHAN_WIDTH_4; break;
+	case 8: cd.width = NL80211_CHAN_WIDTH_8; break;
+	case 16: cd.width = NL80211_CHAN_WIDTH_16; break;
+	default: return (false);
+	}
+	if (!linuxkpi_cfg80211_chandef_usable(wiphy, &cd, prohibited))
+		return (false);
+	*out = cd;
 	return (true);
 }
 
