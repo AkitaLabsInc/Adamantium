@@ -92,7 +92,7 @@
 .Op Fl rj
 .Op Fl t Ar seconds
 .Ar remote-address
-.Cm audio-info | audio-session | resolve-bond
+.Cm audio-info | audio-session | resolve-bond | controller-add | controller-remove
 .Sh DESCRIPTION
 The
 .Nm
@@ -173,6 +173,25 @@ command resolves an advertised address against existing bond records and
 prints the stable local bond identifier.
 It requires administrative privileges and the saved authentication policy.
 It does not establish a new bond.
+.Pp
+With
+.Fl b ,
+.Cm controller-add
+loads the saved peer identity and its distributed identity resolving key
+into the selected controller and enables LE address resolution.
+The local device retains its public identity.
+Stop scanning and advertising before changing the list.
+The peer must have distributed an identity resolving key when bonding.
+.Cm controller-remove
+removes just this managed entry and retains the local bond.
+Neither command clears the list or disables resolution for other peers.
+The controller list is volatile.
+After a controller reset, run
+.Cm controller-remove
+to retire a stale record before adding the peer again.
+If removal fails,
+.Cm forget
+retains the bond so that the operation can be retried.
 .Pp
 The
 .Cm serve

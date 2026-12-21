@@ -482,6 +482,95 @@ btgatt_audio_lock(const char *node)
 	return (fd);
 }
 
+typedef int (*controller_request)(int, struct bt_devreq *, time_t);
+
+static int
+resolution_command(int fd, uint16_t ocf, void *data, size_t size,
+    unsigned int timeout, controller_request request)
+{
+	uint8_t reply[256] = { 0xff };
+	struct bt_devreq r = {
+		.opcode = NG_HCI_OPCODE(NG_HCI_OGF_LE, ocf),
+		.cparam = data, .clen = size, .rparam = reply, .rlen = sizeof(reply)
+	};
+
+	if (request(fd, &r, timeout) < 0)
+		return (-1);
+	if (r.rlen != 1) {
+		errno = EPROTO;
+		return (-1);
+	}
+	switch (reply[0]) {
+	case 0:
+		return (0);
+	case 0x02:
+		/* A controller reset already removed the volatile entry. */
+		if (ocf == NG_HCI_OCF_LE_REMOVE_DEVICE_FROM_RESOLVING_LIST)
+			return (0);
+		errno = ENOENT;
+		break;
+	case 0x01: errno = EOPNOTSUPP; break;
+	case 0x07: errno = ENOSPC; break;
+	case 0x0c: errno = EBUSY; break;
+	case 0x12: errno = EINVAL; break;
+	default: errno = EIO; break;
+	}
+	return (-1);
+}
+
+/* Use the peer IRK from SMP in wire order. The local IRK is zero because
+ * the host uses its public identity and did not distribute a local IRK. */
+static int
+controller_bond(int fd, int dir, const char *marker,
+    const struct bond_record *record, bool add, unsigned int timeout,
+    controller_request request)
+{
+	uint8_t params[39] = {0}, enable = 1;
+	const uint16_t remove_peer = NG_HCI_OCF_LE_REMOVE_DEVICE_FROM_RESOLVING_LIST;
+	int saved, tag, result;
+
+	params[0] = record->remote[0];
+	smp_reverse(params + 1, record->remote + 1, 6);
+	if (!add) {
+		if (resolution_command(fd, remove_peer, params, 7, timeout, request) != 0)
+			return (-1);
+		return (unlinkat(dir, marker, 0));
+	}
+	if (memcmp(record->irk, params + 7, 16) == 0) {
+		errno = ENOATTR;
+		return (-1);
+	}
+	/* Retain ownership across errors so forget never silently leaves
+	 * a managed IRK in the controller. Never flush unrelated entries. */
+	tag = openat(dir, marker, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC |
+	    O_NOFOLLOW, 0600);
+	if (tag < 0)
+		return (-1);
+	close(tag);
+	memcpy(params + 7, record->irk, 16);
+	result = resolution_command(fd, NG_HCI_OCF_LE_ADD_DEVICE_TO_RESOLVING_LIST,
+	    params, sizeof(params), timeout, request);
+	saved = errno;
+	OPENSSL_cleanse(params + 7, 16);
+	if (result != 0) {
+		/* A definite controller rejection cannot have installed the key.
+		 * On transport failure leave a record for explicit recovery. */
+		if (saved == EBUSY || saved == ENOSPC || saved == EINVAL ||
+		    saved == EOPNOTSUPP)
+			(void)unlinkat(dir, marker, 0);
+		errno = saved;
+		return (-1);
+	}
+	if (resolution_command(fd, NG_HCI_OCF_LE_SET_ADDRESS_RESOLUTION_ENABLE,
+	    &enable, sizeof(enable), timeout, request) == 0)
+		return (0);
+	saved = errno;
+	if (resolution_command(fd, remove_peer, params, 7, timeout, request) == 0)
+		(void)unlinkat(dir, marker, 0);
+	errno = saved;
+	return (-1);
+}
+
 int
 btgatt_bond(const char *node, const struct sockaddr_l2cap *remote,
     const bdaddr_t *requested_local, enum bond_operation op, bool just_works,
@@ -493,7 +582,7 @@ btgatt_bond(const char *node, const struct sockaddr_l2cap *remote,
 	struct pairing_io context;
 	struct smp_transport io = { &context, smp_send, smp_receive, confirm_number };
 	struct stat existing;
-	char name[48], lock_name[56];
+	char name[48], lock_name[56], marker[64];
 	int hci = -1, dir = -1, fd = -1, lock = -1, result = -1, error;
 	uint8_t reason, connected[7];
 	bool private_address, peer_id = false;
@@ -537,7 +626,27 @@ btgatt_bond(const char *node, const struct sockaddr_l2cap *remote,
 			goto out;
 		}
 	}
-	if (op == BOND_FORGET) {
+	snprintf(marker, sizeof(marker), "%s.controller", name);
+	if (op == BOND_FORGET || op == BOND_CONTROLLER_REMOVE) {
+		if (fstatat(dir, marker, &existing, AT_SYMLINK_NOFOLLOW) == 0) {
+			if (op == BOND_CONTROLLER_REMOVE && !private_address &&
+			    load_bond(dir, name, &record, just_works) != 0)
+				goto out;
+			if (op == BOND_CONTROLLER_REMOVE && !just_works &&
+			    !record.authenticated) {
+				errno = EACCES;
+				goto out;
+			}
+			hci = bt_devopen(node);
+			if (hci < 0 || controller_bond(hci, dir, marker, &record,
+			    false, timeout, bt_devreq) != 0)
+				goto out;
+		} else if (op == BOND_CONTROLLER_REMOVE || errno != ENOENT)
+			goto out;
+		if (op == BOND_CONTROLLER_REMOVE) {
+			result = 0;
+			goto out;
+		}
 		result = unlinkat(dir, name, 0);
 		if (result == 0)
 			result = fsync(dir);
@@ -567,6 +676,11 @@ btgatt_bond(const char *node, const struct sockaddr_l2cap *remote,
 	hci = bt_devopen(node);
 	if (hci < 0)
 		goto out;
+	if (op == BOND_CONTROLLER_ADD) {
+		result = controller_bond(hci, dir, marker, &record, true,
+		    timeout, bt_devreq);
+		goto out;
+	}
 	fd = connect_smp(remote, &local, timeout);
 	if (fd < 0)
 		goto out;

@@ -231,6 +231,9 @@ class Workstation(QMainWindow):
         self.actions(bluetooth, self.button("Pair classic device", self.pair, "preferences-system-bluetooth"),
                      self.button("Pair LE device…", self.pair_le, "preferences-system-bluetooth", True))
         self.actions(bluetooth,
+                     self.button("Resolve on controller…", lambda: self.le_device("controller-add"), admin=True),
+                     self.button("Remove from controller…", lambda: self.le_device("controller-remove"), admin=True))
+        self.actions(bluetooth,
                      self.button("Connect LE input…", lambda: self.le_device("hid-input"), "input-keyboard", True),
                      self.button("Connect LE playback…", lambda: self.le_device("audio-playback"), "audio-headphones", True),
                      self.button("Connect LE microphone…", lambda: self.le_device("audio-capture"), "audio-input-microphone", True),
@@ -533,6 +536,8 @@ class Workstation(QMainWindow):
         if not node:
             return
         title = {"pair": "Pair LE device", "hid-input": "Connect bonded LE input",
+                 "controller-add": "Enable controller address resolution for a bond",
+                 "controller-remove": "Remove a controller entry and keep the bond",
                  "audio-playback": "Connect LE playback", "audio-capture": "Connect LE microphone",
                  "audio-duplex": "Connect LE headset",
                  "audio-info": "Inspect bonded LE audio", "audio-session": "LE audio session"}[operation]
@@ -552,6 +557,10 @@ class Workstation(QMainWindow):
             "Authenticated bond", "Just Works bond (unauthenticated)"]
         method, ok = QInputDialog.getItem(self, title, "LE Secure Connections", security, 0, False)
         if not ok:
+            return
+        if operation == "controller-add" and QMessageBox.question(
+                self, title, "Load the saved peer identity and enable address resolution on this controller?",
+                defaultButton=QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
             return
         if operation in ("audio-playback", "audio-capture", "audio-duplex"):
             args = [node, address, "--direction", operation.removeprefix("audio-"),

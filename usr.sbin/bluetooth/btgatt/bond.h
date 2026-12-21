@@ -10,7 +10,9 @@ enum bond_operation {
 	BOND_PAIR,
 	BOND_CONNECT,
 	BOND_FORGET,
-	BOND_LOOKUP
+	BOND_LOOKUP,
+	BOND_CONTROLLER_ADD,
+	BOND_CONTROLLER_REMOVE
 };
 
 /* Returns an SMP socket keeping the encrypted ACL connection alive.

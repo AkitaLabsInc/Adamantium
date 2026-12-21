@@ -256,6 +256,75 @@ hogp_native_test(void)
 	puts("Native HID-over-GATT reports reached two FreeBSD evdev devices");
 }
 
+static int resolution_step;
+static uint8_t resolution_status[3];
+static uint8_t expected_irk[16];
+
+static int
+mock_resolution(int fd, struct bt_devreq *req, time_t timeout)
+{
+	uint8_t *p = req->cparam;
+
+	assert(fd == 42 && timeout == 3 && req->event == 0);
+	assert(resolution_step >= 0 && resolution_step < 3);
+	switch (req->opcode) {
+	case 0x2027:
+		assert(resolution_step == 0 && req->clen == 39);
+		assert(memcmp(p + 7, expected_irk, 16) == 0);
+		assert(memcmp(p + 23, (uint8_t[16]){0}, 16) == 0);
+		break;
+	case 0x2028:
+		assert(resolution_step == 2 && req->clen == 7);
+		break;
+	case 0x202d:
+		assert(resolution_step == 1 && req->clen == 1 && p[0] == 1);
+		break;
+	default:
+		abort();
+	}
+	if (req->clen > 1)
+		assert(memcmp(p, (uint8_t[]){1, 6, 5, 4, 3, 2, 0xca}, 7) == 0);
+	*(uint8_t *)req->rparam = resolution_status[resolution_step++];
+	req->rlen = 1;
+	return (0);
+}
+
+static void
+test_resolution(int dir, const struct bond_record *peer)
+{
+	struct bond_record missing = *peer;
+	struct stat st;
+	const char *marker = "test.controller";
+
+	memcpy(expected_irk, peer->irk, 16);
+	memset(missing.irk, 0, 16);
+	assert(controller_bond(42, dir, marker, &missing, true, 3,
+	    mock_resolution) < 0 && errno == ENOATTR);
+	assert(controller_bond(42, dir, marker, peer, true, 3, mock_resolution) == 0);
+	assert(controller_bond(42, dir, marker, peer, true, 3, mock_resolution) < 0 &&
+	    errno == EEXIST);
+	assert(controller_bond(42, dir, marker, peer, false, 3, mock_resolution) == 0);
+	assert(resolution_step == 3);
+	resolution_step = 0;
+	resolution_status[0] = 7;
+	assert(controller_bond(42, dir, marker, peer, true, 3, mock_resolution) < 0 &&
+	    errno == ENOSPC && resolution_step == 1);
+	resolution_step = 0;
+	resolution_status[0] = 0;
+	resolution_status[1] = 0x0c;
+	assert(controller_bond(42, dir, marker, peer, true, 3, mock_resolution) < 0 &&
+	    errno == EBUSY && resolution_step == 3);
+	assert(fstatat(dir, marker, &st, 0) < 0 && errno == ENOENT);
+	resolution_step = 0;
+	resolution_status[2] = 0x0c;
+	assert(controller_bond(42, dir, marker, peer, true, 3, mock_resolution) < 0);
+	assert(fstatat(dir, marker, &st, 0) == 0);
+	resolution_step = 2;
+	resolution_status[2] = 2;
+	assert(controller_bond(42, dir, marker, peer, false, 3, mock_resolution) == 0);
+	puts("LE controller resolving list commands and recovery passed");
+}
+
 static void
 bond_test(void)
 {
@@ -273,6 +342,7 @@ bond_test(void)
 	assert(mkdtemp(path) != NULL);
 	dir = open(path, O_DIRECTORY | O_RDONLY | O_CLOEXEC);
 	assert(dir >= 0);
+	test_resolution(dir, &source);
 	bond_name(name, &source);
 	assert(save_bond(dir, name, &source) == 0);
 	result = source;

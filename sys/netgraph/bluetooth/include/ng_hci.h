@@ -1862,6 +1862,10 @@ typedef struct {
 }__attribute__ ((packed)) ng_hci_le_write_suggested_data_length_cp;
 typedef ng_hci_status_rp	ng_hci_le_write_suggested_data_length_rp;
 
+#define NG_HCI_OCF_LE_ADD_DEVICE_TO_RESOLVING_LIST	0x0027
+#define NG_HCI_OCF_LE_REMOVE_DEVICE_FROM_RESOLVING_LIST	0x0028
+#define NG_HCI_OCF_LE_SET_ADDRESS_RESOLUTION_ENABLE	0x002d
+
 #define NG_HCI_OCF_LE_READ_MAXIMUM_DATA_LENGTH		0x002f
 typedef struct {
 	uint8_t status;

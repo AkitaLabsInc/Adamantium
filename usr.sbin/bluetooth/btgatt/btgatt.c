@@ -78,7 +78,7 @@ usage(void)
 {
 	fprintf(stderr, "usage: btgatt [-e] [-r] [-a local-address] [-m mtu] [-t seconds] [-n node] [-b] [-j] "
 	    "remote-address services|characteristics [start end]|descriptors [start end]|"
-	    "read handle|write handle hex|subscribe handle cccd notify|indicate [seconds]|pair|forget|resolve-bond|serve [hex]|hid [seconds]|hid-input [seconds]|audio-info|audio-session\n");
+	    "read handle|write handle hex|subscribe handle cccd notify|indicate [seconds]|pair|forget|resolve-bond|controller-add|controller-remove|serve [hex]|hid [seconds]|hid-input [seconds]|audio-info|audio-session\n");
 	exit(1);
 }
 
@@ -1465,6 +1465,18 @@ main(int argc, char **argv)
 	}
 	if ((bond && node == NULL) || (just_works && !bond))
 		usage();
+	if (argc == 2 && (strcmp(argv[1], "controller-add") == 0 ||
+	    strcmp(argv[1], "controller-remove") == 0)) {
+		bool add = strcmp(argv[1], "controller-add") == 0;
+		if (!bond || encrypted)
+			usage();
+		if (btgatt_bond(node, &remote, source, add ? BOND_CONTROLLER_ADD :
+		    BOND_CONTROLLER_REMOVE, just_works, session.timeout, NULL, NULL) < 0)
+			err(1, "update LE resolving list");
+		puts(add ? "Controller address resolution enabled for saved peer" :
+		    "Peer removed from controller resolving list");
+		return (0);
+	}
 	if (argc == 2 && strcmp(argv[1], "resolve-bond") == 0) {
 		if (!bond || encrypted)
 			usage();
