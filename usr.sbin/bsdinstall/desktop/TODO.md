@@ -38,6 +38,8 @@ results required before declaring the workstation production-ready.
   distribution sets, bootstrap pkg and CA roots offline, install the
   AX201/AX1650i and Intel Bluetooth firmware archives, and reboot from the
   installed EFI disk with the firmware and desktop radio settings persisted.
+  Repeat offline using the [workstation ISO regression](../../../tools/regression/bsdinstall/README.md)
+  with fresh firmware variables and no network adapter.
 - [x] Run the installed ISO's native bhyve and VMM under nested KVM with
   outer APICv disabled. Verify remote shared-memory access, boot the
   CachyOS 7.3.9 kernel fixture with two vCPUs, and pass its VirtIO disk

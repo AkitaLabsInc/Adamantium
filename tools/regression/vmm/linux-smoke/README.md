@@ -34,6 +34,14 @@ identity, two online CPUs, memory and disk integrity, VirtIO network ICMP
 exchange and `BHYVE_LINUX_SMOKE_PASS`. The VM powers off with bhyve exit status
 1. The initramfs only writes its dedicated 4 MiB scratch disk.
 
+For multiqueue testing, append `,modern=true,num_queues=2` to both block
+devices and `,modern=true,queues=2,rx_direct=true` to the network device.
+When the Linux driver advertises at least two queue pairs, the test changes
+the channel count to one and then two, reads it back and verifies ICMP
+after each change. Require `BHYVE_LINUX_MQ_PASS` in addition to the boot
+marker when testing that configuration. The [workstation installer
+regression](../../bsdinstall/README.md) automates both checks.
+
 For a nested KVM test of FreeBSD on Intel, retain VPID and INVVPID and disable
 the outer VMX APIC virtualization features if KVM cannot emulate nested entry.
 The local successful QEMU configuration used

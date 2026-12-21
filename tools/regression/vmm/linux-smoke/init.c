@@ -8,7 +8,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <linux/ethtool.h>
 #include <linux/fs.h>
+#include <linux/sockios.h>
 #include <net/if.h>
 #include <netinet/ip.h>
 #include <netinet/ip_icmp.h>
@@ -132,28 +134,14 @@ checksum(const void *data, size_t length)
 }
 
 static void
-test_network(void)
+ping_peer(void)
 {
-	struct ifreq request = { 0 };
-	struct sockaddr_in *address = (void *)&request.ifr_addr;
 	struct sockaddr_in peer = { .sin_family = AF_INET };
 	struct timeval timeout = { 2, 0 };
 	unsigned char packet[2048];
 	int fd, echoed = 0;
 	ssize_t length;
 
-	fd = socket(AF_INET, SOCK_DGRAM, 0);
-	require(fd >= 0, "network socket");
-	strcpy(request.ifr_name, "eth0");
-	address->sin_family = AF_INET;
-	inet_pton(AF_INET, "192.0.2.2", &address->sin_addr);
-	require(ioctl(fd, SIOCSIFADDR, &request) == 0, "VirtIO network address");
-	inet_pton(AF_INET, "255.255.255.0", &address->sin_addr);
-	require(ioctl(fd, SIOCSIFNETMASK, &request) == 0, "VirtIO network mask");
-	require(ioctl(fd, SIOCGIFFLAGS, &request) == 0, "VirtIO network flags");
-	request.ifr_flags |= IFF_UP;
-	require(ioctl(fd, SIOCSIFFLAGS, &request) == 0, "VirtIO network up");
-	close(fd);
 	fd = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP);
 	require(fd >= 0, "ICMP socket");
 	require(setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0,
@@ -186,6 +174,47 @@ test_network(void)
 	require(echoed, "VirtIO network peer response");
 	close(fd);
 	puts("VirtIO network ICMP exchange passed");
+}
+
+static void
+test_network(void)
+{
+	struct ifreq request = { 0 };
+	struct sockaddr_in *address = (void *)&request.ifr_addr;
+	struct ethtool_channels channels = { .cmd = ETHTOOL_GCHANNELS };
+	int fd;
+
+	fd = socket(AF_INET, SOCK_DGRAM, 0);
+	require(fd >= 0, "network socket");
+	strcpy(request.ifr_name, "eth0");
+	address->sin_family = AF_INET;
+	inet_pton(AF_INET, "192.0.2.2", &address->sin_addr);
+	require(ioctl(fd, SIOCSIFADDR, &request) == 0, "VirtIO network address");
+	inet_pton(AF_INET, "255.255.255.0", &address->sin_addr);
+	require(ioctl(fd, SIOCSIFNETMASK, &request) == 0, "VirtIO network mask");
+	require(ioctl(fd, SIOCGIFFLAGS, &request) == 0, "VirtIO network flags");
+	request.ifr_flags |= IFF_UP;
+	require(ioctl(fd, SIOCSIFFLAGS, &request) == 0, "VirtIO network up");
+	ping_peer();
+
+	/* Legacy single-queue guests can still run the original smoke test. */
+	request.ifr_data = (void *)&channels;
+	if (ioctl(fd, SIOCETHTOOL, &request) == 0 && channels.max_combined >= 2) {
+		for (unsigned int count = 1; count <= 2; count++) {
+			channels.cmd = ETHTOOL_SCHANNELS;
+			channels.combined_count = count;
+			require(ioctl(fd, SIOCETHTOOL, &request) == 0, "set VirtIO channels");
+			memset(&channels, 0, sizeof(channels));
+			channels.cmd = ETHTOOL_GCHANNELS;
+			require(ioctl(fd, SIOCETHTOOL, &request) == 0 &&
+			    channels.combined_count == count, "read back VirtIO channels");
+			printf("VirtIO net active queue pairs: %u/%u\n",
+			    channels.combined_count, channels.max_combined);
+			ping_peer();
+		}
+		puts("BHYVE_LINUX_MQ_PASS");
+	}
+	close(fd);
 }
 
 int

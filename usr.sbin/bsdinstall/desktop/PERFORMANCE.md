@@ -110,6 +110,14 @@ requests in three seconds. The deadline is 1 ms from the scheduled send.
 | --- | ---: | ---: | ---: | ---: |
 | Debian 6.12.122+deb13-amd64 | 2,962 | 38 | 26.431 / 674.733 | 47.895 / 721.452 |
 | Fedora 7.2.11-300.fc45.x86_64 | 2,930 | 70 | 35.952 / 379.445 | 71.757 / 405.958 |
+| Debian, workstation ISO retest | 2,994 | 6 | 22.076 / 91.317 | 56.448 / 140.277 |
+| Fedora, workstation ISO retest | 2,940 | 60 | 428.090 / 710.122 | 441.455 / 744.569 |
+
+The retest used the installed bhyve binary and the same guest kernels.
+Other installer tests were running on the outer host. Both cloud guests
+completed the disk, network and shared-memory checks. Debian logged a
+missing AF_VSOCK endpoint during SSH setup. Fedora logged read-only unit
+preset errors during early boot. Neither guest was tested as a full desktop.
 
 Percentiles cover completed probes only. Scheduled latency includes
 sender scheduling delay. An earlier Debian run missed 2,152 deadlines

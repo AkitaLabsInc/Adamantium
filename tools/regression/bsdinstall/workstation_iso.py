@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause
+"""Install an amd64 workstation ISO offline and exercise the installed system.
+
+Requires KVM, QEMU, OVMF and xorriso. Build tools/tools/wtap,
+tools/regression/net80211/pmf and tools/regression/bluetooth/att first.
+The output directory must be new. It retains the disk and serial logs.
+"""
+
+import argparse
+from pathlib import Path
+import re
+import selectors
+import shutil
+import subprocess
+import sys
+import time
+
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "usr.sbin/bsdinstall/desktop"))
+import disks
+
+INSTALL = """PARTITIONS="vtbd0 GPT { auto freebsd-ufs / }"
+DISTRIBUTIONS="base.txz kernel.txz"
+export BSDINSTALL_DESKTOP_PROFILE=desktop
+#!/bin/sh
+set -e
+sysrc hostname=workstation-test
+sysrc dumpdev=NO
+pkg info -e ca_root_nss
+pkg info -e pkg
+test -r /boot/loader.conf.d/zz-desktop-wireless.conf
+touch /root/workstation-iso-test
+"""
+
+
+def payload(args):
+    obj, work = args.obj, args.output
+    directory = work / "payload"
+    directory.mkdir()
+    (directory / "install.conf").write_text(INSTALL)
+    for path in ("tools/tools/wtap/wtap/wtap", "tools/tools/wtap/vis_map/vis_map",
+                 "tools/regression/net80211/pmf/pmf_test", "tools/regression/bluetooth/att/att_test"):
+        shutil.copyfile(obj / path, directory / Path(path).name)
+    for path in ("net80211/assoc/desktop_wifi.sh", "bsdinstall/linuxbox_vnet.sh"):
+        shutil.copyfile(ROOT / "tools/regression" / path, directory / Path(path).name)
+    disk = disks.Disk("md0", "1", "", "", 64 * disks.MIB, 512, False, scheme="GPT", entries=128)
+    disk.parts = [
+        disks.Partition("md0p1", 1, 2048, 16383, "efi", "EFI", "", False, ("bootme",)),
+        disks.Partition("md0p3", 3, 16384, 65535, "freebsd-ufs", "data", "", False),
+    ]
+    (directory / "layout.gpt").write_text(disks.restore_input(disk, disks.backup_layout(disk)))
+    if args.linux_image:
+        shutil.copyfile(args.linux_image, directory / "linux.raw")
+        shutil.copyfile(args.bhyve_uefi, directory / "BHYVE_UEFI.fd")
+    subprocess.run(["xorriso", "-as", "mkisofs", "-quiet", "-R", "-o",
+                    work / "payload.iso", directory], check=True)
+
+
+class Console:
+    def __init__(self, process, selector, log):
+        self.process, self.selector, self.log = process, selector, log
+        self.buffer = b""
+        selector.register(process.stdout, selectors.EVENT_READ)
+
+    def expect(self, pattern, timeout=90):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            match = re.search(pattern, self.buffer)
+            if match:
+                self.buffer = self.buffer[match.end():]
+                return match
+            if self.selector.select(1):
+                data = self.process.stdout.read(65536)
+                if not data:
+                    break
+                self.log.write(data)
+                self.log.flush()
+                self.buffer = self.buffer[-65536:] + data
+        raise RuntimeError(f"Expected {pattern!r}. Last serial output {self.buffer[-400:]!r}")
+
+    def send(self, line, loader=False):
+        # Pace the simulated serial port, especially the firmware's small FIFO.
+        data = (line + ("\r" if loader else "\n")).encode()
+        size = 1 if loader else 12
+        for start in range(0, len(data), size):
+            self.process.stdin.write(data[start:start + size])
+            time.sleep(0.035)
+
+    def command(self, line, timeout=90):
+        self.send(f'( {line} ); printf "\\n__STATUS__%s\\n" "$?"')
+        if self.expect(rb"__STATUS__(\d+)\r?\n", timeout)[1] != b"0":
+            raise RuntimeError(f"FreeBSD command failed: {line}")
+        self.expect(rb"# ")
+
+    def boot(self, install):
+        self.expect(rb"Autoboot in [0-9]+ seconds", 120)
+        self.process.stdin.write(b"3")
+        self.expect(rb"OK ")
+        for line in ("set console=comconsole", "set bsdinstall.multicons_disable=YES"):
+            self.send(line, loader=True)
+            self.expect(rb"OK ")
+        self.send("boot" if install else "boot -s", loader=True)
+        if install:
+            self.expect(rb"Console type \[vt100\]:", 180)
+            self.send("xterm")
+            self.expect(rb"Welcome to FreeBSD! Would you like to")
+            self.expect(rb"ive System")
+            self.process.stdin.write(b"\t\r")
+            self.expect(rb"When finished, type 'exit' to return to the installer.")
+        else:
+            self.expect(rb"Enter full pathname of shell", 180)
+            self.send("")
+        self.expect(rb"# ")
+
+
+def install_system(c):
+    c.command("kenv -q desktop.wifi.mode | grep -x modern && test -r /etc/ssl/cert.pem")
+    c.command('cd /usr/freebsd-dist && test -s MANIFEST && while read -r file hash rest; do '
+              'test "$(sha256 -q "$file")" = "$hash" || exit 1; done < MANIFEST')
+    c.command("mkdir /tmp/payload && mount -t cd9660 /dev/cd1 /tmp/payload")
+    c.command("cp /tmp/payload/install.conf /tmp/install.conf && umount /tmp/payload")
+    c.command("env BSDINSTALL_LOG=/tmp/installer.log bsdinstall script /tmp/install.conf </dev/null", 300)
+    c.command("part=$(gpart show -p vtbd0 | awk '$4==\"freebsd-ufs\" {print $3;exit}'); "
+              'mount "/dev/$part" /mnt && mount -t devfs devfs /mnt/dev')
+    c.command(". /usr/libexec/bsdinstall/offline-firmware.subr && "
+              "offline_firmware_install /mnt wifi-firmware-iwlwifi-kmod-22000 && "
+              "offline_firmware_install /mnt iwmbt-firmware", 120)
+    c.command("umount /mnt/dev && umount /mnt")
+    print("UEFI install and offline Intel firmware passed", flush=True)
+
+
+def check_system(c):
+    assets = "/usr/share/bsdinstall/desktop"
+    c.command("mount -uw / && test -f /root/workstation-iso-test && uname -a")
+    c.command("pkg info -e wifi-firmware-iwlwifi-kmod-22000 && pkg info -e iwmbt-firmware && "
+              "test -r /boot/firmware/iwlwifi-QuZ-a0-hr-b0-77.ucode")
+    c.command(f"cd {assets} && test -f monitor.py && sh -n linuxbox-net.sh && sh -n desktopctl.sh "
+              "&& grep -q restore_input disks.py && tar tf vm-bhyve-source.tar.gz | grep -x lib/vm-native")
+    c.command("mount -t cd9660 /dev/cd0 /mnt && "
+              "install -m 0555 /mnt/wtap /mnt/vis_map /mnt/pmf_test /mnt/att_test /tmp/")
+    c.command("kldload -n ng_hci && btgatt 2>&1 | grep controller-add && /tmp/att_test")
+    c.command("/tmp/pmf_test && PATH=/tmp:$PATH sh /mnt/desktop_wifi.sh", 240)
+    print("Installed Bluetooth, PMF and simulated WPA2 regressions passed", flush=True)
+    c.command("kldload -n if_bridge && kldload -n if_epair && "
+              f"sh /mnt/linuxbox_vnet.sh {assets}")
+    c.command('disk=$(mdconfig -a -t swap -s 64m) && gpart restore -l "$disk" < /mnt/layout.gpt && '
+              'gpart backup "$disk" | grep bootme && gpart show -l "$disk" | grep data && '
+              '! gpart restore -l "$disk" < /mnt/layout.gpt && mdconfig -d -u "${disk#md}"')
+    print("VNET restart and GPT restore passed", flush=True)
+
+
+def check_linux(c):
+    c.command("kldload -n vmm && cp /mnt/linux.raw /tmp/linux.raw && truncate -s 4m /tmp/scratch.raw")
+    c.command("ifconfig tap0 create && ifconfig tap0 inet 192.0.2.1/24 up && sysctl net.link.tap.up_on_open=1")
+    # bhyve leaves the console nonblocking. Keep teardown in the same
+    # shell command so sh can reset its terminal before the next input.
+    c.send("( bhyve -c 2 -m 768M -AHP -s 0,hostbridge -s 1,lpc "
+           "-s 2,virtio-blk,/tmp/linux.raw,modern=true,num_queues=2 "
+           "-s 3,virtio-blk,/tmp/scratch.raw,modern=true,num_queues=2 "
+           "-s 4,virtio-net,tap0,modern=true,queues=2,rx_direct=true "
+           "-l com1,stdio -l bootrom,/mnt/BHYVE_UEFI.fd linux-smoke; rc=$?; "
+           "bhyvectl --vm=linux-smoke --destroy && ifconfig tap0 destroy || exit 99; "
+           'exit "$rc" ); echo __BHYVE_EXIT__$?')
+    for marker in (b"BHYVE_LINUX_MQ_PASS", b"BHYVE_LINUX_SMOKE_PASS"):
+        match = c.expect(marker + rb"|BHYVE_LINUX_SMOKE_FAIL|__BHYVE_EXIT__\d+", 180)
+        if match[0] != marker:
+            raise RuntimeError(f"Linux boot failed before {marker!r}")
+    if c.expect(rb"__BHYVE_EXIT__(\d+)\r?\n")[1] != b"1":
+        raise RuntimeError("Expected the Linux guest to power off")
+    c.expect(rb"# ")
+    time.sleep(1)
+    print("Nested bhyve Linux boot, memory, storage, queue changes and ICMP passed", flush=True)
+
+
+def run(args, install):
+    work = args.output
+    stage = "installer" if install else "installed"
+    variables = work / f"{stage}.fd"
+    shutil.copyfile(args.vars, variables)
+    command = ["qemu-system-x86_64", "-enable-kvm", "-cpu", args.cpu, "-smp", "4", "-m", "4096",
+               "-machine", "q35", "-nic", "none", "-nographic", "-monitor", "none", "-serial", "stdio",
+               "-drive", f"if=pflash,format=raw,readonly=on,file={args.code}",
+               "-drive", f"if=pflash,format=raw,file={variables}",
+               "-drive", f"if=virtio,format=qcow2,file={work}/disk.qcow2"]
+    if install:
+        command += ["-drive", f"file={args.iso},media=cdrom,format=raw,readonly=on", "-boot", "order=d"]
+    command += ["-drive", f"file={work}/payload.iso,media=cdrom,format=raw,readonly=on"]
+    with (selectors.DefaultSelector() as selector, (work / f"{stage}.log").open("wb") as log,
+          subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, bufsize=0) as process):
+        try:
+            console = Console(process, selector, log)
+            console.boot(install)
+            (install_system if install else check_system)(console)
+            if not install and args.linux_image:
+                check_linux(console)
+            console.send("sync; halt -p")
+            if process.wait(timeout=60):
+                raise RuntimeError("QEMU exited abnormally")
+        finally:
+            if process.poll() is None:
+                process.kill()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("iso", type=Path)
+    parser.add_argument("obj", type=Path, help="amd64.amd64 build directory")
+    parser.add_argument("output", type=Path, help="new directory for the disposable installation")
+    parser.add_argument("--linux-image", type=Path, help="optional VMM linux-smoke boot image")
+    parser.add_argument("--bhyve-uefi", type=Path, help="edk2-bhyve firmware for the Linux guest")
+    parser.add_argument("--cpu", default="host", help="QEMU CPU and nested virtualization flags")
+    parser.add_argument("--code", type=Path, default=Path("/usr/share/OVMF/x64/OVMF_CODE.4m.fd"))
+    parser.add_argument("--vars", type=Path, default=Path("/usr/share/OVMF/x64/OVMF_VARS.4m.fd"))
+    args = parser.parse_args()
+    if bool(args.linux_image) != bool(args.bhyve_uefi):
+        parser.error("Use --linux-image and --bhyve-uefi together")
+    for path in (args.iso, args.code, args.vars, args.output):
+        if "," in str(path):
+            parser.error("QEMU drive paths cannot contain commas")
+    args.output.mkdir(mode=0o700)
+    payload(args)
+    subprocess.run(["qemu-img", "create", "-f", "qcow2", args.output / "disk.qcow2", "16G"], check=True)
+    run(args, True)
+    run(args, False)
+
+
+if __name__ == "__main__":
+    main()
