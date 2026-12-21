@@ -605,6 +605,33 @@ ng_hci_default_rcvmsg(node_p node, item_p item, hook_p lasthook)
 			}
 			} break;
 
+		case NGM_HCI_NODE_GET_LE_LINK_INFO: {
+			struct ng_hci_le_link_info *info;
+			ng_hci_unit_con_p con;
+			uint16_t handle;
+
+			if (msg->header.arglen != sizeof(handle)) {
+				error = EINVAL;
+				break;
+			}
+			memcpy(&handle, msg->data, sizeof(handle));
+			NG_MKRESPONSE(rsp, msg, sizeof(*info), M_NOWAIT);
+			if (rsp == NULL) {
+				error = ENOMEM;
+				break;
+			}
+			info = (struct ng_hci_le_link_info *)rsp->data;
+			memset(info, 0, sizeof(*info));
+			info->connection_handle = handle;
+			con = ng_hci_con_by_handle(unit, handle);
+			if (con == NULL || con->state != NG_HCI_CON_OPEN ||
+			    (con->link_type != NG_HCI_LINK_LE_PUBLIC &&
+			    con->link_type != NG_HCI_LINK_LE_RANDOM))
+				info->error = ENOENT;
+			else
+				*info = con->le_info;
+			} break;
+
 		/* Get link policy settings mask */
 		case NGM_HCI_NODE_GET_LINK_POLICY_SETTINGS_MASK:
 			NG_MKRESPONSE(rsp, msg, sizeof(unit->link_policy_mask),

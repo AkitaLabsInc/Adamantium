@@ -156,6 +156,25 @@ ng_l2cap_lp_con_cfm(ng_l2cap_p l2cap, struct ng_mesg *msg)
 	/* Check if we have requested/accepted this connection */
 	con = ng_l2cap_con_by_addr(l2cap, &ep->bdaddr, ep->link_type);
 	if (con == NULL) {
+		/* A controller can establish an LE link without an LP_CON_REQ,
+		 * including incoming peripheral connections and raw HCI commands.
+		 */
+		if (ep->status == 0 && (ep->link_type == NG_HCI_LINK_LE_PUBLIC ||
+		    ep->link_type == NG_HCI_LINK_LE_RANDOM)) {
+			if (ng_l2cap_con_by_handle(l2cap, ep->con_handle) != NULL) {
+				error = EEXIST;
+				goto out;
+			}
+			con = ng_l2cap_new_con(l2cap, &ep->bdaddr, ep->link_type);
+			if (con == NULL) {
+				error = ENOMEM;
+				goto out;
+			}
+			con->state = NG_L2CAP_CON_OPEN;
+			con->con_handle = ep->con_handle;
+			ng_l2cap_lp_deliver(con);
+			goto out;
+		}
 		NG_L2CAP_ERR(
 "%s: %s - unexpected LP_ConnectCfm event. Connection does not exist\n",
 			__func__, NG_NODE_NAME(l2cap->node));

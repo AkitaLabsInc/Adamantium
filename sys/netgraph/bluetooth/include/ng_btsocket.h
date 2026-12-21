@@ -157,6 +157,8 @@ struct ng_btsocket_hci_raw_con_list {
 #define SIOC_HCI_RAW_NODE_GET_CON_LIST \
 	_IOWR('b', NGM_HCI_NODE_GET_CON_LIST, \
 		struct ng_btsocket_hci_raw_con_list)
+#define SIOC_HCI_RAW_NODE_GET_LE_LINK_INFO \
+	_IOWR('b', NGM_HCI_NODE_GET_LE_LINK_INFO, struct ng_hci_le_link_info)
 
 /* Get/Set link policy settings mask */
 struct ng_btsocket_hci_raw_node_link_policy_mask {

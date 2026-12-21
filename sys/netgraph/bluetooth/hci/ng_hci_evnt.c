@@ -43,6 +43,7 @@
 #include <netgraph/netgraph.h>
 #include <netgraph/bluetooth/include/ng_bluetooth.h>
 #include <netgraph/bluetooth/include/ng_hci.h>
+#include <netgraph/bluetooth/include/ng_hci_le_link.h>
 #include <netgraph/bluetooth/hci/ng_hci_var.h>
 #include <netgraph/bluetooth/hci/ng_hci_cmds.h>
 #include <netgraph/bluetooth/hci/ng_hci_evnt.h>
@@ -480,7 +481,6 @@ static int le_connection_complete(ng_hci_unit_p unit, struct mbuf *event,
 	ng_hci_le_enh_conn_compl_ep enhanced;
 	ng_hci_unit_con_p	 con = NULL;
 	int link_type;
-	uint8_t uclass[3] = {0,0,0};//dummy uclass
 
 	if (subevent == NG_HCI_LEEV_CON_COMPL) {
 		if (event->m_pkthdr.len != sizeof(legacy)) {
@@ -504,9 +504,13 @@ static int le_connection_complete(ng_hci_unit_p unit, struct mbuf *event,
 			.master_clock_accuracy = enhanced.master_clock_accuracy,
 		};
 	}
-	if (ep->status == 0 && (ep->address_type > 3 ||
+	if (ep->status == 0 && (ep->address_type > 3 || ep->role > 1 ||
 	    le16toh(ep->handle) > 0x0eff)) {
 		error = EINVAL;
+		goto out;
+	}
+	if (ep->status == 0 && ng_hci_con_by_handle(unit, le16toh(ep->handle)) != NULL) {
+		error = EALREADY;
 		goto out;
 	}
 	link_type = (ep->address_type & 1) ? NG_HCI_LINK_LE_RANDOM : NG_HCI_LINK_LE_PUBLIC;
@@ -554,16 +558,11 @@ static int le_connection_complete(ng_hci_unit_p unit, struct mbuf *event,
 			goto out;
 		}
 
-		con->state = NG_HCI_CON_W4_LP_CON_RSP;
-		ng_hci_con_timeout(con);
-
 		bcopy(&ep->address, &con->bdaddr, sizeof(con->bdaddr));
-		error = ng_hci_lp_con_ind(con, uclass);
-		if (error != 0) {
-			ng_hci_con_untimeout(con);
-			ng_hci_free_con(con);
-			goto out;
-		}
+		/* LE has already established the link. Do not start a BR/EDR
+		 * accept request or leave a connection-establishment timer active.
+		 */
+		con->flags |= NG_HCI_CON_NOTIFY_ACL;
 
 	} else if ((error = ng_hci_con_untimeout(con)) != 0)
 			goto out;
@@ -575,6 +574,14 @@ static int le_connection_complete(ng_hci_unit_p unit, struct mbuf *event,
 
 	con->con_handle = NG_HCI_CON_HANDLE(le16toh(ep->handle));
 	con->encryption_mode = NG_HCI_ENCRYPTION_MODE_NONE;
+	if (ep->status == 0) {
+		con->role = ep->role;
+		con->le_info.connection_handle = con->con_handle;
+		con->le_info.interval = le16toh(ep->interval);
+		con->le_info.latency = le16toh(ep->latency);
+		con->le_info.supervision_timeout = le16toh(ep->supervision_timeout);
+		con->le_info.valid = NG_HCI_LE_LINK_PARAMS;
+	}
 
 	ng_hci_lp_con_cfm(con, ep->status);
 
@@ -599,10 +606,53 @@ out:
 }
 
 static int
+le_reply_conn_params(ng_hci_unit_p unit, const ng_hci_le_remote_conn_param_ep *ep)
+{
+	struct mbuf *m;
+	ng_hci_cmd_pkt_t *hdr;
+	uint16_t opcode;
+	uint8_t len;
+
+	if (NG_BT_MBUFQ_FULL(&unit->cmdq))
+		return (ENOBUFS);
+	MGETHDR(m, M_NOWAIT, MT_DATA);
+	if (m == NULL)
+		return (ENOMEM);
+	hdr = mtod(m, ng_hci_cmd_pkt_t *);
+	if (ng_hci_le_conn_params_valid(ep)) {
+		ng_hci_le_remote_conn_param_reply_cp cp = {
+		    .connection_handle = ep->connection_handle,
+		    .interval_min = ep->interval_min, .interval_max = ep->interval_max,
+		    .latency = ep->latency, .timeout = ep->timeout };
+		opcode = NG_HCI_OCF_LE_REMOTE_CONN_PARAM_REPLY;
+		len = sizeof(cp);
+		memcpy(hdr + 1, &cp, len);
+	} else {
+		ng_hci_le_remote_conn_param_neg_reply_cp cp = {
+		    .connection_handle = ep->connection_handle,
+		    .reason = 0x3b }; /* Unacceptable Connection Parameters */
+		opcode = NG_HCI_OCF_LE_REMOTE_CONN_PARAM_NEG_REPLY;
+		len = sizeof(cp);
+		memcpy(hdr + 1, &cp, len);
+	}
+	hdr->type = NG_HCI_CMD_PKT;
+	hdr->opcode = htole16(NG_HCI_OPCODE(NG_HCI_OGF_LE, opcode));
+	hdr->length = len;
+	m->m_len = m->m_pkthdr.len = sizeof(*hdr) + len;
+	NG_BT_MBUFQ_ENQUEUE(&unit->cmdq, m);
+	if ((unit->state & NG_HCI_UNIT_COMMAND_PENDING) == 0)
+		return (ng_hci_send_command(unit));
+	return (0);
+}
+
+static int
 le_event(ng_hci_unit_p unit, struct mbuf *event)
 {
-	uint8_t subevent;
-	int expected;
+	uint8_t subevent, data[UINT8_MAX];
+	uint16_t handle;
+	ng_hci_unit_con_p con;
+	int error;
+	size_t len;
 
 	NG_HCI_M_PULLUP(event, sizeof(ng_hci_le_ep));
 	if (event == NULL)
@@ -618,32 +668,31 @@ le_event(ng_hci_unit_p unit, struct mbuf *event)
 		return (le_advertizing_report(unit, event, false));
 	case NG_HCI_LEEV_EXT_ADVREP:
 		return (le_advertizing_report(unit, event, true));
-	case NG_HCI_LEEV_CON_UPDATE_COMPL:
-		expected = sizeof(ng_hci_connection_update_complete_ep);
-		break;
-	case NG_HCI_LEEV_PHY_UPDATE_COMPLETE:
-		expected = sizeof(ng_hci_le_phy_update_complete_ep);
-		break;
-	case NG_HCI_LEEV_DATA_LENGTH_CHANGE:
-		expected = sizeof(ng_hci_le_data_length_change_ep);
-		break;
-	case NG_HCI_LEEV_DATA_LENGTH_CHANGE_V2:
-		expected = sizeof(ng_hci_le_data_length_change_ep_v2);
-		break;
-	case NG_HCI_LEEV_READ_REMOTE_FEATURES_COMPL:
-		expected = sizeof(ng_hci_le_read_remote_features_ep);
-		break;
-	case NG_HCI_LEEV_READ_ALL_REMOTE_FEATURES_COMPL:
-		expected = sizeof(ng_hci_le_read_all_remote_features_ep);
-		break;
 	default:
-		NG_FREE_M(event);
-		return (0);
+		break;
 	}
-	/* The raw HCI socket delivers these negotiated values to applications. */
-	expected = event->m_pkthdr.len == expected ? 0 : EMSGSIZE;
+	len = event->m_pkthdr.len;
+	if (len > sizeof(data)) {
+		NG_FREE_M(event);
+		return (EMSGSIZE);
+	}
+	m_copydata(event, 0, len, data);
 	NG_FREE_M(event);
-	return (expected);
+	error = ng_hci_le_event_handle(subevent, data, len, &handle);
+	if (error == EOPNOTSUPP)
+		return (0); /* Other events remain available through the raw HCI socket. */
+	if (error != 0)
+		return (error);
+	con = ng_hci_con_by_handle(unit, handle);
+	if (con == NULL || con->state != NG_HCI_CON_OPEN ||
+	    (con->link_type != NG_HCI_LINK_LE_PUBLIC && con->link_type != NG_HCI_LINK_LE_RANDOM))
+		return (0);
+	if (subevent == NG_HCI_LEEV_REMOTE_CONN_PARAM_REQUEST &&
+	    bluetooth_hci_le_auto_params)
+		return (le_reply_conn_params(unit, (const void *)data));
+	if (subevent == NG_HCI_LEEV_REMOTE_CONN_PARAM_REQUEST)
+		return (0);
+	return (ng_hci_le_link_update(&con->le_info, subevent, data, len));
 }
 
 /* Inquiry result event */

@@ -405,17 +405,19 @@ ng_btsocket_hci_raw_send_ngmsg(char *path, int cmd, void *arg, int arglen)
  */
 
 static int
-ng_btsocket_hci_raw_send_sync_ngmsg(ng_btsocket_hci_raw_pcb_p pcb, char *path,
-		int cmd, void *rsp, int rsplen)
+ng_btsocket_hci_raw_exchange_ngmsg(ng_btsocket_hci_raw_pcb_p pcb, char *path,
+		int cmd, const void *request, int reqlen, void *rsp, int rsplen)
 {
 	struct ng_mesg	*msg = NULL;
 	int		 error = 0;
 
 	mtx_assert(&pcb->pcb_mtx, MA_OWNED);
 
-	NG_MKMESSAGE(msg, NGM_HCI_COOKIE, cmd, 0, M_NOWAIT);
+	NG_MKMESSAGE(msg, NGM_HCI_COOKIE, cmd, reqlen, M_NOWAIT);
 	if (msg == NULL)
 		return (ENOMEM);
+	if (reqlen != 0)
+		memcpy(msg->data, request, reqlen);
 
 	ng_btsocket_hci_raw_get_token(&msg->header.token);
 	pcb->token = msg->header.token;
@@ -434,14 +436,23 @@ ng_btsocket_hci_raw_send_sync_ngmsg(ng_btsocket_hci_raw_pcb_p pcb, char *path,
 	if (error != 0)
 		return (error);
 
-	if (pcb->msg != NULL && pcb->msg->header.cmd == cmd)
+	if (pcb->msg != NULL && pcb->msg->header.cmd == cmd &&
+	    pcb->msg->header.typecookie == NGM_HCI_COOKIE &&
+	    pcb->msg->header.arglen == rsplen)
 		bcopy(pcb->msg->data, rsp, rsplen);
 	else
 		error = EINVAL;
 
 	NG_FREE_MSG(pcb->msg); /* checks for != NULL */
 
-	return (0);
+	return (error);
+}
+
+static int
+ng_btsocket_hci_raw_send_sync_ngmsg(ng_btsocket_hci_raw_pcb_p pcb, char *path,
+		int cmd, void *rsp, int rsplen)
+{
+	return (ng_btsocket_hci_raw_exchange_ngmsg(pcb, path, cmd, NULL, 0, rsp, rsplen));
 } /* ng_btsocket_hci_raw_send_sync_ngmsg */
 
 /*
@@ -1285,6 +1296,20 @@ ng_btsocket_hci_raw_control(struct socket *so, u_long cmd, void *data,
 		NG_FREE_MSG(msg); /* checks for != NULL */
 		return (error);
 		} /* NOTREACHED */
+
+	case SIOC_HCI_RAW_NODE_GET_LE_LINK_INFO: {
+		struct ng_hci_le_link_info *info = (void *)data;
+		uint16_t handle = info->connection_handle;
+
+		if (handle > 0x0eff) {
+			error = EINVAL;
+			break;
+		}
+		error = ng_btsocket_hci_raw_exchange_ngmsg(pcb, path,
+		    NGM_HCI_NODE_GET_LE_LINK_INFO, &handle, sizeof(handle), info, sizeof(*info));
+		if (error == 0)
+			error = info->error;
+		} break;
 
 	case SIOC_HCI_RAW_NODE_GET_LINK_POLICY_MASK: {
 		struct ng_btsocket_hci_raw_node_link_policy_mask	*p = 

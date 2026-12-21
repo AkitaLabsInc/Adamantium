@@ -3,6 +3,7 @@
  */
 #include <assert.h>
 #include "le.c"
+#include <netgraph/bluetooth/include/ng_hci_le_link.h>
 
 int timeout = 1;
 static uint8_t pending_event[sizeof(ng_hci_event_pkt_t) + NG_HCI_EVENT_PKT_SIZE];
@@ -113,6 +114,39 @@ main(void)
 	assert(le_read_all_remote_features(0, 2, (char *[]){"0x123", "2"}) == ERROR);
 	assert(le_read_all_remote_features(0, 2, (char *[]){"0x123", "11"}) == USAGE);
 	assert(sizeof(features) == 253);
-	puts("Core 7.0 HCI HDT and remote feature-page checks passed");
+	struct ng_hci_le_link_info link = { .connection_handle = 0x123 };
+	ng_hci_le_data_length_change_ep_v2 length = {
+	    .v1 = { .connection_handle = htole16(0x123),
+	    .max_tx_octets = htole16(251), .max_rx_octets = htole16(200),
+	    .max_tx_time = htole16(2120), .max_rx_time = htole16(1500) }, .phys = 0 };
+	assert(ng_hci_le_link_update(&link, NG_HCI_LEEV_PHY_UPDATE_COMPLETE,
+	    &phy, sizeof(phy)) == 0 && link.tx_phy == NG_HCI_LE_PHY_HDT);
+	assert(ng_hci_le_link_update(&link, NG_HCI_LEEV_DATA_LENGTH_CHANGE_V2,
+	    &length, sizeof(length)) == 0 && link.gfsk.tx_octets == 251);
+	length.phys = 1;
+	length.v1.max_tx_octets = htole16(1021);
+	assert(ng_hci_le_link_update(&link, NG_HCI_LEEV_DATA_LENGTH_CHANGE_V2,
+	    &length, sizeof(length)) == 0 && link.hdt.tx_octets == 1021 &&
+	    link.gfsk.tx_octets == 251);
+	length.phys = 2;
+	assert(ng_hci_le_link_update(&link, NG_HCI_LEEV_DATA_LENGTH_CHANGE_V2,
+	    &length, sizeof(length)) == EINVAL && link.hdt.tx_octets == 1021);
+	assert(ng_hci_le_link_update(&link, NG_HCI_LEEV_DATA_LENGTH_CHANGE_V2,
+	    &length, sizeof(length) - 1) == EMSGSIZE);
+	features.max_valid_page = 1;
+	assert(ng_hci_le_link_update(&link, NG_HCI_LEEV_READ_ALL_REMOTE_FEATURES_COMPL,
+	    &features, sizeof(features)) == 0 && link.features[9] == 0x20);
+	features.connection_handle = htole16(0x124);
+	assert(ng_hci_le_link_update(&link, NG_HCI_LEEV_READ_ALL_REMOTE_FEATURES_COMPL,
+	    &features, sizeof(features)) == ENOENT);
+	ng_hci_le_remote_conn_param_ep params = { .connection_handle = htole16(0x123),
+	    .interval_min = htole16(6), .interval_max = htole16(15), .timeout = htole16(420) };
+	assert(ng_hci_le_conn_params_valid(&params));
+	params.latency = htole16(200);
+	assert(!ng_hci_le_conn_params_valid(&params));
+	params.latency = 0;
+	params.timeout = htole16(3);
+	assert(!ng_hci_le_conn_params_valid(&params));
+	puts("Core 7.0 HCI HDT negotiation, cached link state, remote feature pages and connection parameters passed");
 	return (0);
 }

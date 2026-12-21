@@ -1105,6 +1105,33 @@ le_watch_link(int s, int argc, char *argv[])
 }
 
 static int
+le_link_info(int s, int argc, char *argv[])
+{
+	struct ng_hci_le_link_info info = {0};
+
+	if (argc != 1 || le_uint16(argv[0], 0, 0x0eff, &info.connection_handle) != OK)
+		return (USAGE);
+	if (ioctl(s, SIOC_HCI_RAW_NODE_GET_LE_LINK_INFO, &info) != 0)
+		return (ERROR);
+	printf("Connection %u\n", info.connection_handle);
+	if ((info.valid & NG_HCI_LE_LINK_PARAMS) != 0)
+		printf("Interval %.2f ms; latency %u events; timeout %u ms\n",
+		    info.interval * 1.25, info.latency, info.supervision_timeout * 10);
+	if ((info.valid & NG_HCI_LE_LINK_PHY) != 0)
+		printf("TX PHY: %s; RX PHY: %s\n", le_phy_name(info.tx_phy),
+		    le_phy_name(info.rx_phy));
+	if ((info.valid & NG_HCI_LE_LINK_GFSK) != 0)
+		printf("GFSK TX %u octets/%u us; RX %u octets/%u us\n",
+		    info.gfsk.tx_octets, info.gfsk.tx_time, info.gfsk.rx_octets, info.gfsk.rx_time);
+	if ((info.valid & NG_HCI_LE_LINK_HDT) != 0)
+		printf("HDT TX %u octets/%u us; RX %u octets/%u us\n",
+		    info.hdt.tx_octets, info.hdt.tx_time, info.hdt.rx_octets, info.hdt.rx_time);
+	if ((info.valid & NG_HCI_LE_LINK_FEATURES) != 0)
+		return (le_print_feature_pages(info.features, info.max_remote_page, info.max_valid_page));
+	return (OK);
+}
+
+static int
 le_read_maximum_data_length(int s, int argc, char *argv[])
 {
 	ng_hci_le_read_maximum_data_length_rp_v2 rp;
@@ -2053,6 +2080,12 @@ struct hci_command le_commands[] = {
 	  "le_watch_link <handle> [seconds]\n"
 	  "Observe negotiated connection timing, PHY and data length changes",
 	  &le_watch_link
+  },
+  {
+	  "le_link_info",
+	  "le_link_info <handle>\n"
+	  "Show cached negotiated intervals, PHYs, data lengths and feature pages",
+	  &le_link_info
   },
   {
 	  "le_read_maximum_data_length",

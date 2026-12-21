@@ -35,13 +35,31 @@
 .Op Fl t Ar seconds
 .Ar remote-address
 .Cm write Ar handle hex-value
+.Nm
+.Op Fl er
+.Op Fl a Ar local-address
+.Op Fl m Ar mtu
+.Op Fl t Ar seconds
+.Ar remote-address
+.Cm descriptors
+.Op Ar start-handle end-handle
+.Nm
+.Op Fl er
+.Op Fl a Ar local-address
+.Op Fl m Ar mtu
+.Op Fl t Ar seconds
+.Ar remote-address
+.Cm subscribe Ar value-handle cccd-handle
+.Cm notify Ns | Ns Cm indicate
+.Op Ar seconds
 .Sh DESCRIPTION
 The
 .Nm
 utility communicates with a Bluetooth Low Energy peripheral through the
 native L2CAP Attribute Protocol fixed channel.
-It discovers primary services and characteristics, reads attributes including
-long values, and writes acknowledged attribute requests.
+It discovers primary services, characteristics and attribute UUIDs, reads
+attributes including long values, writes acknowledged requests, and receives
+characteristic notifications and indications.
 .Bl -tag -width "Fl a Ar local-address"
 .It Fl e
 Require an encrypted link before performing ATT operations.
@@ -63,11 +81,30 @@ Handles and MTU values may be written in decimal or hexadecimal with a
 prefix.
 Write values are specified as pairs of hexadecimal digits, with a length
 bounded by the negotiated ATT MTU minus three octets.
+.Pp
+Use
+.Cm descriptors
+in the range following a characteristic value to locate its Client
+Characteristic Configuration Descriptor (UUID 2902).
+The
+.Cm subscribe
+command verifies the descriptor UUID, enables the requested notification or
+indication bit while preserving other enabled bits, and prints received values
+as hexadecimal records.
+Indications are acknowledged immediately, including while an ATT request is
+outstanding.
+With no duration, the subscription runs until interrupted.
+After a timed subscription or SIGINT or SIGTERM, the original configuration
+is restored over the live connection.
+If the link fails during a subscription, a bonded peripheral can retain
+the changed configuration until the next successful write.
 .Sh EXAMPLES
 .Bd -literal -offset indent
 btgatt 01:23:45:67:89:ab services
 btgatt -r 01:23:45:67:89:ab characteristics 0x0001 0x00ff
 btgatt -e 01:23:45:67:89:ab read 0x0025
+btgatt -e 01:23:45:67:89:ab descriptors 0x0026 0x0028
+btgatt -e 01:23:45:67:89:ab subscribe 0x0025 0x0026 notify 60
 .Ed
 .Sh SEE ALSO
 .Xr bluetooth 4 ,

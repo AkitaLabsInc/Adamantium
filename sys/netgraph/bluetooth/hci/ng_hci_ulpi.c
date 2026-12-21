@@ -624,12 +624,12 @@ ng_hci_lp_le_con_req(ng_hci_unit_p unit, item_p item, hook_p hook, int link_type
 	req->cp.scan_interval = htole16(4);
 	req->cp.scan_window = htole16(4);
 	req->cp.filter_policy = 0;
-	req->cp.conn_interval_min = htole16(0xf);
+	req->cp.conn_interval_min = htole16(bluetooth_hci_le_low_latency ? 6 : 0xf);
 	req->cp.conn_interval_max = htole16(0xf);
 	req->cp.conn_latency = htole16(0);
-	req->cp.supervision_timeout = htole16(0xc80);
-	req->cp.min_ce_length = htole16(1);
-	req->cp.max_ce_length = htole16(1);
+	req->cp.supervision_timeout = htole16(bluetooth_hci_le_low_latency ? 420 : 0xc80);
+	req->cp.min_ce_length = htole16(bluetooth_hci_le_low_latency ? 0 : 1);
+	req->cp.max_ce_length = htole16(bluetooth_hci_le_low_latency ? 0 : 1);
 	/* 
 	 * Adust connection state 
 	 */

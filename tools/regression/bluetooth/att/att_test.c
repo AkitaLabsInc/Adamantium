@@ -26,7 +26,7 @@ expect_packet(int fd, const uint8_t *expected, size_t size)
 static void
 reply(int fd, const uint8_t *packet, size_t size)
 {
-	assert(send(fd, packet, size, 0) == (ssize_t)size);
+	assert(send(fd, packet, size, MSG_EOR) == (ssize_t)size);
 }
 
 static void
@@ -52,6 +52,19 @@ peer(int fd)
 	expect_packet(fd, (const uint8_t[]){0x0c, 3, 0, 22, 0}, 5);
 	reply(fd, (const uint8_t[]){0x0d, 23, 24}, 3);
 	expect_packet(fd, (const uint8_t[]){0x12, 3, 0, 0xab, 0xcd}, 5);
+	reply(fd, (const uint8_t[]){0x13}, 1);
+	expect_packet(fd, (const uint8_t[]){0x04, 4, 0, 5, 0}, 5);
+	reply(fd, (const uint8_t[]){0x05, 1, 4, 0, 1, 0x29, 5, 0, 2, 0x29}, 10);
+	expect_packet(fd, (const uint8_t[]){0x08, 5, 0, 5, 0, 2, 0x29}, 7);
+	reply(fd, (const uint8_t[]){0x09, 4, 5, 0, 2, 0}, 6);
+	expect_packet(fd, (const uint8_t[]){0x12, 5, 0, 3, 0}, 5);
+	reply(fd, (const uint8_t[]){0x1b, 3, 0, 0xab}, 4);
+	reply(fd, (const uint8_t[]){0x13}, 1);
+	reply(fd, (const uint8_t[]){0x23, 3, 0, 2, 0, 1, 2,
+	    6, 0, 1, 0, 0x44}, 12);
+	reply(fd, (const uint8_t[]){0x1d, 3, 0, 0x55}, 4);
+	expect_packet(fd, (const uint8_t[]){0x1e}, 1);
+	expect_packet(fd, (const uint8_t[]){0x12, 5, 0, 2, 0}, 5);
 	reply(fd, (const uint8_t[]){0x13}, 1);
 }
 
@@ -103,6 +116,9 @@ main(void)
 	read_value(&session, 3);
 	assert(parse_hex("aBcD", value) == 2);
 	write_value(&session, 3, value, 2);
+	discover_descriptors(&session, 4, 5);
+	subscribe(&session, 3, 5, 1, 1);
+	assert(session.subscribed_handle == 0);
 	close(fd[0]);
 	assert(waitpid(pid, &status, 0) == pid);
 	assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
@@ -110,6 +126,8 @@ main(void)
 	malformed_response(oversized, sizeof(oversized));
 	malformed_response((const uint8_t[]){0x01, 0x12, 3, 0, 1}, 5);
 	malformed_response((const uint8_t[]){0x1d, 3}, 2);
-	puts("ATT service/characteristic discovery, long read, indication, write and malformed packet checks passed");
+	malformed_response((const uint8_t[]){0x23, 3, 0, 3, 0, 1}, 6);
+	malformed_response((const uint8_t[]){0x1b, 0, 0, 1}, 4);
+	puts("ATT discovery, read/write, subscription, indication and malformed packet checks passed");
 	return (0);
 }

@@ -164,6 +164,15 @@ Use
 to also query the isochronous data buffers on supporting controllers.
 .It Cm LE_Read_PHY Ar connection_handle
 Report the active transmit and receive PHY of an LE connection.
+.It Cm LE_Link_Info Ar connection_handle
+Report the live negotiated interval, latency, supervision timeout, PHY,
+GFSK and HDT data limits, and valid remote feature pages cached by the HCI node.
+The sysctls
+.Va net.bluetooth.hci.le_low_latency
+and
+.Va net.bluetooth.hci.le_auto_params
+select low-latency initial connections and automatic replies to valid
+remote connection parameter requests, respectively.
 .It Cm LE_Set_Default_PHY Ar tx_phy Op Ar rx_phy
 Prefer a PHY for subsequent connections.
 Specify

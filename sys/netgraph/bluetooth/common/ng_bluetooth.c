@@ -120,6 +120,13 @@ SYSCTL_UINT(_net_bluetooth_hci, OID_AUTO, max_neighbor_age, CTLFLAG_RW,
 	&bluetooth_hci_max_neighbor_age_value, 600,
 	"Maximal HCI neighbor cache entry age (sec)");
 
+bool bluetooth_hci_le_low_latency = true;
+SYSCTL_BOOL(_net_bluetooth_hci, OID_AUTO, le_low_latency, CTLFLAG_RW,
+    &bluetooth_hci_le_low_latency, 0, "Use low-latency initial LE connection parameters");
+bool bluetooth_hci_le_auto_params = true;
+SYSCTL_BOOL(_net_bluetooth_hci, OID_AUTO, le_auto_params, CTLFLAG_RW,
+    &bluetooth_hci_le_auto_params, 0, "Automatically respond to valid LE connection parameter requests");
+
 /* 
  * L2CAP
  */

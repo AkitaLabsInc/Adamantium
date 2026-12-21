@@ -219,6 +219,10 @@ typedef struct ng_bt_itemq *	ng_bt_itemq_p;
  */
 
 u_int32_t	bluetooth_hci_command_timeout	(void);
+#ifdef _KERNEL
+extern bool	bluetooth_hci_le_low_latency;
+extern bool	bluetooth_hci_le_auto_params;
+#endif
 u_int32_t	bluetooth_hci_connect_timeout	(void);
 u_int32_t	bluetooth_hci_max_neighbor_age	(void);
 u_int32_t	bluetooth_l2cap_rtx_timeout	(void);

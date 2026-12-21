@@ -685,6 +685,7 @@ typedef u_int16_t	ng_hci_node_packet_mask_ep;
 #define NGM_HCI_NODE_GET_ROLE_SWITCH		118 /* HCI -> User */
 #define NGM_HCI_NODE_SET_ROLE_SWITCH		119 /* User -> HCI */
 typedef u_int16_t	ng_hci_node_role_switch_ep;
+#define NGM_HCI_NODE_GET_LE_LINK_INFO		120 /* HCI -> User */
 
 #define	NGM_HCI_NODE_LIST_NAMES			200 /* HCI -> User */
 
@@ -1596,7 +1597,7 @@ typedef ng_hci_status_rp	ng_hci_le_set_event_mask_rp;
 #define NG_HCI_LE_EVENT_MASK_ALL 0x1f
 #define NG_HCI_LE_EVENT_MASK_EXT_SCAN	0x11000ULL
 #define NG_HCI_LE_EVENT_MASK_LINK_UPDATES (NG_HCI_LEEVMSK_DATA_LENGTH_CHG | \
-	NG_HCI_LEEVMSK_PHY_UPD_COMPL | (1ULL << 56))
+	NG_HCI_LEEVMSK_PHY_UPD_COMPL | NG_HCI_LEEVMSK_REM_CONN_PARAM_REQ | (1ULL << 56))
 #define NG_HCI_LE_EVENT_MASK_ENH_CONN (NG_HCI_LEEVMSK_ENH_CONN_COMPL | (1ULL << 40))
 #define NG_HCI_LE_EVENT_MASK_EXT_FEATURES (1ULL << 42)
 #define NG_HCI_LE_FEATURE_CODED_PHY	(1ULL << 11)
@@ -1803,6 +1804,23 @@ typedef struct {
 	u_int16_t connection_handle;
 }__attribute__ ((packed)) ng_hci_le_long_term_key_request_negative_reply_rp;
 
+#define NG_HCI_OCF_LE_REMOTE_CONN_PARAM_REPLY	0x0020
+typedef struct {
+	uint16_t connection_handle;
+	uint16_t interval_min;
+	uint16_t interval_max;
+	uint16_t latency;
+	uint16_t timeout;
+	uint16_t min_ce_length;
+	uint16_t max_ce_length;
+} __attribute__((packed)) ng_hci_le_remote_conn_param_reply_cp;
+
+#define NG_HCI_OCF_LE_REMOTE_CONN_PARAM_NEG_REPLY	0x0021
+typedef struct {
+	uint16_t connection_handle;
+	uint8_t reason;
+} __attribute__((packed)) ng_hci_le_remote_conn_param_neg_reply_cp;
+
 #define NG_HCI_OCF_LE_SET_DATA_LENGTH			0x0022
 #define NG_HCI_OCF_LE_SET_DATA_LENGTH_V2			0x00aa
 typedef struct {
@@ -1923,6 +1941,26 @@ typedef struct {
 #define NG_HCI_OCF_LE_READ_ALL_LOCAL_SUPPORTED_FEATURES	0x0087
 #define NG_HCI_LE_ALL_FEATURES_SIZE	248
 #define NG_HCI_LE_MAX_FEATURE_PAGE	10
+
+/* Host-order snapshot, separate from on-the-wire events and legacy ABI. */
+#define NG_HCI_LE_LINK_PARAMS		0x0001
+#define NG_HCI_LE_LINK_PHY		0x0002
+#define NG_HCI_LE_LINK_GFSK		0x0004
+#define NG_HCI_LE_LINK_HDT		0x0008
+#define NG_HCI_LE_LINK_FEATURES		0x0010
+#define NG_HCI_LE_LINK_EXT_FEATURES	0x0020
+struct ng_hci_le_data_limits {
+	uint16_t tx_octets, tx_time, rx_octets, rx_time;
+};
+struct ng_hci_le_link_info {
+	uint16_t connection_handle;
+	uint16_t valid;
+	uint16_t interval, latency, supervision_timeout;
+	uint8_t tx_phy, rx_phy, max_remote_page, max_valid_page;
+	uint16_t error;
+	struct ng_hci_le_data_limits gfsk, hdt;
+	uint8_t features[NG_HCI_LE_ALL_FEATURES_SIZE];
+};
 typedef struct {
 	uint8_t status;
 	uint8_t max_page;

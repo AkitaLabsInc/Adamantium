@@ -183,6 +183,7 @@ typedef struct ng_hci_unit_con {
 	u_int8_t			encryption_mode; /* none, p2p, ... */
 	u_int8_t			mode;            /* ACTIVE, HOLD ... */
 	u_int8_t			role;            /* MASTER/SLAVE */
+	struct ng_hci_le_link_info	le_info;	 /* negotiated LE link state */
 
 	struct callout			con_timo;        /* con. timeout */
 
