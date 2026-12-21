@@ -116,6 +116,28 @@ class SleepTests(unittest.TestCase):
         self.assertIsNone(vmsleep.read_transaction())
         self.assertFalse((self.runtime / vmsleep.GUARD).exists())
 
+    def test_software_hibernate_without_polled_storage_keeps_guests_running(self):
+        self.start("gaming")
+
+        def command(*args, timeout=10):
+            if args[-1] == "kern.power.hibernate":
+                return "sw_hibernate"
+            if args[-1] == "kern.power.supported_stype":
+                return "awake sw_hibernate"
+            if args[-1] == "hw.hibernate.storage":
+                return "vtbd1p1"
+            if args[-1] == "hw.hibernate.polled_writer":
+                return "0"
+            return self.command(*args, timeout=timeout)
+
+        with patch.object(vmsleep, "command", command):
+            with self.assertRaisesRegex(vmsleep.SleepError, "polled writer"):
+                vmsleep.request("hibernate", True)
+        self.assertTrue((self.vmm / "gaming").exists())
+        self.assertIsNone(vmsleep.read_transaction())
+        self.assertFalse((self.runtime / vmsleep.GUARD).exists())
+        self.assertEqual(self.calls, [])
+
     def test_unresponsive_agent_cancels_before_shutdown(self):
         self.start("gaming")
         with patch.object(vmsleep, "run_action", side_effect=AgentError("unresponsive")):
