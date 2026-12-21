@@ -83,6 +83,9 @@
 #include <acpi_detect.h>
 
 #include "loader_efi.h"
+#ifdef __amd64__
+#include "hibernate_efi.h"
+#endif
 
 struct arch_switch archsw = {	/* MI/MD interface boundary */
 	.arch_autoload = efi_autoload,
@@ -1654,6 +1657,10 @@ main(int argc, CHAR16 *argv[])
 	 */
 	boot_howto_to_env(howto);
 
+#ifdef __amd64__
+	hibernate_auto_resume();
+#endif
+
 	if (efi_copy_init())
 		return (EFI_BUFFER_TOO_SMALL);
 
@@ -1957,7 +1964,7 @@ hibernate_file_read(void *arg, uint64_t offset, void *buf, size_t length)
 	return (0);
 }
 
-static uint64_t
+uint64_t
 hibernate_hardware_signature(void)
 {
 	ACPI_TABLE_FADT *fadt;
@@ -1980,43 +1987,23 @@ hibernate_hardware_signature(void)
 	return (facs->HardwareSignature);
 }
 
-static int
-hibernate_check_firmware(const struct hibernate_image *image, uint64_t *staging)
+int
+hibernate_firmware_ranges(const void *map, UINTN size, UINTN dsz,
+    struct hibernate_memory_range *ranges, size_t *nranges)
 {
-	EFI_MEMORY_DESCRIPTOR *map, *entry;
-	struct hibernate_memory_range *ranges;
-	UINTN size = 0, capacity, key, dsz;
-	UINT32 version;
-	EFI_STATUS status;
+	const EFI_MEMORY_DESCRIPTOR *entry;
 	size_t count, used = 0;
-	int error;
 
-	status = BS->GetMemoryMap(&size, NULL, &key, &dsz, &version);
-	if (status != EFI_BUFFER_TOO_SMALL || dsz < sizeof(*entry) ||
-	    size > 16 * 1024 * 1024 || dsz > 4096)
-		return (EIO);
-	capacity = size + 64 * dsz;
-	map = malloc(capacity);
-	ranges = calloc(capacity / sizeof(*entry), sizeof(*ranges));
-	if (map == NULL || ranges == NULL) {
-		error = ENOMEM;
-		goto out;
-	}
-	size = capacity;
-	status = BS->GetMemoryMap(&size, map, &key, &dsz, &version);
-	if (EFI_ERROR(status) || dsz < sizeof(*entry) || size > capacity || size % dsz != 0) {
-		error = EIO;
-		goto out;
-	}
+	if (dsz < sizeof(*entry) || size % dsz != 0)
+		return (EINVAL);
 	count = size / dsz;
 	for (size_t i = 0; i < count; i++) {
-		entry = (EFI_MEMORY_DESCRIPTOR *)((uint8_t *)map + i * dsz);
+		entry = (const EFI_MEMORY_DESCRIPTOR *)((const uint8_t *)map + i * dsz);
 		if (entry->NumberOfPages == 0)
 			continue;
-		if (entry->NumberOfPages > UINT64_MAX / HIBERNATE_IMAGE_PAGE_SIZE) {
-			error = EINVAL;
-			goto out;
-		}
+		if (entry->NumberOfPages > UINT64_MAX / HIBERNATE_IMAGE_PAGE_SIZE ||
+		    used == *nranges)
+			return (EINVAL);
 		ranges[used].paddr = entry->PhysicalStart;
 		ranges[used].length = entry->NumberOfPages * HIBERNATE_IMAGE_PAGE_SIZE;
 		switch (entry->Type) {
@@ -2033,9 +2020,46 @@ hibernate_check_firmware(const struct hibernate_image *image, uint64_t *staging)
 			ranges[used].kind = HIBERNATE_MEMORY_RESERVED;
 			break;
 		}
+		if ((entry->Attribute & EFI_MEMORY_RUNTIME) != 0)
+			ranges[used].kind = HIBERNATE_MEMORY_RESERVED;
 		used++;
 	}
-	error = hibernate_image_check_memory(image, ranges, used, staging);
+	*nranges = used;
+	return (0);
+}
+
+static int
+hibernate_check_firmware(const struct hibernate_image *image, uint64_t *staging)
+{
+	EFI_MEMORY_DESCRIPTOR *map;
+	struct hibernate_memory_range *ranges;
+	UINTN size = 0, capacity, key, dsz;
+	UINT32 version;
+	EFI_STATUS status;
+	size_t nranges;
+	int error;
+
+	status = BS->GetMemoryMap(&size, NULL, &key, &dsz, &version);
+	if (status != EFI_BUFFER_TOO_SMALL || dsz < sizeof(*map) ||
+	    size > 16 * 1024 * 1024 || dsz > 4096)
+		return (EIO);
+	capacity = size + 64 * dsz;
+	nranges = capacity / sizeof(*map);
+	map = malloc(capacity);
+	ranges = calloc(nranges, sizeof(*ranges));
+	if (map == NULL || ranges == NULL) {
+		error = ENOMEM;
+		goto out;
+	}
+	size = capacity;
+	status = BS->GetMemoryMap(&size, map, &key, &dsz, &version);
+	if (EFI_ERROR(status) || size > capacity) {
+		error = EIO;
+		goto out;
+	}
+	error = hibernate_firmware_ranges(map, size, dsz, ranges, &nranges);
+	if (error == 0)
+		error = hibernate_image_check_memory(image, ranges, nranges, staging);
 out:
 	free(ranges);
 	free(map);

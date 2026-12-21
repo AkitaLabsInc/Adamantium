@@ -9,14 +9,21 @@
 #include <sys/systm.h>
 
 #include <machine/cpufunc.h>
+#include <machine/fpu.h>
 #include <machine/hibernate_image.h>
+#include <machine/pcb.h>
 #include <machine/psl.h>
+#include <machine/md_var.h>
 
 #include <vm/vm.h>
 #include <vm/vm_param.h>
 #include <vm/pmap.h>
 #include <vm/vm_dumpset.h>
 #include <vm/vm_page.h>
+
+extern void hibernate_resume_entry(void);
+int hibernate_capture_stack(const struct hibernate_image_io *,
+    struct hibernate_image *, void *, size_t, void *);
 
 void
 hibernate_image_release(struct hibernate_image *image)
@@ -117,7 +124,7 @@ reserved_buffer(const struct hibernate_image *image, const void *buf, size_t len
 	vm_paddr_t pa;
 	bool found;
 
-	if (end < (vm_offset_t)buf)
+	if (buf == NULL || len == 0 || end < (vm_offset_t)buf)
 		return (false);
 	for (; addr < end; addr += PAGE_SIZE) {
 		pa = pmap_kextract(addr);
@@ -131,6 +138,8 @@ reserved_buffer(const struct hibernate_image *image, const void *buf, size_t len
 		}
 		if (!found)
 			return (false);
+		if (end - addr <= PAGE_SIZE)
+			break;
 	}
 	return (true);
 }
@@ -143,6 +152,24 @@ read_physical(void *arg __unused, uint64_t addr, void *buf, size_t len)
 	return (0);
 }
 
+static bool
+capture_quiesced(void)
+{
+	/* The regular suspend path holds a critical section with interrupts off. */
+	if ((curthread->td_critnest == 0 && !SCHEDULER_STOPPED()) ||
+	    (read_rflags() & PSL_I) != 0)
+		return (false);
+#ifdef SMP
+	cpuset_t running = all_cpus;
+	CPU_CLR(curcpu, &running);
+	CPU_ANDNOT(&running, &running, &stopped_cpus);
+	CPU_ANDNOT(&running, &running, &suspended_cpus);
+	if (!CPU_EMPTY(&running))
+		return (false);
+#endif
+	return (true);
+}
+
 int
 hibernate_image_capture(const struct hibernate_image_io *io, struct hibernate_image *image,
     void *scratch, size_t size)
@@ -150,16 +177,8 @@ hibernate_image_capture(const struct hibernate_image_io *io, struct hibernate_im
 	int stack_marker = 0;
 
 	/* Processes, devices and DMA must have been quiesced by the caller. */
-	if (!SCHEDULER_STOPPED() || (read_rflags() & PSL_I) != 0)
+	if (!capture_quiesced())
 		return (EBUSY);
-#ifdef SMP
-	cpuset_t running = all_cpus;
-	CPU_CLR(curcpu, &running);
-	CPU_ANDNOT(&running, &running, &stopped_cpus);
-	CPU_ANDNOT(&running, &running, &suspended_cpus);
-	if (!CPU_EMPTY(&running))
-		return (EBUSY);
-#endif
 	if (image == NULL || image->nchunks == 0 || image->nchunks > HCB_MAX_CHUNKS ||
 	    image->nsegments > HIBERNATE_IMAGE_SEGMENTS || scratch == NULL ||
 	    !reserved_buffer(image, image, sizeof(*image)) ||
@@ -180,4 +199,91 @@ hibernate_image_capture(const struct hibernate_image_io *io, struct hibernate_im
 			return (EINVAL);
 	}
 	return (hibernate_image_write(io, image, read_physical, NULL, scratch, size));
+}
+
+static bool
+captured_buffer(const struct hibernate_image *image, const void *buf, size_t len)
+{
+	vm_offset_t start = (vm_offset_t)buf, end = start + len, addr;
+	vm_paddr_t pa;
+	bool found;
+
+	if (buf == NULL || len == 0 || end < start)
+		return (false);
+	for (addr = trunc_page(start); addr < end; addr += PAGE_SIZE) {
+		pa = pmap_kextract(addr);
+		found = false;
+		for (uint32_t i = 0; i < image->nsegments; i++)
+			if (pa >= image->segments[i].paddr &&
+			    pa - image->segments[i].paddr < image->segments[i].length) {
+				found = true;
+				break;
+			}
+		if (!found)
+			return (false);
+		if (end - addr <= PAGE_SIZE)
+			break;
+	}
+	return (true);
+}
+
+static bool
+separate_buffers(const void *a, size_t a_size, const void *b, size_t b_size)
+{
+	uintptr_t first = (uintptr_t)a, second = (uintptr_t)b;
+
+	return (first <= UINTPTR_MAX - a_size && second <= UINTPTR_MAX - b_size &&
+	    (first + a_size <= second || second + b_size <= first));
+}
+
+int
+hibernate_image_capture_context(const struct hibernate_image_io *io,
+    struct hibernate_image *image, struct susppcb *saved, void *scratch,
+    size_t scratch_size, void *stack, size_t stack_size)
+{
+	struct pcb *pcb;
+	int stack_marker = 0, error;
+
+	if (curcpu != 0 || !capture_quiesced())
+		return (EBUSY);
+	if (image == NULL || image->nchunks == 0 || image->nchunks > HCB_MAX_CHUNKS ||
+	    image->nsegments == 0 || image->nsegments > HIBERNATE_IMAGE_SEGMENTS ||
+	    io == NULL || saved == NULL || scratch == NULL || stack == NULL ||
+	    scratch_size < PAGE_SIZE || scratch_size % PAGE_SIZE != 0 ||
+	    stack_size < 4 * PAGE_SIZE || stack_size % PAGE_SIZE != 0 ||
+	    ((uintptr_t)stack & PAGE_MASK) != 0 ||
+	    !reserved_buffer(image, io, sizeof(*io)) ||
+	    !reserved_buffer(image, image, sizeof(*image)) ||
+	    !reserved_buffer(image, scratch, scratch_size) ||
+	    !reserved_buffer(image, stack, stack_size) ||
+	    !separate_buffers(io, sizeof(*io), image, sizeof(*image)) ||
+	    !separate_buffers(io, sizeof(*io), scratch, scratch_size) ||
+	    !separate_buffers(io, sizeof(*io), stack, stack_size) ||
+	    !separate_buffers(image, sizeof(*image), scratch, scratch_size) ||
+	    !separate_buffers(image, sizeof(*image), stack, stack_size) ||
+	    !separate_buffers(scratch, scratch_size, stack, stack_size) ||
+	    !captured_buffer(image, saved, sizeof(*saved)) ||
+	    !captured_buffer(image, saved->sp_fpususpend, cpu_max_ext_state_size) ||
+	    !captured_buffer(image, &stack_marker, sizeof(stack_marker)))
+		return (EINVAL);
+
+	/*
+	 * Save the continuation on the original kernel stack before switching
+	 * to the excluded writer stack. The loader reaches hibernate_resume_entry
+	 * with the full PCB pointer in r12 and the restored RSP.
+	 */
+	pcb = &saved->sp_pcb;
+	if (savectx(pcb) == 0) {
+		fpuresume(saved->sp_fpususpend);
+		return (EJUSTRETURN);
+	}
+	fpususpend(saved->sp_fpususpend);
+	image->pcb = (struct hibernate_pcb){
+	    .cr0 = pcb->pcb_cr0, .cr3 = pcb->pcb_cr3, .cr4 = pcb->pcb_cr4,
+	    .rsp = pcb->pcb_rsp, .rip = (uintptr_t)hibernate_resume_entry,
+	    .r12 = (uintptr_t)pcb };
+	error = hibernate_capture_stack(io, image, scratch, scratch_size,
+	    (uint8_t *)stack + stack_size);
+	fpuresume(saved->sp_fpususpend);
+	return (error);
 }

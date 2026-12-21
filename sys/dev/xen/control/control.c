@@ -175,12 +175,19 @@ xctrl_suspend(void)
 #ifdef SMP
 	cpuset_t cpu_suspend_map;
 #endif
+	int error;
 
 	EVENTHANDLER_INVOKE(power_suspend_early, POWER_STYPE_FW_SUSPEND);
 	xs_lock();
-	stop_all_proc();
+	error = stop_all_proc();
 	xs_unlock();
-	suspend_all_fs();
+	if (error != 0)
+		goto freeze_failed;
+	error = suspend_all_fs();
+	if (error != 0) {
+		resume_all_proc();
+		goto freeze_failed;
+	}
 	EVENTHANDLER_INVOKE(power_suspend, POWER_STYPE_FW_SUSPEND);
 
 #ifdef EARLY_AP_STARTUP
@@ -204,7 +211,7 @@ xctrl_suspend(void)
 	if (DEVICE_SUSPEND(root_bus) != 0) {
 		bus_topo_unlock();
 		printf("%s: device_suspend failed\n", __func__);
-		return;
+		goto thaw;
 	}
 
 #ifdef SMP
@@ -283,6 +290,7 @@ xctrl_suspend(void)
 	timecounter->tc_get_timecount(timecounter);
 	inittodr(time_second);
 
+thaw:
 #ifdef EARLY_AP_STARTUP
 	thread_lock(curthread);
 	sched_unbind(curthread);
@@ -302,7 +310,11 @@ xctrl_suspend(void)
 
 	if (bootverbose)
 		printf("System resumed after suspension\n");
+	return;
 
+freeze_failed:
+	printf("%s: unable to quiesce for suspend: %d\n", __func__, error);
+	EVENTHANDLER_INVOKE(power_resume, POWER_STYPE_FW_SUSPEND);
 }
 #endif /* __amd64__ */
 

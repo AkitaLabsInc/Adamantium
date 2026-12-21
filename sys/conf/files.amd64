@@ -73,6 +73,7 @@ amd64/amd64/efirt_support.S	optional	efirt
 amd64/amd64/elf_machdep.c	standard
 amd64/amd64/hibernate_image.c	optional hibernate_image
 amd64/amd64/hibernate_machdep.c	optional hibernate_image
+amd64/amd64/hibernate_storage.c	optional hibernate_image
 amd64/amd64/exception.S		standard
 amd64/amd64/exec_machdep.c	standard
 amd64/amd64/fpu.c		standard

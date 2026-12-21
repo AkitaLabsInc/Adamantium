@@ -1,6 +1,8 @@
 SRCS+=	amd64_tramp.S \
 	start.S \
 	elf64_freebsd.c \
+	hibernate_resume.c \
+	hibernate_tramp.S \
 	trap.c \
 	multiboot2.c \
 	exc.S

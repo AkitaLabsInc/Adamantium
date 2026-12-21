@@ -34,6 +34,7 @@
 #include <machine/asmacros.h>
 #include <machine/specialreg.h>
 
+#include "opt_hibernate_image.h"
 #include "assym.inc"
 
 /*****************************************************************************/
@@ -457,6 +458,7 @@ ENTRY(resumectx)
 	/* Restore EFER one more time. */
 	movl	$MSR_EFER,%ecx
 	movl	PCB_EFER(%rdi),%eax
+	movl	4 + PCB_EFER(%rdi),%edx
 	wrmsr
 
 	/* Restore fast syscall stuff. */
@@ -474,6 +476,7 @@ ENTRY(resumectx)
 	wrmsr
 	movl	$MSR_SF_MASK,%ecx
 	movl	PCB_SFMASK(%rdi),%eax
+	movl	4 + PCB_SFMASK(%rdi),%edx
 	wrmsr
 
 	/* Restore FRED state before reloading %cr4. */
@@ -562,5 +565,42 @@ ENTRY(resumectx)
 	xorl	%eax,%eax
 	ret
 END(resumectx)
+
+#ifdef HIBERNATE_IMAGE
+/*
+ * Software hibernation handoff. The loader's temporary page table maps the
+ * restored kernel's upper half. Reinstall the saved GDT and kernel CS before
+ * resumectx switches to the kernel's own page tables and restores the PCB.
+ * The complete PCB address is in r12 and the saved stack is already active.
+ */
+ENTRY(hibernate_resume_entry)
+	movq	%r12,%rdi
+	lgdt	PCB_GDT(%rdi)
+	pushq	$KCSEL
+	leaq	1f(%rip),%rax
+	pushq	%rax
+	lretq
+1:
+	jmp	resumectx
+END(hibernate_resume_entry)
+
+/*
+ * int hibernate_capture_stack(io, image, scratch, size, stack_top)
+ *
+ * All writes performed by the image writer's stack must be confined to the
+ * spare physical pages. On an ordinary return or failed write, restore the
+ * original kernel stack.
+ */
+ENTRY(hibernate_capture_stack)
+	movq	%rsp,%r9
+	movq	%r8,%rsp
+	andq	$-16,%rsp
+	subq	$16,%rsp
+	movq	%r9,(%rsp)
+	call	hibernate_image_capture
+	movq	(%rsp),%rsp
+	ret
+END(hibernate_capture_stack)
+#endif
 
 	.section .note.GNU-stack,"",%progbits

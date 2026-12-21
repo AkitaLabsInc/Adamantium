@@ -1157,7 +1157,7 @@ void	vfs_dump_mount_counters(struct mount *);
 enum mount_counter { MNT_COUNT_REF, MNT_COUNT_LOCKREF, MNT_COUNT_WRITEOPCOUNT };
 int	vfs_mount_fetch_counter(struct mount *, enum mount_counter);
 
-void suspend_all_fs(void);
+int suspend_all_fs(void);
 void resume_all_fs(void);
 
 /*

@@ -55,6 +55,7 @@ static const uuid_t gpt_uuid_freebsd = GPT_ENT_TYPE_FREEBSD;
 static const uuid_t gpt_uuid_freebsd_boot = GPT_ENT_TYPE_FREEBSD_BOOT;
 static const uuid_t gpt_uuid_freebsd_swap = GPT_ENT_TYPE_FREEBSD_SWAP;
 static const uuid_t gpt_uuid_freebsd_zfs = GPT_ENT_TYPE_FREEBSD_ZFS;
+static const uuid_t gpt_uuid_freebsd_hibernate = GPT_ENT_TYPE_FREEBSD_HIBERNATE;
 static const uuid_t gpt_uuid_freebsd_vinum = GPT_ENT_TYPE_FREEBSD_VINUM;
 static const uuid_t gpt_uuid_apple_apfs = GPT_ENT_TYPE_APPLE_APFS;
 #endif
@@ -88,6 +89,7 @@ static struct parttypes {
 	{ PART_FREEBSD_BOOT,	"FreeBSD boot" },
 	{ PART_FREEBSD_UFS,	"FreeBSD UFS" },
 	{ PART_FREEBSD_ZFS,	"FreeBSD ZFS" },
+	{ PART_FREEBSD_HIBERNATE, "FreeBSD hibernation" },
 	{ PART_FREEBSD_SWAP,	"FreeBSD swap" },
 	{ PART_FREEBSD_VINUM,	"FreeBSD vinum" },
 	{ PART_LINUX,		"Linux" },
@@ -132,6 +134,8 @@ gpt_parttype(uuid_t type)
 		return (PART_FREEBSD_UFS);
 	else if (uuid_equal(&type, &gpt_uuid_freebsd_zfs, NULL))
 		return (PART_FREEBSD_ZFS);
+	else if (uuid_equal(&type, &gpt_uuid_freebsd_hibernate, NULL))
+		return (PART_FREEBSD_HIBERNATE);
 	else if (uuid_equal(&type, &gpt_uuid_freebsd_swap, NULL))
 		return (PART_FREEBSD_SWAP);
 	else if (uuid_equal(&type, &gpt_uuid_freebsd_vinum, NULL))
@@ -331,13 +335,14 @@ ptable_gptread(struct ptable *table, void *dev, diskread_t dread)
 		    ent->ent_lba_start > ent->ent_lba_end)
 			continue;
 
-		entry = malloc(sizeof(*entry));
+		entry = calloc(1, sizeof(*entry));
 		if (entry == NULL)
 			break;
 		entry->part.start = ent->ent_lba_start;
 		entry->part.end = ent->ent_lba_end;
 		entry->part.index = i + 1;
 		entry->part.type = gpt_parttype(ent->ent_type);
+		memcpy(entry->part.uuid, &ent->ent_uuid, sizeof(entry->part.uuid));
 		entry->flags = le64toh(ent->ent_attr);
 		memcpy(&entry->type.gpt, &ent->ent_type, sizeof(uuid_t));
 		STAILQ_INSERT_TAIL(&table->entries, entry, entry);
@@ -415,7 +420,7 @@ ptable_ebrread(struct ptable *table, void *dev, diskread_t dread)
 			continue;
 		}
 		end = le32toh(dp[0].dp_size);
-		entry = malloc(sizeof(*entry));
+		entry = calloc(1, sizeof(*entry));
 		if (entry == NULL)
 			break;
 		entry->part.start = offset + start;
@@ -496,7 +501,7 @@ ptable_bsdread(struct ptable *table, void *dev, diskread_t dread)
 			continue;
 		if (part->p_size == 0)
 			continue;
-		entry = malloc(sizeof(*entry));
+		entry = calloc(1, sizeof(*entry));
 		if (entry == NULL)
 			break;
 		entry->part.start = le32toh(part->p_offset) - raw_offset;
@@ -537,7 +542,7 @@ ptable_iso9660read(struct ptable *table, void *dev, diskread_t dread)
 	if (bcmp(vd->id, ISO_STANDARD_ID, sizeof vd->id) != 0)
 		goto out;
 
-	entry = malloc(sizeof(*entry));
+	entry = calloc(1, sizeof(*entry));
 	if (entry == NULL)
 		goto out;
 	entry->part.start = 0;
@@ -658,7 +663,7 @@ ptable_open(void *dev, uint64_t sectors, uint16_t sectorsize,
 		if (dp[i].dp_typ == DOSPTYP_EXT ||
 		    dp[i].dp_typ == DOSPTYP_EXTLBA)
 			has_ext = 1;
-		entry = malloc(sizeof(*entry));
+		entry = calloc(1, sizeof(*entry));
 		if (entry == NULL)
 			break;
 		entry->part.start = start;

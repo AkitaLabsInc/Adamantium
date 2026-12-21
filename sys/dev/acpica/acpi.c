@@ -3763,7 +3763,7 @@ acpi_EnterSleepState(struct acpi_softc *sc, enum power_stype stype)
     register_t intr;
     ACPI_STATUS status;
     enum acpi_sleep_state slp_state;
-    int acpi_sstate;
+    int acpi_sstate, error;
     bool slept;
 
     ACPI_FUNCTION_TRACE_U32((char *)(uintptr_t)__func__, stype);
@@ -3794,8 +3794,14 @@ acpi_EnterSleepState(struct acpi_softc *sc, enum power_stype stype)
     }
 
     EVENTHANDLER_INVOKE(power_suspend_early, stype);
-    stop_all_proc();
-    suspend_all_fs();
+    error = stop_all_proc();
+    if (error != 0)
+	goto freeze_failed;
+    error = suspend_all_fs();
+    if (error != 0) {
+	resume_all_proc();
+	goto freeze_failed;
+    }
     EVENTHANDLER_INVOKE(power_suspend, stype);
 
 #ifdef EARLY_AP_STARTUP
@@ -3963,6 +3969,18 @@ backout:
 	acpi_UserNotify("Resume", ACPI_ROOT_OBJECT, stype);
 
     return_ACPI_STATUS (status);
+
+freeze_failed:
+    device_printf(sc->acpi_dev, "unable to quiesce for suspend: %d\n", error);
+    ACPI_LOCK(acpi);
+    sc->acpi_next_stype = POWER_STYPE_AWAKE;
+    sc->acpi_sleep_failures++;
+    ACPI_UNLOCK(acpi);
+    EVENTHANDLER_INVOKE(power_resume, stype);
+    callout_schedule(&acpi_sleep_timer, hz * ACPI_MINIMUM_AWAKETIME);
+    if (devctl_process_running())
+	acpi_UserNotify("Resume", ACPI_ROOT_OBJECT, stype);
+    return_ACPI_STATUS (AE_ERROR);
 }
 
 static void

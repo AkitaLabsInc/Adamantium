@@ -50,7 +50,8 @@ enum partition_type {
 	PART_LINUX_SWAP,
 	PART_DOS,
 	PART_ISO9660,
-	PART_APFS
+	PART_APFS,
+	PART_FREEBSD_HIBERNATE
 };
 
 struct ptable_entry {
@@ -58,6 +59,7 @@ struct ptable_entry {
 	uint64_t		end;
 	int			index;
 	enum partition_type	type;
+	uint8_t			uuid[16];	/* GPT unique partition UUID, on-disk order */
 };
 
 /* The offset and size are in sectors */

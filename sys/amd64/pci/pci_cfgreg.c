@@ -252,6 +252,74 @@ pcireg_cfgwrite(int bus, int slot, int func, int reg, int data, int bytes)
 	mtx_unlock_spin(&pcicfg_mtx);
 }
 
+/* QEMU's Q35 MCH and ICH9-LPC configuration registers. */
+#define Q35_MCH_DEVID		0x29c08086
+#define Q35_LPC_DEVID		0x29188086
+#define Q35_PCIEXBAR_LO		0x60
+#define Q35_PCIEXBAR_HI		0x64
+#define Q35_PCIEXBAR_ENABLE	0x01
+#define Q35_PMBASE		0x40
+#define Q35_ACPI_CTRL		0x44
+
+static struct {
+	bool valid;
+	uint32_t pcie_lo, pcie_hi, pmbase;
+	uint8_t acpi_ctrl;
+} q35_suspend_config;
+
+static bool
+q35_virtual_chipset(void)
+{
+	return (vm_guest == VM_GUEST_KVM &&
+	    (uint32_t)pcireg_cfgread(0, 0, 0, PCIR_DEVVENDOR, 4) == Q35_MCH_DEVID &&
+	    (uint32_t)pcireg_cfgread(0, 31, 0, PCIR_DEVVENDOR, 4) == Q35_LPC_DEVID);
+}
+
+/* Called on the BSP with the other CPUs suspended and interrupts disabled. */
+void
+pci_cfgreg_suspend_early(void)
+{
+	q35_suspend_config.valid = q35_virtual_chipset();
+	if (!q35_suspend_config.valid)
+		return;
+	q35_suspend_config.pcie_lo = pcireg_cfgread(0, 0, 0, Q35_PCIEXBAR_LO, 4);
+	q35_suspend_config.pcie_hi = pcireg_cfgread(0, 0, 0, Q35_PCIEXBAR_HI, 4);
+	q35_suspend_config.pmbase = pcireg_cfgread(0, 31, 0, Q35_PMBASE, 4);
+	q35_suspend_config.acpi_ctrl = pcireg_cfgread(0, 31, 0, Q35_ACPI_CTRL, 1);
+}
+
+void
+pci_cfgreg_resume_early(void)
+{
+	uint32_t lo, hi;
+
+	if (!q35_suspend_config.valid)
+		return;
+	q35_suspend_config.valid = false;
+	if (!q35_virtual_chipset())
+		return;
+	/*
+	 * Q35 S3 reset may disable ECAM and ACPI PM I/O decode. The regular
+	 * PCI bus resume uses ECAM and CPU startup delays use the PM timer,
+	 * so restore these through CF8/CFC before either can be accessed.
+	 */
+	lo = pcireg_cfgread(0, 0, 0, Q35_PCIEXBAR_LO, 4);
+	hi = pcireg_cfgread(0, 0, 0, Q35_PCIEXBAR_HI, 4);
+	if (hi != q35_suspend_config.pcie_hi) {
+		if ((lo & Q35_PCIEXBAR_ENABLE) != 0)
+			pcireg_cfgwrite(0, 0, 0, Q35_PCIEXBAR_LO,
+			    lo & ~Q35_PCIEXBAR_ENABLE, 4);
+		pcireg_cfgwrite(0, 0, 0, Q35_PCIEXBAR_HI, q35_suspend_config.pcie_hi, 4);
+		lo &= ~Q35_PCIEXBAR_ENABLE;
+	}
+	if (lo != q35_suspend_config.pcie_lo)
+		pcireg_cfgwrite(0, 0, 0, Q35_PCIEXBAR_LO, q35_suspend_config.pcie_lo, 4);
+	if ((uint32_t)pcireg_cfgread(0, 31, 0, Q35_PMBASE, 4) != q35_suspend_config.pmbase)
+		pcireg_cfgwrite(0, 31, 0, Q35_PMBASE, q35_suspend_config.pmbase, 4);
+	if (pcireg_cfgread(0, 31, 0, Q35_ACPI_CTRL, 1) != q35_suspend_config.acpi_ctrl)
+		pcireg_cfgwrite(0, 31, 0, Q35_ACPI_CTRL, q35_suspend_config.acpi_ctrl, 1);
+}
+
 static void
 pcie_init_badslots(struct pcie_mcfg_region *region)
 {

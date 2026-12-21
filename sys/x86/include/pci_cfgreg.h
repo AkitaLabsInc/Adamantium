@@ -60,5 +60,9 @@ int		pcie_cfgregopen(uint64_t base, uint16_t domain, uint8_t minbus, uint8_t max
 int		pci_cfgregopen(void);
 u_int32_t	pci_cfgregread(int domain, int bus, int slot, int func, int reg, int bytes);
 void		pci_cfgregwrite(int domain, int bus, int slot, int func, int reg, u_int32_t data, int bytes);
+#ifdef __amd64__
+void		pci_cfgreg_suspend_early(void);
+void		pci_cfgreg_resume_early(void);
+#endif
 
 #endif /* !__X86_PCI_CFGREG_H__ */

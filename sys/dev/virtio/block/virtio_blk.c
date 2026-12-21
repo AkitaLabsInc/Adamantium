@@ -204,7 +204,7 @@ static void	vtblk_stop(struct vtblk_softc *);
 static void	vtblk_dump_quiesce(struct vtblk_softc *);
 static int	vtblk_dump_write(struct vtblk_softc *, void *, off_t, size_t);
 static int	vtblk_dump_flush(struct vtblk_softc *);
-static void	vtblk_dump_complete(struct vtblk_softc *);
+static int	vtblk_dump_complete(struct vtblk_softc *);
 
 static void	vtblk_set_write_cache(struct vtblk_softc *, int);
 static int	vtblk_write_cache_enabled(struct vtblk_softc *sc,
@@ -538,10 +538,13 @@ vtblk_suspend(device_t dev)
 
 	VTBLK_LOCK(sc);
 	sc->vtblk_flags |= VTBLK_FLAG_SUSPEND;
-	/* XXX BMV: virtio_stop(), etc needed here? */
 	error = vtblk_quiesce(sc);
-	if (error)
+	if (error == 0)
+		vtblk_stop(sc);
+	else {
 		sc->vtblk_flags &= ~VTBLK_FLAG_SUSPEND;
+		vtblk_startio(sc);
+	}
 	VTBLK_UNLOCK(sc);
 
 	return (error);
@@ -551,11 +554,25 @@ static int
 vtblk_resume(device_t dev)
 {
 	struct vtblk_softc *sc;
+	int error;
 
 	sc = device_get_softc(dev);
 
 	VTBLK_LOCK(sc);
-	/* XXX BMV: virtio_reinit(), etc needed here? */
+	if ((sc->vtblk_flags & VTBLK_FLAG_SUSPEND) == 0) {
+		VTBLK_UNLOCK(sc);
+		return (0);
+	}
+	/* Rebuild the transport and ring state after hardware power loss. */
+	error = virtio_reinit(dev, sc->vtblk_features);
+	if (error != 0) {
+		VTBLK_UNLOCK(sc);
+		return (error);
+	}
+	if ((sc->vtblk_flags & VTBLK_FLAG_WCE_CONFIG) != 0)
+		vtblk_set_write_cache(sc, sc->vtblk_write_cache);
+	virtio_reinit_complete(dev);
+	virtqueue_enable_intr(sc->vtblk_vq);
 	sc->vtblk_flags &= ~VTBLK_FLAG_SUSPEND;
 	vtblk_startio(sc);
 	VTBLK_UNLOCK(sc);
@@ -645,7 +662,7 @@ vtblk_dump(void *arg, void *virtual, off_t offset, size_t length)
 {
 	struct disk *dp;
 	struct vtblk_softc *sc;
-	int error;
+	int error, flush_error;
 
 	dp = arg;
 	error = 0;
@@ -659,8 +676,11 @@ vtblk_dump(void *arg, void *virtual, off_t offset, size_t length)
 
 	if (length > 0)
 		error = vtblk_dump_write(sc, virtual, offset, length);
-	if (error || (virtual == NULL && offset == 0))
-		vtblk_dump_complete(sc);
+	if (error || (virtual == NULL && offset == 0)) {
+		flush_error = vtblk_dump_complete(sc);
+		if (error == 0)
+			error = flush_error;
+	}
 
 	VTBLK_UNLOCK(sc);
 
@@ -1315,6 +1335,8 @@ out1:
 	if (error && req->vbr_requeue_on_error)
 		vtblk_request_requeue_ready(sc, req);
 	req->vbr_error = error;
+	if (req->vbr_busdma_wait && (sc->vtblk_flags & VTBLK_FLAG_SUSPEND) != 0)
+		wakeup(&sc->vtblk_vq);
 }
 
 static int
@@ -1630,7 +1652,8 @@ vtblk_quiesce(struct vtblk_softc *sc)
 	VTBLK_LOCK_ASSERT(sc);
 	error = 0;
 
-	while (!virtqueue_empty(sc->vtblk_vq)) {
+	while (!virtqueue_empty(sc->vtblk_vq) ||
+	    (sc->vtblk_flags & VTBLK_FLAG_BUSDMA_WAIT) != 0) {
 		if (mtx_sleep(&sc->vtblk_vq, VTBLK_MTX(sc), PRIBIO, "vtblkq",
 		    VTBLK_QUIESCE_TIMEOUT) == EWOULDBLOCK) {
 			error = EBUSY;
@@ -1740,15 +1763,20 @@ vtblk_dump_flush(struct vtblk_softc *sc)
 	return (vtblk_poll_request(sc, req));
 }
 
-static void
+static int
 vtblk_dump_complete(struct vtblk_softc *sc)
 {
+	int error;
 
-	vtblk_dump_flush(sc);
+	if (virtio_with_feature(sc->vtblk_dev, VIRTIO_BLK_F_FLUSH))
+		error = vtblk_dump_flush(sc);
+	else
+		error = sc->vtblk_write_cache == VTBLK_CACHE_WRITETHROUGH ? 0 : EOPNOTSUPP;
 
 	VTBLK_UNLOCK(sc);
 	vtblk_done_completed(sc, &sc->vtblk_dump_queue);
 	VTBLK_LOCK(sc);
+	return (error);
 }
 
 static void

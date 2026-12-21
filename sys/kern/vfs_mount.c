@@ -3290,24 +3290,29 @@ out:
  * filesystem mounted from a md(4) vnode-backed device should be
  * suspended before the filesystem that owns the vnode.
  */
-void
+int
 suspend_all_fs(void)
 {
 	struct mount *mp;
-	int error;
+	int error = 0;
 
 	mtx_lock(&mountlist_mtx);
 	TAILQ_FOREACH_REVERSE(mp, &mountlist, mntlist, mnt_list) {
+		if ((mp->mnt_flag & (MNT_RDONLY | MNT_LOCAL)) != MNT_LOCAL)
+			continue;
 		error = vfs_busy(mp, MBF_MNTLSTLOCK | MBF_NOWAIT);
 		if (error != 0)
-			continue;
-		if ((mp->mnt_flag & (MNT_RDONLY | MNT_LOCAL)) != MNT_LOCAL ||
-		    (mp->mnt_kern_flag & MNTK_SUSPEND) != 0) {
+			break;
+		if ((mp->mnt_flag & (MNT_RDONLY | MNT_LOCAL)) != MNT_LOCAL) {
 			mtx_lock(&mountlist_mtx);
 			vfs_unbusy(mp);
 			continue;
 		}
-		error = vfs_write_suspend(mp, VS_SKIP_UNMOUNT);
+		/* A conflicting filesystem suspension may be waiting for a frozen thread. */
+		if ((mp->mnt_kern_flag & MNTK_SUSPEND) != 0)
+			error = EBUSY;
+		else
+			error = vfs_write_suspend(mp, VS_SKIP_UNMOUNT);
 		if (error == 0) {
 			MNT_ILOCK(mp);
 			MPASS((mp->mnt_kern_flag & MNTK_SUSPEND_ALL) == 0);
@@ -3319,9 +3324,13 @@ suspend_all_fs(void)
 			    mp->mnt_stat.f_mntonname, error);
 			mtx_lock(&mountlist_mtx);
 			vfs_unbusy(mp);
+			break;
 		}
 	}
 	mtx_unlock(&mountlist_mtx);
+	if (error != 0)
+		resume_all_fs();
+	return (error);
 }
 
 /*

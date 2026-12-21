@@ -59,6 +59,10 @@
 
 #include <dev/acpica/acpivar.h>
 
+#include "opt_pci.h"
+#ifdef DEV_PCI
+#include <machine/pci_cfgreg.h>
+#endif
 #include "acpi_wakecode.h"
 #include "acpi_wakedata.h"
 
@@ -208,6 +212,9 @@ acpi_sleep_machdep(struct acpi_softc *sc, int state)
 			device_printf(sc->acpi_dev, "Failed to suspend APs\n");
 			return (0);	/* couldn't sleep */
 		}
+#ifdef DEV_PCI
+		pci_cfgreg_suspend_early();
+#endif
 		hw_ibrs_ibpb_active = 0;
 		hw_ssb_active = 0;
 		cpu_stdext_feature3 = 0;
@@ -247,6 +254,9 @@ acpi_sleep_machdep(struct acpi_softc *sc, int state)
 		for (;;)
 			ia32_pause();
 	} else {
+#ifdef DEV_PCI
+		pci_cfgreg_resume_early();
+#endif
 		/*
 		 * Re-initialize console hardware as soon as possible.
 		 * No console output (e.g. printf) is allowed before

@@ -398,7 +398,20 @@ hibernate_image_verify(const struct hibernate_image_io *io, struct hibernate_ima
 		off += n;
 	}
 	SHA256_Final(digest, &sha);
-	return (memcmp(digest, commit.digest, sizeof(digest)) == 0 ? 0 : EIO);
+	if (memcmp(digest, commit.digest, sizeof(digest)) != 0)
+		return (EIO);
+	memcpy(image->digest, digest, sizeof(digest));
+	return (0);
+}
+
+static const struct hibernate_memory_range *
+memory_range_at(const struct hibernate_memory_range *ranges, size_t nranges,
+    uint64_t addr)
+{
+	for (size_t i = 0; i < nranges; i++)
+		if (addr >= ranges[i].paddr && addr - ranges[i].paddr < ranges[i].length)
+			return (&ranges[i]);
+	return (NULL);
 }
 
 static int
@@ -409,13 +422,7 @@ memory_coverage(const struct hibernate_memory_range *ranges, size_t nranges,
 	const struct hibernate_memory_range *range;
 
 	while (addr < end) {
-		range = NULL;
-		for (size_t i = 0; i < nranges; i++) {
-			if (addr >= ranges[i].paddr && addr - ranges[i].paddr < ranges[i].length) {
-				range = &ranges[i];
-				break;
-			}
-		}
+		range = memory_range_at(ranges, nranges, addr);
 		if (range == NULL || range->kind == HIBERNATE_MEMORY_RESERVED ||
 		    (reserve && range->kind != HIBERNATE_MEMORY_FREE))
 			return (ENXIO);
@@ -463,4 +470,211 @@ hibernate_image_check_memory(const struct hibernate_image *image,
 	}
 	/* Retain at least one page for the final restore trampoline itself. */
 	return (*staging >= available ? ENOSPC : 0);
+}
+
+int
+hibernate_image_restore_plan(const struct hibernate_image *image,
+    const struct hibernate_memory_range *ranges, size_t nranges,
+    size_t workspace_size, uint64_t *workspace, struct hibernate_restore_span *spans,
+    size_t *nspans)
+{
+	const struct hibernate_image_segment *seg;
+	const struct hibernate_memory_range *range;
+	uint64_t staging, available, addr, next, load_addr, length, used = 0;
+	size_t count = 0, capacity;
+	uint32_t work_chunk, chunk = 0;
+	int error;
+
+	if (workspace == NULL || spans == NULL || nspans == NULL ||
+	    workspace_size == 0 || workspace_size % HPAGE != 0)
+		return (EINVAL);
+	capacity = *nspans;
+	*nspans = 0;
+	*workspace = 0;
+	error = hibernate_image_check_memory(image, ranges, nranges, &staging);
+	if (error != 0)
+		return (error);
+	available = 0;
+	work_chunk = image->nchunks;
+	for (uint32_t i = 0; i < image->nchunks; i++) {
+		const struct hibernate_chunk_desc *c = &image->chunks[i];
+
+		available += c->page_count;
+		if (work_chunk == image->nchunks && c->page_count >= workspace_size / HPAGE &&
+		    c->phys_addr + workspace_size <= UINT64_C(1) << 32)
+			work_chunk = i;
+	}
+	if (work_chunk == image->nchunks || workspace_size / HPAGE > available - staging)
+		return (ENOSPC);
+	*workspace = image->chunks[work_chunk].phys_addr;
+	for (uint32_t i = 0; i < image->nsegments; i++) {
+		seg = &image->segments[i];
+		for (addr = seg->paddr; addr < seg->paddr + seg->length; addr = next) {
+			range = memory_range_at(ranges, nranges, addr);
+			/* All target ranges were checked above. */
+			next = MIN(seg->paddr + seg->length, range->paddr + range->length);
+			load_addr = addr;
+			if (range->kind == HIBERNATE_MEMORY_STAGING) {
+				/* Allocate staged data from spare pages, excluding the workspace. */
+				for (; chunk < image->nchunks; chunk++, used = 0) {
+					if (chunk == work_chunk && used == 0)
+						used = workspace_size;
+					length = image->chunks[chunk].page_count * HPAGE;
+					if (used < length)
+						break;
+				}
+				if (chunk == image->nchunks)
+					return (ENOSPC);
+				load_addr = image->chunks[chunk].phys_addr + used;
+				next = MIN(next, addr + length - used);
+				used += next - addr;
+			}
+			if (count == capacity)
+				return (ENOSPC);
+			spans[count++] = (struct hibernate_restore_span){
+			    .target = addr, .load_addr = load_addr, .length = next - addr,
+			    .offset = seg->offset + addr - seg->paddr };
+		}
+	}
+	*nspans = count;
+	return (0);
+}
+
+static int
+read_verified_commit(const struct hibernate_image_io *io,
+    const struct hibernate_image *image, struct hibernate_image_commit *commit)
+{
+	int error;
+
+	error = io->read(io->arg, 0, commit, sizeof(*commit));
+	if (error != 0)
+		return (error);
+	if (memcmp(commit->magic, HIBERNATE_IMAGE_MAGIC, sizeof(commit->magic)) != 0 ||
+	    commit->version != HIBERNATE_IMAGE_VERSION || commit->block_size != io->block_size ||
+	    commit->hardware_signature != image->hardware_signature ||
+	    commit->image_length != image->image_length ||
+	    memcmp(commit->digest, image->digest, sizeof(image->digest)) != 0 ||
+	    image->image_length > io->size - HIBERNATE_IMAGE_OFFSET)
+		return (EINVAL);
+	return (0);
+}
+
+/*
+ * Recheck the digest while loading the reserved destinations. A successful
+ * preflight alone does not authorize a different image read from storage.
+ */
+int
+hibernate_image_load(const struct hibernate_image_io *io,
+    const struct hibernate_image *image, const struct hibernate_restore_span *spans,
+    size_t nspans, hibernate_memory_write_t *write_memory, void *arg,
+    void *scratch, size_t scratch_size)
+{
+	struct hibernate_image_commit commit;
+	SHA256_CTX sha;
+	uint8_t digest[32];
+	uint64_t offset, addr, len;
+	size_t s = 0, n;
+	int error;
+
+	if (image == NULL || spans == NULL || nspans == 0 || write_memory == NULL ||
+	    scratch == NULL || !valid_io(io, scratch_size) || io->read == NULL ||
+	    !separate_scratch(image, scratch, scratch_size) || check_plan(image) != 0)
+		return (EINVAL);
+	error = read_verified_commit(io, image, &commit);
+	if (error != 0)
+		return (error);
+	/* Require an exact, ordered cover of every RAM segment. */
+	offset = image->segments[0].offset;
+	if (offset == 0 || offset > image->image_length || offset % HPAGE != 0)
+		return (EINVAL);
+	for (uint32_t i = 0; i < image->nsegments; i++) {
+		const struct hibernate_image_segment *seg = &image->segments[i];
+
+		if (offset != seg->offset)
+			return (EINVAL);
+		for (addr = seg->paddr; addr < seg->paddr + seg->length;) {
+			if (s == nspans || spans[s].target != addr || spans[s].offset != offset ||
+			    !physical_range(spans[s].load_addr, spans[s].length) ||
+			    spans[s].length > seg->paddr + seg->length - addr)
+				return (EINVAL);
+			if (spans[s].target != spans[s].load_addr) {
+				bool spare = false;
+
+				for (uint32_t j = 0; j < image->nchunks; j++) {
+					const struct hibernate_chunk_desc *c = &image->chunks[j];
+					uint64_t bytes = c->page_count * HPAGE;
+					if (spans[s].load_addr >= c->phys_addr &&
+					    spans[s].load_addr - c->phys_addr < bytes &&
+					    spans[s].length <= bytes - (spans[s].load_addr - c->phys_addr)) {
+						spare = true;
+						break;
+					}
+				}
+				if (!spare)
+					return (EINVAL);
+				for (size_t j = 0; j < s; j++)
+					if (overlaps(spans[s].load_addr, spans[s].length,
+					    spans[j].load_addr, spans[j].length))
+						return (EINVAL);
+			}
+			len = spans[s++].length;
+			if (len > image->image_length - offset)
+				return (EINVAL);
+			addr += len;
+			offset += len;
+		}
+	}
+	if (s != nspans || offset != image->image_length)
+		return (EINVAL);
+	SHA256_Init(&sha);
+	for (offset = 0; offset < image->segments[0].offset; offset += n) {
+		n = MIN(image->segments[0].offset - offset, scratch_size);
+		error = io->read(io->arg, HIBERNATE_IMAGE_OFFSET + offset, scratch, n);
+		if (error != 0)
+			return (error);
+		SHA256_Update(&sha, scratch, n);
+	}
+	for (s = 0; s < nspans; s++) {
+		for (len = 0; len < spans[s].length; len += n) {
+			n = MIN(spans[s].length - len, scratch_size);
+			error = io->read(io->arg, HIBERNATE_IMAGE_OFFSET + spans[s].offset + len,
+			    scratch, n);
+			if (error != 0)
+				return (error);
+			SHA256_Update(&sha, scratch, n);
+			error = write_memory(arg, spans[s].load_addr + len, scratch, n);
+			if (error != 0)
+				return (error);
+		}
+	}
+	SHA256_Final(digest, &sha);
+	return (memcmp(digest, image->digest, sizeof(digest)) == 0 ? 0 : EIO);
+}
+
+int
+hibernate_image_consume(const struct hibernate_image_io *io,
+    const struct hibernate_image *image, void *scratch, size_t scratch_size)
+{
+	struct hibernate_image_commit commit;
+	int error;
+
+	if (image == NULL || scratch == NULL || !valid_io(io, scratch_size) ||
+	    !separate_scratch(image, scratch, scratch_size) || io->read == NULL ||
+	    io->write == NULL || io->flush == NULL)
+		return (EINVAL);
+	error = read_verified_commit(io, image, &commit);
+	if (error != 0)
+		return (error);
+	memset(scratch, 0, io->block_size);
+	error = io->write(io->arg, 0, scratch, io->block_size);
+	if (error == 0)
+		error = io->flush(io->arg);
+	if (error == 0)
+		error = io->read(io->arg, 0, scratch, io->block_size);
+	if (error != 0)
+		return (error);
+	for (size_t i = 0; i < io->block_size; i++)
+		if (((const uint8_t *)scratch)[i] != 0)
+			return (EIO);
+	return (0);
 }

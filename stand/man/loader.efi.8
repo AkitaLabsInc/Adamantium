@@ -296,6 +296,24 @@ is given, the value
 .Li 1
 is used.
 Invalid syntax and the like are silently ignored.
+.Ss Experimental Software Hibernation
+On amd64, the
+.Ic hibernate_resume Ar disk-unit partition-index
+command verifies and restores a committed image on a dedicated
+.Li freebsd-hibernate
+GPT partition.
+It consumes the image commit before transferring control to the saved kernel.
+The
+.Ic hibernate_arm Ar disk-unit partition-index
+command verifies the image and sets a one-shot
+.Fx
+EFI variable named
+.Va HibernateResume .
+On the following boot the loader consumes the variable, finds the unique
+partition by its GPT UUID, and requires the same image digest.
+Firmware memory compatibility is checked before restoring RAM.
+The experimental commands require Secure Boot to be disabled until image
+authentication is available.
 .Ss Staging Slop
 The kernel must parse the firmware memory map tables to know what memory
 it can use.

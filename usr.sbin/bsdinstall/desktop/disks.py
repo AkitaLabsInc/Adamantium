@@ -16,7 +16,7 @@ import xml.etree.ElementTree as ET
 SYSCTL = "/sbin/sysctl"
 GPART = "/sbin/gpart"
 MIB = 1024 * 1024
-PART_TYPES = ("efi", "freebsd-zfs", "freebsd-ufs", "freebsd-swap",
+PART_TYPES = ("efi", "freebsd-zfs", "freebsd-ufs", "freebsd-swap", "freebsd-hibernate",
               "linux-data", "linux-swap", "ms-basic-data")
 FILESYSTEMS = {"freebsd-ufs": "UFS", "efi": "FAT32", "ms-basic-data": "FAT32"}
 
@@ -216,7 +216,8 @@ def gui():
                                  QAbstractItemView, QHeaderView)
 
     colors = {"efi": "#6799e8", "freebsd-zfs": "#4da9b5", "freebsd-ufs": "#769bd1",
-              "freebsd-swap": "#e0a864", "linux-data": "#67b38d", "linux-swap": "#cc916c",
+              "freebsd-swap": "#e0a864", "freebsd-hibernate": "#a7a2df",
+              "linux-data": "#67b38d", "linux-swap": "#cc916c",
               "ms-basic-data": "#a58ac8"}
 
     class DiskMap(QWidget):

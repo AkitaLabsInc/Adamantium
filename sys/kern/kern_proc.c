@@ -3528,7 +3528,7 @@ int allproc_gen;
  * unreliable when invoked from multithreaded process.  The service
  * must not be user-callable anyway.
  */
-void
+int
 stop_all_proc(void)
 {
 	struct proc *cp, *p;
@@ -3536,7 +3536,7 @@ stop_all_proc(void)
 	bool restart, seen_stopped, seen_exiting, stopped_some;
 
 	if (!stop_all_proc_block())
-		return;
+		return (EINTR);
 
 	cp = curproc;
 allproc_loop:
@@ -3603,6 +3603,7 @@ allproc_loop:
 		kern_yield(PRI_USER);
 		goto allproc_loop;
 	}
+	return (0);
 }
 
 void
@@ -3667,7 +3668,9 @@ sysctl_debug_stop_all_proc(SYSCTL_HANDLER_ARGS)
 	if (error != 0 || req->newptr == NULL)
 		return (error);
 	if (val != 0) {
-		stop_all_proc();
+		error = stop_all_proc();
+		if (error != 0)
+			return (error);
 		syncer_suspend();
 		while (ap_resume == 0)
 			;
