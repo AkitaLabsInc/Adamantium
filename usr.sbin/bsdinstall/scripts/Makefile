@@ -30,6 +30,9 @@ SCRIPTS=auto \
 	wlanconfig \
 	zfsboot
 
+FILES=wlanconfig.subr offline-firmware.subr
+FILESDIR=${LIBEXECDIR}/bsdinstall
+
 BINDIR= ${LIBEXECDIR}/bsdinstall
 
 MAN=

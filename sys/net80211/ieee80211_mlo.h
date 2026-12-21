@@ -28,6 +28,9 @@
 
 struct net80211_mlo_link {
 	uint8_t addr[6];
+	uint16_t control, beacon_interval, capability, status;
+	uint64_t tsf_offset;
+	uint8_t dtim_count, dtim_period, bss_change_count;
 	bool has_addr, complete;
 };
 
@@ -208,6 +211,32 @@ ieee80211_mlo_switch_delay(const struct net80211_mlo_ttlm *map,
 	return (0);
 }
 
+/*
+ * Determine when a driver should begin preparing the new radio context.
+ * Both the scan age and the preparation latency are in microseconds.
+ * Keep the actual advertised switch deadline separate from preparation.
+ */
+static inline int
+ieee80211_mlo_prepare_delay(const struct net80211_mlo_ttlm *map,
+    uint64_t beacon_tsf, uint64_t age_us, uint64_t preparation_us,
+    uint64_t *switch_us, uint64_t *prepare_us)
+{
+	uint64_t delay;
+	int error;
+
+	if (switch_us == NULL || prepare_us == NULL)
+		return (EINVAL);
+	error = ieee80211_mlo_switch_delay(map, beacon_tsf, &delay);
+	if (error != 0)
+		return (error);
+	if (age_us > delay)
+		return (ESTALE);
+	*switch_us = delay - age_us;
+	*prepare_us = *switch_us > preparation_us ?
+	    *switch_us - preparation_us : 0;
+	return (0);
+}
+
 /* Choose an active link set for a management transition. Every TID needs
  * a usable path in both directions. Retain existing links when possible,
  * then prefer the smallest set satisfying the hardware concurrency budget. */
@@ -255,8 +284,8 @@ ieee80211_mlo_addr_valid(const uint8_t *addr)
  * are opaque to discovery, but must follow a full-sized profile fragment.
  */
 static inline int
-ieee80211_mlo_parse_basic(const uint8_t *ie, size_t len,
-    struct net80211_mlo_basic *out)
+ieee80211_mlo_parse_basic_frame(const uint8_t *ie, size_t len,
+    bool association_response, struct net80211_mlo_basic *out)
 {
 	struct net80211_mlo_basic ml = { .reporting_link = 0xff };
 	uint8_t data[IEEE80211_MLO_MAX_LENGTH];
@@ -335,6 +364,7 @@ ieee80211_mlo_parse_basic(const uint8_t *ie, size_t len,
 			    length == 0)
 				return (EINVAL);
 		} else if (id == 0) {
+			const uint8_t *info;
 			unsigned int link;
 			struct net80211_mlo_link *profile;
 
@@ -346,6 +376,7 @@ ieee80211_mlo_parse_basic(const uint8_t *ie, size_t len,
 				return (EINVAL);
 			ml.links |= 1U << link;
 			profile = &ml.profile[link];
+			profile->control = sta_ctrl;
 			profile->complete = (sta_ctrl & 0x10) != 0;
 			fields = 1;
 			if (sta_ctrl & 0x20) fields += 6;
@@ -356,11 +387,39 @@ ieee80211_mlo_parse_basic(const uint8_t *ie, size_t len,
 			if (sta_ctrl & 0x800) fields++;
 			if (fields > p[2])
 				return (EMSGSIZE);
+			info = p + 3;
 			if (sta_ctrl & 0x20) {
-				if (!ieee80211_mlo_addr_valid(p + 3))
+				if (!ieee80211_mlo_addr_valid(info))
 					return (EINVAL);
 				profile->has_addr = true;
-				memcpy(profile->addr, p + 3, sizeof(profile->addr));
+				memcpy(profile->addr, info, sizeof(profile->addr));
+				info += 6;
+			}
+			if (sta_ctrl & 0x40) {
+				profile->beacon_interval = le16dec(info);
+				info += 2;
+			}
+			if (sta_ctrl & 0x80) {
+				profile->tsf_offset = le64dec(info);
+				info += 8;
+			}
+			if (sta_ctrl & 0x100) {
+				profile->dtim_count = info[0];
+				profile->dtim_period = info[1];
+				info += 2;
+			}
+			if (sta_ctrl & 0x200)
+				info += (sta_ctrl & 0x400) ? 2 : 1;
+			if (sta_ctrl & 0x800)
+				profile->bss_change_count = *info;
+			if (association_response) {
+				/* The per-STA response body starts after STA Info;
+				 * it contains Capability and Status, without AID. */
+				size_t offset = 2 + p[2];
+				if (length - offset < 4)
+					return (EMSGSIZE);
+				profile->capability = le16dec(p + offset);
+				profile->status = le16dec(p + offset + 2);
 			}
 		}
 		previous = id;
@@ -370,6 +429,70 @@ ieee80211_mlo_parse_basic(const uint8_t *ie, size_t len,
 	if (p != end)
 		return (EMSGSIZE);
 	*out = ml;
+	return (0);
+}
+
+static inline int
+ieee80211_mlo_parse_basic(const uint8_t *ie, size_t len,
+    struct net80211_mlo_basic *out)
+{
+	return (ieee80211_mlo_parse_basic_frame(ie, len, false, out));
+}
+
+/*
+ * Validate the link admissions in a successful association response before
+ * allocating driver resources or installing keys. The reporting link was
+ * accepted by the outer response. Each requested secondary link must have a
+ * response profile; rejected links are excluded from the resulting mask.
+ */
+static inline int
+ieee80211_mlo_assoc_links(const uint8_t *ie, size_t len,
+    const struct net80211_mlo_basic *discovery, uint8_t reporting_link,
+    const uint8_t reporting_bssid[6], uint16_t requested,
+    struct net80211_mlo_basic *response, uint16_t *accepted)
+{
+	struct net80211_mlo_basic ml;
+	uint16_t links;
+	int error;
+
+	if (discovery == NULL || response == NULL || accepted == NULL ||
+	    reporting_bssid == NULL || reporting_link >= IEEE80211_MLO_LINKS ||
+	    !ieee80211_mlo_addr_valid(reporting_bssid) ||
+	    !(requested & (1U << reporting_link)) ||
+	    (requested & ~IEEE80211_MLO_LINK_MASK) != 0 ||
+	    (requested & ~discovery->links) != 0)
+		return (EINVAL);
+	error = ieee80211_mlo_parse_basic_frame(ie, len, true, &ml);
+	if (error != 0)
+		return (error);
+	links = 1U << reporting_link;
+	if (memcmp(ml.mld_addr, discovery->mld_addr, 6) != 0 ||
+	    (ml.reporting_link != 0xff && ml.reporting_link != reporting_link) ||
+	    (ml.links | links) != requested ||
+	    (ml.reporting_link == 0xff && (ml.links & links) != 0))
+		return (EINVAL);
+	for (unsigned int link = 0; link < IEEE80211_MLO_LINKS; link++) {
+		const struct net80211_mlo_link *profile = &ml.profile[link];
+
+		if (link == reporting_link || !(requested & (1U << link)) ||
+		    profile->status != 0)
+			continue;
+		if (!profile->complete || !profile->has_addr ||
+		    !(profile->control & 0x800) ||
+		    !discovery->profile[link].has_addr ||
+		    memcmp(discovery->profile[link].addr, profile->addr, 6) != 0 ||
+		    memcmp(reporting_bssid, profile->addr, 6) == 0)
+			return (EINVAL);
+		for (unsigned int previous = 0; previous < link; previous++)
+			if (previous != reporting_link && (links & (1U << previous)) &&
+			    memcmp(ml.profile[previous].addr, profile->addr, 6) == 0)
+				return (EINVAL);
+		links |= 1U << link;
+	}
+	ml.reporting_link = reporting_link;
+	ml.links = requested;
+	*response = ml;
+	*accepted = links;
 	return (0);
 }
 

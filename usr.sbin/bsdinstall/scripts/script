@@ -164,6 +164,24 @@ else
 	fi
 fi
 
+# Install detected firmware and the package bootstrap from workstation media
+# in unattended installations as well as the interactive installer.
+if [ -z "${BSDINSTALL_SKIP_FIRMWARE:-}" ]; then
+	. "$(dirname "$0")/offline-firmware.subr"
+	if offline_firmware_available; then
+		offline_firmware_bootstrap "$BSDINSTALL_CHROOT"
+		firmware=$(chroot "$BSDINSTALL_CHROOT" fwget -q -n pci usb)
+		for package in $firmware; do
+			if awk -v name="$package" '$1 == name { found=1 }
+			    END { exit !found }' "$BSDINSTALL_OFFLINE_FIRMWARE/MANIFEST"; then
+				offline_firmware_install "$BSDINSTALL_CHROOT" "$package"
+			else
+				echo "Firmware $package can be installed with fwget after installation."
+			fi
+		done
+	fi
+fi
+
 # Configure bootloader if needed
 bsdinstall bootconfig
 

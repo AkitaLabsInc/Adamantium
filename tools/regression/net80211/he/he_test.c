@@ -37,6 +37,38 @@ test_multilink_s1g(void)
 	basic[21] = 8; /* STA info extends beyond the subelement. */
 	assert(ieee80211_mlo_parse_basic(basic, sizeof(basic), &ml) != 0);
 	basic[21] = 7;
+	/* Secondary-link admission includes the AP address, beacon/DTIM
+	 * timing, BSS change counter, capability and status. */
+	uint8_t assoc[] = {
+	    IEEE80211_ELEMID_EXTFIELD, 0, IEEE80211_ELEMID_EXT_MULTI_LINK,
+	    0x90, 0x01, 12, 2, 3, 4, 5, 6, 7, 1, 1, 0, 2, 0,
+	    0, 26, 0xf2, 0x09, 20, 2, 9, 8, 7, 6, 5,
+	    100, 0, 0x10, 0, 0, 0, 0, 0, 0, 0, 1, 3, 9,
+	    0x31, 0x04, 0, 0,
+	};
+	struct net80211_mlo_basic discovery, response;
+	uint8_t reporting_bssid[] = {2, 3, 4, 5, 6, 8};
+	uint16_t accepted = 0;
+	assoc[1] = sizeof(assoc) - 2;
+	assert(ieee80211_mlo_parse_basic(basic, sizeof(basic), &discovery) == 0);
+	assert(ieee80211_mlo_assoc_links(assoc, sizeof(assoc), &discovery, 1,
+	    reporting_bssid, 6, &response, &accepted) == 0);
+	assert(accepted == 6 && response.profile[2].beacon_interval == 100 &&
+	    response.profile[2].tsf_offset == 16 &&
+	    response.profile[2].dtim_period == 3 &&
+	    response.profile[2].bss_change_count == 9 &&
+	    response.profile[2].capability == 0x431);
+	assoc[sizeof(assoc) - 2] = 17;
+	assert(ieee80211_mlo_assoc_links(assoc, sizeof(assoc), &discovery, 1,
+	    reporting_bssid, 6, &response, &accepted) == 0 && accepted == 2);
+	assoc[sizeof(assoc) - 2] = 0;
+	assoc[22] ^= 2;
+	assert(ieee80211_mlo_assoc_links(assoc, sizeof(assoc), &discovery, 1,
+	    reporting_bssid, 6, &response, &accepted) == EINVAL && accepted == 2);
+	assoc[22] ^= 2;
+	for (size_t i = 0; i < sizeof(assoc); i++)
+		assert(ieee80211_mlo_assoc_links(assoc, i, &discovery, 1,
+		    reporting_bssid, 6, &response, &accepted) != 0);
 	uint8_t body[sizeof(basic) - 3 + 242] = {0};
 	uint8_t fragmented[3 + sizeof(body) + 2] = {0};
 	memcpy(body, basic + 3, sizeof(basic) - 3);
@@ -92,6 +124,12 @@ test_multilink_s1g(void)
 	map.switch_time = 1;
 	assert(ieee80211_mlo_switch_delay(&map, (uint64_t)0xffff << 10, &delay) == 0 &&
 	    delay == 2048);
+	uint64_t preparation;
+	assert(ieee80211_mlo_prepare_delay(&map, (uint64_t)0xffff << 10,
+	    1024, 400, &delay, &preparation) == 0 &&
+	    delay == 1024 && preparation == 624);
+	assert(ieee80211_mlo_prepare_delay(&map, (uint64_t)0xffff << 10,
+	    2049, 400, &delay, &preparation) == ESTALE);
 	map.present = 0xff;
 	for (unsigned int tid = 0; tid < IEEE80211_MLO_TIDS; tid++)
 		map.links[tid] = 0x12;

@@ -485,7 +485,7 @@ btgatt_audio_lock(const char *node)
 int
 btgatt_bond(const char *node, const struct sockaddr_l2cap *remote,
     const bdaddr_t *requested_local, enum bond_operation op, bool just_works,
-    unsigned int timeout, uint16_t *acl_handle)
+    unsigned int timeout, uint16_t *acl_handle, char identity_name[48])
 {
 	struct bond_record record = { .magic = "FBLESC2" };
 	struct smp_identity identity = {0};
@@ -558,6 +558,12 @@ btgatt_bond(const char *node, const struct sockaddr_l2cap *remote,
 			goto out;
 		}
 	}
+	if (op == BOND_LOOKUP) {
+		if (identity_name != NULL)
+			strlcpy(identity_name, name, 48);
+		result = 0;
+		goto out;
+	}
 	hci = bt_devopen(node);
 	if (hci < 0)
 		goto out;
@@ -594,6 +600,8 @@ btgatt_bond(const char *node, const struct sockaddr_l2cap *remote,
 		if (save_bond(dir, name, &record) != 0)
 			goto out;
 	}
+	if (identity_name != NULL)
+		strlcpy(identity_name, name, 48);
 	result = fd;
 	fd = -1;
 out:

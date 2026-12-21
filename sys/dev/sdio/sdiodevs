@@ -47,6 +47,7 @@ vendor	ATHEROS 		0x0271	Atheros
 vendor	BROADCOM		0x02d0	Broadcom
 vendor	CYPRESS			0x02d0	Cypress/Broadcom
 vendor	MEDIATEK		0x037a	MediaTek
+vendor	MORSE			0x325b	Morse Micro
 
 /*
  * --------------------------------------------------------------------------

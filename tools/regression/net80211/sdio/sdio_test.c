@@ -4,12 +4,15 @@
  */
 #include <sys/param.h>
 #include <sys/bus.h>
+#include <sys/elf32.h>
+#include <sys/endian.h>
 #include <sys/kernel.h>
 #include <sys/module.h>
 #include <sys/systm.h>
 
 #include <dev/mmc/mmcreg.h>
 #include <dev/sdio/sdio_subr.h>
+#include <dev/sdio/sdio_morse.h>
 #include <dev/sdio/sdiob.h>
 #include "sdio_if.h"
 
@@ -29,7 +32,31 @@ struct test_card {
 	sdio_irq_handler_t *irq;
 	void *irq_arg;
 	unsigned int claims;
+	bool morse, fail_window;
+	uint8_t windows[3][3], memory[32];
+	unsigned int window_writes;
 };
+
+#define TEST_RAM_START 0x12fff0U
+
+static int
+test_morse_address(struct test_card *card, uint8_t fn, uint32_t addr,
+    uint8_t **value)
+{
+	uint32_t absolute;
+
+	if (addr >= 0x10000 && addr <= 0x10002) {
+		*value = &card->windows[fn][addr - 0x10000];
+		return (0);
+	}
+	absolute = ((uint32_t)card->windows[fn][1] << 24) |
+	    ((uint32_t)card->windows[fn][0] << 16) | addr;
+	if (addr >= 0x10000 || absolute < TEST_RAM_START ||
+	    absolute - TEST_RAM_START >= sizeof(card->memory))
+		return (EINVAL);
+	*value = &card->memory[absolute - TEST_RAM_START];
+	return (0);
+}
 
 static struct linuxkpi_sdio_func *functions[2];
 static unsigned int interrupts;
@@ -54,6 +81,13 @@ test_read(device_t dev, uint8_t fn, uint32_t addr, uint8_t *val)
 {
 	struct test_card *card = device_get_softc(dev);
 
+	if (card->morse && fn > 0 && fn < nitems(card->registers)) {
+		uint8_t *source;
+		int error = test_morse_address(card, fn, addr, &source);
+		if (error == 0)
+			*val = *source;
+		return (error);
+	}
 	if (fn >= nitems(card->registers) || addr >= sizeof(card->registers[0]))
 		return (EINVAL);
 	*val = card->registers[fn][addr];
@@ -65,6 +99,18 @@ test_write(device_t dev, uint8_t fn, uint32_t addr, uint8_t val)
 {
 	struct test_card *card = device_get_softc(dev);
 
+	if (card->morse && fn > 0 && fn < nitems(card->registers)) {
+		uint8_t *target;
+		int error = test_morse_address(card, fn, addr, &target);
+		if (error != 0)
+			return (error);
+		if (addr == 0x10002 && card->fail_window)
+			return (EIO);
+		if (addr >= 0x10000)
+			card->window_writes++;
+		*target = val;
+		return (0);
+	}
 	if (fn >= nitems(card->registers) || addr >= sizeof(card->registers[0]))
 		return (EINVAL);
 	card->registers[fn][addr] = val;
@@ -212,6 +258,72 @@ test_interrupt(struct linuxkpi_sdio_func *func)
 }
 
 static int
+test_morse(struct test_card *card)
+{
+	struct sdio_morse bus;
+	struct sdio_morse_region region = { TEST_RAM_START, sizeof(card->memory) };
+	uint8_t input[16], output[16] = {0};
+	unsigned int windows;
+	uint32_t entry = 0;
+	struct {
+		Elf32_Ehdr header;
+		Elf32_Phdr segment;
+		uint8_t data[7];
+	} image = {0};
+
+	CHECK(sdio_morse_init(&bus, &card->funcs[1], &card->funcs[2]) == EINVAL);
+	card->funcs[1].vendor = card->funcs[2].vendor = SDIO_MORSE_VENDOR;
+	card->morse = true;
+	CHECK(sdio_morse_init(&bus, &card->funcs[1], &card->funcs[2]) == 0);
+	for (unsigned int i = 0; i < sizeof(input); i++)
+		input[i] = i + 1;
+	CHECK(sdio_morse_write(&bus, TEST_RAM_START + 8, input, sizeof(input)) == 0);
+	CHECK(card->window_writes == 6);
+	CHECK(sdio_morse_read(&bus, TEST_RAM_START + 8, output, sizeof(output)) == 0);
+	CHECK(memcmp(input, output, sizeof(input)) == 0);
+	windows = card->window_writes;
+	CHECK(sdio_morse_read(&bus, TEST_RAM_START + 16, output, 8) == 0);
+	CHECK(card->window_writes == windows);
+	sdio_morse_invalidate(&bus);
+	card->fail_window = true;
+	CHECK(sdio_morse_read(&bus, TEST_RAM_START + 8, output, 4) == EIO);
+	CHECK(!bus.valid[0] && !bus.valid[1] && card->claims == 0);
+	card->fail_window = false;
+	CHECK(sdio_morse_read(&bus, TEST_RAM_START + 8, output, 4) == 0);
+	CHECK(memcmp(input, output, 4) == 0);
+	CHECK(sdio_morse_write(&bus, UINT32_MAX, input, 2) == EINVAL);
+
+	memcpy(image.header.e_ident, ELFMAG, SELFMAG);
+	image.header.e_ident[EI_CLASS] = ELFCLASS32;
+	image.header.e_ident[EI_DATA] = ELFDATA2LSB;
+	image.header.e_ident[EI_VERSION] = EV_CURRENT;
+	image.header.e_version = htole32(EV_CURRENT);
+	image.header.e_ehsize = htole16(sizeof(image.header));
+	image.header.e_phoff = htole32(offsetof(__typeof(image), segment));
+	image.header.e_phentsize = htole16(sizeof(image.segment));
+	image.header.e_phnum = htole16(1);
+	image.header.e_entry = htole32(TEST_RAM_START);
+	image.segment.p_type = htole32(PT_LOAD);
+	image.segment.p_paddr = htole32(TEST_RAM_START);
+	image.segment.p_filesz = htole32(sizeof(image.data));
+	image.segment.p_memsz = htole32(8);
+	image.segment.p_offset = htole32(offsetof(__typeof(image), data));
+	memcpy(image.data, input, sizeof(image.data));
+	CHECK(sdio_morse_stage_firmware(&bus, &image, sizeof(image), &region, 1,
+	    &entry) == 0);
+	CHECK(entry == TEST_RAM_START && card->memory[7] == 0xff &&
+	    memcmp(card->memory, input, sizeof(image.data)) == 0);
+	windows = card->window_writes;
+	image.segment.p_paddr = htole32(TEST_RAM_START + sizeof(card->memory));
+	CHECK(sdio_morse_stage_firmware(&bus, &image, sizeof(image), &region, 1,
+	    &entry) == ENOEXEC && card->window_writes == windows && card->claims == 0);
+	card->morse = false;
+	card->funcs[1].vendor = card->funcs[2].vendor = 0xfefe;
+	printf("Native Morse HaLow address windows, firmware staging and error recovery passed\n");
+	return (0);
+}
+
+static int
 test_io(device_t dev)
 {
 	struct test_card *card = device_get_softc(dev);
@@ -240,6 +352,9 @@ test_io(device_t dev)
 	f->card->host->ops->enable_sdio_irq(f->card->host, true);
 	linuxkpi_sdio_release_host(f);
 	CHECK(interrupts == 1 && linuxkpi_sdio_release_irq(f) == 0 && card->irq == NULL);
+	CHECK(linuxkpi_sdio_enable_func(functions[1]) == 0);
+	CHECK(test_morse(card) == 0);
+	CHECK(linuxkpi_sdio_disable_func(functions[1]) == 0);
 	CHECK(linuxkpi_sdio_disable_func(f) == 0 && card->claims == 0);
 	return (0);
 }

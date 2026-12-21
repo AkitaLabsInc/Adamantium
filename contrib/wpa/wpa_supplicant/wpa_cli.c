@@ -1704,6 +1704,91 @@ static int wpa_cli_cmd_scan(struct wpa_ctrl *ctrl, int argc, char *argv[])
 }
 
 
+static int scan_wait_result;
+
+static void wpa_cli_scan_wait_event(char *msg, size_t len)
+{
+	const char *event = memchr(msg, '>', len);
+	size_t remaining;
+
+	if (event == NULL)
+		return;
+	event++;
+	remaining = len - (event - msg);
+	if (remaining >= sizeof(WPA_EVENT_SCAN_RESULTS) - 1 &&
+	    os_memcmp(event, WPA_EVENT_SCAN_RESULTS,
+		      sizeof(WPA_EVENT_SCAN_RESULTS) - 1) == 0)
+		scan_wait_result = 1;
+	else if (remaining >= sizeof(WPA_EVENT_SCAN_FAILED) - 1 &&
+		 os_memcmp(event, WPA_EVENT_SCAN_FAILED,
+			   sizeof(WPA_EVENT_SCAN_FAILED) - 1) == 0)
+		scan_wait_result = -1;
+}
+
+
+/* Wait on the interface's actual scan notification. Attaching before sending
+ * SCAN prevents losing a fast completion between separate CLI invocations. */
+static int wpa_cli_cmd_scan_wait(struct wpa_ctrl *ctrl, int argc, char *argv[])
+{
+	struct os_reltime start, now, remaining;
+	struct timeval tv;
+	fd_set rfds;
+	char reply[4096], *end;
+	long seconds = 30;
+	size_t len;
+	int fd, res = -1;
+
+	if (argc > 1 || global)
+		return -1;
+	if (argc == 1) {
+		errno = 0;
+		seconds = strtol(argv[0], &end, 10);
+		if (errno || *end || end == argv[0] || seconds < 1 || seconds > 120)
+			return -1;
+	}
+	fd = wpa_ctrl_get_fd(ctrl);
+	if (fd < 0 || fd >= FD_SETSIZE || wpa_ctrl_attach(ctrl) < 0)
+		return -1;
+	scan_wait_result = 0;
+	os_get_reltime(&start);
+	start.sec += seconds;
+	len = sizeof(reply) - 1;
+	if (wpa_ctrl_request(ctrl, "SCAN", 4, reply, &len,
+			     wpa_cli_scan_wait_event) < 0)
+		goto out;
+	reply[len] = '\0';
+	/* An in-progress scan can satisfy this request, too. */
+	if (!str_starts(reply, "OK") && !str_starts(reply, "FAIL-BUSY")) {
+		printf("%s", reply);
+		goto out;
+	}
+	while (scan_wait_result == 0) {
+		os_get_reltime(&now);
+		if (!os_reltime_before(&now, &start))
+			break;
+		os_reltime_sub(&start, &now, &remaining);
+		tv.tv_sec = remaining.sec;
+		tv.tv_usec = remaining.usec;
+		FD_ZERO(&rfds);
+		FD_SET(fd, &rfds);
+		res = select(fd + 1, &rfds, NULL, NULL, &tv);
+		if (res < 0 && errno == EINTR)
+			continue;
+		if (res <= 0)
+			break;
+		len = sizeof(reply);
+		if (wpa_ctrl_recv(ctrl, reply, &len) < 0)
+			break;
+		wpa_cli_scan_wait_event(reply, len);
+	}
+	res = scan_wait_result == 1 ? 0 : -1;
+	printf("%s\n", res == 0 ? "OK" : "FAIL");
+out:
+	wpa_ctrl_detach(ctrl);
+	return res;
+}
+
+
 static int wpa_cli_cmd_scan_results(struct wpa_ctrl *ctrl, int argc,
 				    char *argv[])
 {
@@ -3713,6 +3798,9 @@ static const struct wpa_cli_cmd wpa_cli_commands[] = {
 	{ "scan", wpa_cli_cmd_scan, NULL,
 	  cli_cmd_flag_none,
 	  "= request new BSS scan" },
+	{ "scan_wait", wpa_cli_cmd_scan_wait, NULL,
+	  cli_cmd_flag_none,
+	  "[timeout-seconds] = request a scan and wait for the interface event" },
 	{ "scan_results", wpa_cli_cmd_scan_results, NULL,
 	  cli_cmd_flag_none,
 	  "= get latest scan results" },

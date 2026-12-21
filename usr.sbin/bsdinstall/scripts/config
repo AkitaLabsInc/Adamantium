@@ -47,6 +47,15 @@ df -t zfs $BSDINSTALL_CHROOT > /dev/null && echo "zfs_load=\"YES\"" >> $BSDINSTA
 
 cp $BSDINSTALL_TMPBOOT/* $BSDINSTALL_CHROOT/boot
 
+# The desktop's modern radio capabilities are available on the first boot,
+# even if optional desktop packages are installed later.
+if [ "${BSDINSTALL_DESKTOP_PROFILE:-base}" = desktop ] &&
+    [ ! -e "$BSDINSTALL_CHROOT/boot/loader.conf.d/zz-desktop-wireless.conf" ]; then
+	mkdir -p "$BSDINSTALL_CHROOT/boot/loader.conf.d"
+	install -m 0644 /usr/share/bsdinstall/desktop/wifi-loader.conf \
+	    "$BSDINSTALL_CHROOT/boot/loader.conf.d/zz-desktop-wireless.conf" || exit 1
+fi
+
 [ "${debugFile#+}" ] && cp "${debugFile#+}" $BSDINSTALL_CHROOT/var/log/
 
 # Set up other things from installed config

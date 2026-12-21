@@ -14,6 +14,45 @@ buildkernel and release procedures. On amd64 and aarch64, interactive
 desktop, and the base profile in the installation menu. A working package repository and
 network connection are required for desktop setup.
 
+### Workstation test installation media
+
+An amd64 release can carry current wireless firmware and the package
+bootstrap for installation without a wired connection. Fetch the package
+bundle from the matching official FreeBSD Ports ABI before producing the
+release. Package downloads are verified against the HTTPS repository
+metadata, and the installation medium records SHA-256 checksums.
+
+```sh
+python3 release/tools/fetch-desktop-firmware.py /path/to/firmware \
+    --abi FreeBSD:16:amd64 --branch latest
+make -C release NOPKGBASE=yes NOPKG=yes NOPORTS=yes NOSRC=yes \
+    DESKTOP_FIRMWARE_DIR=/path/to/firmware disc1.iso
+```
+
+Build world and GENERIC first using the standard release prerequisites.
+Python 3 and libarchive's bsdtar are required for the optional firmware
+bundle. The test media uses traditional base and kernel distribution sets.
+The live installation environment loads the available firmware and
+enables modern Wi-Fi modes. The firmware installation step installs the
+detected packages from local archives before attempting a network fetch.
+Unattended installations also install the available detected firmware,
+pkg and root certificates from the bundle.
+The amd64 test ISO booted in QEMU/KVM, completed a fresh GPT/UFS install,
+installed the Intel wireless and Bluetooth packages from the local
+archives and rebooted from the target disk. Its live installer completed
+a native WPA2/CCMP association using simulated radios. The installed
+bhyve booted the CachyOS kernel fixture and passed storage, memory and
+network checks.
+
+During network setup, select the wireless adapter, then choose the SSID
+and security mode. The installer waits for the selected network to
+associate successfully. WPA3 SAE, WPA2/WPA3 transition mode, OWE and
+certificate-validated enterprise Wi-Fi are supported by the configuration
+workflow. Hidden networks can be entered manually. Change the regulatory
+region if necessary or select compatibility mode for an adapter or access
+point that encounters HE/EHT problems. Desktop packages require access to
+the package repository after wireless setup.
+
 On an installed system built from this tree, run the desktop installer as an
 administrator.
 
@@ -790,7 +829,11 @@ the AP's common advertised link mask and switch countdown, including wrapped
 TSF values and stale announcements. LinuxKPI exposes valid, dormant, suspended
 and usable links and evaluates active sets against every uplink and downlink
 TID and the radio concurrency budget. A native wtap association exercised both
-scan result versions. The HaLow driver compatibility layer validates
+scan result versions. The native MLO association parser verifies requested
+secondary link addresses, per-link admission status and change counters,
+retains beacon and DTIM timing, and excludes rejected links from the
+admitted mask. Verbose scans report the preparation and switch deadlines.
+The HaLow driver compatibility layer validates
 advertised 1/2/4/8/16 MHz capabilities, fractional channel frequencies and S1G
 beacon metadata, and reports the admissible widths and channel access policy.
 The native SDIO layer provides serialized host claims, checked CMD52/CMD53
@@ -805,10 +848,17 @@ with a dependency on `linuxkpi_sdio`. A simulated native two-function card
 passed driver attachment, endian-correct register access, bulk and FIFO
 transfers, IRQ gating and release, and detach. The transport currently offers
 polling and reports unsupported host power-preservation capabilities.
+The native Morse Micro SDIO transport supports the separate register and
+bulk address windows, checked transfers across 64 KiB boundaries and
+hosted ELF32 firmware staging into chip-approved RAM ranges. It recognizes
+the vendor's SDIO identifier, invalidates the window cache after transport
+failures and accepts only validated loadable segments. A simulated
+two-function device passed native firmware staging and recovery tests.
 Physical WPA3/OWE association, 320 MHz operation, BIP-GMAC interoperability,
 multi-link association, per-link keys, channel contexts and actual scheduled
-driver link transitions, regional power policies and a complete native HaLow
-MAC/firmware radio driver remain under development.
+driver link transitions, regional power policies, HaLow MAC, board
+calibration, chip-specific boot and firmware security verification remain
+under development.
 [GMAC definition](https://csrc.nist.gov/pubs/sp/800/38/d/final),
 [Morse Micro HaLow driver](https://github.com/MorseMicro/morse_driver).
 [FreeBSD wireless status](https://www.freebsd.org/status/report-2026-07-2026-09/lkpi-wireless/),
@@ -905,8 +955,8 @@ sudo btgatt -b -n ubt0hci 01:23:45:67:89:ab serve abcd
 sudo btgatt -r -b -n ubt0hci 70:81:94:0d:fb:aa hid-input
 ```
 
-Workstation Settings provides LE pairing, bonded input and LE Audio playback
-and microphone launchers.
+Workstation Settings provides LE pairing, bonded input and LE Audio playback,
+microphone and duplex headset launchers.
 `btgatt hid-input` creates a privileged virtual HID transport and delivers
 validated reports to native FreeBSD HID drivers and evdev input devices.
 Two independent reports reached separate native mouse collections in a
@@ -936,19 +986,25 @@ btiso selftest
 ```
 
 For an already bonded LE Audio peripheral, use the new desktop launcher from
-the signed-in Plasma session. It selects a compatible mono LC3 configuration,
+the signed-in Plasma session. It selects a compatible mono or stereo LC3 configuration,
 uses the remote PACS available contexts and ASE QoS preferences, creates the
 CIG and CIS, and verifies the configured QoS before starting PCM transport.
+Duplex uses one CIS with independent transmit and receive codec formats.
+Automatic stereo playback selects a single ASE advertising front-left and
+front-right locations with both channels available in a codec frame block.
 
 ```sh
 desktop-leaudio ubt0hci 01:23:45:67:89:ab --direction playback --default
 desktop-leaudio ubt0hci 01:23:45:67:89:ab --direction capture --default
+desktop-leaudio ubt0hci 01:23:45:67:89:ab --direction duplex --default --reconnect
 ```
 
-Run either direction as needed. Use `--random` for the current private address
+Select playback, capture or duplex as needed. Use `--random` for the current private address
 of a bonded random-address device and `--context game` or `--context
 conversational` when supported by the endpoint. Explicit `--just-works`
-allows reuse of a previously established Just Works bond. The authenticated
+allows reuse of a previously established Just Works bond. With `--reconnect`,
+the controller looks up the current advertising address against the original
+bond identity and retries connection with a bounded backoff. The authenticated
 controller process reserves and releases the native stream resources. A
 private local socket carries PCM to the unprivileged PipeWire session, which
 publishes a real Audio/Sink or Audio/Source node for WirePlumber and Plasma's
@@ -969,14 +1025,16 @@ sudo btiso ubt0hci <cis-handle> rx 48000 10000 80 |
 ```
 
 The manual examples assume a negotiated mono 48 kHz, 10 ms, 80-octet LC3 stream.
-Automatic bonded-device discovery and reconnect, concurrent stereo/duplex
-streams, broadcast audio, physical pairing, controller resolving-list
+Physical bonded-device discovery and reconnect, stereo/duplex interoperability
+with actual headsets, broadcast audio, physical pairing, controller resolving-list
 integration, peripheral-side advertising and listening, and Bluetooth 7.0
 HDT/encryption and USB ISO radio validation remain open. Native regressions
 passed the real FreeBSD HCI/Netgraph transport,
 PACS/ASCS framing, end-to-end native PCM-to-ISO-to-PCM transport with a lost
 SDU, and LC3 encoding, decoding and loss concealment at five sample rates and
-both standard durations.
+both standard durations. A stereo duplex native HCI fixture passed concurrent
+PCM transfer, ISO fragmentation and EOF recovery. Desktop negotiation tests
+passed the duplex configuration and private-address rediscovery.
 The classic HID daemon also accepts an empty initial configuration. The installer
 creates it when absent, and the native pairing utility can initialize it before
 writing the first device descriptor.

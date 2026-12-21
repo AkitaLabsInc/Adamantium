@@ -14,14 +14,21 @@ class FakeASCS:
         self.wrong_qos = wrong_qos
         self.ready = True
         self.handle = 12
-        role = "sink" if direction == "playback" else "source"
-        self.endpoints = {1: role}
-        self.states = {1: leaudio.IDLE}
-        self.contexts = {role: 7}
-        self.capabilities = {role: [(0x80, 3, 1, 75, 100, 1)]}
-        self.preferences = {1: {"framing": 0, "phy": 3, "rtn": 5, "latency": 20,
-                                "delay-min": 20000, "delay-max": 60000,
-                                "preferred-min": 30000, "preferred-max": 50000}}
+        roles = {"playback": ("sink",), "capture": ("source",), "duplex": ("sink", "source")}[direction]
+        self.endpoints = dict(enumerate(roles, 1))
+        self.states = {ase: leaudio.IDLE for ase in self.endpoints}
+        self.contexts = {role: 7 for role in roles}
+        self.capabilities = {role: [(0x80, 3, 1, 75, 100, 1)] for role in roles}
+        self.locations = {}
+        if direction == "duplex":
+            self.capabilities["sink"] = [(0x80, 3, 3, 75, 100, 2)]
+            self.locations["sink"] = 3
+        self.preferences = {
+            ase: {"framing": 0, "phy": 3, "rtn": 5, "latency": 20,
+                  "delay-min": 20000, "delay-max": 60000,
+                  "preferred-min": 30000, "preferred-max": 50000}
+            for ase in self.endpoints
+        }
         self.qos = {}
         self.process = Mock()
         self.process.poll.return_value = None
@@ -45,7 +52,7 @@ class FakeASCS:
         elif name == "start":
             self.states[ase] = leaudio.STREAMING
         elif name == "disable":
-            self.states[ase] = leaudio.QOS if self.direction == "playback" else leaudio.DISABLING
+            self.states[ase] = leaudio.QOS if self.endpoints[ase] == "sink" else leaudio.DISABLING
         elif name == "stop":
             self.states[ase] = leaudio.QOS
 
@@ -65,6 +72,8 @@ class AudioRouteTests(unittest.TestCase):
         self.assertEqual((preset.rate, preset.duration, preset.octets), (16000, 10000, 40))
         with self.assertRaises(leaudio.AudioError):
             leaudio.select_preset([(0x80, 3, 2, 75, 100, 1)])
+        stereo = leaudio.select_preset([(0x80, 3, 2, 75, 100, 2)], 2)
+        self.assertEqual(stereo.octets, 90)
         qos = leaudio.select_qos(preset, {"framing": 0, "phy": 2, "rtn": 1, "latency": 15,
                                         "delay-min": 50000, "delay-max": 60000,
                                         "preferred-min": 51000, "preferred-max": 55000}, 3)
@@ -83,6 +92,11 @@ class AudioRouteTests(unittest.TestCase):
             self.args("capture"), {"rate": 16000, "duration": 10000})
         self.assertEqual(media_class, "Audio/Source")
         self.assertIn("--playback", command)
+        name, media_class, command = leaudio.pipewire_command(
+            self.args("duplex"), {"rate": 48000, "duration": 7500, "channels": 2}, "playback")
+        self.assertEqual(media_class, "Audio/Sink")
+        self.assertIn("--channels=2", command)
+        self.assertIn("--channel-map=FL,FR", command)
 
     def exercise_route(self, direction, wrong_qos=False):
         events = []
@@ -97,7 +111,7 @@ class AudioRouteTests(unittest.TestCase):
             if command == "le_set_cig_parameters":
                 self.assertEqual(values[0], 2)
                 return "CIG 2 CIS 0 handle 0x60\n"
-            if command == "le_setup_iso_path" and direction == "playback":
+            if command == "le_setup_iso_path" and values[-1] == "tx":
                 session.states[1] = leaudio.STREAMING
             return ""
 
@@ -107,32 +121,61 @@ class AudioRouteTests(unittest.TestCase):
         iso.returncode = 0
         with patch.object(leaudio, "ASCS", return_value=session), \
              patch.object(leaudio, "checked_command", return_value="0\n1\n"), \
-             patch.object(leaudio.subprocess, "Popen", return_value=iso):
+             patch.object(leaudio.subprocess, "Popen", return_value=iso) as launch:
             if wrong_qos:
                 with self.assertRaises(leaudio.AudioError):
                     route.run()
             else:
                 route.run()
                 stream.sendall.assert_called_once()
-                self.assertEqual(json.loads(stream.sendall.call_args.args[0])["rate"], 48000)
+                negotiated = json.loads(stream.sendall.call_args.args[0])
+                if direction == "duplex":
+                    self.assertEqual(negotiated["playback"]["channels"], 2)
+                    self.assertEqual(negotiated["capture"]["channels"], 1)
+                    self.assertEqual(session.qos[1]["sdu"], 180)
+                    self.assertEqual(session.qos[2]["sdu"], 90)
+                    self.assertEqual(launch.call_args.args[0][3:],
+                                     ["duplex", "48000", "7500", "90", "2",
+                                      "48000", "7500", "90", "1"])
+                else:
+                    self.assertEqual(negotiated["rate"], 48000)
             route.close()
         self.assertIn(("hci", "le_remove_cig", 2), events)
         if wrong_qos:
             self.assertFalse(any(event[1] == "le_create_cis" for event in events))
             stream.sendall.assert_not_called()
         else:
-            self.assertIn(("hci", "le_remove_iso_path", 96, "tx" if direction == "playback" else "rx"), events)
+            if direction in ("duplex", "playback"):
+                self.assertIn(("hci", "le_remove_iso_path", 96, "tx"), events)
+            if direction in ("duplex", "capture"):
+                self.assertIn(("hci", "le_remove_iso_path", 96, "rx"), events)
             self.assertIn(("hci", "disconnect", 96, 19), events)
-            self.assertEqual(any(event[1] == "start" for event in events), direction == "capture")
-            self.assertEqual(any(event[1] == "stop" for event in events), direction == "capture")
+            self.assertEqual(any(event[1] == "start" for event in events), direction != "playback")
+            self.assertEqual(any(event[1] == "stop" for event in events), direction != "playback")
         self.assertEqual(events[-1], ("ascs", "close"))
 
     def test_playback_and_capture_negotiation(self):
         self.exercise_route("playback")
         self.exercise_route("capture")
+        self.exercise_route("duplex")
 
     def test_rejects_changed_remote_qos(self):
         self.exercise_route("playback", wrong_qos=True)
+
+    def test_rediscover_private_bond(self):
+        args = self.args()
+        args.random = True
+        args.bond_id = "112233445566-1-aabbccddeeff"
+        reports = ("    BD_ADDR 00:11:22:33:44:55\n"
+                   "    Address type: Public Device Address\n"
+                   "    BD_ADDR 41:11:22:33:44:55\n"
+                   "    Address type: Random Device Address\n")
+        with patch.object(leaudio, "checked_command", return_value=reports), \
+             patch.object(leaudio, "resolve_bond", side_effect=[None, args.bond_id]) as resolve:
+            leaudio.rediscover_peer(args)
+        self.assertEqual(args.address, "41:11:22:33:44:55")
+        self.assertTrue(args.random)
+        self.assertEqual(resolve.call_count, 2)
 
 
 if __name__ == "__main__":

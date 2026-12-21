@@ -167,6 +167,11 @@ wifi)
 			exit 0
 		fi
 		ifconfig -g wlan | grep -Fxq "$3" || fail 'select a current wireless interface'
+		if [ "$2" = scan ] && [ "$(timeout 3 wpa_cli -i "$3" ping 2>/dev/null)" = PONG ]; then
+			[ "$(timeout 45 wpa_cli -i "$3" scan_wait 30)" = OK ] ||
+			    fail "scan did not complete on $3"
+			exec wpa_cli -i "$3" scan_results
+		fi
 		if [ "$2" = scan ] || [ "$2" = scan6 ]; then
 			exec ifconfig -v "$3" "$2"
 		fi

@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause
+"""Add verified offline firmware and package archives to a release disc tree."""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path, PurePosixPath
+import shutil
+import stat
+import subprocess
+import tempfile
+
+
+class Disc:
+    def __init__(self, root):
+        self.root = root
+        self.metalog = root / "METALOG"
+        self.entries = {line.split()[0] for line in self.metalog.read_text().splitlines() if line.startswith(".")}
+        self.pending = []
+
+    def directory(self, relative):
+        if relative == Path("."):
+            return
+        self.directory(relative.parent)
+        target = self.root / relative
+        target.mkdir(exist_ok=True)
+        self.metadata(relative, "dir", 0o755)
+
+    def metadata(self, relative, kind, mode, extra=""):
+        name = "./" + relative.as_posix()
+        if name in self.entries:
+            return
+        self.entries.add(name)
+        self.pending.append(f"{name} type={kind} uname=root gname=wheel mode={mode:04o}{extra}\n")
+
+    def copy(self, source, relative, mode=None):
+        self.directory(relative.parent)
+        target = self.root / relative
+        if source.is_symlink():
+            link = source.readlink()
+            if link.is_absolute() or ".." in link.parts:
+                raise ValueError(f"Unsafe firmware package link {relative}")
+            if not target.is_symlink() and not target.exists():
+                target.symlink_to(link)
+            elif not target.is_symlink() or target.readlink() != link:
+                raise ValueError(f"Conflicting firmware link {relative}")
+            self.metadata(relative, "link", 0o755, f" link={link.as_posix()}")
+        elif source.is_file():
+            mode = mode if mode is not None else stat.S_IMODE(source.stat().st_mode)
+            if target.exists() or target.is_symlink():
+                if target.is_symlink() or target.read_bytes() != source.read_bytes():
+                    raise ValueError(f"Conflicting firmware file {relative}")
+            else:
+                shutil.copyfile(source, target)
+                target.chmod(mode)
+            self.metadata(relative, "file", mode, f" size={source.stat().st_size}")
+
+    def finish(self):
+        with self.metalog.open("a") as log:
+            log.writelines(self.pending)
+
+
+def stage(root, packages):
+    disc = Disc(root)
+    bundle = json.loads((packages / "packages.json").read_text())
+    destination = Path("usr/freebsd-firmware")
+    disc.directory(destination)
+    manifest = []
+    paths = ("boot/firmware", "boot/modules", "boot/loader.conf.d",
+             "usr/local/share/iwmbt-firmware", "usr/local/share/certs",
+             "usr/local/share/licenses", "usr/local/sbin/pkg-static", "usr/local/sbin/pkg")
+    for entry in bundle["packages"]:
+        archive = packages / entry["file"]
+        if hashlib.sha256(archive.read_bytes()).hexdigest() != entry["sha256"]:
+            raise ValueError(f"Package checksum failed for {archive.name}")
+        manifest.append(f"{entry['name']}\t{archive.name}\t{entry['sha256']}\n")
+        disc.copy(archive, destination / archive.name, 0o644)
+        # Extract verified packages in a private directory first. Only the
+        # selected firmware, licence and bootstrap payloads enter the ISO.
+        names = subprocess.check_output(["bsdtar", "-tf", str(archive)], text=True).splitlines()
+        if any(".." in PurePosixPath(name).parts for name in names):
+            raise ValueError(f"Unsafe package path in {archive.name}")
+        with tempfile.TemporaryDirectory(dir=packages) as directory:
+            subtree = Path(directory)
+            subprocess.run(["bsdtar", "-xf", str(archive), "-C", directory, "--no-same-owner"],
+                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            for name in paths:
+                source = subtree / name
+                if source.is_dir():
+                    for file in sorted(source.rglob("*")):
+                        if file.is_file() or file.is_symlink():
+                            disc.copy(file, file.relative_to(subtree))
+                elif source.is_file() or source.is_symlink():
+                    disc.copy(source, Path(name))
+    with tempfile.TemporaryDirectory(dir=packages) as directory:
+        temporary = Path(directory) / "MANIFEST"
+        temporary.write_text("".join(manifest))
+        disc.copy(temporary, destination / "MANIFEST", 0o644)
+    disc.copy(packages / "packages.json", destination / "packages.json", 0o644)
+    source = Path(__file__).resolve().parents[2] / "usr.sbin/bsdinstall/desktop/wifi-loader.conf"
+    disc.copy(source, Path("boot/loader.conf.d/zz-desktop-wireless.conf"), 0o644)
+    # A source-only cross build may lack certctl's generated trust link.
+    certificate = root / "etc/ssl/cert.pem"
+    if not certificate.exists() and not certificate.is_symlink():
+        disc.directory(Path("etc/ssl"))
+        certificate.symlink_to("/usr/local/share/certs/ca-root-nss.crt")
+        disc.metadata(Path("etc/ssl/cert.pem"), "link", 0o755,
+                      " link=/usr/local/share/certs/ca-root-nss.crt")
+    disc.finish()
+    print(f"Staged {len(manifest)} verified packages and wireless firmware on {root}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("disc_root", type=Path)
+    parser.add_argument("package_directory", type=Path)
+    args = parser.parse_args()
+    stage(args.disc_root.resolve(), args.package_directory.resolve())
+
+
+if __name__ == "__main__":
+    main()

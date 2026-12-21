@@ -28,6 +28,8 @@
 #            NOPKGBASE is set.
 #  PORTSDIR: location of ports tree to distribute (default: /usr/ports)
 #  XTRADIR:  xtra-bits-dir argument for <arch>/mkisoimages.sh
+#  DESKTOP_FIRMWARE_DIR: optional verified package bundle produced by
+#            tools/fetch-desktop-firmware.py for offline wireless setup.
 #  NOPKG:    if set, do not distribute third-party packages
 #  NOPORTS:  if set, do not distribute ports tree
 #  NOSRC:    if set, do not distribute source tree
@@ -293,6 +295,10 @@ disc1:
 	echo "./etc/sysctl.conf type=file uname=root gname=wheel mode=0644" >> ${.TARGET}/METALOG
 	echo "./boot/loader.conf type=file uname=root gname=wheel mode=0644" >> ${.TARGET}/METALOG
 	echo "./etc/rc.local type=file uname=root gname=wheel mode=0644" >> ${.TARGET}/METALOG
+.if defined(DESKTOP_FIRMWARE_DIR) && !empty(DESKTOP_FIRMWARE_DIR)
+	python3 ${.CURDIR}/tools/stage-desktop-firmware.py \
+	    ${.OBJDIR}/${.TARGET} ${DESKTOP_FIRMWARE_DIR:Q}
+.endif
 	touch ${.TARGET}
 
 bootonly:

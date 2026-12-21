@@ -34,7 +34,6 @@ BSDCFG_SHARE="/usr/share/bsdconfig"
 . $BSDCFG_SHARE/common.subr || exit 1
 
 INTERFACES=""
-BSDDIALOG_ITEMS=""
 
 : ${BSDDIALOG_OK=0}
 : ${BSDDIALOG_CANCEL=1}
@@ -45,27 +44,47 @@ BSDDIALOG_ITEMS=""
 
 for IF in `ifconfig -l`; do
 	test "$IF" = "lo0" && continue
-	(ifconfig -g wlan | egrep -wq $IF) && continue
+	(ifconfig -g wlan | grep -Fxq "$IF") && continue
 	INTERFACES="$INTERFACES $IF"
 done
 
 WIRELESS_INTERFACES="$(sysctl -in net.wlan.devices)"
 INTERFACES="$INTERFACES${WIRELESS_INTERFACES:+ }$WIRELESS_INTERFACES"
 is_wireless_if() {
-	for IF in $(sysctl -in net.wlan.devices); do
-		if [ $IF = $1 ]; then
+	local candidate
+	for candidate in $(sysctl -in net.wlan.devices); do
+		if [ "$candidate" = "$1" ]; then
 			return 0
 		fi
 	done
 	return 1
 }
 
-for IF in $INTERFACES; do
-	DESC=`sysctl -n dev.$(echo $IF | sed -E 's/([[:alnum:]]*)([[:digit:]])/\1.\2/').%desc`
-	BSDDIALOG_ITEMS="$BSDDIALOG_ITEMS $IF \"$DESC\""
-done
+if [ -z "$WIRELESS_INTERFACES" ] && [ -n "$BSDINSTALL_CONFIGCURRENT" ]; then
+	# The release media carries the firmware. Give devmatch a chance to
+	# attach a module before presenting the network choices.
+	if fwget -n -q pci usb 2>/dev/null | grep -q '^wifi-firmware-'; then
+		service devmatch quietstart >/dev/null 2>&1 || :
+		WIRELESS_INTERFACES=$(sysctl -in net.wlan.devices)
+		INTERFACES="$INTERFACES${WIRELESS_INTERFACES:+ }$WIRELESS_INTERFACES"
+	fi
+fi
 
-if [ -z "$INTERFACES" ]; then
+set --
+for IF in $INTERFACES; do
+	driver=${IF%%[0-9]*}
+	unit=${IF#"$driver"}
+	DESC=$(sysctl -n "dev.$driver.$unit.%desc" 2>/dev/null) || DESC=
+	if is_wireless_if "$IF"; then
+		DESC="Wireless adapter${DESC:+ - $DESC}"
+	fi
+	set -- "$@" "$IF" "$DESC"
+done
+if [ -n "$BSDINSTALL_CONFIGCURRENT" ]; then
+	set -- "$@" @detect 'Detect network hardware again'
+fi
+
+if [ "$#" -eq 0 ]; then
 	bsddialog --backtitle "$OSNAME Installer" \
 	    --title 'Network Configuration' \
 	    --msgbox 'No network interfaces present to configure.' 0 0
@@ -73,35 +92,55 @@ if [ -z "$INTERFACES" ]; then
 fi
 
 exec 5>&1
-INTERFACE=$(echo $BSDDIALOG_ITEMS | xargs -o bsddialog \
+INTERFACE=$(bsddialog \
     --backtitle "$OSNAME Installer" --title 'Network Configuration' \
     --ok-label 'Auto' --extra-button --extra-label 'Manual' \
-    --menu 'Please select a network interface and configuration mode:' 0 0 0 2>&1 1>&5)
-# xargs collapses exit codes to 0/1 (ignoring signals and 255), so exploit
-# bsddialog output being empty when cancelling to distinguish Manual (Extra)
-# from Cancel.
-if [ $? -eq $BSDDIALOG_OK ]; then
-	AUTO=auto
-else
-	if [ -z "$INTERFACE" ]; then
-		exit 1
-	fi
-	AUTO=
-fi
+    --menu 'Select a network interface and configuration mode.' 0 0 0 "$@" 2>&1 1>&5)
+result=$?
+case "$result" in
+$BSDDIALOG_OK) AUTO=auto ;;
+$BSDDIALOG_EXTRA) AUTO= ;;
+*) exit 1 ;;
+esac
 exec 5>&-
+if [ "$INTERFACE" = @detect ]; then
+	service devmatch quietstart >/dev/null 2>&1 || :
+	sleep 2
+	exec "$0"
+fi
 
 : > $BSDINSTALL_TMPETC/._rc.conf.net
 
 IFCONFIG_PREFIX=""
 if is_wireless_if $INTERFACE; then
-	NEXT_WLAN_IFACE=wlan0	# XXX
-	sysrc -f $BSDINSTALL_TMPETC/._rc.conf.net wlans_$INTERFACE="$NEXT_WLAN_IFACE"
-	IFCONFIG_PREFIX="WPA "
-	if [ ! -z $BSDINSTALL_CONFIGCURRENT ]; then
-		ifconfig $NEXT_WLAN_IFACE create wlandev $INTERFACE
-		ifconfig $NEXT_WLAN_IFACE up
+	# Reuse a station interface belonging to the selected radio. Other
+	# adapters may already own wlan0, especially after a cancelled attempt.
+	NEXT_WLAN_IFACE=
+	for child in $(ifconfig -g wlan 2>/dev/null); do
+		parent=$(ifconfig -v "$child" | awk '/parent interface:/ {print $NF; exit}')
+		if [ "$parent" = "$INTERFACE" ]; then
+			NEXT_WLAN_IFACE=$child
+			break
+		fi
+	done
+	if [ -z "$NEXT_WLAN_IFACE" ]; then
+		unit=0
+		while ifconfig "wlan$unit" >/dev/null 2>&1; do unit=$((unit + 1)); done
+		NEXT_WLAN_IFACE=wlan$unit
 	fi
-	bsdinstall wlanconfig $NEXT_WLAN_IFACE || exec $0
+	sysrc -f "$BSDINSTALL_TMPETC/._rc.conf.net" "wlans_$INTERFACE=$NEXT_WLAN_IFACE"
+	IFCONFIG_PREFIX="WPA "
+	if [ -n "$BSDINSTALL_CONFIGCURRENT" ]; then
+		if ! ifconfig "$NEXT_WLAN_IFACE" >/dev/null 2>&1; then
+			if ! ifconfig "$NEXT_WLAN_IFACE" create wlandev "$INTERFACE" wlanmode sta; then
+				bsddialog --backtitle "$OSNAME Installer" --title 'Wireless Network' \
+				    --msgbox 'The wireless interface could not be created. Check the firmware and try again.' 0 0
+				exec "$0"
+			fi
+		fi
+		ifconfig "$NEXT_WLAN_IFACE" up || exec "$0"
+	fi
+	bsdinstall wlanconfig "$NEXT_WLAN_IFACE" || exec "$0"
 	INTERFACE="$NEXT_WLAN_IFACE"
 fi
 

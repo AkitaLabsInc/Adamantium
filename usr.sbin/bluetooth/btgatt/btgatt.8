@@ -92,7 +92,7 @@
 .Op Fl rj
 .Op Fl t Ar seconds
 .Ar remote-address
-.Cm audio-info | audio-session
+.Cm audio-info | audio-session | resolve-bond
 .Sh DESCRIPTION
 The
 .Nm
@@ -167,6 +167,12 @@ Pairing and bond management require administrative privileges.
 The
 .Cm forget
 command removes the selected local bond.
+The
+.Cm resolve-bond
+command resolves an advertised address against existing bond records and
+prints the stable local bond identifier.
+It requires administrative privileges and the saved authentication policy.
+It does not establish a new bond.
 .Pp
 The
 .Cm serve
@@ -209,7 +215,7 @@ remote codec QoS preferences and configured ASE QoS parameters.
 Audio sessions on the same HCI controller are serialized.
 The available command forms are:
 .Bd -literal -offset indent
-codec ASE frequency-code duration-code octets PHY
+codec ASE frequency-code duration-code octets PHY [location-mask]
 qos ASE CIG CIS interval-us framing PHY SDU RTN latency-ms delay-us
 enable ASE audio-context-mask
 start ASE
@@ -221,7 +227,9 @@ quit
 .Pp
 Codec frequency codes 1, 3, 5, 6 and 8 represent 8, 16, 24, 32 and 48 kHz.
 Duration codes 0 and 1 represent 7.5 and 10 ms.
-The commands configure one LC3 frame per SDU.
+The commands configure one LC3 frame per channel in each SDU.
+The optional location mask 3 selects front-left and front-right channels
+for a stereo ASE advertising that capability.
 The QoS configuration must agree with the CIG parameters used by
 .Xr hccontrol 8 .
 Source ASEs use the start and stop commands for the receiver-ready procedures.

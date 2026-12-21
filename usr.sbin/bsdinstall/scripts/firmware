@@ -98,6 +98,16 @@ dialog_menu_main()
 f_dialog_title "$msg_freebsd_firmware_installation"
 f_dialog_backtitle "$msg_freebsd_installer"
 
+. "$(dirname "$0")/offline-firmware.subr" || exit 1
+if offline_firmware_available; then
+	# pkg and the HTTPS trust bundle are also useful when the system has
+	# no network yet. The media contains their verified package archives.
+	if ! offline_firmware_bootstrap "$BSDINSTALL_CHROOT"; then
+		f_show_err "Unable to initialize the offline package installer."
+		exit 1
+	fi
+fi
+
 # Gather the firmware files and present them to the user
 dialog_menu_main || f_die
 f_dialog_menutag_fetch selected
@@ -118,6 +128,9 @@ ${DIALOG} --title "$DIALOG_TITLE" --backtitle "$DIALOG_BACKTITLE" \
 pkg_install_fail=
 # Install each of the selected firmware packages
 for fw in ${selected}; do
+	if offline_firmware_available && offline_firmware_install "$BSDINSTALL_CHROOT" "$fw"; then
+		continue
+	fi
 	# We install one at a time in case one is not avail.
 	# pkg-install.8 needs an option to skip unavail.
 	ASSUME_ALWAYS_YES=YES chroot $BSDINSTALL_CHROOT pkg install -qy ${fw}

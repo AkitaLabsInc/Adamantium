@@ -22,11 +22,26 @@ results required before declaring the workstation production-ready.
   management frames, BLE bond reuse and private-address resolution, actual
   evdev HID delivery, connected HCI ISO and LC3 PCM exchange, configured CIG
   tracking, versioned native scan timing and a simulated multi-function
-  LinuxKPI SDIO card. Pass 51 desktop Python regressions on CachyOS, including
+  LinuxKPI SDIO card. Pass 52 desktop Python regressions on CachyOS, including
   LE Audio route negotiation and the full acceptance report evaluator.
 - [x] Publish playback and capture LE Audio nodes in real PipeWire and
   WirePlumber, select them automatically and exchange nonzero PCM with
   application streams in an isolated local audio session.
+- [x] Build the complete amd64 GENERIC module set and base system with CA
+  certificates. Create the workstation installer with verified offline
+  packages for wireless firmware, Intel Bluetooth, pkg and certificate trust.
+  Boot the installation medium through UEFI to the installer welcome menu
+  in QEMU/KVM. Verify the bundled firmware, package bootstrap, certificate
+  trust, modern radio loader setting and native WPA PSK derivation.
+- [x] Install the workstation test ISO onto a fresh GPT/UFS VirtIO disk
+  in an EFI Q35 KVM guest. Verify checksums, extract the base and kernel
+  distribution sets, bootstrap pkg and CA roots offline, install the
+  AX201/AX1650i and Intel Bluetooth firmware archives, and reboot from the
+  installed EFI disk with the firmware and desktop radio settings persisted.
+- [x] Run the installed ISO's native bhyve and VMM under nested KVM with
+  outer APICv disabled. Verify remote shared-memory access, boot the
+  CachyOS 7.3.9 kernel fixture with two vCPUs, and pass its VirtIO disk
+  read/write/flush, network ICMP, memory and guest shutdown checks.
 - [x] Exercise software S4 with the modern VirtIO and PCI NVMe transports in
   disposable EFI Q35 KVM guests, including 512-byte and 4 KiB NVMe namespaces,
   CAM nda and legacy nvd, and fresh filesystem writes after power restoration.
@@ -44,9 +59,9 @@ results required before declaring the workstation production-ready.
   below, including a 6 GHz/320 MHz MLO-capable adapter and access point, HaLow
   radio, LE Audio endpoints and a Core 7.0 controller. Test repeated wake and
   interrupted power with IOMMU enabled and real PCI/USB devices.
-- [ ] Complete the guest OS, GPU, VR and measured latency acceptance matrix
-  below. Build and verify beta installation and upgrade media from the synced
-  source and companion vm-bhyve revision.
+- [ ] Complete the installed guest OS, GPU, VR and measured latency
+  acceptance matrix below. Validate physical installation and upgrade
+  media with the synced source and companion vm-bhyve revision.
 
 ## Bhyve devices and latency
 
@@ -461,14 +476,32 @@ results required before declaring the workstation production-ready.
 - [x] Match supported Intel USB Bluetooth devices to `iwmbt-firmware` in
   `fwget`; install detected PCI and USB firmware for existing desktop hosts.
   Verify duplicate firmware requests collapse and unknown IDs are excluded.
+- [x] Carry current firmware for Intel, Realtek, MediaTek and Qualcomm
+  devices on workstation releases. Install detected firmware archives with
+  checksum verification, including unattended installations. Use actual
+  supplicant scan completion events, explicit security modes, safely encoded
+  credentials, regulatory and compatibility controls, and verified association
+  before saving the installation's wireless configuration. Exercise the
+  actual installation ISO's hostapd, wpa_supplicant and scan completion CLI
+  through a simulated WPA2/CCMP AP and station with a completed association.
+- [x] Parse secondary-link MLO association response capabilities, status,
+  addresses, beacon timing, DTIM and BSS parameter change counters.
+  Reject inconsistent MLD/link identities, exclude refused links and
+  compute preparation deadlines from the advertised switch time and scan
+  age. Exercise malformed responses and wrapped timestamps in FreeBSD.
+- [x] Implement native Morse SDIO address-window transfers and bounded
+  hosted ELF32 firmware staging. Verify that all file-backed load segments
+  fit approved RAM, handle the aperture boundary and invalidate cached
+  windows on error. Pass native simulated two-function transport and
+  firmware-load regressions.
 - [ ] Physical WPA3 H2E and enterprise association at 6 GHz, full PMF
   interoperability including BIP-GMAC, SA Query initiation, OWE and regulatory
   power policies beyond LPI. Validate 320 MHz EHT on physical Wi-Fi 7 hardware.
 - [ ] Complete MLO association, per-link keys and address mapping, channel
   contexts, traffic-to-link negotiation and actual scheduled link transitions
   and simultaneous-link data-path state in radio drivers.
-- [ ] Port and validate a native HaLow radio driver with S1G association, MAC,
-  aggregation, firmware and regional regulatory support. Add physical CAM
+- [ ] Complete native HaLow S1G association, MAC, aggregation, chip-specific
+  boot and security verification, board calibration and regional regulatory support. Add physical CAM
   SDIO controller interrupt notification, host power management and repeat
   the transport tests with a supported HaLow device.
 - [x] GEOM partition management GUI with disk layout, free extents and
@@ -513,10 +546,16 @@ results required before declaring the workstation production-ready.
   mono LC3 playback or capture stream and manage its CIS, ISO path and CIG
   lifecycle. Publish a PipeWire sink/source in the unprivileged Plasma session
   with WirePlumber default routing and authenticated native device control.
+- [x] Negotiate a two-channel LC3 ASE and concurrent playback/capture over
+  one CIS, publish both desktop audio endpoints, and match rediscovered
+  private addresses to the original authenticated bond. Pass native stereo
+  duplex PCM/ISO fragmentation and cleanup, and desktop duplex negotiation
+  and bond rediscovery regressions. Exchange concurrent stereo playback and
+  microphone PCM through the real PipeWire/WirePlumber graph in isolation.
 - [ ] Complete physical LE pairing/bond reuse and HID input with real devices,
   peripheral advertising and listening, controller resolving-list integration
-  and automatic rediscovery/reconnect, Secure Simple Pairing, stereo/duplex
-  and broadcast audio, physical WirePlumber LE Audio routing with a supported
+  and physical rediscovery/reconnect, Secure Simple Pairing, physical
+  stereo/duplex and broadcast audio, physical WirePlumber LE Audio routing with a supported
   peripheral, Bluetooth 7.0 HDT/encryption and ISO USB radio validation,
   DualSense full features and reliable reconnect on wake.
 - [ ] Audio backend testing and improvements for USB audio, multiple channels,

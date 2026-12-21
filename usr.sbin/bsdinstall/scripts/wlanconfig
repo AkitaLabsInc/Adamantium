@@ -27,54 +27,181 @@
 #
 #
 ############################################################ INCLUDES
-
 BSDCFG_SHARE="/usr/share/bsdconfig"
-. $BSDCFG_SHARE/common.subr || exit 1
-f_include $BSDCFG_SHARE/dialog.subr
+. "$BSDCFG_SHARE/common.subr" || exit 1
+f_include "$BSDCFG_SHARE/dialog.subr"
 f_dialog_backtitle "$OSNAME Installer"
+. "$(dirname "$0")/wlanconfig.subr" || exit 1
 
-############################################################ FUNCTIONS
+umask 077
+WLAN_IFACE=${1:-}
+case "$WLAN_IFACE" in
+wlan[0-9]*) case "${WLAN_IFACE#wlan}" in *[!0-9]*) exit 1 ;; esac ;;
+*) exit 1 ;;
+esac
+[ "$#" -eq 1 ] && [ -d "${BSDINSTALL_TMPETC:-}" ] || exit 1
+if [ -n "${BSDINSTALL_CONFIGCURRENT:-}" ]; then
+	ifconfig -g wlan | grep -Fxq "$WLAN_IFACE" || exit 1
+fi
+WLAN_TARGET="$BSDINSTALL_TMPETC/wpa_supplicant.conf"
+WLAN_LIVE="$BSDINSTALL_TMPETC/.wpa-$WLAN_IFACE.conf"
+WLAN_PID="$BSDINSTALL_TMPETC/.wpa-$WLAN_IFACE.pid"
+WLAN_MODE=${BSDINSTALL_WIFI_MODE:-$(kenv -q desktop.wifi.mode 2>/dev/null || :)}
+case "$WLAN_MODE" in modern|compatible|legacy) ;; *) WLAN_MODE=modern ;; esac
+WLAN_MODE_ARGS=
+WLAN_REG_ARGS=
+WLAN_CANDIDATE=
+WLAN_CA=
+if [ -r "$BSDINSTALL_TMPETC/rc.conf.net.wlan" ]; then
+	WLAN_REG_ARGS=$(sysrc -n -f "$BSDINSTALL_TMPETC/rc.conf.net.wlan" \
+	    "create_args_$WLAN_IFACE" 2>/dev/null | awk '
+	    { for (i = 1; i < NF; i++) if (($i == "country" || $i == "regdomain") &&
+		$(i + 1) ~ /^[A-Za-z0-9_-]+$/) { printf "%s%s %s", sep, $i, $(i + 1); sep = " " } }')
+fi
+
+cleanup()
+{
+	[ -z "$WLAN_CANDIDATE" ] || rm -f "$WLAN_CANDIDATE"
+	[ -z "$WLAN_CA" ] || rm -f "$WLAN_CA"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+wifi_cli()
+{
+	case "$1" in
+	scan_wait) timeout 45 wpa_cli -i "$WLAN_IFACE" "$@" ;;
+	*) timeout 5 wpa_cli -i "$WLAN_IFACE" "$@" ;;
+	esac
+}
+
+wifi_ok()
+{
+	[ "$(wifi_cli "$@" 2>/dev/null)" = OK ]
+}
+
+message()
+{
+	$DIALOG --backtitle "$DIALOG_BACKTITLE" --title 'Wireless Network' \
+	    --msgbox "$1" 0 0
+}
+
+input()
+{
+	$DIALOG --backtitle "$DIALOG_BACKTITLE" --title 'Wireless Network' \
+	    --inputbox "$1" 0 0 "${2:-}" 2>&1 >&$DIALOG_TERMINAL_PASSTHRU_FD
+}
+
+password()
+{
+	$DIALOG --backtitle "$DIALOG_BACKTITLE" --title 'Wireless Network' \
+	    --insecure --passwordbox "$1" 0 0 2>&1 >&$DIALOG_TERMINAL_PASSTHRU_FD
+}
+
+owned_supplicant()
+{
+	local pid command
+	[ -r "$WLAN_PID" ] || return 1
+	pid=$(cat "$WLAN_PID")
+	case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+	command=$(ps -p "$pid" -o command= 2>/dev/null) || return 1
+	case "$command" in
+	*wpa_supplicant*"$WLAN_IFACE"*"$WLAN_LIVE"*) return 0 ;;
+	esac
+	return 1
+}
+
+start_supplicant()
+{
+	if [ "$(wifi_cli ping 2>/dev/null)" = PONG ]; then
+		if [ -n "${BSDINSTALL_CONFIGCURRENT:-}" ] && ! owned_supplicant; then
+			message "The selected interface is managed by another supplicant. Select an unused interface or stop that connection first."
+			return 1
+		fi
+		return 0
+	fi
+	[ -n "${BSDINSTALL_CONFIGCURRENT:-}" ] || return 1
+	if [ ! -f "$WLAN_LIVE" ]; then
+		wlan_config_header > "$WLAN_LIVE"
+	fi
+	ifconfig "$WLAN_IFACE" up || return 1
+	wpa_supplicant -B -i "$WLAN_IFACE" -D bsd -c "$WLAN_LIVE" \
+	    -P "$WLAN_PID" >/dev/null 2>&1 || return 1
+	for attempt in 1 2 3 4 5; do
+		[ "$(wifi_cli ping 2>/dev/null)" = PONG ] && return 0
+		sleep 1
+	done
+	return 1
+}
+
+persist_create_args()
+{
+	local args
+	args="${WLAN_REG_ARGS}${WLAN_REG_ARGS:+ }${WLAN_MODE_ARGS}"
+	[ -z "$args" ] || sysrc -q -f "$BSDINSTALL_TMPETC/rc.conf.net.wlan" \
+	    "create_args_$WLAN_IFACE=$args"
+}
+
+apply_mode()
+{
+	WLAN_MODE=$1
+	[ -n "${BSDINSTALL_CONFIGCURRENT:-}" ] || return 0
+	if [ "$(wifi_cli ping 2>/dev/null)" = PONG ]; then
+		owned_supplicant || return 1
+		wifi_ok disconnect || :
+	fi
+	ifconfig "$WLAN_IFACE" down || return 1
+	WLAN_MODE_ARGS=
+	case "$WLAN_MODE" in
+	modern)
+		# Drivers return an error for unavailable features. Keep the modes
+		# actually accepted by the interface in its installed create_args.
+		ifconfig "$WLAN_IFACE" ht >/dev/null 2>&1 && WLAN_MODE_ARGS="ht"
+		ifconfig "$WLAN_IFACE" vht >/dev/null 2>&1 && WLAN_MODE_ARGS="$WLAN_MODE_ARGS vht"
+		if ifconfig "$WLAN_IFACE" he >/dev/null 2>&1; then
+			WLAN_MODE_ARGS="$WLAN_MODE_ARGS he"
+			ifconfig "$WLAN_IFACE" eht >/dev/null 2>&1 && WLAN_MODE_ARGS="$WLAN_MODE_ARGS eht"
+		fi
+		;;
+	compatible|legacy)
+		ifconfig "$WLAN_IFACE" -eht -he >/dev/null 2>&1 || :
+		WLAN_MODE_ARGS="-eht -he"
+		if [ "$WLAN_MODE" = legacy ]; then
+			ifconfig "$WLAN_IFACE" -vht -ht >/dev/null 2>&1 || :
+			WLAN_MODE_ARGS="$WLAN_MODE_ARGS -vht -ht"
+		else
+			ifconfig "$WLAN_IFACE" ht >/dev/null 2>&1 && WLAN_MODE_ARGS="$WLAN_MODE_ARGS ht"
+			ifconfig "$WLAN_IFACE" vht >/dev/null 2>&1 && WLAN_MODE_ARGS="$WLAN_MODE_ARGS vht"
+		fi
+		;;
+	esac
+	WLAN_MODE_ARGS=${WLAN_MODE_ARGS# }
+	ifconfig "$WLAN_IFACE" up || return 1
+	persist_create_args
+}
 
 country_set()
 {
-	local error_str iface_up ifconfig_args=
-
-	#
-	# Setup what was selected
-	# NB: Do not change order of arguments (or regdomain will be ignored)
-	#
-	[ "$2" ] && ifconfig_args="$ifconfig_args country $2"
-	[ "$1" ] && ifconfig_args="$ifconfig_args regdomain $1"
-	[ "$ifconfig_args" ] || return $SUCCESS # Nothing to do
-	ifconfig_args="${ifconfig_args# }"
-
-	# Regdomain/country cannot be applied while interface is running
-	iface_up=$( ifconfig -lu | grep -w "$WLAN_IFACE" )
-	[ "$iface_up" ] && ifconfig "$WLAN_IFACE" down
-	f_eval_catch -dk error_str wlanconfig ifconfig "ifconfig %s %s" \
-		"$WLAN_IFACE" "$ifconfig_args"
-	error_str="${error_str#ifconfig: }"
-	# Restart wpa_supplicant(8) (should not fail).
-	[ "$iface_up" ] && ifconfig "$WLAN_IFACE" up && \
-	    f_eval_catch -d wlanconfig wpa_supplicant \
-		'wpa_supplicant -B -i "%s" -c "%s/wpa_supplicant.conf"' \
-		"$WLAN_IFACE" "$BSDINSTALL_TMPETC"
-	if [ "$error_str" ]; then
-		$DIALOG --title "$msg_error" \
-			--backtitle "$DIALOG_BACKTITLE" \
-			--yes-label Change \
-			--no-label Ignore \
-			--yesno \
-			"Error while applying chosen settings ($error_str)" \
-			0 0 || return $SUCCESS # Skip
-		return $FAILURE # Restart
-	else
-		cat > "$BSDINSTALL_TMPETC/rc.conf.net.wlan" <<-EOF
-		create_args_$WLAN_IFACE="$ifconfig_args"
-		EOF
+	local regdomain=$1 country=$2 args=
+	case "$country" in ''|'<not selected>') country= ;; *[!A-Z0-9]*) return 1 ;; esac
+	case "$regdomain" in ''|'<not selected>') regdomain= ;; *[!A-Za-z0-9_-]*) return 1 ;; esac
+	[ -n "$country$regdomain" ] || return 0
+	[ -z "$country" ] || args="country $country"
+	[ -z "$regdomain" ] || args="${args}${args:+ }regdomain $regdomain"
+	if [ "$(wifi_cli ping 2>/dev/null)" = PONG ]; then
+		owned_supplicant || return 1
+		wifi_ok disconnect || :
 	fi
-
-	return $SUCCESS
+	ifconfig "$WLAN_IFACE" down || return 1
+	# Only the validated country and regulatory-domain tokens are split.
+	if ! ifconfig "$WLAN_IFACE" $args; then
+		ifconfig "$WLAN_IFACE" up || :
+		message 'The driver rejected these regulatory settings. Choose another supported region.'
+		return 1
+	fi
+	ifconfig "$WLAN_IFACE" up || return 1
+	WLAN_REG_ARGS=$args
+	persist_create_args
 }
 
 dialog_country_select()
@@ -147,239 +274,164 @@ dialog_country_select()
 	country_set "$regdomain" "$country"
 }
 
-dialog_network_select()
+
+choose_manual()
 {
-	local ssid flags height width rows prompt
-
-	# Avoid using eval on untrusted data.
-	set --
-	while IFS=$'\t' read -r ssid flags; do
-		[ -n "$ssid" ] || continue
-		set -- "$@" "$ssid" "$flags"
-	done <<EOF
-$NETWORKS
-EOF
-
-	f_dialog_title "Network Selection"
-	prompt="Select a wireless network to connect to."
-	f_dialog_menu_size height width rows \
-		"$DIALOG_TITLE" "$DIALOG_BACKTITLE" "$prompt" "" "$@"
-	$DIALOG \
-		--title "$DIALOG_TITLE"         \
-		--backtitle "$DIALOG_BACKTITLE" \
-		--extra-button                  \
-		--extra-label "Rescan"          \
-		--menu "$prompt"                \
-		$height $width $rows            \
-		"$@"                            \
-		2>&1 >&$DIALOG_TERMINAL_PASSTHRU_FD
+	local raw
+	raw=$(input 'Enter the network name (SSID)') || return 1
+	WLAN_SSID=$(wlan_text_hex "$raw")
+	wlan_valid_ssid "$WLAN_SSID" || { message 'SSID must contain 1–32 bytes.'; return 1; }
+	WLAN_LABEL=$raw
+	WLAN_HIDDEN=1
+	WLAN_SECURITY=$($DIALOG --backtitle "$DIALOG_BACKTITLE" --title 'Network Security' \
+	    --menu 'Select the security mode for this hidden network.' 0 0 0 \
+	    sae 'WPA3 Personal (SAE)' transition 'WPA3/WPA2 Personal' \
+	    psk 'WPA2 Personal (PSK)' owe 'Enhanced Open (OWE)' \
+	    enterprise 'WPA2/WPA3 Enterprise' enterprise6 '6 GHz Enterprise' \
+	    open 'Open network' wep 'Legacy WEP' \
+	    2>&1 >&$DIALOG_TERMINAL_PASSTHRU_FD) || return 1
 }
 
-############################################################ MAIN
+configure_candidate()
+{
+	local secret= identity= method= domain= ca= ca_source
+	case "$WLAN_SECURITY" in
+	psk|transition|sae|wep)
+		secret=$(password "Enter the password for $WLAN_LABEL") || return 1
+		;;
+	enterprise|enterprise6)
+		method=$($DIALOG --backtitle "$DIALOG_BACKTITLE" --title 'Enterprise Authentication' \
+		    --menu 'Select the EAP method provided by your network administrator.' 0 0 0 \
+		    PEAP 'PEAP/MSCHAPv2' TTLS 'TTLS/PAP' \
+		    2>&1 >&$DIALOG_TERMINAL_PASSTHRU_FD) || return 1
+		identity=$(input 'Enter your network identity') || return 1
+		secret=$(password "Enter your enterprise password") || return 1
+		domain=$(input 'Authentication server domain (required for certificate verification)') || return 1
+		ca_source=$(input 'Trusted CA certificate path on the installation system' '/etc/ssl/cert.pem') || return 1
+		[ -f "$ca_source" ] && [ -r "$ca_source" ] || { message 'The CA certificate is unavailable.'; return 1; }
+		WLAN_CA=$(mktemp "$BSDINSTALL_TMPETC/.wpa-ca.XXXXXX") || return 1
+		cp "$ca_source" "$WLAN_CA" || return 1
+		ca=/etc/wpa-enterprise-ca.pem
+		;;
+	unsupported)
+		message 'This security mode needs additional supplicant configuration. Choose another network or configure it manually in the installer shell.'
+		return 1 ;;
+	esac
+	WLAN_CANDIDATE=$(mktemp "$BSDINSTALL_TMPETC/.wpa-candidate.XXXXXX") || return 1
+	wlan_config_header > "$WLAN_CANDIDATE"
+	if ! wlan_config_network "$WLAN_SSID" "$WLAN_SECURITY" "$WLAN_HIDDEN" \
+	    "$secret" "$identity" "$method" "$domain" "$ca" >> "$WLAN_CANDIDATE"; then
+		message 'The selected credentials or security settings are invalid. Check the password and try again.'
+		return 1
+	fi
+	secret=
+	return 0
+}
 
-: > "$BSDINSTALL_TMPETC/wpa_supplicant.conf"
-chmod 0600 "$BSDINSTALL_TMPETC/wpa_supplicant.conf"
+connect_candidate()
+{
+	local backup live_new status deadline
+	if [ -n "${BSDINSTALL_CONFIGCURRENT:-}" ]; then
+		backup=$(mktemp "$BSDINSTALL_TMPETC/.wpa-backup.XXXXXX") || return 1
+		live_new=$(mktemp "$BSDINSTALL_TMPETC/.wpa-live.XXXXXX") || { rm -f "$backup"; return 1; }
+		cp "$WLAN_LIVE" "$backup" || { rm -f "$backup" "$live_new"; return 1; }
+		if [ -n "$WLAN_CA" ]; then
+			awk -v ca="$WLAN_CA" '/^[[:space:]]*ca_cert=/ { print "\tca_cert=\"" ca "\""; next } { print }' \
+			    "$WLAN_CANDIDATE" > "$live_new" || { rm -f "$backup" "$live_new"; return 1; }
+		else
+			cp "$WLAN_CANDIDATE" "$live_new" || { rm -f "$backup" "$live_new"; return 1; }
+		fi
+		mv -f "$live_new" "$WLAN_LIVE" || { rm -f "$backup" "$live_new"; return 1; }
+		$DIALOG --backtitle "$DIALOG_BACKTITLE" --title 'Wireless Network' \
+		    --infobox "Connecting to $WLAN_LABEL. Waiting for authentication and association..." 0 0
+		status=
+		if wifi_ok reconfigure && wifi_ok reassociate; then
+			deadline=$(( $(date +%s) + 40 ))
+			while [ "$(date +%s)" -lt "$deadline" ]; do
+				status=$(wifi_cli status 2>/dev/null)
+				wlan_connection_matches "$WLAN_SSID" "$WLAN_SECURITY" "$status" && break
+				sleep 1
+			done
+		fi
+		if ! wlan_connection_matches "$WLAN_SSID" "$WLAN_SECURITY" "$status"; then
+			mv -f "$backup" "$WLAN_LIVE"
+			wifi_ok reconfigure || :
+			wifi_ok reconnect || :
+			message "The selected network did not finish association. Check the credentials, regulatory region or compatibility mode and try again."
+			return 1
+		fi
+		rm -f "$backup"
+	fi
+	if [ -n "$WLAN_CA" ]; then
+		cp "$WLAN_CA" "$BSDINSTALL_TMPETC/wpa-enterprise-ca.pem" || return 1
+		# Keep the verified CA path used by the live supplicant until the
+		# installer finishes. Hidden files are excluded from target config.
+		WLAN_CA=
+	fi
+	mv -f "$WLAN_CANDIDATE" "$WLAN_TARGET" || return 1
+	WLAN_CANDIDATE=
+	persist_create_args
+	return 0
+}
 
-cat >> "$BSDINSTALL_TMPETC/wpa_supplicant.conf" <<EOF
-ctrl_interface=/var/run/wpa_supplicant
-eapol_version=2
-ap_scan=1
-fast_reauth=1
-
-EOF
-
-#
-# Try to reach wpa_supplicant. If it isn't running and we can modify the
-# existing system, start it. Otherwise, fail.
-#
-if ! f_eval_catch -d wlanconfig wpa_cli "wpa_cli ping"; then
-	if [ ! "$BSDINSTALL_CONFIGCURRENT" ]; then
-		f_show_err "Wireless cannot be configured without %s" \
-		           "making changes to the local system!"
+if [ -n "${BSDINSTALL_CONFIGCURRENT:-}" ]; then
+	if [ "$(wifi_cli ping 2>/dev/null)" = PONG ] && ! owned_supplicant; then
+		message 'This interface already has a supplicant managed outside the installer.'
 		exit 1
 	fi
-	f_eval_catch wlanconfig wpa_supplicant \
-		'wpa_supplicant -B -i "%s" -c "%s/wpa_supplicant.conf"' \
-		"$1" "$BSDINSTALL_TMPETC" || exit 1
-
-	# See if we succeeded
-	f_eval_catch wlanconfig wpa_cli "wpa_cli ping" || exit 1
+	apply_mode "$WLAN_MODE" || exit 1
 fi
-
-#
-# There is no way to check country/regdomain without (possible)
-# interface state modification
-#
-if [ "$BSDINSTALL_CONFIGCURRENT" ]; then
-	# Get current country/regdomain for selected interface
-	WLAN_IFACE=$( wpa_cli ifname | tail -n 1 )
-	INPUT=$( ifconfig "$WLAN_IFACE" list regdomain | head -n 1 )
-	DEF_REGDOMAIN=$( echo "$INPUT" | cut -w -f 2 )
-	DEF_COUNTRY=$( echo "$INPUT" | cut -w -f 4 )
-	[ "$DEF_REGDOMAIN" = 0 ] && DEF_REGDOMAIN="<not selected>"
-	[ "$DEF_COUNTRY" = 0 ] && DEF_COUNTRY="<not selected>"
-	f_dialog_title "Regdomain/country"
-	if f_yesno "Change regdomain/country ($DEF_REGDOMAIN/$DEF_COUNTRY)?"
-	then
-		while ! dialog_country_select "$DEF_REGDOMAIN" "$DEF_COUNTRY"
-		do :; done
-	fi
+if [ -n "${BSDINSTALL_CONFIGCURRENT:-}" ]; then
+	start_supplicant || { message 'Unable to start the wireless supplicant. Check the adapter and firmware.'; exit 1; }
 fi
 
 while :; do
-	SCANSSID=0
-	# While wpa_supplicant may IFF_UP the interface, we do not want to rely
-	# in this.  In case the script is run manually (outside the installer,
-	# e.g., for testing) wpa_supplicant may be running and the wlanN
-	# interface may be down (especially if dialog_country_select is not
-	# run successfully either) and scanning will not work.
-	f_eval_catch -d wlanconfig ifconfig "ifconfig $WLAN_IFACE up"
-	f_eval_catch -d wlanconfig wpa_cli "wpa_cli scan"
-	f_dialog_title "Scanning"
-	f_dialog_pause "Waiting 5 seconds to scan for wireless networks..." 5 ||
-		exit 1
-
-	f_eval_catch -dk SCAN_RESULTS wlanconfig wpa_cli "wpa_cli scan_results"
-	NETWORKS=$( echo "$SCAN_RESULTS" | awk -F '\t' '
-		/..:..:..:..:..:../ && $5 { print $5 "\t" $4 }
-	' | sort | uniq )
-
-	if [ ! "$NETWORKS" ]; then
-		f_dialog_title "$msg_error"
-		f_yesno "No wireless networks were found. Rescan?" && continue
-	else
-		NETWORK=$( dialog_network_select )
+	cleanup
+	WLAN_CANDIDATE=
+	WLAN_CA=
+	NETWORKS=
+	set -- @manual 'Enter a network name...'
+	if [ -n "${BSDINSTALL_CONFIGCURRENT:-}" ]; then
+		$DIALOG --backtitle "$DIALOG_BACKTITLE" --title 'Wireless Network' \
+		    --infobox 'Scanning for wireless networks...' 0 0
+		if wifi_ok scan_wait 30; then
+			NETWORKS=$(wifi_cli scan_results | wlan_scan_entries | sort -t "$(printf '\t')" -k3,3nr)
+		fi
+		set -- "$@" @rescan 'Scan again' @region 'Change regulatory region...' @modern 'Modern mode (HE/EHT)' \
+		    @compatible 'Compatibility mode (HT/VHT)' @legacy 'Legacy mode (802.11a/b/g)'
 	fi
-	retval=$?
-	f_dialog_data_sanitize NETWORK
-	case $retval in
-	$DIALOG_OK) break ;;
-	$DIALOG_CANCEL)
-		# Ask if the user wants to select network manually
-		f_dialog_title "Network Selection"
-		f_yesno "Do you want to select the network manually?" || exit 1
-		f_dialog_input NETWORK "Enter SSID" || exit 1
-		prompt="Select encryption type"
-		menu_list="
-			'1 WPA/WPA2 PSK' ''
-			'2 WPA/WPA2 EAP' ''
-			'3 WEP' ''
-			'0 None' ''
-		" # END-QUOTE
-		eval f_dialog_menu_size height width rows \"\$DIALOG_TITLE\" \
-			\"\$DIALOG_BACKTITLE\" \"\$prompt\" \"\" $menu_list
-		ENCRYPTION=$( eval $DIALOG \
-			--title \"\$DIALOG_TITLE\"         \
-			--backtitle \"\$DIALOG_BACKTITLE\" \
-			--menu \"\$prompt\"                \
-			$height $width $rows               \
-			$menu_list                         \
-			2>&1 >&$DIALOG_TERMINAL_PASSTHRU_FD
-		) || exit 1
-		SCANSSID=1
-		break
-		;;
-	$DIALOG_EXTRA) # Rescan
-		;;
-	esac
-done
-
-[ "$ENCRYPTION" ] || ENCRYPTION=$( echo "$NETWORKS" |
-	awk -F '\t' "/^$NETWORK\t/ { print \$2 }" )
-
-if echo "$ENCRYPTION" | grep -q PSK; then
-	PASS=$( $DIALOG \
-		--title "WPA Setup"              \
-		--backtitle "$DIALOG_BACKTITLE"  \
-		--insecure                       \
-		--mixedform ""                   \
-		0 0 0                            \
-		"SSID" 1 0 "$NETWORK" 1 12 0 0 2 \
-		"Password" 2 0 "" 2 12 15 63 1   \
-		2>&1 >&$DIALOG_TERMINAL_PASSTHRU_FD
-	) || exec "$0" "$@"
-	awk 'sub(/^\\/,"")||1' \
-		>> "$BSDINSTALL_TMPETC/wpa_supplicant.conf" <<-EOF
-	network={
-	\	ssid="$NETWORK"
-	\	scan_ssid=$SCANSSID
-	\	psk="$PASS"
-	\	priority=5
-	}
-	EOF
-elif echo "$ENCRYPTION" | grep -q EAP; then
-	USERPASS=$( $DIALOG \
-		--title "WPA-Enterprise Setup"   \
-		--backtitle "$DIALOG_BACKTITLE"  \
-		--insecure                       \
-		--mixedform ""                   \
-		0 0 0                            \
-		"SSID" 1 0 "$NETWORK" 1 12 0 0 2 \
-		"Username" 2 0 "" 2 12 25 63 0   \
-		"Password" 3 0 "" 3 12 25 63 1   \
-		2>&1 >&$DIALOG_TERMINAL_PASSTHRU_FD
-	) || exec "$0" "$@"
-	awk 'sub(/^\\/,"")||1' \
-		>> "$BSDINSTALL_TMPETC/wpa_supplicant.conf" <<-EOF
-	network={
-	\	ssid="$NETWORK"
-	\	scan_ssid=$SCANSSID
-	\	key_mgmt=WPA-EAP$(
-		echo "$USERPASS" | awk '
-			NR == 1 { printf "\n\tidentity=\"%s\"", $1 }
-			NR == 2 { printf "\n\tpassword=\"%s\"", $1 }
-		' )
-	\	priority=5
-	}
-	EOF
-elif echo "$ENCRYPTION" | grep -q WEP; then
-	WEPKEY=$( $DIALOG \
-		--title "WEP Setup"              \
-		--backtitle "$DIALOG_BACKTITLE"  \
-		--insecure                       \
-		--mixedform ""                   \
-		0 0 0                            \
-		"SSID" 1 0 "$NETWORK" 1 12 0 0 2 \
-		"WEP Key 0" 2 0 "" 2 12 15 0 1   \
-		2>&1 >&$DIALOG_TERMINAL_PASSTHRU_FD
-	) || exec "$0" "$@"
-	awk 'sub(/^\\/,"")||1' \
-		>> "$BSDINSTALL_TMPETC/wpa_supplicant.conf" <<-EOF
-	network={
-	\	ssid="$NETWORK"
-	\	scan_ssid=$SCANSSID
-	\	key_mgmt=NONE
-	\	wep_key0="$WEPKEY"
-	\	wep_tx_keyidx=0
-	\	priority=5
-	}
-	EOF
-else # Open
-	awk 'sub(/^\\/,"")||1' \
-		>> "$BSDINSTALL_TMPETC/wpa_supplicant.conf" <<-EOF
-	network={
-	\	ssid="$NETWORK"
-	\	scan_ssid=$SCANSSID
-	\	key_mgmt=NONE
-	\	priority=5
-	}
-	EOF
-fi
-
-# Connect to any open networks policy
-cat >> "$BSDINSTALL_TMPETC/wpa_supplicant.conf" <<EOF
-network={
-	priority=0
-	key_mgmt=NONE
-}
+	while IFS="$(printf '\t')" read -r bssid freq signal flags ssid; do
+		[ -n "$bssid" ] || continue
+		security=$(wlan_security "$flags" "$freq")
+		set -- "$@" "$bssid" "$ssid  [$security, $freq MHz, $signal dBm]"
+	done <<EOF
+$NETWORKS
 EOF
-
-# Bring up new network
-[ "$BSDINSTALL_CONFIGCURRENT" ] &&
-	f_eval_catch -d wlanconfig wpa_cli "wpa_cli reconfigure"
-
-exit $SUCCESS
-
-################################################################################
-# END
-################################################################################
+	choice=$($DIALOG --backtitle "$DIALOG_BACKTITLE" --title 'Select Wi-Fi Network' \
+	    --no-tags --menu "Choose a wireless network ($WLAN_MODE mode)." 0 0 0 \
+	    "$@" 2>&1 >&$DIALOG_TERMINAL_PASSTHRU_FD) || exit 1
+	case "$choice" in
+	@rescan) continue ;;
+	@region)
+		region=$(ifconfig "$WLAN_IFACE" list regdomain | head -n 1)
+		dialog_country_select "$(printf '%s\n' "$region" | awk '{print $2}')" \
+		    "$(printf '%s\n' "$region" | awk '{print $4}')" || :
+		continue ;;
+	@modern|@compatible|@legacy)
+		apply_mode "${choice#@}" || message 'The selected wireless mode could not be applied.'
+		continue ;;
+	@manual)
+		choose_manual || continue ;;
+	*)
+		row=$(printf '%s\n' "$NETWORKS" | awk -F '\t' -v bssid="$choice" '$1 == bssid { print; exit }')
+		[ -n "$row" ] || continue
+		IFS="$(printf '\t')" read -r bssid freq signal flags WLAN_LABEL <<EOF
+$row
+EOF
+		WLAN_SSID=$(wlan_ssid_hex "$WLAN_LABEL") || continue
+		WLAN_SECURITY=$(wlan_security "$flags" "$freq")
+		WLAN_HIDDEN=0 ;;
+	esac
+	configure_candidate || continue
+	connect_candidate && exit 0
+done

@@ -12,7 +12,9 @@
 #define BAP_SOURCE_ASE 0x2bc5
 #define BAP_CONTROL_POINT 0x2bc6
 #define BAP_SINK_PAC 0x2bc9
+#define BAP_SINK_LOCATIONS 0x2bca
 #define BAP_SOURCE_PAC 0x2bcb
+#define BAP_SOURCE_LOCATIONS 0x2bcc
 #define BAP_AVAILABLE_CONTEXTS 0x2bce
 #define BAP_CODEC_LC3 6
 
@@ -217,19 +219,35 @@ bap_parse_pacs(const uint8_t *p, size_t len, bap_pac_handler *handler, const voi
 }
 
 static inline size_t
-bap_config_codec(uint8_t *p, uint8_t ase, uint8_t frequency,
-    uint8_t duration, uint16_t octets, uint8_t phy)
+bap_config_codec_channels(uint8_t *p, uint8_t ase, uint8_t frequency,
+    uint8_t duration, uint16_t octets, uint8_t phy, uint32_t allocation)
 {
 	if (ase == 0 || frequency == 0 || frequency > 13 || duration > 1 ||
-	    octets < 20 || octets > 400 || phy < 1 || phy > 3)
+	    octets < 20 || octets > 400 || phy < 1 || phy > 3 ||
+	    (allocation != 0 && allocation != 3))
 		return (0);
-	/* One ASE, low target latency, LC3 codec, one frame per SDU. */
+	/* One LC3 frame block per SDU, with optional Front Left/Right stereo. */
 	const uint8_t prefix[] = {1, 1, ase, 1, phy, BAP_CODEC_LC3, 0, 0, 0, 0, 13};
 	const uint8_t config[] = {2, 1, frequency, 2, 2, duration,
 	    3, 4, octets & 0xff, octets >> 8, 2, 5, 1};
 	memcpy(p, prefix, sizeof(prefix));
 	memcpy(p + sizeof(prefix), config, sizeof(config));
-	return (sizeof(prefix) + sizeof(config));
+	size_t length = sizeof(prefix) + sizeof(config);
+	if (allocation != 0) {
+		p[10] += 6;
+		p[length++] = 5;
+		p[length++] = 3;
+		le32enc(p + length, allocation);
+		length += 4;
+	}
+	return (length);
+}
+
+static inline size_t
+bap_config_codec(uint8_t *p, uint8_t ase, uint8_t frequency,
+    uint8_t duration, uint16_t octets, uint8_t phy)
+{
+	return (bap_config_codec_channels(p, ase, frequency, duration, octets, phy, 0));
 }
 
 static inline size_t

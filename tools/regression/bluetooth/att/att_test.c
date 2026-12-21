@@ -464,6 +464,9 @@ test_audio(void)
 	assert(le16dec(data + 5) == 10000 && le16dec(data + 10) == 80 &&
 	    le16dec(data + 15) == 30000);
 	assert(bap_config_qos(data, 1, 0, 0, 10000, 0, 2, 4096, 2, 10, 30000) == 0);
+	assert(bap_config_codec_channels(data, 1, 8, 1, 80, 2, 3) == 30);
+	assert(data[10] == 19 && data[24] == 5 && data[25] == 3 && le32dec(data + 26) == 3);
+	assert(bap_config_codec_channels(data, 1, 8, 1, 80, 2, 7) == 0);
 	assert(bap_ase_valid((const uint8_t[]){1, BAP_ASE_IDLE}, 2));
 	assert(!bap_ase_valid((const uint8_t[]){1, BAP_ASE_CODEC}, 2));
 	assert(!bap_ase_valid((const uint8_t[]){1, BAP_ASE_STREAMING, 0, 0, 1}, 5));

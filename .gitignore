@@ -10,6 +10,7 @@
 # Don't ignore translation files under `contrib/...`.
 !contrib/**/po
 *.rej
+/.desktop-release/
 *.so
 *.so.[0-9]*
 *.sw[nop]

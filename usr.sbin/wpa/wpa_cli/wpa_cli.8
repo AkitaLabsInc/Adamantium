@@ -290,6 +290,13 @@ Similar to
 but only takes effect if already disconnected.
 .It Ic scan
 Request new BSS scan.
+.It Ic scan_wait Op Ar timeout-seconds
+Request a BSS scan on the selected interface and wait for its completion
+notification.
+The default timeout is 30 seconds and the permitted range is 1 to 120.
+Prints
+.Dq OK
+and returns success when the scan results are available.
 .It Ic scan_results
 Get the latest BSS scan results.
 This command can be invoked after running a BSS scan with

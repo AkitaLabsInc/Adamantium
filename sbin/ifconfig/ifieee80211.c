@@ -4014,11 +4014,23 @@ printexties(if_ctx *ctx, const u_int8_t *vp, size_t available, unsigned int maxc
 			printf(" links=%#x", ml.links);
 			if (verbose) {
 				printf(" eml=%#x mldcap=%#x", ml.eml_cap, ml.mld_cap);
-				for (unsigned int i = 0; i < IEEE80211_MLO_LINKS; i++)
-					if (ml.profile[i].has_addr)
-						printf(" link%u=%s%s", i,
-						    ether_ntoa((const struct ether_addr *)ml.profile[i].addr),
-						    ml.profile[i].complete ? "(complete)" : "");
+			for (unsigned int i = 0; i < IEEE80211_MLO_LINKS; i++) {
+				const struct net80211_mlo_link *link = &ml.profile[i];
+
+				if (!link->has_addr)
+					continue;
+				printf(" link%u=%s%s", i,
+				    ether_ntoa((const struct ether_addr *)link->addr),
+				    link->complete ? "(complete)" : "");
+				if (link->control & 0x40)
+					printf(" beacon=%uTU", link->beacon_interval);
+				if (link->control & 0x80)
+					printf(" tsf-offset=%ju", (uintmax_t)link->tsf_offset);
+				if (link->control & 0x100)
+					printf(" dtim=%u/%u", link->dtim_count, link->dtim_period);
+				if (link->control & 0x800)
+					printf(" bss-change=%u", link->bss_change_count);
+			}
 			}
 		} else if (verbose)
 			printie(ctx, ie_ext_name(vp[2]), vp, 2 + vp[1], maxcols);
@@ -4231,7 +4243,7 @@ print_mlo_timing(const uint8_t *ies, size_t len,
 		size_t n = (size_t)ies[1] + 2;
 		struct net80211_mlo_ttlm map;
 		uint16_t links;
-		uint64_t delay;
+		uint64_t delay, prepare;
 
 		if (ieee80211_mlo_parse_ttlm(ies, n, &map) == 0) {
 			if (ieee80211_mlo_advertised_links(&map, IEEE80211_MLO_LINK_MASK,
@@ -4241,12 +4253,12 @@ print_mlo_timing(const uint8_t *ies, size_t len,
 			}
 			printf(" TTLM-advertised=%#x", links);
 			if (map.has_switch_time) {
-				if (ieee80211_mlo_switch_delay(&map, tsf, &delay) != 0)
+				if (ieee80211_mlo_prepare_delay(&map, tsf, age * 1000,
+				    100000, &delay, &prepare) != 0)
 					printf(" switch-stale");
-				else if (delay > age * 1000)
-					printf(" switch-in=%juus", (uintmax_t)(delay - age * 1000));
 				else
-					printf(" switch-time-elapsed");
+					printf(" switch-in=%juus prepare-in(100ms)=%juus",
+					    (uintmax_t)delay, (uintmax_t)prepare);
 			}
 		}
 next:

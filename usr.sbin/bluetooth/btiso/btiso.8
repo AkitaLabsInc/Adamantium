@@ -13,6 +13,11 @@
 .Ar octets
 .Op Ar channels
 .Nm
+.Ar node handle
+.Cm duplex
+.Ar tx-rate tx-interval tx-octets tx-channels
+.Ar rx-rate rx-interval rx-octets rx-channels
+.Nm
 .Cm cigs
 .Ar node
 .Nm
@@ -36,6 +41,11 @@ in each SDU.
 The
 .Ar octets
 argument gives the number of encoded octets per channel per frame.
+The
+.Cm duplex
+direction transfers both PCM streams concurrently over the same CIS and
+permits different negotiated codec formats for transmission and reception.
+Both HCI data paths must be configured before starting the utility.
 .Pp
 The utility includes the standard LC3 codec.
 The

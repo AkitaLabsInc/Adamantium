@@ -25,6 +25,7 @@ HCCONTROL = "/usr/sbin/hccontrol"
 CONTROLLER = "/usr/local/bin/desktop-leaudio"
 NODE = re.compile(r"[A-Za-z0-9_-]{1,31}\Z")
 ADDRESS = re.compile(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\Z")
+BOND_ID = re.compile(r"[0-9a-f]{12}-[01]-[0-9a-f]{12}\Z")
 CONTEXTS = {"unspecified": 1, "conversational": 2, "media": 4, "game": 8}
 IDLE, CODEC, QOS, ENABLING, STREAMING, DISABLING, RELEASING = range(7)
 
@@ -56,17 +57,18 @@ PRESETS = (
 )
 
 
-def select_preset(capabilities):
+def select_preset(capabilities, channel_count=1):
     for preset in PRESETS:
         for frequencies, durations, channels, minimum, maximum, frames in capabilities:
             duration = 1 if preset.duration == 7500 else 2
             if (frequencies & (1 << (preset.code - 1)) and durations & duration and
-                    channels & 1 and minimum <= preset.octets <= maximum and frames >= 1):
+                    channels & (1 << (channel_count - 1)) and
+                    minimum <= preset.octets <= maximum and frames >= channel_count):
                 return preset
-    raise AudioError("The endpoint has no compatible mono LC3 configuration")
+    raise AudioError(f"The endpoint has no compatible {channel_count}-channel LC3 configuration")
 
 
-def select_qos(preset, preferences, local_phys):
+def select_qos(preset, preferences, local_phys, channels=1):
     framing = preferences["framing"]
     phys = preferences["phy"] & local_phys or local_phys
     phy = 2 if phys & 2 else 1 if phys & 1 else 3
@@ -82,7 +84,7 @@ def select_qos(preset, preferences, local_phys):
     preferred_rtn = preferences["rtn"]
     rtn = min(preset.rtn, preferred_rtn) if preferred_rtn <= 15 else preset.rtn
     return {"interval": preset.duration, "framing": framing, "phy": phy,
-            "sdu": preset.octets, "rtn": rtn, "latency": latency, "delay": delay}
+            "sdu": preset.octets * channels, "rtn": rtn, "latency": latency, "delay": delay}
 
 
 def checked_command(*args, timeout=30):
@@ -90,6 +92,38 @@ def checked_command(*args, timeout=30):
     if result.returncode != 0:
         raise AudioError(f"{Path(args[0]).name}: {result.stderr.strip() or result.stdout.strip() or result.returncode}")
     return result.stdout
+
+
+def resolve_bond(args, address, random):
+    command = [BTGATT, "-b", "-n", args.node]
+    if random:
+        command.append("-r")
+    if args.just_works:
+        command.append("-j")
+    result = subprocess.run([*command, address, "resolve-bond"], capture_output=True,
+                            text=True, timeout=5, check=False)
+    match = re.fullmatch(r"Bond identity=([0-9a-f]{12}-[01]-[0-9a-f]{12})\s*", result.stdout)
+    return match[1] if result.returncode == 0 and match else None
+
+
+def rediscover_peer(args):
+    """Match current advertising addresses against the selected saved bond."""
+    identity = getattr(args, "bond_id", None)
+    if identity is None:
+        return
+    if not args.random and resolve_bond(args, args.address, False) == identity:
+        return
+    reports = checked_command(HCCONTROL, "-n", args.node, "le_scan", "-A", "-n", "0", "-t", "5",
+                              timeout=15)
+    candidates = re.findall(r"(?m)^\s*BD_ADDR ((?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2})\s*\n"
+                            r"\s*Address type: (Public Device Address|Random Device Address|"
+                            r"Public Identity Address|Random \(static\) Identity Address)", reports)
+    for address, kind in dict.fromkeys(candidates):
+        random = kind.startswith("Random")
+        if resolve_bond(args, address, random) == identity:
+            args.address, args.random = address, random
+            return
+    raise AudioError("The selected bonded LE Audio device was not found in the current scan")
 
 
 def stop_process(process, timeout=5):
@@ -126,15 +160,23 @@ class ASCS:
         self.preferences = {}
         self.qos = {}
         self.contexts = {}
+        self.locations = {}
         self.handle = None
+        self.identity = None
         self.ready = False
         self.accepted = None
 
     def consume(self, line):
         if line.startswith("ACL handle="):
             self.handle = fields(line)["handle"]
+        elif line.startswith("Bond identity="):
+            identity = line.partition("=")[2]
+            if BOND_ID.fullmatch(identity):
+                self.identity = identity
         elif line.startswith("PACS contexts "):
             self.contexts = fields(line)
+        elif line.startswith("PACS locations "):
+            self.locations.update(fields(line))
         elif match := re.fullmatch(r"(sink|source) codec=0x6 LC3 frequencies=(0x[0-9a-f]+|0) "
                                    r"durations=(0x[0-9a-f]+|0) channels=(0x[0-9a-f]+|0) "
                                    r"octets=(\d+)-(\d+) frames=(\d+)", line):
@@ -208,43 +250,84 @@ class ASCS:
             self.process.stdout.close()
 
 
+@dataclass
+class RouteEndpoint:
+    ase: int
+    role: str
+    direction: str
+    preset: Preset
+    channels: int
+    context: int
+    qos: dict | None = None
+
+    def format(self):
+        return {"rate": self.preset.rate, "duration": self.preset.duration,
+                "octets": self.preset.octets, "channels": self.channels}
+
+    def iso_arguments(self):
+        return list(map(str, (self.preset.rate, self.preset.duration,
+                              self.preset.octets, self.channels)))
+
+
 class ControllerRoute:
-    """Privileged side owns the GATT session, controller group and ISO path."""
+    """Privileged side owns a bonded GATT session and one unicast CIS."""
 
     def __init__(self, args, stream):
         self.args = args
         self.stream = stream
         self.session = None
-        self.ase = None
+        self.endpoints = []
         self.cig = None
         self.cis = None
-        self.cig_owned = self.cis_created = self.path = False
+        self.cig_owned = self.cis_created = False
+        self.paths = []
         self.iso = None
-        self.tx = args.direction == "playback"
-        self.direction = "tx" if self.tx else "rx"
 
     def hci(self, command, *values):
         return checked_command(HCCONTROL, "-n", self.args.node, command,
                                *map(str, values), timeout=self.args.timeout)
 
-    def run(self):
-        self.session = session = ASCS(self.args)
-        session.wait(lambda: session.ready, "ASCS discovery")
-        if session.handle is None or not 0 <= session.handle <= 0x0eff:
-            raise AudioError("No authenticated ACL connection handle")
-        role = "sink" if self.tx else "source"
+    def select_endpoint(self, role):
+        session = self.session
         candidates = [ase for ase, direction in session.endpoints.items()
                       if direction == role and session.states[ase] in (IDLE, CODEC)]
         if not candidates:
             raise AudioError(f"No available {role} ASE")
-        self.ase = ase = min(candidates, key=lambda item: (session.states[item], item))
-        preset = select_preset(session.capabilities[role])
-        context = CONTEXTS[self.args.context or ("media" if self.tx else "conversational")]
+        ase = min(candidates, key=lambda item: (session.states[item], item))
+        requested = getattr(self.args, "channels", "auto")
+        stereo = getattr(session, "locations", {}).get(role, 0) & 3 == 3
+        counts = [2, 1] if requested == "auto" and role == "sink" and stereo else [1]
+        if requested != "auto":
+            counts = [int(requested)]
+        for channels in counts:
+            if channels == 2 and not stereo:
+                continue
+            try:
+                preset = select_preset(session.capabilities[role], channels)
+            except AudioError:
+                continue
+            break
+        else:
+            raise AudioError(f"No compatible {role} LC3 configuration for the requested channels")
+        default_context = "media" if self.args.direction == "playback" else "conversational"
+        context = CONTEXTS[self.args.context or default_context]
         available = session.contexts.get(role, 0)
         if not available & context:
             context = 1 if available & 1 else 0
         if not context:
-            raise AudioError("The requested audio context is unavailable")
+            raise AudioError(f"No available {role} audio context")
+        return RouteEndpoint(ase, role, "tx" if role == "sink" else "rx", preset, channels, context)
+
+    def run(self):
+        rediscover_peer(self.args)
+        self.session = session = ASCS(self.args)
+        session.wait(lambda: session.ready, "ASCS discovery")
+        if session.handle is None or not 0 <= session.handle <= 0x0eff:
+            raise AudioError("No authenticated ACL connection handle")
+        if getattr(self.args, "bond_id", None) is not None and session.identity != self.args.bond_id:
+            raise AudioError("The encrypted connection resolved to a different saved bond")
+        roles = {"playback": ("sink",), "capture": ("source",), "duplex": ("sink", "source")}
+        self.endpoints = [self.select_endpoint(role) for role in roles[self.args.direction]]
         features = self.hci("le_read_local_supported_features")
         match = re.search(r"^LE Features:[ \t]*([^\r\n]+)", features, re.MULTILINE)
         if match is None:
@@ -254,9 +337,23 @@ class ControllerRoute:
             raise AudioError("The controller does not support central connected ISO streams")
         local_phys = 1 | (2 if octets[1] & 1 else 0) | (4 if octets[1] & 8 else 0)
         self.hci("le_iso_enable")
-        session.command("codec", 1, ase, preset.code, int(preset.duration == 10000),
-                        preset.octets, 2 if local_phys & 2 else 1)
-        qos = select_qos(preset, session.preferences[ase], local_phys)
+        for endpoint in self.endpoints:
+            preset = endpoint.preset
+            parameters = [preset.code, int(preset.duration == 10000), preset.octets,
+                          2 if local_phys & 2 else 1]
+            if endpoint.channels == 2:
+                parameters.append(3)  # Front Left and Front Right, one frame block.
+            session.command("codec", 1, endpoint.ase, *parameters)
+            endpoint.qos = select_qos(preset, session.preferences[endpoint.ase], local_phys,
+                                      endpoint.channels)
+        # Both directions of a CIS use the same framing mode. A framed-only
+        # preference in either direction requires framed transport for the CIG.
+        framing = max(endpoint.qos["framing"] for endpoint in self.endpoints)
+        for endpoint in self.endpoints:
+            endpoint.qos["framing"] = framing
+        tx = next((endpoint for endpoint in self.endpoints if endpoint.direction == "tx"), None)
+        rx = next((endpoint for endpoint in self.endpoints if endpoint.direction == "rx"), None)
+        tx_qos, rx_qos = (tx or rx).qos, (rx or tx).qos
         allocated = checked_command(BTISO, "cigs", self.args.node, timeout=self.args.timeout)
         used = {int(line) for line in allocated.splitlines() if line.strip()}
         if any(not 0 <= value < 240 for value in used):
@@ -264,45 +361,55 @@ class ControllerRoute:
         self.cig = next((value for value in range(240) if value not in used), None)
         if self.cig is None:
             raise AudioError("All controller CIG IDs are in use")
-        interval, latency, phy = qos["interval"], qos["latency"], qos["phy"]
-        phy_mask = 1 << (phy - 1)
-        # CIG/CIS are configured for one direction, with the unused SDU size zero.
-        reply = self.hci("le_set_cig_parameters", self.cig, interval, interval, 0, 0,
-                         qos["framing"], latency, latency, 0, preset.octets if self.tx else 0,
-                         0 if self.tx else preset.octets, phy_mask, phy_mask,
-                         qos["rtn"] if self.tx else 0, 0 if self.tx else qos["rtn"])
+        reply = self.hci("le_set_cig_parameters", self.cig, tx_qos["interval"], rx_qos["interval"],
+                         0, 0, framing, tx_qos["latency"], rx_qos["latency"], 0,
+                         tx_qos["sdu"] if tx else 0, rx_qos["sdu"] if rx else 0,
+                         1 << (tx_qos["phy"] - 1), 1 << (rx_qos["phy"] - 1),
+                         tx_qos["rtn"] if tx else 0, rx_qos["rtn"] if rx else 0)
         self.cig_owned = True
         match = re.fullmatch(rf"CIG {self.cig} CIS 0 handle (0x[0-9a-f]+|0)\s*", reply)
         if match is None or not 0 <= int(match[1], 0) <= 0x0eff:
             raise AudioError("Invalid allocated CIS handle")
         self.cis = int(match[1], 0)
-        session.command("qos", 2, ase, self.cig, 0, interval, qos["framing"], phy,
-                        qos["sdu"], qos["rtn"], latency, qos["delay"])
-        if session.qos.get(ase) != {"cig": self.cig, "cis": 0, **qos}:
-            raise AudioError("Remote ASE QoS differs from the selected CIG")
-        session.command("enable", 3, ase, context)
+        for endpoint in self.endpoints:
+            qos = endpoint.qos
+            session.command("qos", 2, endpoint.ase, self.cig, 0, qos["interval"], framing,
+                            qos["phy"], qos["sdu"], qos["rtn"], qos["latency"], qos["delay"])
+            if session.qos.get(endpoint.ase) != {"cig": self.cig, "cis": 0, **qos}:
+                raise AudioError("Remote ASE QoS differs from the selected CIG")
+        for endpoint in self.endpoints:
+            session.command("enable", 3, endpoint.ase, endpoint.context)
         self.hci("le_create_cis", self.cis, session.handle)
         self.cis_created = True
-        self.hci("le_setup_iso_path", self.cis, self.direction)
-        self.path = True
-        if not self.tx:
-            session.command("start", 4, ase)
-        session.wait(lambda: session.states.get(ase) == STREAMING, "streaming endpoint")
-        self.stream.sendall((json.dumps({"rate": preset.rate, "duration": preset.duration,
-                                       "octets": preset.octets, "direction": self.args.direction}) + "\n").encode())
-        self.iso = subprocess.Popen([BTISO, self.args.node, str(self.cis), self.direction,
-                                     str(preset.rate), str(preset.duration), str(preset.octets)],
-                                    stdin=self.stream if self.tx else subprocess.DEVNULL,
-                                    stdout=subprocess.DEVNULL if self.tx else self.stream)
+        for endpoint in self.endpoints:
+            self.hci("le_setup_iso_path", self.cis, endpoint.direction)
+            self.paths.append(endpoint.direction)
+        if rx is not None:
+            session.command("start", 4, rx.ase)
+        session.wait(lambda: all(session.states.get(endpoint.ase) == STREAMING for endpoint in self.endpoints),
+                     "streaming endpoints")
+        if tx and rx:
+            negotiated = {"direction": "duplex", "playback": tx.format(), "capture": rx.format()}
+            arguments = ["duplex", *tx.iso_arguments(), *rx.iso_arguments()]
+        else:
+            endpoint = tx or rx
+            negotiated = {"direction": self.args.direction, **endpoint.format()}
+            arguments = [endpoint.direction, *endpoint.iso_arguments()]
+        if getattr(session, "identity", None):
+            negotiated["bond_id"] = session.identity
+        self.stream.sendall((json.dumps(negotiated) + "\n").encode())
+        self.iso = subprocess.Popen([BTISO, self.args.node, str(self.cis), *arguments],
+                                    stdin=self.stream if tx else subprocess.DEVNULL,
+                                    stdout=self.stream if rx else subprocess.DEVNULL)
         while self.iso.poll() is None:
             session.poll(.25)
-            if session.states.get(ase) != STREAMING:
+            if any(session.states.get(endpoint.ase) != STREAMING for endpoint in self.endpoints):
                 raise AudioError("The remote endpoint stopped streaming")
         if self.iso.returncode:
             raise AudioError(f"LC3 stream exited with status {self.iso.returncode}")
 
     def close(self):
-        session, ase = self.session, self.ase
+        session = self.session
         errors = []
 
         def attempt(function, *args):
@@ -312,13 +419,14 @@ class ControllerRoute:
                 errors.append(str(exc))
 
         attempt(stop_process, self.iso)
-        if session is not None and session.process.poll() is None and ase is not None:
-            if session.states.get(ase) in (ENABLING, STREAMING):
-                attempt(session.command, "disable", 5, ase)
-            if not self.tx and session.states.get(ase) == DISABLING:
-                attempt(session.command, "stop", 6, ase)
-        if self.path:
-            attempt(self.hci, "le_remove_iso_path", self.cis, self.direction)
+        if session is not None and session.process.poll() is None:
+            for endpoint in self.endpoints:
+                if session.states.get(endpoint.ase) in (ENABLING, STREAMING):
+                    attempt(session.command, "disable", 5, endpoint.ase)
+                if endpoint.direction == "rx" and session.states.get(endpoint.ase) == DISABLING:
+                    attempt(session.command, "stop", 6, endpoint.ase)
+        for direction in reversed(self.paths):
+            attempt(self.hci, "le_remove_iso_path", self.cis, direction)
         if self.cis_created:
             attempt(self.hci, "disconnect", self.cis, 19)
         if self.cig_owned:
@@ -326,19 +434,22 @@ class ControllerRoute:
         if session is not None:
             attempt(session.close)
         if errors:
-            raise AudioError("LE Audio cleanup: " + "; ".join(errors))
+            raise AudioError("LE Audio cleanup: " + ". ".join(errors))
 
 
-def pipewire_command(args, negotiated):
-    direction = args.direction
-    name = f"freebsd.leaudio.{args.node}.{args.address.replace(':', '').lower()}.{direction}"
+def pipewire_command(args, negotiated, direction=None):
+    direction = direction or args.direction
+    identity = getattr(args, "bond_id", None) or args.address.replace(':', '').lower()
+    name = f"freebsd.leaudio.{args.node}.{identity}.{direction}"
     media_class = "Audio/Sink" if direction == "playback" else "Audio/Source"
     properties = {"node.name": name, "node.description": f"LE Audio {args.address}",
                   "media.class": media_class, "node.virtual": True, "priority.session": 1800,
                   "node.always-process": True, "node.pause-on-idle": False,
                   "device.api": "freebsd-leaudio"}
+    channels = negotiated.get("channels", 1)
     return name, media_class, ["pw-cat", "--record" if direction == "playback" else "--playback",
-                               "--raw", "--target=0", "--format=s16", "--channels=1", "--channel-map=MONO",
+                               "--raw", "--target=0", "--format=s16", f"--channels={channels}",
+                               "--channel-map=FL,FR" if channels == 2 else "--channel-map=MONO",
                                f"--rate={negotiated['rate']}", f"--latency={negotiated['duration']}us",
                                "--properties", json.dumps(properties), "-"]
 
@@ -391,24 +502,42 @@ def connect_controller(path):
 
 
 def desktop_route(args):
-    with tempfile.TemporaryDirectory(prefix="freebsd-leaudio-") as directory:
-        path = Path(directory) / "pcm.sock"
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
-            listener.bind(os.fspath(path))
-            listener.listen(1)
-            desktop_route_socket(args, listener, path)
+    delay = 1
+    while True:
+        started = time.monotonic()
+        try:
+            with tempfile.TemporaryDirectory(prefix="freebsd-leaudio-") as directory:
+                path = Path(directory) / "pcm.sock"
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+                    listener.bind(os.fspath(path))
+                    listener.listen(1)
+                    desktop_route_socket(args, listener, path)
+            if not args.reconnect:
+                return
+        except (AudioError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+            if not args.reconnect:
+                raise
+            print(f"LE Audio disconnected: {exc}", file=sys.stderr, flush=True)
+        if time.monotonic() - started > 30:
+            delay = 1
+        print(f"Reconnecting LE Audio in {delay} seconds", flush=True)
+        time.sleep(delay)
+        delay = min(delay * 2, 30)
 
 
 def desktop_route_socket(args, listener, path):
-    controller = pipewire = stream = None
+    controller = stream = None
+    pipewire = []
     command = ["/usr/local/bin/sudo", CONTROLLER, "--controller", "--socket", os.fspath(path), args.node, args.address,
-               "--direction", args.direction, "--timeout", str(args.timeout)]
+               "--direction", args.direction, "--channels", args.channels, "--timeout", str(args.timeout)]
     if args.random:
         command.append("--random")
     if args.just_works:
         command.append("--just-works")
     if args.context:
         command.extend(("--context", args.context))
+    if args.bond_id:
+        command.extend(("--bond-id", args.bond_id))
     try:
         controller = subprocess.Popen(command)
         listener.settimeout(1)
@@ -420,37 +549,53 @@ def desktop_route_socket(args, listener, path):
                 stream, _ = listener.accept()
             except TimeoutError:
                 continue
-        negotiated = controller_ready(stream, controller, args.timeout * 8)
-        if negotiated.get("direction") != args.direction or not any(
-                (preset.rate, preset.duration, preset.octets) ==
-                (negotiated.get("rate"), negotiated.get("duration"), negotiated.get("octets")) for preset in PRESETS):
+        negotiated = controller_ready(stream, controller, args.timeout * (12 if args.direction == "duplex" else 8) + 15)
+        if negotiated.get("direction") != args.direction:
             raise AudioError("Invalid negotiated LC3 format")
-        name, media_class, pw = pipewire_command(args, negotiated)
-        if find_node(name, media_class) is not None:
-            raise AudioError("This LE Audio endpoint is already published")
-        if args.direction == "playback":
-            pipewire = subprocess.Popen(pw, stdout=stream)
-        else:
-            pipewire = subprocess.Popen(pw, stdin=stream)
+        identity = negotiated.get("bond_id")
+        if identity is not None:
+            if not BOND_ID.fullmatch(identity) or (args.bond_id and args.bond_id != identity):
+                raise AudioError("Invalid negotiated bond identity")
+            args.bond_id = identity
+        formats = ({direction: negotiated[direction] for direction in ("playback", "capture")}
+                   if args.direction == "duplex" else {args.direction: negotiated})
+        nodes = []
+        for direction, audio_format in formats.items():
+            channels = audio_format.get("channels", 1)
+            if channels not in (1, 2) or (args.channels != "auto" and channels != int(args.channels)) or not any(
+                    (preset.rate, preset.duration, preset.octets) ==
+                    (audio_format.get("rate"), audio_format.get("duration"), audio_format.get("octets")) for preset in PRESETS):
+                raise AudioError("Invalid negotiated LC3 format")
+            name, media_class, pw = pipewire_command(args, audio_format, direction)
+            if find_node(name, media_class) is not None:
+                raise AudioError("This LE Audio endpoint is already published")
+            if direction == "playback":
+                pipewire.append(subprocess.Popen(pw, stdout=stream))
+            else:
+                pipewire.append(subprocess.Popen(pw, stdin=stream))
+            nodes.append((name, media_class, audio_format))
         deadline = time.monotonic() + 10
         while True:
-            if controller.poll() is not None or pipewire.poll() is not None:
+            if controller.poll() is not None or any(process.poll() is not None for process in pipewire):
                 raise AudioError("LE Audio stream stopped before PipeWire publication")
-            node = find_node(name, media_class)
-            if node is not None:
+            published = [find_node(name, media_class) for name, media_class, _ in nodes]
+            if all(node is not None for node in published):
                 break
             if time.monotonic() >= deadline:
                 raise AudioError("PipeWire endpoint was not published")
             time.sleep(.2)
-        if args.default:
-            checked_command("wpctl", "set-default", str(node), timeout=5)
-        print(f"Connected {media_class} at {negotiated['rate']} Hz, {negotiated['duration']} us", flush=True)
-        while controller.poll() is None and pipewire.poll() is None:
+        for node, (_, media_class, audio_format) in zip(published, nodes):
+            if args.default:
+                checked_command("wpctl", "set-default", str(node), timeout=5)
+            print(f"Connected {media_class} at {audio_format['rate']} Hz, "
+                  f"{audio_format.get('channels', 1)} channel(s), {audio_format['duration']} us", flush=True)
+        while controller.poll() is None and all(process.poll() is None for process in pipewire):
             time.sleep(.25)
-        if controller.poll() not in (None, 0) or pipewire.poll() not in (None, 0):
+        if controller.poll() not in (None, 0) or any(process.poll() not in (None, 0) for process in pipewire):
             raise AudioError("The LE Audio stream disconnected")
     finally:
-        stop_process(pipewire)
+        for process in reversed(pipewire):
+            stop_process(process)
         if stream is not None:
             try:
                 stream.shutdown(socket.SHUT_RDWR)
@@ -470,17 +615,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("node")
     parser.add_argument("address")
-    parser.add_argument("--direction", choices=("playback", "capture"), default="playback")
+    parser.add_argument("--direction", choices=("playback", "capture", "duplex"), default="playback")
+    parser.add_argument("--channels", choices=("auto", "1", "2"), default="auto")
+    parser.add_argument("--reconnect", action="store_true", help="retry the selected bonded device after disconnect")
     parser.add_argument("--context", choices=CONTEXTS)
     parser.add_argument("--random", action="store_true")
     parser.add_argument("--just-works", action="store_true")
     parser.add_argument("--default", action="store_true", help="select the published node as the desktop default")
     parser.add_argument("--timeout", type=int, default=30)
     parser.add_argument("--controller", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--bond-id", help=argparse.SUPPRESS)
     parser.add_argument("--socket", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if not NODE.fullmatch(args.node) or not ADDRESS.fullmatch(args.address) or not 5 <= args.timeout <= 120:
         parser.error("invalid controller, Bluetooth address or timeout")
+    if args.bond_id is not None and not BOND_ID.fullmatch(args.bond_id):
+        parser.error("invalid saved bond identity")
     if platform.system() != "FreeBSD":
         parser.error("native LE Audio requires FreeBSD")
     if args.controller and (os.geteuid() != 0 or args.socket is None):

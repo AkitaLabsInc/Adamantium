@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# Install local package archives carried by the workstation installation media.
+
+: ${BSDINSTALL_OFFLINE_FIRMWARE:=/usr/freebsd-firmware}
+: ${BSDINSTALL_PKG_STATIC:=/usr/local/sbin/pkg-static}
+
+offline_firmware_available()
+{
+	[ -r "$BSDINSTALL_OFFLINE_FIRMWARE/MANIFEST" ] && [ -x "$BSDINSTALL_PKG_STATIC" ]
+}
+
+offline_firmware_archive()
+{
+	local entry filename hash
+	entry=$(awk -v name="$1" '$1 == name { print $2, $3; exit }' \
+	    "$BSDINSTALL_OFFLINE_FIRMWARE/MANIFEST") || return 1
+	[ -n "$entry" ] || return 1
+	filename=${entry%% *}
+	hash=${entry#* }
+	case "$filename" in ''|*[!A-Za-z0-9_.+,~-]*|.*) return 1 ;; esac
+	case "$hash" in *[!0123456789abcdef]*) return 1 ;; esac
+	[ "${#hash}" -eq 64 ] || return 1
+	[ -f "$BSDINSTALL_OFFLINE_FIRMWARE/$filename" ] || return 1
+	[ "$(sha256 -q "$BSDINSTALL_OFFLINE_FIRMWARE/$filename")" = "$hash" ] || return 1
+	printf '%s\n' "$BSDINSTALL_OFFLINE_FIRMWARE/$filename"
+}
+
+offline_firmware_install()
+{
+	local target=$1 name=$2 archive
+	offline_firmware_available || return 1
+	archive=$(offline_firmware_archive "$name") || return 1
+	if "$BSDINSTALL_PKG_STATIC" -r "$target" info -e "$name" >/dev/null 2>&1; then
+		return 0
+	fi
+	ASSUME_ALWAYS_YES=yes "$BSDINSTALL_PKG_STATIC" -r "$target" add -q "$archive"
+}
+
+offline_firmware_bootstrap()
+{
+	local target=$1
+	offline_firmware_available || return 0
+	offline_firmware_install "$target" pkg && offline_firmware_install "$target" ca_root_nss
+}

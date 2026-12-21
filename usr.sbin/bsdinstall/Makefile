@@ -42,6 +42,7 @@ DESKTOP=	desktop/setup.sh \
 		desktop/host-settings.desktop \
 		desktop/sudo-wheel.conf \
 		desktop/nvidia.conf \
+		desktop/wifi-loader.conf \
 		desktop/pulse.conf \
 		desktop/sddm.conf \
 		desktop/kdeglobals \

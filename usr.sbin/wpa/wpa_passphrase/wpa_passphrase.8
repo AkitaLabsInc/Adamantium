@@ -32,6 +32,8 @@
 .Nm
 .Aq Ar ssid
 .Op Ar passphrase
+.Nm
+.Fl H Ar hex-ssid
 .Sh DESCRIPTION
 The
 .Nm
@@ -44,6 +46,13 @@ If
 .Nm
 is called with only an SSID as argument it will prompt for a
 passphrase on standard input.
+.Pp
+The
+.Fl H
+form accepts an SSID encoded as 2 to 64 hexadecimal digits. It reads the
+passphrase on standard input and writes only the derived hexadecimal PSK.
+This allows the installer to preserve arbitrary SSID bytes without exposing
+the passphrase in process arguments or command output.
 .Sh SEE ALSO
 .Xr wpa_supplicant.conf 5 ,
 .Xr wpa_supplicant 8

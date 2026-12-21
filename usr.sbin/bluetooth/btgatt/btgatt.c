@@ -78,7 +78,7 @@ usage(void)
 {
 	fprintf(stderr, "usage: btgatt [-e] [-r] [-a local-address] [-m mtu] [-t seconds] [-n node] [-b] [-j] "
 	    "remote-address services|characteristics [start end]|descriptors [start end]|"
-	    "read handle|write handle hex|subscribe handle cccd notify|indicate [seconds]|pair|forget|serve [hex]|hid [seconds]|hid-input [seconds]|audio-info|audio-session\n");
+	    "read handle|write handle hex|subscribe handle cccd notify|indicate [seconds]|pair|forget|resolve-bond|serve [hex]|hid [seconds]|hid-input [seconds]|audio-info|audio-session\n");
 	exit(1);
 }
 
@@ -1009,6 +1009,15 @@ audio_discover(struct att_session *s, struct audio_session *audio)
 			    le16dec(value), le16dec(value + 2));
 			continue;
 		}
+		if (ch->uuid == BAP_SINK_LOCATIONS || ch->uuid == BAP_SOURCE_LOCATIONS) {
+			length = read_attribute(s, ch->value, value);
+			if (length != 4)
+				errx(1, "Invalid Audio Locations");
+			printf("PACS locations %s=%#x\n",
+			    ch->uuid == BAP_SINK_LOCATIONS ? "sink" : "source",
+			    le32dec(value));
+			continue;
+		}
 		if (ch->uuid != BAP_SINK_PAC && ch->uuid != BAP_SOURCE_PAC)
 			continue;
 		length = read_attribute(s, ch->value, value);
@@ -1207,9 +1216,10 @@ audio_command(char *line, uint8_t *pdu)
 	}
 	if (n == 0 || arg[0] == 0 || arg[0] > UINT8_MAX)
 		return (0);
-	if (strcmp(cmd, "codec") == 0 && n == 5 && arg[1] <= 13 &&
+	if (strcmp(cmd, "codec") == 0 && (n == 5 || n == 6) && arg[1] <= 13 &&
 	    arg[2] <= 1 && arg[3] <= 400 && arg[4] <= 3)
-		return (bap_config_codec(pdu, arg[0], arg[1], arg[2], arg[3], arg[4]));
+		return (bap_config_codec_channels(pdu, arg[0], arg[1], arg[2],
+		    arg[3], arg[4], n == 6 ? arg[5] : 0));
 	if (strcmp(cmd, "qos") == 0 && n == 10 && arg[1] <= 0xef && arg[2] <= 0xef &&
 	    arg[4] <= 1 && arg[5] <= 3 && arg[6] <= 0xfff && arg[7] <= 15 &&
 	    arg[8] <= 4000)
@@ -1413,6 +1423,7 @@ main(int argc, char **argv)
 	bool audio_info, audio_session;
 	int ch, bond_fd = -1, audio_lock = -1;
 	uint16_t acl_handle = UINT16_MAX;
+	char identity_name[48];
 	const char *node = NULL;
 	bool bond = false, just_works = false;
 
@@ -1442,7 +1453,7 @@ main(int argc, char **argv)
 		if (node == NULL || bond || encrypted || (just_works && !pair))
 			usage();
 		bond_fd = btgatt_bond(node, &remote, source, pair ? BOND_PAIR : BOND_FORGET,
-		    just_works, session.timeout, NULL);
+		    just_works, session.timeout, NULL, NULL);
 		if (bond_fd < 0)
 			err(1, "%s LE bond", pair ? "create" : "forget");
 		if (pair) {
@@ -1454,6 +1465,15 @@ main(int argc, char **argv)
 	}
 	if ((bond && node == NULL) || (just_works && !bond))
 		usage();
+	if (argc == 2 && strcmp(argv[1], "resolve-bond") == 0) {
+		if (!bond || encrypted)
+			usage();
+		if (btgatt_bond(node, &remote, source, BOND_LOOKUP,
+		    just_works, session.timeout, NULL, identity_name) < 0)
+			err(1, "resolve saved LE bond");
+		printf("Bond identity=%s\n", identity_name);
+		return (0);
+	}
 	if (node != NULL) {
 		bdaddr_t adapter;
 		if (!bt_devaddr(node, &adapter) ||
@@ -1513,7 +1533,8 @@ main(int argc, char **argv)
 	}
 	if (bond) {
 		bond_fd = btgatt_bond(node, &remote, source, BOND_CONNECT, just_works,
-		    session.timeout, audio_session ? &acl_handle : NULL);
+		    session.timeout, audio_session ? &acl_handle : NULL,
+		    audio_session ? identity_name : NULL);
 		if (bond_fd < 0)
 			err(1, "encrypt connection with saved LE bond");
 		encrypted = true;
@@ -1521,6 +1542,7 @@ main(int argc, char **argv)
 	connect_att(&session, &remote, source, encrypted, mtu, !server);
 	if (audio_session) {
 		printf("ACL handle=%#x\n", acl_handle);
+		printf("Bond identity=%s\n", identity_name);
 		fflush(stdout);
 	}
 	if (server)

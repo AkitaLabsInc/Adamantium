@@ -391,6 +391,60 @@ codec_transport_regression(const char *program, const char *node)
 		any |= decoded[i];
 	CHECK(any != 0);
 	puts("Native PCM to LC3 to HCI ISO and back to PCM, including lost SDU, passed");
+
+	/* A bidirectional CIS carries stereo in each direction through the
+	 * same Netgraph hook. Its 160-byte SDU spans two controller packets. */
+	uint8_t stereo[1920], reply[1920], first[256], last[256];
+	uint8_t done[] = {1, 0x61, 0, 2, 0};
+	int pair[2], first_len, last_len;
+	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+	child = fork();
+	CHECK(child >= 0);
+	if (child == 0) {
+		CHECK(dup2(pair[1], STDIN_FILENO) == STDIN_FILENO);
+		CHECK(dup2(pair[1], STDOUT_FILENO) == STDOUT_FILENO);
+		close(pair[0]);
+		close(pair[1]);
+		close(cs);
+		close(ds);
+		close(hci);
+		execl(program, program, node, "0x61", "duplex", "48000", "10000",
+		    "80", "2", "48000", "10000", "80", "2", NULL);
+		_exit(127);
+	}
+	close(pair[1]);
+	wait_iso_hook(true);
+	for (unsigned int i = 0; i < sizeof(stereo) / 2; i++)
+		le16enc(stereo + 2 * i, (i % 83) * 400 - 16400);
+	CHECK(write(pair[0], stereo, sizeof(stereo)) == sizeof(stereo));
+	first_len = NgRecvData(ds, first, sizeof(first), hook);
+	CHECK(first_len > 0 && strcmp(hook, "controller") == 0);
+	CHECK(ng_hci_iso_decode(first, first_len, first_len, true, &parsed) == 0 &&
+	    parsed.handle == 0x61 && parsed.boundary == NG_HCI_ISO_FIRST && parsed.sdu_length == 160);
+	last_len = NgRecvData(ds, last, sizeof(last), hook);
+	CHECK(last_len > 0 && ng_hci_iso_decode(last, last_len, last_len, true, &parsed) == 0 &&
+	    parsed.boundary == NG_HCI_ISO_LAST);
+	send_event(NG_HCI_EVENT_NUM_COMPL_PKTS, done, sizeof(done));
+	CHECK(NgSendData(ds, "controller", first, first_len) >= 0);
+	CHECK(NgSendData(ds, "controller", last, last_len) >= 0);
+	received = 0;
+	while (received < sizeof(reply)) {
+		struct pollfd pfd = { .fd = pair[0], .events = POLLIN };
+
+		CHECK(poll(&pfd, 1, 3000) == 1);
+		n = read(pair[0], reply + received, sizeof(reply) - received);
+		CHECK(n > 0);
+		received += n;
+	}
+	CHECK(shutdown(pair[0], SHUT_WR) == 0);
+	CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	close(pair[0]);
+	wait_iso_hook(false);
+	any = 0;
+	for (unsigned int i = 0; i < sizeof(reply); i++)
+		any |= reply[i];
+	CHECK(any != 0);
+	puts("Native stereo duplex LC3 shared CIS, fragmentation and EOF recovery passed");
 }
 
 static struct ng_hci_le_link_info

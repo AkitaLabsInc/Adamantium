@@ -20,7 +20,7 @@ and input while the FreeBSD desktop remains available.
 | Shared memory | Private VirtIO GPU scanout and IVSHMEM regions, latest-frame publication with checked sequence counters, Linux ScreenCast capture and native-versus-guest round-trip measurement. Device regions and VirtIO GPU resource pools are included in host memory admission. |
 | Storage | ZFS snapshots and boot environments, read working-set learning and ARC warming, file-backed disk and firmware-variable locks, profile storage and network reservations |
 | Desktop | Current or LTS Plasma installer, SDDM login, Breeze Dark, sudo, PolicyKit Workstation Settings, integrated VM panel, PipeWire, WirePlumber, configurable audio buffers, Vulkan and GEOM Disk Manager |
-| Wireless and Bluetooth | HE/EHT station negotiation, secure managed 6 GHz admission and 320 MHz channel geometry, WPA3 SAE, OWE and BIP-CMAC/GMAC protection, timestamped MLO advertisements and per-TID active-link selection, HaLow channel inventory, LinuxKPI SDIO transport and function interrupts, Intel Wi-Fi/Bluetooth firmware discovery, Bluetooth 7.0 HCI tracking, private-address bond resolution, bonded native HID input, connected ISO transport, LC3 negotiation and automatically routed PipeWire playback or capture endpoints |
+| Wireless and Bluetooth | Offline wireless firmware and package bootstrap, verified installer association, modern and compatibility radio modes, HE/EHT station negotiation, WPA3 SAE, OWE and BIP-CMAC/GMAC protection, secure 6 GHz admission and 320 MHz channel geometry, MLO association admission and switch preparation, HaLow channel inventory and Morse SDIO firmware staging, Bluetooth 7.0 HCI tracking, bonded HID input, private-address rediscovery, stereo and duplex LC3 over connected ISO, and automatic PipeWire routing |
 | Power and recovery | Managed guest shutdown before host sleep, durable workspace journal, PCI readiness and device retry after wake, checked filesystem freeze, VirtIO and NVMe storage restoration, dedicated GPT hibernation storage, reserved-memory polled modern VirtIO and NVMe writes with DMA fencing, durable SHA-256 image commits, one-shot EFI boot selection tied to PCI endpoint identity and a memory restore trampoline |
 | Performance validation | Reproducible frame-time, input latency, HID report timing, OpenVR compositor statistics, shared-memory, fio and iperf3 comparisons with hardware inventories. A release acceptance matrix covers five guest operating systems, GPU rendering, native/guest capture provenance and repeated device recovery. |
 | Linux applications | LinuxBox with Linux ABI, Debian Linux jails, on-demand SSH/VM application launch and package-manager integration |
@@ -91,11 +91,33 @@ mapping and S1G geometry checks, LE private-address resolution against
 persisted bonds and ASCS endpoint states. Native scan results now carry beacon
 TSF and age, and the SDIO bridge passed a simulated multi-function card's
 attachment, register and FIFO transfers, interrupt dispatch and detach.
-All 51 desktop Python regressions passed. An isolated real PipeWire and
+All 52 desktop Python regressions passed. An isolated real PipeWire and
 WirePlumber session selected the new LE Audio sink and source automatically
 and transferred nonzero PCM in both directions. The companion vm-bhyve
 workstation-native regression also passed its hibernation capability and
 guest-device checks.
+
+The amd64 test release includes 53 verified FreeBSD Ports packages for
+Intel, Realtek, MediaTek and Qualcomm wireless firmware, Intel Bluetooth
+firmware, pkg and certificate trust. The installer performs an event-driven
+Wi-Fi scan, supports WPA2, WPA3, enhanced open and certificate-validated
+enterprise networks, and verifies association before saving credentials.
+The modern radio mode is enabled on the installation medium and desktop
+installations. Native FreeBSD regressions passed per-link MLO association
+admission, Morse HaLow SDIO address-window and firmware staging tests, and
+stereo duplex LC3 transport through the native HCI ISO interface. The
+workstation ISO booted through UEFI in QEMU/KVM and the live installer
+completed a WPA2/CCMP association between two simulated native radios.
+An isolated PipeWire and WirePlumber session also exchanged stereo
+playback and microphone PCM concurrently.
+The test ISO installed onto a new GPT/UFS virtual disk, installed pkg,
+CA roots, Intel Wi-Fi and Bluetooth firmware without network downloads,
+and booted from its installed EFI partition. The installed bhyve and VMM
+passed nested CachyOS kernel, shared-memory, SMP, VirtIO storage and network
+checks. The local test release omits the bundled compiler toolchain,
+32-bit compatibility libraries, manual pages, test distributions and
+debug files. Desktop applications and GPU packages are selected by the
+installer and downloaded through pkg.
 
 ## Beta readiness and hardware validation
 
@@ -107,7 +129,7 @@ available throughout testing. The current workstation tests exercise the
 FreeBSD drivers' protocol and power paths through disposable KVM guests.
 Physical FreeBSD-host hibernation and IOMMU restoration, secure 6 GHz/Wi-Fi 7
 radio interoperability, full MLO link establishment and switching, a native
-HaLow radio driver, LE Audio rediscovery/reconnect and physical audio routing,
+HaLow MAC driver, physical LE Audio rediscovery, reconnection and audio routing,
 Bluetooth 7.0 radio validation, complete Linux guest Venus
 execution and physical device compatibility and latency validation remain
 open. The [beta checklist](usr.sbin/bsdinstall/desktop/TODO.md) tracks these

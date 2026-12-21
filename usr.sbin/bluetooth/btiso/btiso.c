@@ -5,8 +5,10 @@
  */
 #include <sys/param.h>
 #include <sys/endian.h>
+#include <sys/procctl.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/wait.h>
 #include <lc3.h>
 #include <err.h>
 #include <errno.h>
@@ -160,7 +162,7 @@ list_cigs(const char *node)
 
 static void
 endpoint_open(struct iso_endpoint *endpoint, const char *node, uint16_t handle,
-    bool tx)
+    unsigned int directions)
 {
 	struct ngm_connect connect = { .ourhook = "audio", .peerhook = NG_HCI_HOOK_ISO };
 	struct ng_hci_iso_info info;
@@ -173,8 +175,8 @@ endpoint_open(struct iso_endpoint *endpoint, const char *node, uint16_t handle,
 	    setsockopt(endpoint->data, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) < 0)
 		err(1, "Socket timeout");
 	if (endpoint_info(endpoint, &info) < 0 ||
-	    !(info.paths & (tx ? NG_HCI_ISO_TX : NG_HCI_ISO_RX)) ||
-	    (tx && (info.packet_length <= 4 || info.fragmented))) {
+	    (info.paths & directions) != directions ||
+	    ((directions & NG_HCI_ISO_TX) && (info.packet_length <= 4 || info.fragmented))) {
 		errx(1, "The requested CIS data path must be set up first");
 	}
 	strlcpy(connect.path, endpoint->path, sizeof(connect.path));
@@ -393,6 +395,53 @@ receive(struct iso_endpoint *endpoint, struct codec *codec)
 	}
 }
 
+/* Both directions share the one controller ISO hook. Each process has its
+ * own Netgraph control socket so credit and stream-state replies cannot be
+ * consumed by the wrong direction. The data socket is full duplex. */
+static int
+duplex(struct iso_endpoint *endpoint, struct codec *tx, int tx_interval,
+    struct codec *rx)
+{
+	struct iso_endpoint receiver = *endpoint;
+	struct timeval timeout = { .tv_sec = 2 };
+	struct sigaction action = { .sa_handler = stop };
+	pid_t parent = getpid(), child, result;
+	int status, death_signal = SIGTERM;
+
+	if (NgMkSockNode(NULL, &receiver.control, NULL) < 0 ||
+	    setsockopt(receiver.control, SOL_SOCKET, SO_RCVTIMEO, &timeout,
+	    sizeof(timeout)) < 0)
+		err(1, "Duplex control socket");
+	sigemptyset(&action.sa_mask);
+	if (sigaction(SIGCHLD, &action, NULL) < 0)
+		err(1, "Duplex signal handler");
+	child = fork();
+	if (child < 0)
+		err(1, "Duplex transmit process");
+	if (child == 0) {
+		close(receiver.control);
+		if (procctl(P_PID, getpid(), PROC_PDEATHSIG_CTL, &death_signal) < 0)
+			err(1, "Duplex parent notification");
+		if (getppid() != parent)
+			_exit(1);
+		transmit(endpoint, tx, tx_interval);
+		close(endpoint->data);
+		close(endpoint->control);
+		_exit(0);
+	}
+	/* The transmitter retains the original socket node's control endpoint. */
+	receive(&receiver, rx);
+	result = waitpid(child, &status, WNOHANG);
+	if (result == 0) {
+		(void)kill(child, SIGTERM);
+		do {
+			result = waitpid(child, &status, 0);
+		} while (result < 0 && errno == EINTR);
+	}
+	close(receiver.control);
+	return (result == child && WIFEXITED(status) ? WEXITSTATUS(status) : 1);
+}
+
 /* Exercise the linked encoder, decoder and packet-loss concealment. */
 static void
 codec_selftest(void)
@@ -435,10 +484,11 @@ int
 main(int argc, char **argv)
 {
 	struct iso_endpoint endpoint;
-	struct codec codec = {0};
+	struct codec codec = {0}, rx_codec = {0};
 	struct sigaction sa = { .sa_handler = stop };
 	unsigned int rate, interval, octets, channels;
-	bool tx;
+	bool tx, both;
+	int result = 0;
 
 	if (argc == 2 && strcmp(argv[1], "selftest") == 0) {
 		codec_selftest();
@@ -448,29 +498,46 @@ main(int argc, char **argv)
 		list_cigs(argv[2]);
 		return (0);
 	}
-	if (argc != 7 && argc != 8)
-		errx(1, "usage: btiso cigs node | btiso node handle tx|rx sample-rate 7500|10000 octets [channels]");
+	both = argc == 12 && strcmp(argv[3], "duplex") == 0;
+	if (!both && argc != 7 && argc != 8)
+		errx(1, "usage: btiso cigs node | btiso node handle tx|rx rate interval octets [channels] | btiso node handle duplex tx-rate tx-interval tx-octets tx-channels rx-rate rx-interval rx-octets rx-channels");
 	tx = strcmp(argv[3], "tx") == 0;
-	if (!tx && strcmp(argv[3], "rx") != 0)
-		errx(1, "Direction must be tx or rx");
+	if (!tx && !both && strcmp(argv[3], "rx") != 0)
+		errx(1, "Direction must be tx, rx or duplex");
 	rate = number(argv[4], 8000, 48000);
 	interval = number(argv[5], 7500, 10000);
 	octets = number(argv[6], 20, LC3_OCTETS);
-	channels = argc == 8 ? number(argv[7], 1, LC3_CHANNELS) : 1;
+	channels = argc >= 8 ? number(argv[7], 1, LC3_CHANNELS) : 1;
 	if ((rate != 8000 && rate != 16000 && rate != 24000 && rate != 32000 && rate != 48000) ||
 	    (interval != 7500 && interval != 10000))
 		errx(1, "Unsupported LC3 sample rate or frame duration");
 	sigemptyset(&sa.sa_mask);
 	sigaction(SIGINT, &sa, NULL);
 	sigaction(SIGTERM, &sa, NULL);
-	codec_open(&codec, tx, rate, interval, octets, channels);
-	endpoint_open(&endpoint, argv[1], number(argv[2], 0, 0x0eff), tx);
-	if (tx)
+	codec_open(&codec, tx || both, rate, interval, octets, channels);
+	if (both) {
+		unsigned int rx_rate = number(argv[8], 8000, 48000);
+		unsigned int rx_interval = number(argv[9], 7500, 10000);
+
+		if ((rx_rate != 8000 && rx_rate != 16000 && rx_rate != 24000 &&
+		    rx_rate != 32000 && rx_rate != 48000) ||
+		    (rx_interval != 7500 && rx_interval != 10000))
+			errx(1, "Unsupported receive LC3 rate or duration");
+		codec_open(&rx_codec, false, rx_rate, rx_interval,
+		    number(argv[10], 20, LC3_OCTETS), number(argv[11], 1, LC3_CHANNELS));
+	}
+	endpoint_open(&endpoint, argv[1], number(argv[2], 0, 0x0eff),
+	    both ? NG_HCI_ISO_TX | NG_HCI_ISO_RX : tx ? NG_HCI_ISO_TX : NG_HCI_ISO_RX);
+	if (both)
+		result = duplex(&endpoint, &codec, interval, &rx_codec);
+	else if (tx)
 		transmit(&endpoint, &codec, interval);
 	else
 		receive(&endpoint, &codec);
 	close(endpoint.data);
 	close(endpoint.control);
 	codec_close(&codec);
-	return (0);
+	if (both)
+		codec_close(&rx_codec);
+	return (result);
 }
