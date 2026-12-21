@@ -43,6 +43,22 @@
 
 #define CAM_PATH_ANY (uint32_t)-1
 
+/* Kernel-only storage metadata, never transported in a user CAM CCB. */
+void
+cam_sim_set_hibernate_info(struct cam_sim *sim, sim_hibernate_info_func info)
+{
+	sim->sim_hibernate_info = info;
+}
+
+int
+cam_sim_hibernate_info(struct cam_sim *sim, uint64_t lun,
+    struct g_hibernate_disk *disk)
+{
+	if (sim->sim_hibernate_info == NULL)
+		return (EOPNOTSUPP);
+	return (sim->sim_hibernate_info(sim, lun, disk));
+}
+
 static MALLOC_DEFINE(M_CAMSIM, "CAM SIM", "CAM SIM buffers");
 
 static struct mtx cam_sim_free_mtx;

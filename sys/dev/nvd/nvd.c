@@ -42,6 +42,7 @@
 
 #include <geom/geom.h>
 #include <geom/geom_disk.h>
+#include <geom/geom_hibernate.h>
 
 #include <dev/nvme/nvme.h>
 #include <dev/nvme/nvme_private.h>
@@ -296,6 +297,17 @@ nvd_getattr(struct bio *bp)
 	const struct nvme_namespace_data *nsdata;
 	u_int i;
 
+	if (strcmp(bp->bio_attribute, "GEOM::hibernate") == 0) {
+		int error;
+
+		error = g_hibernate_disk_check(bp);
+		if (error == 0)
+			error = nvme_ns_hibernate_info(ndisk->ns,
+			    (struct g_hibernate_disk *)bp->bio_data);
+		if (error == 0)
+			bp->bio_completed = bp->bio_length;
+		return (error);
+	}
 	if (!strcmp("GEOM::lunid", bp->bio_attribute)) {
 		nsdata = nvme_ns_get_data(ndisk->ns);
 

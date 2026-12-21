@@ -8,6 +8,7 @@
 struct susppcb;
 
 bool hibernate_storage_supported(void);
+void hibernate_storage_set_dma_available(bool);
 int hibernate_storage_begin(uint64_t);
 /* Called after device suspension and platform DMA fencing. */
 int hibernate_storage_prepare(void);

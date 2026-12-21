@@ -11,6 +11,8 @@
 #include <efilib.h>
 #include <Guid/GlobalVariable.h>
 #include <Protocol/PciIo.h>
+#include <dev/pci/pcireg.h>
+#include <machine/hibernate_pci.h>
 #include <limits.h>
 #include <part.h>
 #include <bootstrap.h>
@@ -490,19 +492,6 @@ get_map(void *map, struct hibernate_memory_range *ranges, size_t *nranges,
 	return (hibernate_firmware_ranges(map, size, dsz, ranges, nranges));
 }
 
-static void
-resume_after_exit(struct hibernate_handoff *handoff,
-    void (*entry)(struct hibernate_handoff *)) __dead2;
-
-static void
-resume_after_exit(struct hibernate_handoff *handoff,
-    void (*entry)(struct hibernate_handoff *))
-{
-	entry(handoff);
-	for (;;)
-		__asm __volatile("cli; hlt");
-}
-
 static bool
 hiber_secure_boot(void)
 {
@@ -533,7 +522,8 @@ hibernate_connect_storage(void)
 	status = efi_freebsd_getenv(HIBERNATE_RESUME_VARIABLE, &request, &size);
 	if (status != EFI_SUCCESS || size != sizeof(request) ||
 	    (request.version != HIBERNATE_RESUME_VERSION &&
-	    request.version != HIBERNATE_RESUME_TRANSACTION_VERSION) ||
+	    request.version != HIBERNATE_RESUME_TRANSACTION_VERSION &&
+	    request.version != HIBERNATE_RESUME_TOPOLOGY_VERSION) ||
 	    hiber_secure_boot())
 		return;
 	status = BS->LocateHandleBuffer(ByProtocol, &pci_guid, NULL, &count, &handles);
@@ -581,10 +571,234 @@ hiber_request_matches(const struct hibernate_resume_request *request,
 	if (memcmp(request->partition_id, disk->partition_id, sizeof(disk->partition_id)) != 0)
 		return (false);
 	if (transactional)
-		return (request->version == HIBERNATE_RESUME_TRANSACTION_VERSION &&
+		return ((request->version == HIBERNATE_RESUME_TRANSACTION_VERSION ||
+		    request->version == HIBERNATE_RESUME_TOPOLOGY_VERSION) &&
 		    memcmp(request->transaction, image->transaction, sizeof(image->transaction)) == 0);
 	return (request->version == HIBERNATE_RESUME_VERSION &&
 	    memcmp(request->digest, image->digest, sizeof(image->digest)) == 0);
+}
+
+struct hibernate_pci_endpoint {
+	uint32_t address;
+	uint8_t express;
+};
+
+struct hibernate_pci_state {
+	struct hibernate_pci_endpoint *endpoints;
+	size_t count;
+	uint64_t timeout;
+	struct hibernate_pci_fingerprint fingerprint;
+};
+
+/*
+ * EFI PCI protocols disappear at ExitBootServices. Use configuration
+ * mechanism 1 for the final fence and verify that it reaches every
+ * endpoint before committing to the restore. Other PCI segments require
+ * an ECAM handoff.
+ */
+static inline uint32_t
+hiber_inl(uint16_t port)
+{
+	uint32_t value;
+
+	__asm __volatile("inl %1,%0" : "=a"(value) : "Nd"(port));
+	return (value);
+}
+
+static inline void
+hiber_outl(uint16_t port, uint32_t value)
+{
+	__asm __volatile("outl %0,%1" :: "a"(value), "Nd"(port));
+}
+
+static uint16_t
+hiber_pci_read16(uint32_t address, unsigned int reg)
+{
+	uint16_t value, port = 0xcfc + (reg & 2);
+
+	hiber_outl(0xcf8, address | (reg & ~3U));
+	__asm __volatile("inw %1,%0" : "=a"(value) : "Nd"(port));
+	return (value);
+}
+
+static void
+hiber_pci_write16(uint32_t address, unsigned int reg, uint16_t value)
+{
+	uint16_t port = 0xcfc + (reg & 2);
+
+	hiber_outl(0xcf8, address | (reg & ~3U));
+	__asm __volatile("outw %0,%1" :: "a"(value), "Nd"(port));
+}
+
+static uint64_t
+hiber_tsc(void)
+{
+	uint32_t lo, hi;
+
+	__asm __volatile("lfence; rdtsc" : "=a"(lo), "=d"(hi));
+	return ((uint64_t)hi << 32 | lo);
+}
+
+static int
+hiber_pci_express(EFI_PCI_IO_PROTOCOL *pci, uint8_t *express)
+{
+	uint16_t status;
+	uint8_t cap, entry[2];
+	uint64_t seen = 0;
+
+	*express = 0;
+	if (EFI_ERROR(pci->Pci.Read(pci, EfiPciIoWidthUint16, PCIR_STATUS, 1, &status)))
+		return (EIO);
+	if ((status & PCIM_STATUS_CAPPRESENT) == 0)
+		return (0);
+	if (EFI_ERROR(pci->Pci.Read(pci, EfiPciIoWidthUint8, PCIR_CAP_PTR, 1, &cap)))
+		return (EIO);
+	while (cap != 0) {
+		cap &= ~3;
+		if (cap < 0x40 || (seen & (UINT64_C(1) << (cap / 4))) != 0)
+			return (EINVAL);
+		seen |= UINT64_C(1) << (cap / 4);
+		if (EFI_ERROR(pci->Pci.Read(pci, EfiPciIoWidthUint8, cap, 2, entry)))
+			return (EIO);
+		if (entry[0] == PCIY_EXPRESS) {
+			if (cap + PCIER_DEVICE_STA + 2 > 256)
+				return (EINVAL);
+			*express = cap;
+			return (0);
+		}
+		cap = entry[1];
+	}
+	return (0);
+}
+
+static int
+hiber_pci_collect(struct hibernate_pci_state *state)
+{
+	EFI_GUID guid = EFI_PCI_IO_PROTOCOL_GUID;
+	EFI_HANDLE *handles = NULL;
+	EFI_PCI_IO_PROTOCOL *pci;
+	UINTN count, segment, bus, slot, function;
+	uint32_t id, class, subsystem, saved_address, direct_id;
+	uint8_t header;
+	EFI_STATUS status;
+	int error = 0;
+
+	status = BS->LocateHandleBuffer(ByProtocol, &guid, NULL, &count, &handles);
+	if (status == EFI_NOT_FOUND)
+		return (0);
+	if (EFI_ERROR(status))
+		return (EIO);
+	state->endpoints = calloc(count, sizeof(*state->endpoints));
+	if (state->endpoints == NULL) {
+		error = ENOMEM;
+		goto out;
+	}
+	for (UINTN i = 0; i < count; i++) {
+		if (EFI_ERROR(OpenProtocolByHandle(handles[i], &guid, (void **)&pci)) ||
+		    EFI_ERROR(pci->Pci.Read(pci, EfiPciIoWidthUint8, PCIR_HDRTYPE, 1, &header))) {
+			error = EIO;
+			break;
+		}
+		if ((header & PCIM_HDRTYPE) != PCIM_HDRTYPE_NORMAL)
+			continue;
+		if (EFI_ERROR(pci->GetLocation(pci, &segment, &bus, &slot, &function)) ||
+		    segment != 0 || bus > 255 || slot > 31 || function > 7 ||
+		    EFI_ERROR(pci->Pci.Read(pci, EfiPciIoWidthUint32, PCIR_VENDOR, 1, &id)) ||
+		    EFI_ERROR(pci->Pci.Read(pci, EfiPciIoWidthUint32, PCIR_REVID, 1, &class)) ||
+		    EFI_ERROR(pci->Pci.Read(pci, EfiPciIoWidthUint32, PCIR_SUBVEND_0, 1, &subsystem)) ||
+		    id == UINT32_MAX || class == UINT32_MAX) {
+			error = EIO;
+			break;
+		}
+		struct hibernate_pci_endpoint *endpoint = &state->endpoints[state->count];
+
+		endpoint->address = 0x80000000U | ((uint32_t)bus << 16) |
+		    ((uint32_t)slot << 11) | ((uint32_t)function << 8);
+		saved_address = hiber_inl(0xcf8);
+		hiber_outl(0xcf8, endpoint->address);
+		direct_id = hiber_inl(0xcfc);
+		hiber_outl(0xcf8, saved_address);
+		if (direct_id != id) {
+			error = ENOTSUP;
+			break;
+		}
+		error = hiber_pci_express(pci, &endpoint->express);
+		if (error != 0)
+			break;
+		hibernate_pci_add(&state->fingerprint, segment, bus, slot, function,
+		    id, class, subsystem);
+		state->count++;
+	}
+	if (error == 0 && state->count != 0) {
+		uint64_t start = hiber_tsc(), elapsed;
+
+		BS->Stall(1000);
+		elapsed = hiber_tsc() - start;
+		if (elapsed == 0 || elapsed > UINT64_MAX / 1000)
+			error = EIO;
+		else
+			state->timeout = elapsed * 1000;
+	}
+out:
+	BS->FreePool(handles);
+	return (error);
+}
+
+/*
+ * Wait until all firmware ExitBootServices callbacks have completed, since
+ * some storage drivers need DMA to shut down. Fence it before copying any
+ * staged pages over the firmware's former buffers.
+ */
+static int
+hiber_pci_fence(const struct hibernate_pci_state *state)
+{
+	uint16_t command, status;
+	uint64_t start;
+
+	for (size_t i = 0; i < state->count; i++) {
+		const struct hibernate_pci_endpoint *endpoint = &state->endpoints[i];
+
+		command = hiber_pci_read16(endpoint->address, PCIR_COMMAND);
+		if (command == UINT16_MAX)
+			return (EIO);
+		command &= ~PCIM_CMD_BUSMASTEREN;
+		hiber_pci_write16(endpoint->address, PCIR_COMMAND, command);
+		command = hiber_pci_read16(endpoint->address, PCIR_COMMAND);
+		if (command == UINT16_MAX || (command & PCIM_CMD_BUSMASTEREN) != 0)
+			return (EIO);
+		if (endpoint->express == 0)
+			continue;
+		start = hiber_tsc();
+		for (;;) {
+			status = hiber_pci_read16(endpoint->address,
+			    endpoint->express + PCIER_DEVICE_STA);
+			if (status == UINT16_MAX)
+				return (EIO);
+			if ((status & PCIEM_STA_TRANSACTION_PND) == 0)
+				break;
+			if (hiber_tsc() - start >= state->timeout)
+				return (ETIMEDOUT);
+			__asm __volatile("pause");
+		}
+	}
+	return (0);
+}
+
+static void
+resume_after_exit(struct hibernate_handoff *handoff,
+    void (*entry)(struct hibernate_handoff *),
+    const struct hibernate_pci_state *pci) __dead2;
+
+static void
+resume_after_exit(struct hibernate_handoff *handoff,
+    void (*entry)(struct hibernate_handoff *), const struct hibernate_pci_state *pci)
+{
+	__asm __volatile("cli" ::: "memory");
+	if (hiber_pci_fence(pci) == 0)
+		entry(handoff);
+	RS->ResetSystem(EfiResetCold, EFI_ABORTED, 0, NULL);
+	for (;;)
+		__asm __volatile("cli; hlt");
 }
 
 static int
@@ -594,6 +808,8 @@ hiber_resume(unsigned int unit, unsigned int index, const struct hibernate_resum
 	struct hibernate_image_io io = { .arg = &disk, .read = hiber_disk_read,
 	    .write = hiber_disk_write, .flush = hiber_disk_flush };
 	struct hibernate_workspace work = {0};
+	struct hibernate_pci_state pci = {0};
+	uint8_t fingerprint[HIBERNATE_PCI_FINGERPRINT_SIZE];
 	struct hibernate_image *image = NULL;
 	struct hibernate_restore_span *spans = NULL;
 	struct hibernate_memory_range *ranges = NULL;
@@ -639,29 +855,69 @@ hiber_resume(unsigned int unit, unsigned int index, const struct hibernate_resum
 		error = ENXIO;
 		goto out;
 	}
+	phase = "PCI endpoint identity";
+	error = hiber_pci_collect(&pci);
+	if (error != 0)
+		goto out;
+	if (request != NULL && request->version == HIBERNATE_RESUME_TOPOLOGY_VERSION) {
+		hibernate_pci_finish(&pci.fingerprint, request->transaction, fingerprint);
+		if (memcmp(fingerprint, request->transaction + HIBERNATE_PCI_NONCE_SIZE,
+		    sizeof(fingerprint)) != 0) {
+			error = ENXIO;
+			goto out;
+		}
+	}
 	error = hiber_cpu_check(image, &work, &nx);
 	if (error != 0)
 		goto out;
-	phase = "restore planning";
-	error = get_map(map, ranges, &nranges, &key);
-	if (error != 0)
-		goto out;
-	error = hibernate_image_restore_plan(image, ranges, nranges, HIBER_WORKSPACE,
-	    &work.base, spans, &nspans);
-	if (error != 0)
-		goto out;
-	/* Reserve only the workspace and load destinations. Unused spare pages
-	 * remain available to firmware for memory-map and Block I/O work. */
-	phase = "restore reservation";
-	error = reserve_range(work.base, HIBER_WORKSPACE);
-	if (error != 0)
-		goto out;
-	reserved_work = true;
-	for (; reserved_spans < nspans; reserved_spans++) {
-		error = reserve_range(spans[reserved_spans].load_addr, spans[reserved_spans].length);
+	/* AllocatePages itself may grow the firmware's memory-map bookkeeping.
+	 * Refresh the plan if an allocation encounters a newly occupied page.
+	 * Reserve high target ranges first, and leave unused spare RAM free
+	 * for firmware Block I/O. No image bytes are loaded until all ranges
+	 * have been reserved successfully. */
+	for (unsigned int retry = 0; retry < 4; retry++) {
+		phase = "restore planning";
+		error = get_map(map, ranges, &nranges, &key);
 		if (error != 0)
 			goto out;
+		nspans = HIBER_MAX_SPANS;
+		error = hibernate_image_restore_plan(image, ranges, nranges,
+		    HIBER_WORKSPACE, &work.base, spans, &nspans);
+		if (error != 0)
+			goto out;
+		phase = "restore reservation";
+		error = reserve_range(work.base, HIBER_WORKSPACE);
+		if (error == 0) {
+			reserved_work = true;
+			while (reserved_spans < nspans) {
+				const struct hibernate_restore_span *span =
+				    &spans[nspans - reserved_spans - 1];
+
+				error = reserve_range(span->load_addr, span->length);
+				if (error != 0)
+					break;
+				reserved_spans++;
+			}
+		}
+		if (error == 0)
+			break;
+		while (reserved_spans != 0) {
+			const struct hibernate_restore_span *span =
+			    &spans[nspans - reserved_spans];
+
+			reserved_spans--;
+			if (EFI_ERROR(BS->FreePages(span->load_addr,
+			    span->length / HPAGE)))
+				goto out;
+		}
+		if (reserved_work) {
+			reserved_work = false;
+			if (EFI_ERROR(BS->FreePages(work.base, HIBER_WORKSPACE / HPAGE)))
+				goto out;
+		}
 	}
+	if (error != 0)
+		goto out;
 	phase = "image loading";
 	error = hibernate_image_load(&io, image, spans, nspans, write_ram, NULL,
 	    scratch, HIBER_SCRATCH);
@@ -697,13 +953,13 @@ hiber_resume(unsigned int unit, unsigned int index, const struct hibernate_resum
 		    check_final_map(image, ranges, nranges) != 0)
 			break;
 		if (!EFI_ERROR(efi_exit_boot_services(key)))
-			resume_after_exit(handoff, entry);
+			resume_after_exit(handoff, entry, &pci);
 	}
 	RS->ResetSystem(EfiResetCold, EFI_ABORTED, 0, NULL);
 	for (;;)
 		__asm __volatile("cli; hlt");
 out:
-	for (size_t i = 0; i < reserved_spans; i++)
+	for (size_t i = nspans - reserved_spans; i < nspans; i++)
 		BS->FreePages(spans[i].load_addr, spans[i].length / HPAGE);
 	if (reserved_work)
 		BS->FreePages(work.base, HIBER_WORKSPACE / HPAGE);
@@ -712,6 +968,7 @@ out:
 	free(map);
 	free(scratch);
 	free(image);
+	free(pci.endpoints);
 	free(disk.bounce);
 	printf("Hibernation resume failed before handoff (%d), %s\n", error, phase);
 	return (CMD_ERROR);
@@ -819,7 +1076,8 @@ hibernate_auto_resume(void)
 	}
 	if (status != EFI_SUCCESS || size != sizeof(request) ||
 	    (request.version != HIBERNATE_RESUME_VERSION &&
-	    request.version != HIBERNATE_RESUME_TRANSACTION_VERSION) || request.reserved != 0 ||
+	    request.version != HIBERNATE_RESUME_TRANSACTION_VERSION &&
+	    request.version != HIBERNATE_RESUME_TOPOLOGY_VERSION) || request.reserved != 0 ||
 	    memcmp(request.partition_id, zero, sizeof(zero)) == 0) {
 		printf("Invalid hibernation resume request\n");
 		return;

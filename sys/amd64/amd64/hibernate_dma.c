@@ -12,6 +12,7 @@
 #include <sys/systm.h>
 
 #include <machine/hibernate_dma.h>
+#include <machine/hibernate_pci.h>
 
 #include "opt_pci.h"
 
@@ -47,6 +48,31 @@ struct hibernate_dma_guard {
 	size_t count;
 	struct hibernate_dma_endpoint endpoints[];
 };
+
+int
+hibernate_dma_fingerprint(const uint8_t *nonce, uint8_t *digest)
+{
+	struct hibernate_pci_fingerprint fp = {0};
+	struct pci_devinfo *dinfo;
+	uint32_t id, class, subsystem;
+
+	bus_topo_assert();
+	STAILQ_FOREACH(dinfo, &pci_devq, pci_links) {
+		pcicfgregs *cfg = &dinfo->cfg;
+
+		if ((cfg->hdrtype & PCIM_HDRTYPE) != PCIM_HDRTYPE_NORMAL)
+			continue;
+		id = pci_read_config(cfg->dev, PCIR_VENDOR, 4);
+		class = pci_read_config(cfg->dev, PCIR_REVID, 4);
+		subsystem = pci_read_config(cfg->dev, PCIR_SUBVEND_0, 4);
+		if (id == UINT32_MAX || class == UINT32_MAX)
+			return (ENXIO);
+		hibernate_pci_add(&fp, cfg->domain, cfg->bus, cfg->slot, cfg->func,
+		    id, class, subsystem);
+	}
+	hibernate_pci_finish(&fp, nonce, digest);
+	return (0);
+}
 
 bool
 hibernate_pci_dma_ready(device_t dev)
@@ -190,6 +216,12 @@ hibernate_dma_cold_resume(struct hibernate_dma_guard *guard)
 	return (error);
 }
 #else
+int
+hibernate_dma_fingerprint(const uint8_t *nonce __unused, uint8_t *digest __unused)
+{
+	return (EOPNOTSUPP);
+}
+
 bool
 hibernate_pci_dma_ready(device_t dev __unused)
 {

@@ -16,12 +16,14 @@
 #define HIBERNATE_RESUME_VARIABLE "HibernateResume"
 #define HIBERNATE_RESUME_VERSION 1
 #define HIBERNATE_RESUME_TRANSACTION_VERSION 2
+#define HIBERNATE_RESUME_TOPOLOGY_VERSION 3
 
 /*
  * A one-shot EFI variable in the FreeBSD vendor namespace. Version 1
  * binds a manually armed image digest. Version 2 is prepared before
  * freezing the machine and binds a unique transaction token to the
- * subsequently committed image. The UUID uses GPT's on-disk byte order.
+ * subsequently committed image. Version 3 includes the PCI endpoint
+ * fingerprint in that token. The UUID uses GPT's on-disk byte order.
  */
 struct hibernate_resume_request {
 	uint32_t version;

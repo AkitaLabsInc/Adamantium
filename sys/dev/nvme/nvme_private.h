@@ -340,6 +340,7 @@ struct nvme_controller {
 	bool				is_detaching;
 	bool				isr_warned;
 	bool				is_initialized;
+	bool				suspend_resume_pending;
 
 	eventhandler_tag		timestamp_tag;
 
@@ -489,6 +490,8 @@ void	nvme_io_qpair_destroy(struct nvme_qpair *qpair);
 
 int	nvme_ns_construct(struct nvme_namespace *ns, uint32_t id,
 			  struct nvme_controller *ctrlr);
+struct g_hibernate_disk;
+int	nvme_ns_hibernate_info(struct nvme_namespace *, struct g_hibernate_disk *);
 void	nvme_ns_destruct(struct nvme_namespace *ns);
 
 void	nvme_sysctl_initialize_ctrlr(struct nvme_controller *ctrlr);

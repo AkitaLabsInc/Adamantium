@@ -580,6 +580,7 @@ vtpci_modern_hibernate_info(device_t dev, struct g_hibernate_disk *disk)
 	disk->virtio.notify = sc->vtpci_notify_res_map.vtrm_map;
 	disk->virtio.config = sc->vtpci_device_res_map.vtrm_map;
 	disk->virtio.notify_multiplier = sc->vtpci_notify_offset_multiplier;
+	disk->pci = dev;
 	disk->type = G_HIBERNATE_DISK_VIRTIO_PCI;
 	return (0);
 }

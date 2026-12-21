@@ -697,6 +697,8 @@ acpi_attach(device_t dev)
 	    AcpiPutTable(table);
 	sc->acpi_supported_stypes[POWER_STYPE_SW_HIBERNATE] =
 	    dmar == AE_NOT_FOUND && ivrs == AE_NOT_FOUND;
+	hibernate_storage_set_dma_available(
+	    sc->acpi_supported_stypes[POWER_STYPE_SW_HIBERNATE]);
     }
 #endif
 

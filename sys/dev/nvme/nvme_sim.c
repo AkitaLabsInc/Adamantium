@@ -64,6 +64,17 @@ struct nvme_sim_softc
 	struct cam_path		*s_path;
 };
 
+static int
+nvme_sim_hibernate_info(struct cam_sim *sim, uint64_t lun,
+    struct g_hibernate_disk *disk)
+{
+	struct nvme_controller *ctrlr = sim2ctrlr(sim);
+
+	if (lun > UINT32_MAX || !nvme_ctrlr_nsid_visible(ctrlr, lun))
+		return (ENXIO);
+	return (nvme_ns_hibernate_info(&ctrlr->ns[lun - 1], disk));
+}
+
 static void
 nvme_sim_nvmeio_done(void *ccb_arg, const struct nvme_completion *cpl)
 {
@@ -355,6 +366,7 @@ nvme_sim_attach(device_t dev)
 		cam_simq_free(devq);
 		return (ENOMEM);
 	}
+	cam_sim_set_hibernate_info(sc->s_sim, nvme_sim_hibernate_info);
 	if (xpt_bus_register(sc->s_sim, dev, 0) != CAM_SUCCESS) {
 		device_printf(dev, "Failed to create a bus\n");
 		goto err2;

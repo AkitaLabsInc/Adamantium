@@ -669,24 +669,13 @@ vtblk_getattr(struct bio *bp)
 
 	if (strcmp(bp->bio_attribute, "GEOM::hibernate") != 0)
 		return (-1);
-	/* This must be the private request forwarded by the GPT provider. */
-	if (bp->bio_from == NULL || bp->bio_parent == NULL ||
-	    bp->bio_parent->bio_from == NULL ||
-	    strcmp(bp->bio_from->geom->class->name, "PART") != 0 ||
-	    strcmp(bp->bio_parent->bio_from->geom->class->name, "HIBERNATE") != 0 ||
-	    bp->bio_length != sizeof(*disk))
-		return (EPERM);
+	error = g_hibernate_disk_check(bp);
+	if (error != 0)
+		return (error);
 	sc = bp->bio_disk->d_drv1;
 	if (sc == NULL)
 		return (ENXIO);
 	disk = (struct g_hibernate_disk *)bp->bio_data;
-	if (disk->sector_size == 0 || disk->sector_size != bp->bio_disk->d_sectorsize ||
-	    bp->bio_disk->d_mediasize <= 0 ||
-	    disk->offset > (uint64_t)bp->bio_disk->d_mediasize ||
-	    disk->length > (uint64_t)bp->bio_disk->d_mediasize - disk->offset ||
-	    disk->offset % disk->sector_size != 0 ||
-	    disk->length % disk->sector_size != 0)
-		return (EINVAL);
 	VTBLK_LOCK(sc);
 	if ((sc->vtblk_flags & (VTBLK_FLAG_DETACH | VTBLK_FLAG_SUSPEND)) != 0) {
 		error = EBUSY;

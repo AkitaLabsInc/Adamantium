@@ -44,9 +44,12 @@
 
 struct cam_sim;
 struct cam_devq;
+struct g_hibernate_disk;
 
 typedef void (*sim_action_func)(struct cam_sim *sim, union ccb *ccb);
 typedef void (*sim_poll_func)(struct cam_sim *sim);
+typedef int (*sim_hibernate_info_func)(struct cam_sim *, uint64_t,
+    struct g_hibernate_disk *);
 
 struct cam_devq * cam_simq_alloc(uint32_t max_sim_transactions);
 void		  cam_simq_free(struct cam_devq *devq);
@@ -66,6 +69,9 @@ void		  cam_sim_release(struct cam_sim *sim);
 
 /* Optional sim attributes may be set with these. */
 void	cam_sim_set_path(struct cam_sim *sim, uint32_t path_id);
+void	cam_sim_set_hibernate_info(struct cam_sim *, sim_hibernate_info_func);
+int	cam_sim_hibernate_info(struct cam_sim *, uint64_t,
+    struct g_hibernate_disk *);
 
 /* Generically useful offsets into the sim private area */
 #define spriv_ptr0 sim_priv.entries[0].ptr
@@ -92,6 +98,7 @@ struct cam_sim {
 	uint32_t		flags;
 	struct cam_devq 	*devq;	/* Device Queue to use for this SIM */
 	int			refcount; /* References to the SIM. */
+	sim_hibernate_info_func	sim_hibernate_info;
 };
 
 static __inline uint32_t

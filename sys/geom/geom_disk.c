@@ -55,6 +55,7 @@
 #include <sys/mutex.h>
 #include <geom/geom.h>
 #include <geom/geom_disk.h>
+#include <geom/geom_hibernate.h>
 #include <geom/geom_int.h>
 
 #include <dev/led/led.h>
@@ -79,6 +80,33 @@ static g_dumpconf_t g_disk_dumpconf;
 static g_provgone_t g_disk_providergone;
 
 static int g_disk_sysctl_flags(SYSCTL_HANDLER_ARGS);
+
+/*
+ * Only a private request from the hibernation consumer through a direct
+ * GPT partition may obtain device handles or transport register mappings.
+ */
+int
+g_hibernate_disk_check(struct bio *bp)
+{
+	const struct g_hibernate_disk *disk;
+	const struct disk *dp = bp->bio_disk;
+
+	if (bp->bio_from == NULL || bp->bio_parent == NULL ||
+	    bp->bio_parent->bio_from == NULL ||
+	    strcmp(bp->bio_from->geom->class->name, "PART") != 0 ||
+	    strcmp(bp->bio_parent->bio_from->geom->class->name, "HIBERNATE") != 0 ||
+	    bp->bio_length != sizeof(*disk))
+		return (EPERM);
+	disk = (const struct g_hibernate_disk *)bp->bio_data;
+	if (dp == NULL || disk->sector_size == 0 ||
+	    disk->sector_size != dp->d_sectorsize || dp->d_mediasize <= 0 ||
+	    disk->offset > (uint64_t)dp->d_mediasize ||
+	    disk->length > (uint64_t)dp->d_mediasize - disk->offset ||
+	    disk->offset % disk->sector_size != 0 ||
+	    disk->length == 0 || disk->length % disk->sector_size != 0)
+		return (EINVAL);
+	return (0);
+}
 
 static struct g_class g_disk_class = {
 	.name = G_DISK_CLASS_NAME,

@@ -2178,6 +2178,7 @@ int
 nvme_ctrlr_suspend(struct nvme_controller *ctrlr)
 {
 	int to = hz;
+	int error;
 
 	/*
 	 * Can't touch failed controllers, so it's already suspended. User will
@@ -2213,11 +2214,22 @@ nvme_ctrlr_suspend(struct nvme_controller *ctrlr)
 	 * incriminating. Once we delete the qpairs, we have to disable them
 	 * before shutting down.
 	 */
-	nvme_ctrlr_delete_qpairs(ctrlr);
+	error = nvme_ctrlr_delete_qpairs(ctrlr);
 	nvme_ctrlr_disable_qpairs(ctrlr);
-	nvme_ctrlr_shutdown(ctrlr);
+	if (error == 0) {
+		uint32_t csts;
 
-	return (0);
+		nvme_ctrlr_shutdown(ctrlr);
+		csts = nvme_mmio_read_4(ctrlr, csts);
+		if (csts == NVME_GONE ||
+		    NVME_CSTS_GET_SHST(csts) != NVME_SHST_COMPLETE ||
+		    NVMEV(NVME_CSTS_REG_CFS, csts) != 0)
+			error = EIO;
+	}
+	ctrlr->suspend_resume_pending = true;
+	if (error != 0)
+		(void)nvme_ctrlr_resume(ctrlr);
+	return (error);
 }
 
 int
@@ -2227,7 +2239,7 @@ nvme_ctrlr_resume(struct nvme_controller *ctrlr)
 	 * Can't touch failed controllers, so nothing to do to resume.
 	 */
 	if (ctrlr->is_failed)
-		return (0);
+		return (ctrlr->suspend_resume_pending ? EIO : 0);
 
 	if (nvme_ctrlr_hw_reset(ctrlr) != 0)
 		goto fail;
@@ -2243,15 +2255,16 @@ nvme_ctrlr_resume(struct nvme_controller *ctrlr)
 	if (ctrlr->is_initialized && !ctrlr->is_failed)
 		nvme_ctrlr_submit_aers(ctrlr);
 
+	if (ctrlr->is_failed)
+		return (EIO);
+	ctrlr->suspend_resume_pending = false;
 	return (0);
 fail:
 	/*
-	 * Since we can't bring the controller out of reset, announce and fail
-	 * the controller. However, we have to return success for the resume
-	 * itself, due to questionable APIs.
+	 * The driver must remain pending until hardware restoration succeeds.
 	 */
 	nvme_printf(ctrlr, "Failed to reset on resume, failing.\n");
 	nvme_ctrlr_fail(ctrlr, true);
 	(void)atomic_cmpset_32(&ctrlr->is_resetting, 1, 0);
-	return (0);
+	return (EIO);
 }

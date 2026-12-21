@@ -98,6 +98,8 @@ def main():
     parser.add_argument("--qemu", default="qemu-system-x86_64")
     parser.add_argument("--cycles", type=int, default=3)
     parser.add_argument("--smp", type=int, default=2)
+    parser.add_argument("--nvme", action="store_true",
+                        help="mount a second NVMe filesystem and verify it after resume")
     args = parser.parse_args()
     if args.cycles < 1 or args.smp < 1:
         parser.error("cycles and smp must be positive")
@@ -117,6 +119,12 @@ def main():
                    "-drive", f"file={iso},format=raw,media=cdrom,readonly=on",
                    "-nic", "none", "-nographic", "-monitor", "none", "-serial", "stdio",
                    "-qmp", f"unix:{qmp_path},server=on,wait=off"]
+        if args.nvme:
+            disk = directory / "nvme.raw"
+            with disk.open("wb") as file:
+                file.truncate(128 * 1024 * 1024)
+            command += ["-drive", f"file={disk},format=raw,if=none,id=wakedisk",
+                        "-device", "nvme,drive=wakedisk,serial=S3-NVME"]
         process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, bufsize=0)
         try:
@@ -136,9 +144,18 @@ def main():
                     guest.command("nextboot -k s3test")
                     guest.send("reboot")
                     guest.boot()
+                    if args.nvme:
+                        guest.command("if test -c /dev/nda0; then WAKE_DISK=nda0; "
+                                      "else WAKE_DISK=nvd0; fi; test -c /dev/$WAKE_DISK")
+                        guest.command("newfs -U /dev/$WAKE_DISK && mkdir -p /tmp/s3data && "
+                                      "mount /dev/$WAKE_DISK /tmp/s3data")
                     guest.command("sync; sleep 6")
                     for cycle in range(1, args.cycles + 1):
                         guest.sleep_cycle(cycle)
+                        if args.nvme:
+                            guest.command(f'printf "NVMe wake {cycle}\\n" > /tmp/s3data/state && sync && '
+                                          f'test "$(cat /tmp/s3data/state)" = "NVMe wake {cycle}"')
+                            print(f"S3 wake {cycle} NVMe filesystem I/O passed", flush=True)
                     guest.send("halt -p")
                     process.wait(timeout=30)
                     guest.selector.close()

@@ -49,6 +49,7 @@
 #include <sys/sbuf.h>
 #include <geom/geom.h>
 #include <geom/geom_disk.h>
+#include <geom/geom_hibernate.h>
 #endif /* _KERNEL */
 
 #ifndef _KERNEL
@@ -936,6 +937,19 @@ ndagetattr(struct bio *bp)
 		return (EJUSTRETURN);
 
 	periph = (struct cam_periph *)bp->bio_disk->d_drv1;
+	if (strcmp(bp->bio_attribute, "GEOM::hibernate") == 0) {
+		ret = g_hibernate_disk_check(bp);
+		if (ret != 0)
+			return (ret);
+		cam_periph_lock(periph);
+		ret = cam_sim_hibernate_info(xpt_path_sim(periph->path),
+		    xpt_path_lun_id(periph->path),
+		    (struct g_hibernate_disk *)bp->bio_data);
+		cam_periph_unlock(periph);
+		if (ret == 0)
+			bp->bio_completed = bp->bio_length;
+		return (ret);
+	}
 	cam_periph_lock(periph);
 	ret = xpt_getattr(bp->bio_data, bp->bio_length, bp->bio_attribute,
 	    periph->path);

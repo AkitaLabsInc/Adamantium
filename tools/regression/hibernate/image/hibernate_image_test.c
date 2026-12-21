@@ -136,6 +136,21 @@ main(void)
 	assert(hibernate_image_load(&io, result, spans, nspans, write_memory, ram,
 	    scratch, sizeof(scratch)) == EINVAL);
 	spans[2].load_addr = 0x302000;
+	/* Spare RAM can cross EFI descriptor boundaries even when every
+	 * page is conventional memory. Reserve each extent separately. */
+	struct hibernate_memory_range fragmented[] = {
+	    ranges[0], ranges[1], ranges[2],
+	    { .paddr = 0x300000, .length = PAGE, .kind = HIBERNATE_MEMORY_FREE },
+	    { .paddr = 0x301000, .length = 3 * PAGE, .kind = HIBERNATE_MEMORY_FREE },
+	};
+	nspans = nitems(spans);
+	assert(hibernate_image_restore_plan(result, fragmented, nitems(fragmented),
+	    2 * PAGE, &workspace, spans, &nspans) == 0);
+	assert(workspace == 0x302000 && nspans == 4);
+	assert(spans[1].load_addr == 0x300000 && spans[1].length == PAGE);
+	assert(spans[2].load_addr == 0x301000 && spans[2].length == PAGE);
+	assert(hibernate_image_load(&io, result, spans, nspans, write_memory, ram,
+	    scratch, sizeof(scratch)) == 0);
 	ranges[1].kind = HIBERNATE_MEMORY_RESERVED;
 	assert(hibernate_image_check_memory(result, ranges, nitems(ranges), &staging) == ENXIO);
 	ranges[1].kind = HIBERNATE_MEMORY_STAGING;

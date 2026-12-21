@@ -278,7 +278,9 @@ class Workstation(QMainWindow):
                                            if power.get("dma_cycles") is not None else "Unavailable"),
                          "storage": power.get("storage") or "Unconfigured", "storage_uuid": power.get("storage_uuid"),
                          "required": size(power.get("required_bytes")),
-                         "writer": "Available" if power.get("polled_writer") else "Unavailable"})
+                         "writer": (f"Available ({power.get('storage_transport', 'PCI')})"
+                                    if power.get("polled_writer") else
+                                    f"Unavailable ({power.get('storage_transport', 'none')})")})
         self.choices(self.wifi, [row["interface"] for row in data.get("wifi", [])])
         self.choices(self.ble, [row["node"] for row in data.get("bluetooth", [])])
         self.wifi_details()
@@ -428,7 +430,9 @@ class Workstation(QMainWindow):
         if re.fullmatch(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", address) is None:
             self.statusBar().showMessage("Enter a Bluetooth device address")
             return
-        address_type, ok = QInputDialog.getItem(self, title, "Remote address type", ["Public", "Static random"], 0, False)
+        address_type, ok = QInputDialog.getItem(
+            self, title, "Remote address type",
+            ["Public", "Static random", "Resolvable private (current scan address)"], 0, False)
         if not ok:
             return
         security = ["Numeric Comparison", "Just Works (unauthenticated)"] if operation == "pair" else [
@@ -439,7 +443,7 @@ class Workstation(QMainWindow):
         args = ["-n", node, "-t", "90"]
         if operation != "pair":
             args.append("-b")
-        if address_type == "Static random":
+        if address_type != "Public":
             args.append("-r")
         if method.startswith("Just Works"):
             args.append("-j")

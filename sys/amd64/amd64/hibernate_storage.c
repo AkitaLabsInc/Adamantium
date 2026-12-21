@@ -22,7 +22,9 @@
 #include <machine/cpufunc.h>
 #include <machine/md_var.h>
 #include <machine/hibernate_virtio.h>
+#include <machine/hibernate_nvme.h>
 #include <machine/hibernate_dma.h>
+#include <machine/hibernate_pci.h>
 #include <machine/hibernate_image.h>
 #include <machine/hibernate_storage.h>
 #include <vm/vm.h>
@@ -51,6 +53,7 @@ struct hibernate_storage {
 };
 
 static struct hibernate_storage *storage;
+static bool storage_dma_available;
 static struct hibernate_transaction *transaction;
 static struct sx storage_sx;
 SX_SYSINIT(hibernate_storage, &storage_sx, "hibernation storage");
@@ -269,14 +272,99 @@ SYSCTL_PROC(_hw_hibernate, OID_AUTO, storage_uuid, CTLTYPE_STRING | CTLFLAG_RD |
     CTLFLAG_MPSAFE, NULL, 0, sysctl_hibernate_storage_uuid, "A",
     "GPT unique identifier of the claimed hibernation partition");
 
+struct storage_writer {
+	enum g_hibernate_disk_type type;
+	union {
+		struct hibernate_virtio *virtio;
+		struct hibernate_nvme *nvme;
+	};
+};
+
+static bool
+storage_writer_available(const struct hibernate_storage *s)
+{
+	return (storage_dma_available && s != NULL && !s->orphaned && !s->polled_failed &&
+	    s->disk.device != NULL && s->disk.pci != NULL &&
+	    (s->disk.type == G_HIBERNATE_DISK_VIRTIO_PCI ||
+	    s->disk.type == G_HIBERNATE_DISK_NVME_PCI));
+}
+
+void
+hibernate_storage_set_dma_available(bool available)
+{
+	storage_dma_available = available;
+}
+
+static int
+sysctl_hibernate_storage_transport(SYSCTL_HANDLER_ARGS)
+{
+	const char *name = "none";
+
+	g_topology_lock();
+	if (storage != NULL && !storage->orphaned) {
+		switch (storage->disk.type) {
+		case G_HIBERNATE_DISK_VIRTIO_PCI:
+			name = "virtio-pci";
+			break;
+		case G_HIBERNATE_DISK_NVME_PCI:
+			name = "nvme-pci";
+			break;
+		default:
+			break;
+		}
+	}
+	g_topology_unlock();
+	return (sysctl_handle_string(oidp, __DECONST(char *, name), 0, req));
+}
+SYSCTL_PROC(_hw_hibernate, OID_AUTO, storage_transport, CTLTYPE_STRING | CTLFLAG_RD |
+    CTLFLAG_MPSAFE, NULL, 0, sysctl_hibernate_storage_transport, "A",
+    "Storage transport identified for the claimed hibernation partition");
+
+static size_t
+storage_writer_size(const struct g_hibernate_disk *disk)
+{
+	return (disk->type == G_HIBERNATE_DISK_NVME_PCI ?
+	    hibernate_nvme_workspace_size() : hibernate_virtio_workspace_size());
+}
+
+static int
+storage_writer_prepare(struct storage_writer *writer, uint64_t paddr,
+    size_t bytes, const struct g_hibernate_disk *disk)
+{
+	writer->type = disk->type;
+	if (writer->type == G_HIBERNATE_DISK_NVME_PCI)
+		return (hibernate_nvme_prepare(&writer->nvme, paddr, bytes, disk));
+	return (hibernate_virtio_prepare(&writer->virtio, paddr, bytes, disk));
+}
+
+static int
+storage_writer_start(struct storage_writer *writer)
+{
+	return (writer->type == G_HIBERNATE_DISK_NVME_PCI ?
+	    hibernate_nvme_start(writer->nvme) : hibernate_virtio_start(writer->virtio));
+}
+
+static const struct hibernate_image_io *
+storage_writer_io(struct storage_writer *writer)
+{
+	return (writer->type == G_HIBERNATE_DISK_NVME_PCI ?
+	    hibernate_nvme_io(writer->nvme) : hibernate_virtio_io(writer->virtio));
+}
+
+static int
+storage_writer_stop(struct storage_writer *writer)
+{
+	return (writer->type == G_HIBERNATE_DISK_NVME_PCI ?
+	    hibernate_nvme_stop(writer->nvme) : hibernate_virtio_stop(writer->virtio));
+}
+
 static int
 sysctl_hibernate_polled_writer(SYSCTL_HANDLER_ARGS)
 {
 	int available;
 
 	g_topology_lock();
-	available = storage != NULL && !storage->orphaned && !storage->polled_failed &&
-	    storage->disk.type == G_HIBERNATE_DISK_VIRTIO_PCI && storage->disk.device != NULL;
+	available = storage_writer_available(storage);
 	g_topology_unlock();
 	return (sysctl_handle_int(oidp, &available, 0, req));
 }
@@ -357,7 +445,7 @@ storage_test_image(const struct hibernate_image_io *io, struct hibernate_image *
 static int
 storage_polled_test(struct hibernate_storage *s, bool image_test)
 {
-	struct hibernate_virtio *writer;
+	struct storage_writer writer;
 	struct hibernate_image *image;
 	const struct hibernate_image_io *io;
 	device_t pci;
@@ -368,7 +456,7 @@ storage_polled_test(struct hibernate_storage *s, bool image_test)
 	int error, restore_error, stop_error, resume_error;
 	bool saved = false, modified = false;
 
-	workspace = hibernate_virtio_workspace_size();
+	workspace = storage_writer_size(&s->disk);
 	region = image_test ? HIBERNATE_TEST_BYTES : PAGE_SIZE;
 	offset = image_test ? 0 : HIBERNATE_IMAGE_OFFSET - PAGE_SIZE;
 	npages = atop(workspace + 2 * region) + 1;
@@ -386,10 +474,10 @@ storage_polled_test(struct hibernate_storage *s, bool image_test)
 	image = image_test ? (void *)(pattern + PAGE_SIZE) : NULL;
 	if (image != NULL)
 		memset(image, 0, sizeof(*image));
-	error = hibernate_virtio_prepare(&writer, paddr, workspace, &s->disk);
+	error = storage_writer_prepare(&writer, paddr, workspace, &s->disk);
 	if (error != 0)
 		goto release;
-	io = hibernate_virtio_io(writer);
+	io = storage_writer_io(&writer);
 	block = io->block_size;
 	length = image_test ? region : block;
 	for (size_t i = 0; i < block; i++)
@@ -397,7 +485,7 @@ storage_polled_test(struct hibernate_storage *s, bool image_test)
 
 	/* Serialize with driver suspend/resume and device removal. */
 	bus_topo_lock();
-	pci = device_get_parent(s->disk.device);
+	pci = s->disk.pci;
 	if (!hibernate_pci_dma_ready(pci)) {
 		error = EBUSY;
 		goto unlock;
@@ -410,7 +498,7 @@ storage_polled_test(struct hibernate_storage *s, bool image_test)
 		error = hibernate_pci_dma_enable(pci);
 	if (error != 0)
 		goto resume;
-	error = hibernate_virtio_start(writer);
+	error = storage_writer_start(&writer);
 	if (error == 0)
 		error = io->flush(io->arg);
 	if (error == 0) {
@@ -444,13 +532,14 @@ storage_polled_test(struct hibernate_storage *s, bool image_test)
 		/* Restart the isolated queue after any failed transfer, so a
 		 * transient error cannot prevent restoration of the test sector. */
 		if (error != 0) {
-			stop_error = hibernate_virtio_stop(writer);
+			stop_error = storage_writer_stop(&writer);
 			if (stop_error != 0)
 				goto retain;
-			restore_error = hibernate_virtio_prepare(&writer, paddr, workspace, &s->disk);
-			if (restore_error == 0)
-				restore_error = hibernate_virtio_start(writer);
-			io = hibernate_virtio_io(writer);
+			restore_error = storage_writer_prepare(&writer, paddr, workspace, &s->disk);
+			if (restore_error == 0) {
+				restore_error = storage_writer_start(&writer);
+				io = storage_writer_io(&writer);
+			}
 		} else {
 			restore_error = 0;
 		}
@@ -465,7 +554,7 @@ storage_polled_test(struct hibernate_storage *s, bool image_test)
 		if (error == 0)
 			error = restore_error;
 	}
-	stop_error = hibernate_virtio_stop(writer);
+	stop_error = storage_writer_stop(&writer);
 	if (stop_error != 0)
 		goto retain;
 	stop_error = hibernate_pci_dma_fence(pci);
@@ -519,8 +608,7 @@ sysctl_hibernate_polled_test(SYSCTL_HANDLER_ARGS)
 	sx_xlock(&storage_sx);
 	g_topology_lock();
 	s = storage;
-	if (transaction != NULL || s == NULL || s->orphaned || s->polled_failed ||
-	    s->disk.type != G_HIBERNATE_DISK_VIRTIO_PCI || s->disk.device == NULL) {
+	if (transaction != NULL || !storage_writer_available(s)) {
 		g_topology_unlock();
 		sx_xunlock(&storage_sx);
 		return (EOPNOTSUPP);
@@ -577,7 +665,7 @@ struct hibernate_transaction {
 	struct hibernate_storage *storage;
 	struct hibernate_image plan;
 	struct hibernate_image *image;
-	struct hibernate_virtio *writer;
+	struct storage_writer writer;
 	uint64_t workspace_pa;
 	void *scratch;
 	void *stack;
@@ -591,7 +679,7 @@ static int
 storage_arm(struct hibernate_transaction *tx)
 {
 	struct hibernate_resume_request request = {
-	    .version = HIBERNATE_RESUME_TRANSACTION_VERSION };
+	    .version = HIBERNATE_RESUME_TOPOLOGY_VERSION };
 	uint32_t attributes;
 	size_t size;
 	uint8_t secure;
@@ -609,9 +697,15 @@ storage_arm(struct hibernate_transaction *tx)
 	if (error != ENOENT)
 		return (error == 0 || error == EOVERFLOW ? EBUSY : error);
 	memset(&request, 0, sizeof(request));
-	request.version = HIBERNATE_RESUME_TRANSACTION_VERSION;
+	request.version = HIBERNATE_RESUME_TOPOLOGY_VERSION;
 	memcpy(request.partition_id, tx->storage->partition_id, sizeof(request.partition_id));
-	arc4rand(request.transaction, sizeof(request.transaction), 0);
+	arc4rand(request.transaction, HIBERNATE_PCI_NONCE_SIZE, 0);
+	bus_topo_lock();
+	error = hibernate_dma_fingerprint(request.transaction,
+	    request.transaction + HIBERNATE_PCI_NONCE_SIZE);
+	bus_topo_unlock();
+	if (error != 0)
+		return (error);
 	memcpy(tx->image->transaction, request.transaction, sizeof(request.transaction));
 	/* A request without a matching durable transaction commit is harmless. */
 	tx->armed = true;
@@ -652,7 +746,7 @@ storage_reserve(struct hibernate_transaction *tx, uint64_t signature)
 	error = hibernate_image_reserve(&tx->plan, HIBERNATE_SPARE_BYTES, signature);
 	if (error != 0)
 		return (error);
-	writer_size = hibernate_virtio_workspace_size();
+	writer_size = storage_writer_size(&tx->storage->disk);
 	image_size = round_page(sizeof(*tx->image));
 	need = writer_size + image_size + HIBERNATE_SCRATCH_BYTES + HIBERNATE_STACK_BYTES;
 	for (uint32_t i = 0; i < tx->plan.nchunks; i++) {
@@ -666,7 +760,7 @@ storage_reserve(struct hibernate_transaction *tx, uint64_t signature)
 		*tx->image = tx->plan;
 		tx->scratch = base + writer_size + image_size;
 		tx->stack = (uint8_t *)tx->scratch + HIBERNATE_SCRATCH_BYTES;
-		return (hibernate_virtio_prepare(&tx->writer, tx->workspace_pa,
+		return (storage_writer_prepare(&tx->writer, tx->workspace_pa,
 		    writer_size, &tx->storage->disk));
 	}
 	return (ENOMEM);
@@ -685,8 +779,7 @@ hibernate_storage_begin(uint64_t signature)
 	sx_xlock(&storage_sx);
 	g_topology_lock();
 	s = storage;
-	if (transaction != NULL || s == NULL || s->orphaned || s->polled_failed ||
-	    s->disk.type != G_HIBERNATE_DISK_VIRTIO_PCI || s->disk.device == NULL) {
+	if (transaction != NULL || !storage_writer_available(s)) {
 		g_topology_unlock();
 		sx_xunlock(&storage_sx);
 		return (ENXIO);
@@ -695,7 +788,7 @@ hibernate_storage_begin(uint64_t signature)
 	g_topology_unlock();
 	tx = malloc(sizeof(*tx), M_HIBERNATE, M_WAITOK | M_ZERO);
 	tx->storage = s;
-	tx->pci = device_get_parent(s->disk.device);
+	tx->pci = s->disk.pci;
 	transaction = tx;
 	/* Protect an existing image and any unrecognized data on the partition. */
 	commit = g_read_data(s->consumer, 0, s->disk.sector_size, &error);
@@ -722,11 +815,19 @@ int
 hibernate_storage_prepare(void)
 {
 	struct hibernate_transaction *tx = transaction;
+	uint8_t fingerprint[HIBERNATE_PCI_FINGERPRINT_SIZE];
 	int error;
 
 	bus_topo_assert();
 	if (tx == NULL || tx->storage->orphaned)
 		return (ENXIO);
+	if (!tx->capture_attempted) {
+		error = hibernate_dma_fingerprint(tx->image->transaction, fingerprint);
+		if (error != 0 || memcmp(fingerprint,
+		    tx->image->transaction + HIBERNATE_PCI_NONCE_SIZE,
+		    sizeof(fingerprint)) != 0)
+			return (ENXIO);
+	}
 	/* PCI suspend may have put the transport in D3. Keep its normal
 	 * driver suspended and restore only the registers needed for polled I/O. */
 	error = pci_set_powerstate(tx->pci, PCI_POWERSTATE_D0);
@@ -737,9 +838,12 @@ hibernate_storage_prepare(void)
 	if (error != 0)
 		return (error);
 	tx->writer_active = true;
-	error = hibernate_virtio_start(tx->writer);
-	if (error == 0)
-		error = hibernate_virtio_io(tx->writer)->flush(tx->writer);
+	error = storage_writer_start(&tx->writer);
+	if (error == 0) {
+		const struct hibernate_image_io *io = storage_writer_io(&tx->writer);
+
+		error = io->flush(io->arg);
+	}
 	return (error);
 }
 
@@ -748,7 +852,7 @@ storage_stop_writer(struct hibernate_transaction *tx)
 {
 	int error;
 
-	error = hibernate_virtio_stop(tx->writer);
+	error = storage_writer_stop(&tx->writer);
 	if (hibernate_pci_dma_fence(tx->pci) != 0)
 		storage_halt("polled DMA could not be fenced");
 	tx->writer_active = false;
@@ -766,7 +870,7 @@ hibernate_storage_capture(struct susppcb *saved)
 	if (tx == NULL || !tx->writer_active)
 		return (ENXIO);
 	tx->capture_attempted = true;
-	error = hibernate_image_capture_saved(hibernate_virtio_io(tx->writer),
+	error = hibernate_image_capture_saved(storage_writer_io(&tx->writer),
 	    tx->image, saved, tx->scratch, HIBERNATE_SCRATCH_BYTES,
 	    tx->stack, HIBERNATE_STACK_BYTES);
 	stop_error = storage_stop_writer(tx);
@@ -782,12 +886,12 @@ storage_clear_commit(struct hibernate_transaction *tx)
 
 	if (tx->storage->polled_failed || tx->storage->orphaned)
 		return (EIO);
-	error = hibernate_virtio_prepare(&tx->writer, tx->workspace_pa,
-	    hibernate_virtio_workspace_size(), &tx->storage->disk);
+	error = storage_writer_prepare(&tx->writer, tx->workspace_pa,
+	    storage_writer_size(&tx->storage->disk), &tx->storage->disk);
 	if (error == 0)
 		error = hibernate_storage_prepare();
 	if (error == 0) {
-		io = hibernate_virtio_io(tx->writer);
+		io = storage_writer_io(&tx->writer);
 		memset(tx->scratch, 0, io->block_size);
 		error = io->write(io->arg, 0, tx->scratch, io->block_size);
 		if (error == 0)

@@ -41,6 +41,7 @@
 #include <dev/pci/pcivar.h>
 
 #include <geom/geom.h>
+#include <geom/geom_hibernate.h>
 
 #include "nvme_private.h"
 #include "nvme_linux.h"
@@ -208,6 +209,46 @@ uint64_t
 nvme_ns_get_size(struct nvme_namespace *ns)
 {
 	return (nvme_ns_get_num_sectors(ns) * nvme_ns_get_sector_size(ns));
+}
+
+int
+nvme_ns_hibernate_info(struct nvme_namespace *ns, struct g_hibernate_disk *disk)
+{
+	struct nvme_controller *ctrlr = ns->ctrlr;
+	const struct nvme_namespace_data *data = &ns->data;
+	uint8_t format = nvme_ns_data_format_index(data);
+	uint32_t lbaf;
+
+	/* The isolated PCI writer supports ordinary, unshared NVM namespaces
+	 * with a 4 KiB controller page and no metadata or protection tags. */
+	if (!ctrlr->is_initialized || ctrlr->is_failed || ctrlr->is_resetting ||
+	    ctrlr->is_dying || ctrlr->is_detaching)
+		return (EBUSY);
+	if (ctrlr->quirks != 0 || ctrlr->resource == NULL ||
+	    !NVME_CAP_HI_CSS_NVM(ctrlr->cap_hi) ||
+	    NVME_CAP_HI_MPSMIN(ctrlr->cap_hi) != 0 || ctrlr->cdata.mic != 0 ||
+	    data->nsze == 0 || data->nmic != 0 || data->dps != 0 ||
+	    data->nsattr != 0 || format > data->nlbaf)
+		return (EOPNOTSUPP);
+	lbaf = data->lbaf[format];
+	if (NVMEV(NVME_NS_DATA_LBAF_MS, lbaf) != 0 ||
+	    NVMEV(NVME_NS_DATA_LBAF_LBADS, lbaf) < 9 ||
+	    NVMEV(NVME_NS_DATA_LBAF_LBADS, lbaf) > 12 ||
+	    disk->sector_size != nvme_ns_get_sector_size(ns) ||
+	    (disk->offset + disk->length) / disk->sector_size > data->nsze)
+		return (EINVAL);
+	rman_get_mapping(ctrlr->resource, &disk->nvme.registers);
+	disk->nvme.sectors = data->nsze;
+	disk->nvme.nsid = ns->id;
+	disk->nvme.max_io = ctrlr->max_xfer_size;
+	disk->nvme.lbaf = lbaf;
+	memcpy(disk->nvme.serial, ctrlr->cdata.sn, sizeof(disk->nvme.serial));
+	memcpy(disk->nvme.nguid, data->nguid, sizeof(disk->nvme.nguid));
+	memcpy(disk->nvme.eui64, data->eui64, sizeof(disk->nvme.eui64));
+	disk->type = G_HIBERNATE_DISK_NVME_PCI;
+	disk->device = disk->pci = ctrlr->dev;
+	device_busy(disk->device);
+	return (0);
 }
 
 uint32_t

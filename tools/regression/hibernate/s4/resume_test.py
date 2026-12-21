@@ -100,11 +100,24 @@ def main():
     parser.add_argument("--variables", type=Path, required=True)
     parser.add_argument("--cycles", type=int, default=3)
     parser.add_argument("--memory", type=int, default=2048, help="guest memory in MiB")
+    parser.add_argument("--storage", choices=("virtio", "nvme"), default="virtio")
+    parser.add_argument("--sector-size", type=int, choices=(512, 4096), default=512)
+    parser.add_argument("--nvd", action="store_true", help="test legacy nvd instead of CAM nda")
+    parser.add_argument("--reject-topology-change", action="store_true",
+                        help="add a PCI device on cold boot and verify resume refusal")
     parser.add_argument("--log", type=Path, required=True, help="serial output")
     parser.add_argument("--qemu", default="qemu-system-x86_64")
     args = parser.parse_args()
     if args.cycles < 1 or args.memory < 1024:
         parser.error("cycles must be positive and memory must be at least 1024 MiB")
+    if args.nvd and args.storage != "nvme":
+        parser.error("--nvd requires NVMe storage")
+    if args.storage == "nvme":
+        device = ("nvme,drive=hibdisk,serial=HIBERNATE-S4,"
+                  f"logical_block_size={args.sector_size},physical_block_size={args.sector_size}")
+    else:
+        device = ("virtio-blk-pci,disable-legacy=on,drive=hibdisk,"
+                  f"logical_block_size={args.sector_size},physical_block_size={args.sector_size}")
 
     with tempfile.TemporaryDirectory(prefix="freebsd-s4-") as temp, args.log.open("wb") as log:
         directory = Path(temp)
@@ -131,7 +144,7 @@ def main():
                    "-drive", f"file={root},format=qcow2,if=none,id=rootdisk",
                    "-device", "virtio-blk-pci,drive=rootdisk,bootindex=1",
                    "-drive", f"file={disk},format=raw,if=none,id=hibdisk,cache=writeback",
-                   "-device", "virtio-blk-pci,disable-legacy=on,drive=hibdisk",
+                   "-device", device,
                    "-drive", f"file={iso},format=raw,media=cdrom,readonly=on",
                    "-nic", "none", "-nographic", "-monitor", "none", "-serial", "stdio"]
         guest = Guest(command, log)
@@ -147,22 +160,51 @@ def main():
                           "umount /tmp/s4esp && umount /mnt")
             guest.command("printf '\\nkernel=\"s4test\"\\nhw.hibernate.enable=\"1\"\\n' "
                           ">> /boot/loader.conf")
+            if args.nvd:
+                guest.command("printf '\\nhw.nvme.use_nvd=\"1\"\\n' >> /boot/loader.conf")
             guest.send("sync; reboot\n")
             guest.boot()
             guest.command("mount -uw / && test \"$(sysctl -n kern.power.hibernate)\" = sw_hibernate")
-            guest.command(f"gpart create -s gpt vtbd1 && "
-                          f"gpart add -t freebsd-hibernate -a 1m -s {args.memory + 512}m vtbd1")
-            guest.command("sysctl hw.hibernate.storage=vtbd1p1 && "
+            if args.storage == "nvme":
+                guest.command(f"HIB_DISK={'nvd0' if args.nvd else 'nda0'}; "
+                              "test -c /dev/$HIB_DISK")
+            else:
+                guest.command("HIB_DISK=vtbd1")
+            guest.command("gpart create -s gpt $HIB_DISK && "
+                          f"gpart add -t freebsd-hibernate -a 1m -s {args.memory + 512}m $HIB_DISK")
+            guest.command("sysctl hw.hibernate.storage=${HIB_DISK}p1 && "
                           "test \"$(sysctl -n hw.hibernate.polled_writer)\" = 1")
+            expected_transport = "nvme-pci" if args.storage == "nvme" else "virtio-pci"
+            guest.command(f'test "$(sysctl -n hw.hibernate.storage_transport)" = {expected_transport}')
+            guest.command("sysctl hw.hibernate.polled_test=1 && "
+                          "sysctl hw.hibernate.polled_test=2")
+            guest.command("gpart add -t freebsd-ufs -a 1m $HIB_DISK && "
+                          "newfs -U /dev/${HIB_DISK}p2 && mkdir -p /tmp/s4data && "
+                          "mount /dev/${HIB_DISK}p2 /tmp/s4data")
             marker = uuid.uuid4().hex
             guest.command(f"S4_MARKER={marker}; S4_PID=$$; sleep 6")
             for cycle in range(1, args.cycles + 1):
                 guest.send("/tmp/s4-zzz -H\n")
                 guest.poweroff()
                 guest.close()
+                if args.reject_topology_change:
+                    guest = Guest(command + ["-device", "virtio-rng-pci"], log)
+                    guest.expect(b"Attempting one-shot hibernation resume")
+                    guest.expect(rb"Hibernation resume failed before handoff \(\d+\), PCI endpoint identity")
+                    guest.expect(b"Hibernation resume request failed")
+                    guest.boot()
+                    guest.command('test -z "$S4_MARKER"')
+                    print("Changed PCI topology rejected before image consumption and cold boot succeeded",
+                          flush=True)
+                    guest.send("halt -p\n")
+                    guest.poweroff(60)
+                    return
                 guest = Guest(command, log)
                 guest.expect(b"Attempting one-shot hibernation resume")
-                guest.expect(b"Restoring verified hibernation image")
+                result = guest.expect(rb"Restoring verified hibernation image|"
+                                      rb"Hibernation resume failed before handoff[^\r\n]*")
+                if result.group(0).startswith(b"Hibernation resume failed"):
+                    raise RuntimeError(result.group(0).decode(errors="replace"))
                 # Issue the command only after the restored kernel's console
                 # and device tree are available. The process and shell variables
                 # exist exclusively in RAM of the powered-off guest.
@@ -173,6 +215,8 @@ def main():
                               'test "$(sysctl -n hw.acpi.resume_pending)" = 0')
                 guest.command(f'printf "S4 cycle {cycle}\\n" > /tmp/s4-state && sync && '
                               f'test "$(cat /tmp/s4-state)" = "S4 cycle {cycle}"')
+                guest.command(f'printf "S4 cycle {cycle}\\n" > /tmp/s4data/state && sync && '
+                              f'test "$(cat /tmp/s4data/state)" = "S4 cycle {cycle}"')
                 print(f"S4 poweroff, live process restoration and disk I/O cycle {cycle} passed", flush=True)
                 guest.command("sleep 6")
             guest.send("sync; halt -p\n")

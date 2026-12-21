@@ -253,7 +253,7 @@ hibernate-storage)
 		[ "$provider" != off ] || provider=
 		sysctl "hw.hibernate.storage=$provider"
 	fi
-	exec sysctl -i hw.hibernate.enable hw.hibernate.storage hw.hibernate.storage_uuid hw.hibernate.required_bytes hw.hibernate.polled_writer
+	exec sysctl -i hw.hibernate.enable hw.hibernate.storage hw.hibernate.storage_uuid hw.hibernate.storage_transport hw.hibernate.required_bytes hw.hibernate.polled_writer
 	;;
 hibernate-test)
 	root_required

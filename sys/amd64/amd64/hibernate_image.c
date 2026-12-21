@@ -510,8 +510,9 @@ hibernate_image_restore_plan(const struct hibernate_image *image,
     size_t *nspans)
 {
 	const struct hibernate_image_segment *seg;
-	const struct hibernate_memory_range *range;
+	const struct hibernate_memory_range *range, *load_range;
 	uint64_t staging, available, addr, next, load_addr, length, used = 0;
+	uint64_t work_offset = 0, chunk_end;
 	size_t count = 0, capacity;
 	uint32_t work_chunk, chunk = 0;
 	int error;
@@ -531,13 +532,23 @@ hibernate_image_restore_plan(const struct hibernate_image *image,
 		const struct hibernate_chunk_desc *c = &image->chunks[i];
 
 		available += c->page_count;
-		if (work_chunk == image->nchunks && c->page_count >= workspace_size / HPAGE &&
-		    c->phys_addr + workspace_size <= UINT64_C(1) << 32)
-			work_chunk = i;
+		if (work_chunk != image->nchunks)
+			continue;
+		chunk_end = MIN(c->phys_addr + c->page_count * HPAGE,
+		    UINT64_C(1) << 32);
+		for (addr = c->phys_addr; addr < chunk_end; addr = next) {
+			range = memory_range_at(ranges, nranges, addr);
+			next = MIN(chunk_end, range->paddr + range->length);
+			if (next - addr >= workspace_size) {
+				work_chunk = i;
+				work_offset = addr - c->phys_addr;
+				break;
+			}
+		}
 	}
 	if (work_chunk == image->nchunks || workspace_size / HPAGE > available - staging)
 		return (ENOSPC);
-	*workspace = image->chunks[work_chunk].phys_addr;
+	*workspace = image->chunks[work_chunk].phys_addr + work_offset;
 	for (uint32_t i = 0; i < image->nsegments; i++) {
 		seg = &image->segments[i];
 		for (addr = seg->paddr; addr < seg->paddr + seg->length; addr = next) {
@@ -548,8 +559,8 @@ hibernate_image_restore_plan(const struct hibernate_image *image,
 			if (range->kind == HIBERNATE_MEMORY_STAGING) {
 				/* Allocate staged data from spare pages, excluding the workspace. */
 				for (; chunk < image->nchunks; chunk++, used = 0) {
-					if (chunk == work_chunk && used == 0)
-						used = workspace_size;
+					if (chunk == work_chunk && used == work_offset)
+						used += workspace_size;
 					length = image->chunks[chunk].page_count * HPAGE;
 					if (used < length)
 						break;
@@ -557,6 +568,13 @@ hibernate_image_restore_plan(const struct hibernate_image *image,
 				if (chunk == image->nchunks)
 					return (ENOSPC);
 				load_addr = image->chunks[chunk].phys_addr + used;
+				if (chunk == work_chunk && used < work_offset)
+					length = work_offset;
+				/* EFI AllocateAddress operates on conventional memory.
+				 * Keep each load reservation inside one descriptor. */
+				load_range = memory_range_at(ranges, nranges, load_addr);
+				length = MIN(length, used + load_range->paddr +
+				    load_range->length - load_addr);
 				next = MIN(next, addr + length - used);
 				used += next - addr;
 			}
