@@ -166,10 +166,10 @@ def main():
             guest.boot()
             guest.command("mount -uw / && test \"$(sysctl -n kern.power.hibernate)\" = sw_hibernate")
             if args.storage == "nvme":
-                guest.command(f"HIB_DISK={'nvd0' if args.nvd else 'nda0'}; "
-                              "test -c /dev/$HIB_DISK")
+                hibernate_disk = "nvd0" if args.nvd else "nda0"
             else:
-                guest.command("HIB_DISK=vtbd1")
+                hibernate_disk = "vtbd1"
+            guest.command(f"HIB_DISK={hibernate_disk}; test -c /dev/$HIB_DISK")
             guest.command("gpart create -s gpt $HIB_DISK && "
                           f"gpart add -t freebsd-hibernate -a 1m -s {args.memory + 512}m $HIB_DISK")
             guest.command("sysctl hw.hibernate.storage=${HIB_DISK}p1 && "
@@ -194,6 +194,9 @@ def main():
                     guest.expect(b"Hibernation resume request failed")
                     guest.boot()
                     guest.command('test -z "$S4_MARKER"')
+                    guest.command(f'test "$(dd if=/dev/{hibernate_disk}p1 '
+                                  f'bs={args.sector_size} count=1 2>/dev/null | head -c 8)" '
+                                  '= FBSDHIB1')
                     print("Changed PCI topology rejected before image consumption and cold boot succeeded",
                           flush=True)
                     guest.send("halt -p\n")

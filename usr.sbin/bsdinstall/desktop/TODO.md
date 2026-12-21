@@ -6,12 +6,18 @@ results required before declaring the workstation production-ready.
 
 ## Beta release readiness
 
+- [x] Synchronize the current source with FreeBSD upstream main. Cross-build
+  amd64 world with external Clang and the bundled toolchain disabled, plus
+  GENERIC and the VMM, wireless, SDIO, USB and Bluetooth modules. Verify both
+  EFI loader interpreters and the companion vm-bhyve workstation-native
+  feature checks.
 - [x] Inventory the available workstation radios and Linux baseline. Intel
   AX201/AX1650i PCI 8086:06f0 exposes Wi-Fi 6 on 2.4/5 GHz, and USB
   8087:0026 exposes Bluetooth Core 5.2 with LE and privacy capabilities.
   Scan on the idle WLAN interface while retaining the wired connection and
   connected Bluetooth peripheral. Select the corresponding Intel firmware
-  packages through installer-integrated `fwget`.
+  packages through installer-integrated `fwget`, including a combined PCI/USB
+  fixture executed with the native FreeBSD shell.
 - [x] Pass the native FreeBSD KVM protocol regressions for secure Wi-Fi
   management frames, BLE bond reuse and private-address resolution, actual
   evdev HID delivery, connected HCI ISO and LC3 PCM exchange. Pass 42 desktop
@@ -19,10 +25,12 @@ results required before declaring the workstation production-ready.
 - [x] Exercise software S4 with the modern VirtIO and PCI NVMe transports in
   disposable EFI Q35 KVM guests, including 512-byte and 4 KiB NVMe namespaces,
   CAM nda and legacy nvd, and fresh filesystem writes after power restoration.
+  Pass two additional legacy nvd cycles on the synced kernel and loader.
   Validate NVMe I/O after three consecutive S3 transitions and reject a changed
   PCI topology before consuming a committed image. Pass four consecutive
   NVMe and three VirtIO S4 cycles with the updated EFI loader including
-  recovery from actual restore allocation conflicts.
+  recovery from actual restore allocation conflicts. Read the original commit
+  marker after topology rejection and cold boot.
 - [ ] Install the synced beta image on a physical FreeBSD workstation. Verify
   Plasma login and native driver/firmware attachment, repeat S3 and S4, verify
   filesystem integrity, and exercise native Wi-Fi and Bluetooth pairing,
@@ -432,7 +440,8 @@ results required before declaring the workstation production-ready.
   Inventory exact S1G width-admissible frequencies and access restrictions.
   Extend native SDIO with host claims, CMD52/CMD53 error decoding, function
   readiness and block-size verification, bounded card-information tuples,
-  bulk and FIFO transfers.
+  bulk and FIFO transfers. Load the rebuilt SDIO module into the native
+  FreeBSD regression guest.
 - [x] Match supported Intel USB Bluetooth devices to `iwmbt-firmware` in
   `fwget`; install detected PCI and USB firmware for existing desktop hosts.
   Verify duplicate firmware requests collapse and unknown IDs are excluded.

@@ -591,11 +591,13 @@ cycle with the standard world-built Lua loader preserved the live shell
 PID and memory and completed fresh disk I/O. NVMe also passed real poweroff
 and cold restoration with both sector sizes, preserving a live shell and
 working filesystems on the root VirtIO disk and the hibernation NVMe disk.
-The legacy `nvd` stack completed a cold-restoration cycle. Four consecutive
+The legacy `nvd` stack completed an initial cold-restoration cycle and two
+more cycles on the synced kernel and loader. Four consecutive
 NVMe and three VirtIO cycles passed with the revised loader, including
 successful replanning after EFI allocation conflicts. Adding a PCI endpoint
 between poweroff and cold boot correctly refused the saved image before its
-commit was consumed.
+commit was consumed. The native test also verified the original commit marker
+on the reserved partition after the cold boot.
 Physical storage acceptance, SATA and other transports, IOMMU restoration,
 hardware-specific GPU/USB wake, Secure Boot authentication and encrypted
 image support remain under development.

@@ -59,25 +59,30 @@ I/O after wake. Nested guest CPU execution encountered the
 same KVM emulation failure on both the rebuilt and upstream FreeBSD kernels.
 Seven real software-hibernation poweroff and cold EFI restoration cycles
 preserved live FreeBSD process state and disk I/O under KVM. The synced
-amd64 buildworld and GENERIC buildkernel passed on CachyOS, including the
-standard Lua and Forth EFI loaders and native LC3 utility. Native BLE HID
+amd64 buildworld using an external Clang toolchain and GENERIC buildkernel
+passed on CachyOS, including the standard Lua and Forth EFI loaders and
+native LC3 utility. The local build excludes the bundled compiler toolchain.
+Native BLE HID
 input reached two evdev collections. The native HCI ISO, PACS/ASCS,
 LC3 codec, secure RSN and 320 MHz channel geometry regressions passed.
 The NVMe writer also completed actual poweroff and cold restoration with
 512-byte and 4 KiB logical sectors, including continued I/O to a mounted
-filesystem on the same NVMe namespace and a legacy `nvd` namespace. Three
+filesystem on the same NVMe namespace, including two additional cycles on
+the synced legacy `nvd` stack. Three
 consecutive S3 wake cycles restored both the VirtIO root disk and NVMe data
 disk. EFI resume requests now bind the original PCI topology, which the loader
 verifies before image consumption. The loader fences endpoint DMA after EFI
 boot services exit. With the revised EFI allocation logic, four additional
 NVMe and three VirtIO cold-restoration cycles passed, including recovery from
 actual firmware allocation conflicts. A changed PCI topology was rejected
-before consuming the image.
+before consuming the image, and the original commit marker remained readable
+after the cold boot.
 Native regressions passed BIP-GMAC-128/256, a simulated AP/station association
 with 520 response IE bytes delivered through the native routing socket, MLO
 mapping and S1G geometry checks, LE private-address resolution against
 persisted bonds and ASCS endpoint states. All 42 desktop Python regressions
-passed.
+passed. The companion vm-bhyve workstation-native regression also passed
+its hibernation capability and guest-device checks.
 
 ## Beta readiness and hardware validation
 
