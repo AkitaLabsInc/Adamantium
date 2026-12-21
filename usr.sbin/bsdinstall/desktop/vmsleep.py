@@ -132,10 +132,14 @@ def journals():
 def manager_journals():
     result = {}
     for path in (RUNTIME / "vm-bhyve").glob("*"):
-        info = path.lstat()
-        if not valid_name(path.name) or not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
-            raise SleepError(f"Invalid vm-bhyve ownership journal {path}")
-        state = read_state(path)
+        try:
+            info = path.lstat()
+            if not valid_name(path.name) or not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+                raise SleepError(f"Invalid vm-bhyve ownership journal {path}")
+            state = read_state(path)
+        except FileNotFoundError:
+            # Worker cleanup can retire a record between glob and open.
+            continue
         if state.get("manager") != "vm-bhyve" or state.get("vm") != path.name:
             raise SleepError(f"Invalid vm-bhyve guest identity {path}")
         result[path.name] = state

@@ -178,6 +178,18 @@ class SleepTests(unittest.TestCase):
             vmsleep.request("sleep", True)
         self.assertFalse((self.runtime / vmsleep.GUARD).exists())
 
+    def test_manager_record_retired_during_poll(self):
+        self.start_manager("fedora")
+        record = self.runtime / "vm-bhyve" / "fedora"
+
+        def retire(path):
+            path.unlink()
+            raise FileNotFoundError(path)
+
+        with patch.object(vmsleep, "read_state", side_effect=retire):
+            self.assertEqual(vmsleep.manager_journals(), {})
+        self.assertFalse(record.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
