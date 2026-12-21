@@ -19,7 +19,7 @@ root_required()
 
 usage()
 {
-	fail 'usage: desktopctl status|devices|radios|wifi status|wifi capabilities interface|wifi scan interface|wifi reconnect interface|wifi recover interface|ble-status node|ble-scan node [auto|legacy|extended|coded [interval window [duplicates]]]|vm-cache|audio|audio-stats|audio-latency [auto|frames]|graphics|updates|upgrade|sleep [--guests]|hibernate [--guests]|sleep-status|sleep-recover|wake-report|wake-recover|vm profile|vm-start profile|vm-check profile|vm-log profile|vm-recover vm-name|vm-agent vm-name action'
+	fail 'usage: desktopctl status|devices|radios|wifi status|wifi capabilities interface|wifi scan interface|wifi scan6 interface|wifi reconnect interface|wifi recover interface|ble-status node|ble-link node handle|ble-scan node [auto|legacy|extended|coded [interval window [duplicates]]]|vm-cache|audio|audio-stats|audio-latency [auto|frames]|graphics|updates|upgrade|sleep [--guests]|hibernate [--guests]|hibernate-storage [provider|off]|sleep-status|sleep-recover|wake-report|wake-recover|vm profile|vm-start profile|vm-check profile|vm-log profile|vm-recover vm-name|vm-agent vm-name action'
 }
 
 known_wlan()
@@ -77,6 +77,7 @@ case "${1:-}" in
 status)
 	uname -KU
 	sysctl kern.power.supported_stype kern.power.suspend kern.power.hibernate 2>/dev/null || :
+	sysctl -i hw.hibernate.storage hw.hibernate.required_bytes
 	printf '\nHost memory and storage\n'
 	sysctl hw.physmem vm.stats.vm.v_free_count vm.stats.vm.v_wire_count
 	zpool list 2>/dev/null || :
@@ -112,6 +113,7 @@ audio-latency)
 	;;
 graphics)
 	vulkaninfo --summary
+	sysctl -i hw.vmm.user_mem_mapping hw.vmm.remote_user_mem
 	;;
 devices)
 	pciconf -lv
@@ -153,7 +155,7 @@ wifi)
 			timeout 3 wpa_cli -i "$3" get_capability "$capability" 2>/dev/null || :
 		done
 		;;
-	scan|reconnect|recover)
+	scan|scan6|reconnect|recover)
 		[ "$#" -eq 3 ] || usage
 		root_required
 		if [ "$2" = recover ]; then
@@ -161,8 +163,8 @@ wifi)
 			exit 0
 		fi
 		ifconfig -g wlan | grep -Fxq "$3" || fail 'select a current wireless interface'
-		if [ "$2" = scan ]; then
-			exec ifconfig -v "$3" scan
+		if [ "$2" = scan ] || [ "$2" = scan6 ]; then
+			exec ifconfig -v "$3" "$2"
 		fi
 		exec wpa_cli -i "$3" reassociate
 		;;
@@ -182,6 +184,13 @@ ble-status)
 	done
 	printf '\nController ACL and ISO buffer sizes\n'
 	hccontrol -n "$2" le_read_buffer_size -v 2 || hccontrol -n "$2" le_read_buffer_size
+	;;
+ble-link)
+	[ "$#" -eq 3 ] || usage
+	case "$2" in
+	''|.|..|-*|*[!a-zA-Z0-9_.-]*) fail 'invalid Bluetooth controller name' ;;
+	esac
+	exec hccontrol -n "$2" le_link_info "$3"
 	;;
 ble-scan)
 	case "$#" in 2|3|5|6) ;; *) usage ;; esac
@@ -231,6 +240,16 @@ updates|upgrade)
 sleep|hibernate)
 	root_required
 	exec /usr/local/libexec/freebsd-desktop/vmsleep.py "$@"
+	;;
+hibernate-storage)
+	[ "$#" -le 2 ] || usage
+	if [ "$#" -eq 2 ]; then
+		root_required
+		provider=${2#/dev/}
+		[ "$provider" != off ] || provider=
+		sysctl "hw.hibernate.storage=$provider"
+	fi
+	exec sysctl hw.hibernate.storage hw.hibernate.required_bytes
 	;;
 sleep-status|sleep-recover)
 	root_required

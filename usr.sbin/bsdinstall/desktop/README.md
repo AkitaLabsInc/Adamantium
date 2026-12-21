@@ -272,15 +272,24 @@ protocol. For host-accelerated OpenGL in development guests, install the
 virglrenderer package, set `pci.0.12.0.renderer=virgl` and select the host's
 DRM render node with `pci.0.12.0.rendernode=/dev/dri/renderD128`. The
 unprivileged helper implements VirGL contexts, direct guest-backed resources,
-3D transfers and completion fences. VM Center uses the same scanout viewer.
+3D transfers and asynchronous completion fences. VM Center uses the same scanout viewer.
 Experimental Venus Vulkan mode is available with `renderer=venus`, a
-Venus-enabled virglrenderer and its render server, plus a compatible host
+Venus-enabled virglrenderer, plus a compatible host
 Vulkan driver. Set `host_visible=4G` and `resource_memory=2G` in the GPU device
 configuration for an initial sparse aperture and allocation budget. Shared
-DMA-BUF and SHM resources are mapped into guest physical memory and removed on
-unref, reset and BAR changes. Install the guest Mesa Venus ICD and use
+DMA-BUF and SHM resources are mapped into guest physical memory. The kernel
+also supports mapping Vulkan memory from the isolated renderer's shared address
+space through its process descriptor. This handles opaque external allocations
+and DMA-BUF exports that require a mapping in the renderer. Guest access is
+revoked before the backing is released, and mappings are reinstalled at a new
+PCI aperture address after BAR relocation. Check
+`sysctl hw.vmm.user_mem_mapping hw.vmm.remote_user_mem` or `vm desktop features`.
+Install the guest Mesa Venus ICD and use
 `vulkaninfo --summary` to verify driver negotiation. Full physical FreeBSD
-guest Vulkan and high-refresh display validation remain pending. The dedicated
+guest Vulkan and high-refresh display validation remain pending. The native
+renderer regression has executed a real Vulkan memory allocation, GPU buffer
+transfer and asynchronous fence on the RTX 3070, and verified the resulting
+pixels through the shared scanout. The dedicated
 PCI GPU provides the gaming, VR and GPU-compute path.
 [VirtIO GPU specification](https://docs.oasis-open.org/virtio/virtio/v1.3/virtio-v1.3.html),
 [Mesa Venus host requirements](https://docs.mesa3d.org/drivers/venus.html),
@@ -445,16 +454,40 @@ identity matches. The desktop uses the existing Wi-Fi Manager application
 and the native `bluetooth-config` pairing utility. The Bluetooth Devices
 menu item opens the pairing utility in a terminal.
 
+On the QEMU Q35 virtual chipset, the amd64 wake path restores the saved PCIe
+configuration aperture and ACPI PM I/O decode before starting APs. The
+rebuilt kernel has passed repeated real S3 transitions with VirtIO storage
+I/O and zero remaining suspended devices inside KVM. Physical firmware and
+driver recovery remain part of acceptance testing.
+
 `sudo desktopctl hibernate [--guests]` requests the hibernation sleep type
-configured in `kern.power.hibernate` through `zzz -H`. The power request
-currently requires S4BIOS support. The amd64 software image engine now reserves
-low-memory trampoline pages, excludes those pages from saved RAM, writes the
-upstream ELF image format to dedicated storage and commits a SHA-256 integrity
-record after flushing the complete image. The EFI loader's `hibernate_check
-<image-file>` command verifies the committed image, ACPI hardware signature,
-target firmware memory ranges and staging-page capacity. The command performs
-read-only preflight. Coordinated device/DMA freeze, dedicated storage selection,
-the restore trampoline and complete CPU/device restoration remain open.
+configured in `kern.power.hibernate` through `zzz -H`. The available production
+power request uses firmware S4BIOS support. For the experimental software
+hibernate engine, Disk Manager and `gpart` recognize a dedicated
+`freebsd-hibernate` GPT partition. `desktopctl hibernate-storage` reports the
+required capacity and current storage claim. To register a suitable partition,
+pass its device name to `sudo desktopctl hibernate-storage`. The kernel checks
+the partition type, size and sector geometry and excludes conflicting writers.
+`sudo desktopctl hibernate-storage off` releases the claim.
+
+The amd64 image engine reserves low-memory restore pages, excludes those pages
+from saved RAM, writes the ELF image and commits a SHA-256 integrity record
+after a durable flush. The EFI loader provides `hibernate_check <image-file>`
+for read-only validation and `hibernate_resume <disk-unit> <GPT-partition-index>`
+for experimental restoration of a deliberately prepared image.
+`hibernate_arm <disk-unit> <GPT-partition-index>` verifies a committed image
+and records its partition UUID and digest in a one-shot FreeBSD EFI variable.
+On the next EFI boot the loader consumes the request, locates the exact
+partition and verifies the same image. It rejects duplicate partition UUIDs
+and changed images. The restore
+path verifies the hardware signature, firmware memory map and CPU paging mode,
+loads free pages directly, stages overlapping boot-services pages, consumes
+the commit, and restores the saved memory and CPU continuation after exiting EFI
+boot services. A synthetic continuation has resumed in OVMF through both
+explicit and automatic resume. Full software hibernate still requires a
+quiesced polled block writer, DMA-safe driver suspension, kernel arming of the
+boot request after successful capture and complete post-power-loss device
+recovery.
 [FreeBSD hibernation project status](https://freebsdfoundation.github.io/proj-laptop/quarterly-updates/2026-Q3/).
 
 Disk Manager reads GEOM's XML topology without requiring administrator access.
@@ -544,6 +577,7 @@ desktopctl radios
 desktopctl wifi status
 desktopctl wifi capabilities wlan0
 sudo desktopctl wifi scan wlan0
+sudo desktopctl wifi scan6 wlan0
 sudo desktopctl wifi reconnect wlan0
 sudo desktopctl wifi recover wlan0
 meshcore-cli -s /dev/cuaU0 infos
@@ -564,8 +598,10 @@ now includes exact kHz frequencies, HT/VHT/HE/EHT capability flags and 320 MHz
 support. EHT/EML wire fields and HE/EHT rate calculations have been corrected.
 
 Experimental HE station association supports 20/40 MHz on 2.4 GHz and
-20/40/80 MHz on 5 GHz on drivers that register HE capabilities. EHT station
-negotiation can also be enabled for a single unpunctured link up to 80 MHz.
+20/40/80/160 MHz on 5 GHz where the driver and access point provide the
+corresponding channel and rate capabilities. EHT single-link negotiation
+includes width-specific MCS/NSS admission, PPE threshold selection, and
+operation puncturing subject to the negotiated channel and driver restrictions.
 For an rtw89 test adapter,
 configure the following tunables before attaching the driver and enable HE
 on the WLAN interface before association.
@@ -589,9 +625,13 @@ The station listing reports HE and EHT after successful negotiation. LinuxKPI
 validates channel geometry in kHz, checks constituent channels against driver
 regulatory flags, validates 6 GHz channel grids, 80/160/320 MHz EHT puncturing
 patterns and advertised 320 MHz capabilities, and handles narrow 1/2/4/8/16 MHz
-S1G channel definitions, including a 2 MHz primary sibling lookup. Native
-6 GHz association, wider and punctured EHT operation, MLO and a native HaLow
-driver/association path still require work and radio validation.
+S1G channel definitions, including a 2 MHz primary sibling lookup and
+operation-element resolution against the driver's regional channel table.
+On suitable hardware-offload drivers, `ifconfig wlan0 scan6` performs a passive
+6 GHz discovery scan using the driver's permitted channels. The station scan
+list includes the validated HE 6 GHz operation fields. Complete secure 6 GHz
+association, 320 MHz EHT, MLO and a native HaLow driver and association path
+require further engineering and radio validation.
 [FreeBSD wireless status](https://www.freebsd.org/status/report-2026-07-2026-09/lkpi-wireless/),
 [experimental HE station work](https://lists.freebsd.org/archives/freebsd-wireless/2026-November/004526.html),
 [integrated HE source revision](https://github.com/denislemire/freebsd-src/tree/d9d1261fa59b697a5ef22600b4774c3b0698e839).
@@ -643,10 +683,16 @@ sets the default 128-bit MIC, automatic packet format and preferred HDT2/3/4
 rates for future connections. Use `le_set_phy 0 hdt --hdt-rates 0x7
 --hdt-mic 128 --hdt-format auto` for a connected device. The expanded remote
 feature command correlates the completion event with the selected connection
-and reports only valid feature pages.
+and reports only valid feature pages. `desktopctl ble-link ubt0hci 0` reports
+the negotiated parameters, PHY, cached data limits and remote features from
+the native kernel HCI state. The initial low-latency connection preference and
+automatic replies to valid remote connection parameter requests are controlled
+by `net.bluetooth.hci.le_low_latency` and `net.bluetooth.hci.le_auto_params`.
 The native `btgatt` client uses the LE ATT fixed L2CAP channel. It negotiates
-the MTU, discovers primary services and characteristics, reads long attribute
-values, confirms indications and sends acknowledged writes. Select `-r` for
+the MTU, discovers primary services, characteristics and descriptors, reads long attribute
+values, confirms indications, subscribes to notifications and sends acknowledged writes.
+The subscription checks the client characteristic configuration descriptor
+and restores its previous value when the subscription ends. Select `-r` for
 a random device address, `-a` for a local adapter, and `-e` to require an
 encrypted connection.
 
@@ -654,6 +700,8 @@ encrypted connection.
 btgatt 01:23:45:67:89:ab services
 btgatt -r 01:23:45:67:89:ab characteristics
 btgatt -e 01:23:45:67:89:ab read 0x0025
+btgatt -e 01:23:45:67:89:ab descriptors 0x0026 0x0029
+btgatt -e 01:23:45:67:89:ab subscribe 0x0025 0x0026 notify 60
 ```
 
 Complete native GATT server and pairing/bonding through SMP, HID over GATT,

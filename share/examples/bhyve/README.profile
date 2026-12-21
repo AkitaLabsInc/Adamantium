@@ -330,8 +330,10 @@ using glxinfo -B. Hardware acceleration depends on the host DRM/EGL driver.
 Experimental Venus Vulkan rendering adds a 64-bit host-visible PCI aperture
 and imports shared renderer buffers into the VMM's guest physical address
 space. Install a Venus-enabled virglrenderer with its render server and a
-host Vulkan driver capable of exporting mappable DMA-BUF memory. Configure
-the accelerated virtual display as follows.
+compatible host Vulkan driver. The monitor supports directly mappable
+DMA-BUF and shared-memory exports, as well as mapping the VM object of a
+renderer-owned host-visible Vulkan allocation on kernels with
+`hw.vmm.remote_user_mem=1`. Configure the accelerated virtual display as follows.
 
     pci.0.12.0.renderer=venus
     pci.0.12.0.rendernode=/dev/dri/renderD128
@@ -342,13 +344,15 @@ The sparse aperture consumes address space. The resource budget is included in
 memory admission. Each mapping has independent range and descriptor validation,
 and the monitor removes mappings before resource release, renderer reset or
 BAR relocation. The isolated renderer supports guest blobs and linear blob
-scanout, and uses the requested Venus context fence timeline. Install the
+scanout, and retires bounded asynchronous submissions on their requested
+Venus context fence timelines. Install the
 Linux guest's Mesa Venus Vulkan ICD (`vulkan-virtio` on CachyOS) and validate
 `vulkaninfo --summary` or `vmaccept guest --os cachyos --gpu venus --output -`.
-Full guest Vulkan rendering, asynchronous fence completion across queues,
-opaque device memory and accelerated display capture require further testing
-and engineering. Use the dedicated PCI GPU for competitive gaming, VR and
-direct GPU compute.
+The Vulkan transfer and shared scanout regression has passed on an RTX 3070
+with its native Linux driver. Full Linux guest execution on a FreeBSD host,
+opaque external-memory import on its Vulkan driver and efficient GPU-only
+scanout remain to be validated. Use the dedicated PCI GPU for competitive
+gaming, VR and direct GPU compute.
 
 Venus host requirements: https://docs.mesa3d.org/drivers/venus.html
 
@@ -605,8 +609,12 @@ the boot identity and existing managed instances. The command wake-report
 lists devices still suspended after the kernel resumes. Wake-recover retries
 eligible devices from the pre-sleep inventory and pending radio recovery.
 The same workflow is used with hibernate when the configured kernel sleep
-type is supported. The software hibernation kernel/EFI implementation
-continues upstream.
+type is supported. `desktopctl hibernate-storage` reports the experimental
+software hibernation partition and its required capacity. The EFI image
+restore path, one-shot partition UUID and image digest selection, and the
+partition lease are implemented. Full software hibernation still requires
+the reserved polled disk writer, coordinated device and DMA quiescence,
+kernel arming of the EFI request after capture and physical recovery testing.
 
 Snapshots and hardware verification
 -----------------------------------

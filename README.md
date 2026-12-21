@@ -16,11 +16,11 @@ and input while the FreeBSD desktop remains available.
 | GPU and devices | Journalled PCI ownership, dedicated NVIDIA secondary-bus and link reset recovery with bounded retries, per-function PCI identity verification and DMA isolation, Resizable BAR reporting, opt-in write-combining GPU apertures with guest PAT support, IOMMU large pages, interrupt placement and dedicated USB-controller assignment. Managed single-device USB assignment includes physical configuration and alternate-interface changes, two in-flight isochronous batches per endpoint and SuperSpeedPlus reporting. |
 | Guest performance | Modern VirtIO block, input, network and console, parallel storage queues, direct TAP reception, bounded netmap TX batching, physical-core placement, wired memory admission, and live VirtIO balloon control and free-page reclamation for unwired guests |
 | VM management | Companion [vm-bhyve](https://github.com/sh4un-dot-com/vm-bhyve) Plasma manager, native capability detection, optimized Linux templates, shared PCI/USB, storage and CPU reservations, guest-agent lifecycle control, coordinated sleep and a local VirtIO GPU or IVSHMEM capture viewer |
-| Guest display | Native VM Center with local RFB console, modern VirtIO GPU 2D, isolated VirGL OpenGL and experimental Venus Vulkan rendering, host-visible blob mappings with PCI aperture relocation and lifetime management, context fences, scanout up to 4K, integrated input, shared GPU capture, fullscreen display selection and Moonlight/Sunshine streaming |
+| Guest display | Native VM Center with local RFB console, modern VirtIO GPU 2D, isolated VirGL OpenGL and experimental Venus Vulkan rendering, host-visible DMA-BUF, SHM and renderer-owned memory mappings, asynchronous context/queue fences, PCI aperture relocation, scanout up to 4K, integrated input, shared GPU capture, fullscreen display selection and Moonlight/Sunshine streaming |
 | Shared memory | Private VirtIO GPU scanout and IVSHMEM regions, latest-frame publication with checked sequence counters, Linux ScreenCast capture and native-versus-guest round-trip measurement. Device regions and VirtIO GPU resource pools are included in host memory admission. |
 | Storage | ZFS snapshots and boot environments, read working-set learning and ARC warming, file-backed disk and firmware-variable locks, profile storage and network reservations |
-| Desktop | Plasma, dark interface, sudo, PipeWire, WirePlumber, configurable audio buffers, Vulkan, GEOM Disk Manager, opt-in 2.4/5 GHz HE and EHT station association, regulatory channel validation including 6 GHz, 320 MHz puncturing and narrow S1G channel definitions, Bluetooth 7.0 feature-page, HDT and link-parameter controls, and native BLE GATT client |
-| Power and recovery | Managed guest shutdown before host sleep, durable workspace journal, PCI readiness and device retry after wake, software hibernation image allocation, block writer with durable SHA-256 commit and EFI image validation |
+| Desktop | Plasma, dark interface, sudo, PipeWire, WirePlumber, configurable audio buffers, Vulkan, GEOM Disk Manager, opt-in HE/EHT station association with wider channel negotiation and puncturing, passive 6 GHz discovery, HaLow operation and channel validation, Bluetooth 7.0 feature-page, HDT and live link-state controls, and native BLE GATT discovery and subscriptions |
+| Power and recovery | Managed guest shutdown before host sleep, durable workspace journal, PCI readiness and device retry after wake, checked filesystem freeze, VirtIO block transport restoration, dedicated GPT hibernation storage, durable SHA-256 image commits, one-shot EFI boot selection and a memory restore trampoline |
 | Performance validation | Reproducible frame-time, input latency, HID report timing, VR frame counts, shared-memory, fio and iperf3 comparisons with hardware inventories. Guest acceptance and repeated graceful, abrupt poweroff and VMM crash recovery tests for prepared profiles. |
 | Linux applications | LinuxBox with Linux ABI, Debian Linux jails, on-demand SSH/VM application launch and package-manager integration |
 | Communications | Independently assignable wireless and USB radio profiles, Wireshark, MeshCore, Meshtastic, Reticulum and Linux radio gateway integration |
@@ -36,17 +36,22 @@ and input while the FreeBSD desktop remains available.
 The source-built base and VMM are developed together. AMD64 GENERIC kernel
 and userland cross-builds, synthetic protocol and recovery tests, and renderer
 integration with the native RTX 3070 exercise the implementation. Native Vulkan
-DMA-BUF CPU/GPU coherence, Venus capability negotiation and exported shared
-memory have passed on the CachyOS development workstation. A locally rebuilt
-FreeBSD kernel under KVM passed the VMM mapping, HE/EHT, 320 MHz and S1G
-channel-definition, hibernation image, BLE ATT and Core 7.0 command regressions.
-The rebuilt EFI loader accepted
-a valid hibernation image and rejected a corrupted image in OVMF. Nested guest
-CPU execution encountered the same KVM emulation failure on both the rebuilt
-and upstream FreeBSD kernels. Full guest Vulkan execution and opaque memory
-export support, the software hibernation resume trampoline, complete
-6 GHz/EHT/MLO and HaLow association, Bluetooth 7.0 data paths, and physical
-FreeBSD-host compatibility and latency validation remain open.
+DMA-BUF CPU/GPU coherence, Venus device and memory allocation, a real Vulkan
+transfer, asynchronous GPU fences and renderer-owned mapped scanout have passed
+on the CachyOS workstation's RTX 3070. A locally rebuilt FreeBSD kernel under
+KVM passed direct and child-renderer VMM mapping, dedicated GPT storage
+registration, HE/EHT parsing, hibernation image, BLE ATT and Core 7.0 command
+regressions, including live LE connection state through the native HCI and
+L2CAP layers. The rebuilt EFI loader restored a synthetic saved memory image
+and consumed its commit in OVMF. Automatic resume also passed partition UUID,
+image digest and one-shot firmware request tests. Early Q35 PCI and ACPI
+timer restoration also passed ten consecutive real S3 transitions with disk
+I/O after wake. Nested guest CPU execution encountered the
+same KVM emulation failure on both the rebuilt and upstream FreeBSD kernels.
+Full Linux guest Venus execution, physical opaque memory export and GPU-only
+scanout, software hibernation poweroff and complete hardware restoration,
+WPA3/PMF, 6 GHz EHT/MLO and HaLow association, Bluetooth 7.0 data paths, and
+physical FreeBSD-host compatibility and latency validation remain open.
 
 The companion VM manager has also passed native FreeBSD integration under
 KVM, including shared host reservations, actual kernel RAM reclamation,

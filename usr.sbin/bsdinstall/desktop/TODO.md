@@ -92,9 +92,18 @@ results required before declaring the workstation production-ready.
 - [x] Experimental Venus capset, context timelines, guest and host blob
   commands, exported DMA-BUF/SHM descriptor transfer, bounded VMM host mapping,
   sparse PCI aperture relocation, reset cleanup and linear blob scanout.
-- [ ] Validate actual Linux Venus allocations and mapped GPU writes through
-  bhyve on a physical FreeBSD DRM host. Complete asynchronous multi-queue
-  fence retirement, opaque external memory support and accelerated scanout.
+- [x] Asynchronous multi-queue/context fence retirement with bounded inflight
+  submissions, GPU timeline completion, destructive-operation barriers and
+  reset cleanup. Validate actual Vulkan allocation, buffer transfer and
+  mapped GPU scanout on the RTX 3070 using the Venus protocol.
+- [x] Import renderer-owned shared mappings using capability-checked child
+  process descriptors, preserve external memory object lifetime, support
+  opaque Vulkan import through virglrenderer, and retry incompatible DMA-BUF
+  mappings in the renderer. Verify kernel mapping, overlap, lifetime and
+  rollback behavior in a FreeBSD KVM guest.
+- [ ] Validate fully booted Linux Venus guests on physical FreeBSD DRM/Vulkan
+  drivers, including actual opaque FD allocations, GPU-only image import
+  and accelerated scanout, BAR relocation under load and sustained frame pacing.
 - [x] Accelerated guest display integration through Sunshine inside the
   guest and the native Moonlight client with codec, decoder, display/audio
   options, HDR requests, frame pacing and performance overlay.
@@ -191,10 +200,30 @@ results required before declaring the workstation production-ready.
   before writing, durable SHA-256 commit, and read-only EFI image/hardware
   memory-map preflight. Exercise corrupted payloads, failed writes, and
   conflicting firmware memory ranges.
-- [ ] Complete software S4 storage registration and protection, coordinated
-  process/filesystem/device and DMA/IOMMU freeze, CPU context save on the
-  reserved stack, EFI resume trampoline, one-shot boot-time resume handshake
-  and post-power-loss device restoration. Validate the full cycle on real hardware.
+- [x] Dedicated `freebsd-hibernate` GPT partition, kernel storage lease with
+  capacity and partition-type validation, conflicting-writer protection and
+  failure-safe registration replacement. Disk Manager and desktopctl expose
+  the partition and required capacity.
+- [x] CPU continuation capture on an excluded writer stack, saved PCB/FPU
+  handoff, EFI restore planning, direct/staged memory loading and final
+  digest verification, relocated trampoline and durable one-shot commit
+  consumption. Exercise restoration and rejection of invalid images in OVMF.
+- [x] One-shot EFI boot request bound to a unique GPT partition UUID and the
+  committed image digest. Add `hibernate_arm`, automatic pre-boot lookup and
+  request consumption. Verify automatic resume, changed-image rejection and
+  duplicate partition protection with a persistent OVMF variable store.
+- [x] Propagate process and filesystem freeze failures, unwind completed
+  suspensions, and restore VirtIO block queues and cache policy after device
+  reset. Propagate block dump flush errors and preserve full EFER/SFMASK MSRs
+  in the amd64 resume path.
+- [x] Restore the Q35 virtual chipset's ECAM and ACPI power-management I/O
+  decode before AP startup and PCI driver resume. Verify ten consecutive
+  real S3 cycles, plus three after the VMM and radio regressions,
+  with no pending devices or failed transitions and successful resumed disk I/O.
+- [ ] Complete software S4 with a reserved polled storage writer, coordinated
+  DMA/IOMMU and driver quiescence, kernel arming of the EFI request and
+  authenticated images for Secure Boot. Validate real kernel capture,
+  poweroff, restored filesystem/device state and repeated physical wake.
   Track the [EFI resume loader](https://github.com/OlCe2/freebsd-src/tree/for_kib-hiber).
 - [x] VM-aware host sleep and hibernate workflow with all-agent preflight,
   graceful shutdown, device recovery, registry guard, suspend-hook veto,
@@ -244,6 +273,14 @@ results required before declaring the workstation production-ready.
   characteristic discovery, long reads, acknowledged writes, indication
   confirmation and bounded exchanges. Correct encrypted-channel timeout
   handling and disconnect on encryption loss.
+- [x] Descriptor discovery, verified CCCD notification/indication subscriptions,
+  multiple-handle notification decoding and restoration of the prior CCCD.
+  Handle asynchronous notifications during request/response exchanges.
+- [x] Native cached LE link parameters, negotiated PHY, GFSK/HDT data limits
+  and valid remote feature pages. Expose `hccontrol le_link_info`, automatic
+  connection-parameter request handling and low-latency initial preferences.
+  Accept controller-established LE links into HCI/L2CAP without BR/EDR
+  connection timers or fictitious accept requests.
 - [x] Automatic LE scan-mode selection from controller feature bits and
   serialized desktop-managed scans per Bluetooth controller.
 - [x] Configurable LE scan interval/window and duplicate report filtering,
@@ -274,16 +311,26 @@ results required before declaring the workstation production-ready.
   constituent-channel regulatory checks, 6 GHz channel grids, 80/160/320 MHz
   EHT puncturing validation, 320 MHz capability checks, and exact S1G
   1/2/4/8/16 MHz widths and primary-sibling selection.
-- [ ] Complete native 6 GHz (Wi-Fi 6E), wide/fully punctured EHT (Wi-Fi 7), MLO
-  and S1G (HaLow) association and driver integration with regulatory, WPA3,
-  rate, authentication, aggregation and physical radio validation.
+- [x] HE 160 MHz and EHT per-width MCS/NSS intersection, active-width PPE
+  threshold repacking, punctured sub-band projection, regulatory checks and
+  driver channel-context updates for single-link operation.
+- [x] Native passive 6 GHz scan registration, frequency-qualified band
+  lookup, HE operation decoding, preferred scanning-channel identification,
+  dedicated firmware scan requests and `ifconfig scan6`/desktopctl integration.
+- [x] HaLow operation element parsing, exact primary and operating-channel
+  geometry, regional driver-channel lookup and constituent-channel regulatory
+  validation for 1/2/4/8/16 MHz operation.
+- [ ] Complete secure native 6 GHz association, EHT 320 MHz and MLO, protected
+  management frames, WPA3 authentication, and HaLow MAC, association,
+  aggregation and native radio driver integration. Validate physical radio
+  operation and coexistence across supported devices and regulatory domains.
 - [x] GEOM partition management GUI with disk layout, free extents and
   authenticated GPT create/add/grow/delete/empty-table operations.
 - [x] Authenticated native UFS/FAT32 creation and UFS filesystem expansion
   for inactive partitions, with geometry and identity revalidation.
 - [ ] Wireless roaming, captive portals, connection credential management,
   WPA3 and multi-adapter selection validation across supported Wi-Fi drivers.
-- [ ] Bluetooth SMP, GATT server and subscription management, HID over GATT,
+- [ ] Bluetooth SMP, GATT server and server-side subscription management, HID over GATT,
   Secure Simple Pairing, LE Audio,
   Bluetooth 7.0 HDT data path and connection feature integration, audio
   codecs, DualSense full features and reliable reconnect on wake.
@@ -394,13 +441,22 @@ results required before declaring the workstation production-ready.
 - [x] Exercise Venus capset/context creation, guest blob scanout and renderer
   SHM allocation/export through SCM_RIGHTS on the RTX 3070. Verify CPU/GPU
   coherence of a real native Vulkan host-visible DMA-BUF allocation.
+- [x] Run the Venus Vulkan wire-protocol device, memory and transfer regression
+  with the native NVIDIA Vulkan driver, including DMA-BUF export, renderer
+  mapping, asynchronous queue completion, direct exported-memory readback
+  and the shared scanout pixel check.
 - [x] Boot the rebuilt FreeBSD GENERIC kernel under KVM on CachyOS. Run the
   external VMM mapping, shared-memory lifetime/overlap/cleanup, hibernation
-  writer and image verification, HE/EHT parser, ATT and Core 7.0 command
-  regressions. Load the channel-definition regression module and exercise
-  320 MHz/puncturing, regulatory and fractional S1G checks. Boot the rebuilt
-  EFI loader in OVMF and verify acceptance of
-  a valid committed image and rejection of a corrupted image.
+  partition lease, image writer and verification, HE/EHT parser, ATT, Core 7.0
+  commands and live Netgraph HCI/L2CAP connection lifecycle regressions. Load
+  the channel-definition regression module and exercise 320 MHz/puncturing,
+  regulatory and fractional S1G checks. Boot the rebuilt EFI loader in OVMF
+  and verify restoration of a valid committed image, rejection of corrupted
+  images and invalid continuations, durable one-shot boot requests, and
+  rejection of changed images and duplicate partition UUIDs.
+- [x] Cross-build the updated EFI loader, GENERIC kernel and modules, bhyve,
+  libvmmapi, isolated renderer, ifconfig, wpa_supplicant, btgatt, hccontrol and
+  the changed regression executables. Run all 34 desktop Python tests.
 - [x] Build and install the companion vm-bhyve core in a disposable FreeBSD
   host under KVM. Verify live capability detection, generated bhyve options,
   resource conflicts by inode across managers, local display and balloon
@@ -415,6 +471,10 @@ results required before declaring the workstation production-ready.
   Change the initialized guest's live balloon target through the manager CLI
   from zero to 128 MiB and back, and test kernel inflation and reclamation
   accounting independently of nested guest execution.
+- [x] Verify the companion manager's live `venus-remote-map` and
+  `hibernate-storage` feature detection, hibernation capacity diagnostics,
+  workstation shell regressions and Plasma display settings on the rebuilt
+  FreeBSD kernel and CachyOS.
 - [ ] Run L2 guest CPU/mapped Vulkan access and full CachyOS guest graphics.
   The local nested KVM test encountered an emulation failure at VMLAUNCH
   with both the locally built and the upstream FreeBSD kernel. A physical
