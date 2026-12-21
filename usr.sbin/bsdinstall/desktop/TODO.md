@@ -101,9 +101,13 @@ results required before declaring the workstation production-ready.
   opaque Vulkan import through virglrenderer, and retry incompatible DMA-BUF
   mappings in the renderer. Verify kernel mapping, overlap, lifetime and
   rollback behavior in a FreeBSD KVM guest.
+- [x] Import linear GPU-only DMA-BUF scanout resources through a dedicated
+  EGL context, preserve the renderer context, reuse imports across region changes,
+  and retire imports on resource destruction/reset. Verify full and cropped
+  scanout from a non-CPU-mappable Vulkan allocation on the RTX 3070.
 - [ ] Validate fully booted Linux Venus guests on physical FreeBSD DRM/Vulkan
-  drivers, including actual opaque FD allocations, GPU-only image import
-  and accelerated scanout, BAR relocation under load and sustained frame pacing.
+  drivers, including device-specific opaque FD allocations, GPU-only presentation,
+  BAR relocation under load and sustained frame pacing.
 - [x] Accelerated guest display integration through Sunshine inside the
   guest and the native Moonlight client with codec, decoder, display/audio
   options, HDR requests, frame pacing and performance overlay.
@@ -220,9 +224,21 @@ results required before declaring the workstation production-ready.
   decode before AP startup and PCI driver resume. Verify ten consecutive
   real S3 cycles, plus three after the VMM and radio regressions,
   with no pending devices or failed transitions and successful resumed disk I/O.
-- [ ] Complete software S4 with a reserved polled storage writer, coordinated
-  DMA/IOMMU and driver quiescence, kernel arming of the EFI request and
-  authenticated images for Secure Boot. Validate real kernel capture,
+- [x] Reserved-memory polled modern VirtIO PCI block transport with stable GPT
+  partition identity, bounded split queue, DMA bounce buffer, aligned writes,
+  byte-range image verification reads, durable flush and driver restoration.
+  Fence the storage device's PCI bus mastering at queue handoff, verify PCIe
+  pending transactions and retain DMA pages when queue reset cannot be confirmed.
+  Exercise sector restoration and ten complete synthetic image transactions
+  through the native FreeBSD driver, including occupied commit protection.
+- [x] Full-driver ACPI suspend rehearsal with a PCI endpoint DMA permission
+  journal, bus-master disable/readback, pending-transaction checks, rollback
+  on failure and original permission restoration before device resume.
+  Validate three cycles across seven virtual PCI endpoints with disk I/O and
+  zero pending devices.
+- [ ] Complete software S4 with additional physical storage transports,
+  remaining DMA sources and IOMMU quiescence/restoration, kernel arming of the EFI request
+  and authenticated images for Secure Boot. Validate real kernel capture,
   poweroff, restored filesystem/device state and repeated physical wake.
   Track the [EFI resume loader](https://github.com/OlCe2/freebsd-src/tree/for_kib-hiber).
 - [x] VM-aware host sleep and hibernate workflow with all-agent preflight,
@@ -242,6 +258,18 @@ results required before declaring the workstation production-ready.
 - [x] Default desktop profile in interactive amd64/aarch64 installation with
   sudo, wheel policy, GPU driver selection, Plasma and SDDM.
 - [x] Dark Plasma defaults and user-session theme initialization.
+- [x] Current Plasma/LTS selection in the installer, installed-system desktop
+  command, explicit Wayland/X11 selection and SDDM initial session detection.
+  Bootstrap Linux kernel support and the shared-library cache before package
+  installation and sudo validation. Complete a native FreeBSD package install.
+- [x] Plasma panel and tray guest actions, a per-login D-Bus workspace service,
+  single-instance activation, guest and workspace launch shortcuts, live status
+  notifications and PowerDevil suspend inhibitor with service-restart recovery.
+  Seed the VM widget once in the primary panel using Plasma's shell update API.
+- [x] Workstation Settings with asynchronous native memory/ARC, graphics,
+  Wi-Fi, Bluetooth, PipeWire and power inventory, LE pairing, VM links, disk
+  manager and hibernation storage validation. Typed PolicyKit authorization,
+  ConsoleKit power integration and status-based operation availability.
 - [x] Bundle, build and install the adjacent vm-bhyve source checkout through
   the desktop installer, initialize its datastore, and launch the companion
   Plasma workspace manager and display-only native viewer from the desktop.
@@ -320,8 +348,14 @@ results required before declaring the workstation production-ready.
 - [x] HaLow operation element parsing, exact primary and operating-channel
   geometry, regional driver-channel lookup and constituent-channel regulatory
   validation for 1/2/4/8/16 MHz operation.
-- [ ] Complete secure native 6 GHz association, EHT 320 MHz and MLO, protected
-  management frames, WPA3 authentication, and HaLow MAC, association,
+- [x] Native station PMF primitives and policy, strict RSN element parsing,
+  BIP-CMAC-128/256 authentication, independent IGTK and management replay
+  state, protected CCMP/GCMP unicast frames, authenticated group management
+  reception, repeated key-install protection and SA Query responses. Share
+  the RSN security parser with verbose native wireless scan diagnostics.
+- [ ] Complete secure native 6 GHz association, EHT 320 MHz and MLO, WPA3
+  authentication, full PMF driver interoperability and SA Query initiation,
+  and HaLow MAC, association,
   aggregation and native radio driver integration. Validate physical radio
   operation and coexistence across supported devices and regulatory domains.
 - [x] GEOM partition management GUI with disk layout, free extents and
@@ -330,10 +364,17 @@ results required before declaring the workstation production-ready.
   for inactive partitions, with geometry and identity revalidation.
 - [ ] Wireless roaming, captive portals, connection credential management,
   WPA3 and multi-adapter selection validation across supported Wi-Fi drivers.
-- [ ] Bluetooth SMP, GATT server and server-side subscription management, HID over GATT,
-  Secure Simple Pairing, LE Audio,
-  Bluetooth 7.0 HDT data path and connection feature integration, audio
-  codecs, DualSense full features and reliable reconnect on wake.
+- [x] Native LE Secure Connections SMP initiator with P-256 ECDH, numeric
+  comparison, explicit Just Works, per-controller/per-peer bond persistence,
+  controller encryption and ATT reuse, HCI encryption change v1/v2/v3 and
+  compatible raw event filters.
+- [x] Connected GATT diagnostic server, long reads, transactional writes,
+  notifications and indications. Discover HID Report Maps/References, select
+  report mode, subscribe to multiple input reports and restore subscriptions.
+- [ ] Complete physical LE pairing/bond reuse, peripheral advertising and
+  listening, native HID input injection, privacy and identity resolution,
+  Secure Simple Pairing, LE Audio, Bluetooth 7.0 HDT/encryption data paths,
+  audio codecs, DualSense full features and reliable reconnect on wake.
 - [ ] Audio backend testing and improvements for USB audio, multiple channels,
   low-period real-time graphs, JACK, microphone, Bluetooth and screen capture.
 - [ ] Add additional filesystems, shrinking, partition-table backup/restore
@@ -475,6 +516,19 @@ results required before declaring the workstation production-ready.
   `hibernate-storage` feature detection, hibernation capacity diagnostics,
   workstation shell regressions and Plasma display settings on the rebuilt
   FreeBSD kernel and CachyOS.
+- [x] Cross-build the changed GENERIC kernel, netgraph modules, bhyve renderer,
+  ifconfig, wpa_supplicant and Bluetooth utilities. Run native FreeBSD PMF,
+  SMP pairing vector, bond persistence, GATT server, HID report, and HCI v3
+  encryption event regression tests under KVM. Verify ten polled sector/image
+  cycles, byte-for-byte disk restoration and occupied commit refusal, then
+  validate real non-mappable GPU scanout using the local NVIDIA Vulkan driver.
+- [x] Install the current FreeBSD Plasma package set in a disposable KVM guest
+  and exercise the installed GUI manager and Workstation Settings in a native
+  Qt session. Verify selected SDDM session, installed KDE authorization policy
+  and power hook configuration.
+  Pass all 39 desktop Python regressions and the companion shell/UI and D-Bus
+  tests on CachyOS, including the Plasma QML module's live API and the panel
+  seeding script.
 - [ ] Run L2 guest CPU/mapped Vulkan access and full CachyOS guest graphics.
   The local nested KVM test encountered an emulation failure at VMLAUNCH
   with both the locally built and the upstream FreeBSD kernel. A physical

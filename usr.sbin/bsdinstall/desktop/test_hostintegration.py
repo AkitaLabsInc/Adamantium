@@ -1,0 +1,158 @@
+# SPDX-License-Identifier: BSD-2-Clause
+"""Session selection, host inventory and privileged desktop operations."""
+
+import importlib.util
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parent
+
+
+def load(name, file):
+    spec = importlib.util.spec_from_file_location(name, ROOT / file)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+login = load("plasma_login", "plasma-login.py")
+admin = load("desktop_admin", "desktop-admin.py")
+state = load("hoststate", "hoststate.py")
+
+
+class PlasmaLogin(unittest.TestCase):
+    def test_installed_sessions_and_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for session, executable in (("xsessions/plasmax11.desktop", "startplasma-x11"),
+                                        ("wayland-sessions/plasma.desktop", "startplasma-wayland")):
+                desktop = root / "usr/local/share" / session
+                desktop.parent.mkdir(parents=True, exist_ok=True)
+                desktop.touch()
+                binary = root / "usr/local/bin" / executable
+                binary.parent.mkdir(parents=True, exist_ok=True)
+                binary.touch()
+                binary.chmod(0o755)
+            self.assertTrue(login.session_path(root).endswith("wayland-sessions/plasma.desktop"))
+            selected = login.session_path(root, "x11")
+            self.assertTrue(selected.endswith("xsessions/plasmax11.desktop"))
+            home = root / "sddm"
+            self.assertTrue(login.seed(home, os.getuid(), os.getgid(), selected))
+            content = (home / "state.conf").read_text()
+            self.assertEqual(content, f"[Last]\nSession={selected}\n")
+            self.assertFalse(login.seed(home, os.getuid(), os.getgid(), login.session_path(root)))
+            self.assertEqual((home / "state.conf").read_text(), content)
+            (home / "state.conf").unlink()
+            outside = root / "outside"
+            outside.write_text("unchanged")
+            (home / "state.conf").symlink_to(outside)
+            self.assertFalse(login.seed(home, os.getuid(), os.getgid(), selected))
+            self.assertEqual(outside.read_text(), "unchanged")
+            (root / "usr/local/bin/startplasma-wayland").unlink()
+            self.assertEqual(login.session_path(root), selected)
+            with self.assertRaises(ValueError):
+                login.session_path(root, "wayland")
+
+
+class HostInventory(unittest.TestCase):
+    def test_batched_values(self):
+        fixture = """
+kern.osrelease: 16.0-CURRENT
+hw.model: Test CPU
+hw.ncpu: 16
+hw.pagesize: 4096
+hw.physmem: 32768
+vm.stats.vm.v_free_count: 2
+vm.stats.vm.v_inactive_count: 3
+kern.power.supported_stype: awake suspend-to-ram poweroff
+kern.power.suspend: suspend-to-ram
+kern.power.hibernate: unknown
+hw.hibernate.required_bytes: 65536
+hw.hibernate.polled_writer: 0
+"""
+        with patch.object(state, "output", return_value=fixture):
+            result = state.host_values()
+        self.assertEqual(result["memory"]["free"], 8192)
+        self.assertEqual(result["memory"]["inactive"], 12288)
+        self.assertIsNone(result["memory"]["wired"])
+        self.assertTrue(result["power"]["suspend"])
+        self.assertFalse(result["power"]["hibernate"])
+        self.assertEqual(result["power"]["polled_writer"], 0)
+
+
+class DesktopAuthorization(unittest.TestCase):
+    def test_action_validation(self):
+        self.assertEqual(admin.operation(["sleep"]), ["sleep", "--guests"])
+        self.assertEqual(admin.operation(["wifi", "scan6", "wlan0"]), ["wifi", "scan6", "wlan0"])
+        self.assertEqual(admin.operation(["ble-link", "ubt0hci", "3839"]), ["ble-link", "ubt0hci", "3839"])
+        self.assertEqual(admin.operation(["hibernate-test", "image"]), ["hibernate-test", "image"])
+        for invalid in (["upgrade"], ["sleep", "--force"], ["wifi", "scan", "-a"],
+                        ["wifi", "recover", "wlan0;sh"], ["ble-scan", "ubt0hci", "anything"],
+                        ["ble-link", "ubt0hci", "3840"], ["hibernate-storage", "../ada0"],
+                        ["hibernate-storage", "ada0p2", "extra"], ["hibernate-test", "3"]):
+            with self.subTest(args=invalid), self.assertRaises(ValueError):
+                admin.operation(invalid)
+
+    def test_plasma_panel_seed(self):
+        try:
+            from PyQt6.QtQml import QJSEngine
+            from PyQt6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("Qt QML unavailable")
+        app = QApplication.instance() or QApplication([])
+        engine = QJSEngine()
+        fixture = """
+            var knownWidgetTypes = ['org.freebsd.vmbhyve'];
+            var added = 0;
+            function panel(screen) {
+                return {screen: screen, list: [{type: 'org.kde.plasma.systemtray', index: 3}],
+                        widgets(type) { return this.list.filter(item => item.type === type); },
+                        addWidget(type) { added++; const w = {type: type, index: 0}; this.list.push(w); return w; }};
+            }
+            var primary = panel(0), secondary = panel(1);
+            function panels() { return [secondary, primary]; }
+            function desktops() { return []; }
+        """
+        self.assertFalse(engine.evaluate(fixture).isError())
+        script = (ROOT / "plasma-panel.js").read_text()
+        self.assertFalse(engine.evaluate(script).isError())
+        self.assertFalse(engine.evaluate(script).isError())
+        self.assertEqual(engine.evaluate("added").toInt(), 1)
+        self.assertEqual(engine.evaluate("primary.widgets('org.freebsd.vmbhyve')[0].index").toInt(), 3)
+        self.assertEqual(engine.evaluate("secondary.widgets('org.freebsd.vmbhyve').length").toInt(), 0)
+        del engine
+
+    def test_gui_updates(self):
+        try:
+            from PyQt6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("PyQt6 unavailable")
+        gui = load("hostsettings", "hostsettings.py")
+        app = QApplication.instance() or QApplication([])
+        setting = gui.Workstation(initial_refresh=False)
+        data = {"version": 1, "release": "16.0-CURRENT", "cpu": "Test CPU", "cpus": 8,
+                "memory": {"total": 40960, "free": 4096, "inactive": 8192},
+                "power": {"suspend": True, "hibernate": False, "storage_supported": True},
+                "graphics": {}, "audio": {}, "wifi": [{"interface": "wlan0", "ssid": "Test"}],
+                "bluetooth": [{"node": "ubt0hci", "available": True}]}
+        with patch.object(gui.os, "access", return_value=True):
+            setting.show_inventory(data)
+            self.assertTrue(setting.sleep_button.isEnabled())
+            self.assertFalse(setting.hibernate_button.isEnabled())
+            self.assertTrue(setting.claim_button.isEnabled())
+            self.assertTrue(setting.wifi_controls[0].isEnabled())
+            self.assertEqual(setting.memory_bar.value(), 70)
+            setting.clear_inventory("Disconnected")
+            self.assertFalse(setting.sleep_button.isEnabled())
+            self.assertFalse(setting.wifi_controls[0].isEnabled())
+            self.assertFalse(setting.ble_controls[0].isEnabled())
+        setting.timer.stop()
+        setting.deleteLater()
+        app.processEvents()
+
+
+if __name__ == "__main__":
+    unittest.main()

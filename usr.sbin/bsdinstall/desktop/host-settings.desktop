@@ -1,0 +1,26 @@
+[Desktop Entry]
+Type=Application
+Name=Workstation Settings
+Comment=FreeBSD hardware, virtual machines, recovery and power management
+Exec=/usr/local/bin/desktop-settings
+Icon=preferences-system
+Categories=Settings;System;HardwareSettings;
+Keywords=FreeBSD;Wi-Fi;Bluetooth;Audio;Power;Hibernate;Virtual Machines;
+Terminal=false
+StartupNotify=true
+Actions=Network;Sound;Power;
+
+[Desktop Action Network]
+Name=Network and Bluetooth
+Exec=/usr/local/bin/desktop-settings --page network
+Icon=network-wireless
+
+[Desktop Action Sound]
+Name=Sound and latency
+Exec=/usr/local/bin/desktop-settings --page sound
+Icon=audio-volume-high
+
+[Desktop Action Power]
+Name=Power and storage
+Exec=/usr/local/bin/desktop-settings --page power
+Icon=preferences-system-power-management

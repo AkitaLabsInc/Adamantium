@@ -26,6 +26,10 @@ case "$graphics" in
 auto|nvidia|intel|amd|radeon|none) ;;
 *) fail 'invalid graphics driver choice' ;;
 esac
+flavor=${BSDINSTALL_PLASMA_FLAVOR:-auto}
+session=${BSDINSTALL_PLASMA_SESSION:-auto}
+case "$flavor" in auto|latest|lts) ;; *) fail 'invalid Plasma release choice' ;; esac
+case "$session" in auto|wayland|x11) ;; *) fail 'invalid Plasma session choice' ;; esac
 
 in_target()
 {
@@ -42,6 +46,7 @@ install_packages()
 install_sudo()
 {
 	install_packages sudo
+	in_target /etc/rc.d/ldconfig start
 	sudoers="$target/usr/local/etc/sudoers"
 	dir="$target/usr/local/etc/sudoers.d"
 	install -d -m 0750 "$dir"
@@ -77,18 +82,32 @@ install_sudo
 # default repository on CURRENT already tracks Latest.
 arch=$(in_target /usr/bin/uname -m)
 plasma=plasma6
-if in_target /usr/sbin/pkg info -e plasma6lts-plasma >/dev/null 2>&1 ||
-    [ "$arch" = aarch64 ]; then
+if [ "$flavor" = lts ] || { [ "$flavor" = auto ] &&
+    in_target /usr/sbin/pkg info -e plasma6lts-plasma >/dev/null 2>&1; }; then
 	plasma=plasma6lts
+elif [ "$flavor" = auto ] && [ "$arch" = aarch64 ] &&
+    ! in_target /usr/sbin/pkg info -e plasma6-plasma >/dev/null 2>&1 &&
+    in_target /usr/sbin/pkg search -q -e plasma6lts-plasma >/dev/null 2>&1; then
+	plasma=plasma6lts
+fi
+if [ "$session" = x11 ] && [ "$plasma" != plasma6lts ]; then
+	fail 'choose Plasma LTS for an X11 login session'
 fi
 set -- "$plasma-plasma" konsole dolphin sddm xorg xwayland dbus "$plasma-ksshaskpass" \
     pipewire wireplumber pulseaudio wifimgr vulkan-loader vulkan-tools mesa-dri python3 \
-    debootstrap xauth "$plasma-xdg-desktop-portal-kde"
+    debootstrap xauth consolekit2 polkit "$plasma-polkit-kde-agent-1" "$plasma-xdg-desktop-portal-kde"
+if [ "$session" = x11 ]; then
+	set -- "$@" "$plasma-kwin-x11"
+fi
 if ! in_target /usr/sbin/pkg info -e pipewire-spa-oss >/dev/null 2>&1; then
 	set -- "$@" pipewire-spa-oss-ng
 fi
 case "$arch" in
 amd64|aarch64)
+	# The Linux base package validates the running kernel at install time.
+	if [ "$(sysctl -n kern.features.linux64 2>/dev/null || :)" != 1 ]; then
+		kldload linux64 || fail 'unable to load the Linux compatibility kernel module'
+	fi
 	if ! in_target /usr/sbin/pkg info -g -e 'linux_base-*' >/dev/null 2>&1; then
 		set -- "$@" linux_base-rl9
 	fi
@@ -108,7 +127,7 @@ install_vm_manager()
 	source=${BSDINSTALL_VM_BHYVE_SOURCE:-}
 	bundle="$assets/vm-bhyve-source.tar.gz"
 	[ -n "$source" ] || [ -r "$bundle" ] || exit 0
-	install_packages "$python_flavor-pyside6" polkit "$plasma-polkit-kde-agent-1" || exit 1
+	install_packages "$python_flavor-pyside6" || exit 1
 	in_target /usr/local/bin/python3 -c 'from PySide6 import QtWidgets' || exit 1
 	install -d -m 0755 "$target/var/tmp" || exit 1
 	staging=$(mktemp -d "$target/var/tmp/desktop-vm-bhyve.XXXXXX") || exit 1
@@ -211,7 +230,8 @@ localbase="$target/usr/local"
 install -d -m 0755 "$localbase/libexec/freebsd-desktop" "$localbase/sbin" \
     "$localbase/bin" "$localbase/etc/rc.d" "$localbase/etc/xdg/autostart" \
     "$localbase/etc/xdg" "$localbase/etc/pulse/client.conf.d" \
-    "$localbase/etc/sddm.conf.d" "$localbase/share/applications"
+    "$localbase/etc/sddm.conf.d" "$localbase/share/applications" \
+    "$localbase/share/polkit-1/actions"
 install -m 0555 "$assets/desktopctl.sh" "$localbase/sbin/desktopctl"
 install -m 0555 "$assets/desktop-net.sh" "$localbase/sbin/desktop-net"
 install -m 0555 "$assets/meshtastic.sh" "$localbase/bin/desktop-meshtastic"
@@ -226,14 +246,36 @@ install -m 0444 "$assets/rfbclient.py" "$localbase/libexec/freebsd-desktop/rfbcl
 install -m 0444 "$assets/sharedframe.py" "$localbase/libexec/freebsd-desktop/sharedframe.py"
 install -m 0555 "$assets/vmagent.py" "$localbase/libexec/freebsd-desktop/vmagent.py"
 install -m 0555 "$assets/vmsleep.py" "$localbase/libexec/freebsd-desktop/vmsleep.py"
+install -m 0555 "$assets/hoststate.py" "$localbase/libexec/freebsd-desktop/hoststate"
+install -m 0555 "$assets/desktop-admin.py" "$localbase/libexec/freebsd-desktop/desktop-admin"
+install -m 0555 "$assets/hostsettings.py" "$localbase/bin/desktop-settings"
+install -m 0555 "$assets/plasma-login.py" "$localbase/libexec/freebsd-desktop/plasma-login"
+if [ -f "$localbase/share/plasma/plasmoids/org.freebsd.vmbhyve/metadata.json" ]; then
+	updates="$localbase/share/plasma/shells/org.kde.plasma.desktop/contents/updates"
+	install -d -m 0755 "$updates"
+	install -m 0444 "$assets/plasma-panel.js" "$updates/freebsd-vmbhyve-panel.js"
+fi
+install -m 0444 "$assets/org.freebsd.desktop.policy" "$localbase/share/polkit-1/actions/org.freebsd.desktop.policy"
 install -m 0555 "$assets/session.sh" "$localbase/libexec/freebsd-desktop/session"
 install -m 0555 "$assets/desktop-sleep.sh" "$localbase/etc/rc.d/desktop_sleep"
-for entry in disks bluetooth gaming vmcenter updates communications; do
+for entry in disks bluetooth gaming vmcenter updates communications host-settings; do
 	install -m 0644 "$assets/$entry.desktop" "$localbase/share/applications/freebsd-$entry.desktop"
 done
 install -m 0644 "$assets/session.desktop" "$localbase/etc/xdg/autostart/freebsd-desktop.desktop"
 install -m 0644 "$assets/pulse.conf" "$localbase/etc/pulse/client.conf.d/90-desktop.conf"
-install -m 0644 "$assets/sddm.conf" "$localbase/etc/sddm.conf.d/90-desktop.conf"
+if [ ! -e "$localbase/etc/sddm.conf.d/90-desktop.conf" ]; then
+	install -m 0644 "$assets/sddm.conf" "$localbase/etc/sddm.conf.d/90-desktop.conf"
+fi
+
+# ConsoleKit authenticates the standard Plasma power menu. Preserve local
+# overrides; unmanaged or active VMs require the explicit managed sleep UI.
+ck_scripts="$localbase/lib/ConsoleKit/scripts"
+for mode in suspend hibernate; do
+	script="$ck_scripts/ck-system-$mode"
+	if [ -f "$script.sample" ] && { [ ! -e "$script" ] || cmp -s "$script.sample" "$script"; }; then
+		install -m 0555 "$assets/consolekit-power.sh" "$script"
+	fi
+done
 if [ ! -e "$localbase/etc/xdg/kdeglobals" ]; then
 	install -m 0644 "$assets/kdeglobals" "$localbase/etc/xdg/kdeglobals"
 fi
@@ -261,6 +303,7 @@ fi
 in_target /usr/sbin/sysrc dbus_enable=YES linux_enable=YES \
     hcsecd_enable=YES sdpd_enable=YES bthidd_enable=YES desktop_sleep_enable=YES
 # On bare metal, set up login only after all required packages and tools exist.
+in_target /usr/local/libexec/freebsd-desktop/plasma-login "$session"
 in_target /usr/sbin/sysrc sddm_enable=YES
 if [ "$extra_failed" -ne 0 ]; then
 	fail 'desktop installed with incomplete graphics, firmware, streaming or communications packages. Retry the profile'

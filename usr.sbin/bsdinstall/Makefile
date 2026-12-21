@@ -30,6 +30,14 @@ DESKTOP=	desktop/setup.sh \
 		desktop/sharedframe.py \
 		desktop/vmagent.py \
 		desktop/vmsleep.py \
+		desktop/hoststate.py \
+		desktop/hostsettings.py \
+		desktop/desktop-admin.py \
+		desktop/plasma-login.py \
+		desktop/plasma-panel.js \
+		desktop/consolekit-power.sh \
+		desktop/org.freebsd.desktop.policy \
+		desktop/host-settings.desktop \
 		desktop/sudo-wheel.conf \
 		desktop/nvidia.conf \
 		desktop/pulse.conf \

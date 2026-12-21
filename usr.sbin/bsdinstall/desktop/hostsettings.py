@@ -1,0 +1,461 @@
+#!/usr/local/bin/python3
+# SPDX-License-Identifier: BSD-2-Clause
+"""Native desktop hardware and power settings using the FreeBSD interfaces."""
+
+import argparse
+import json
+import os
+import re
+import shutil
+import sys
+
+from PyQt6.QtCore import Qt, QProcess, QSettings, QTimer
+from PyQt6.QtGui import QIcon
+from PyQt6.QtWidgets import (QApplication, QComboBox, QFormLayout, QGroupBox,
+                             QHBoxLayout, QInputDialog, QLabel, QMainWindow,
+                             QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
+                             QScrollArea, QTabWidget, QVBoxLayout, QWidget)
+
+
+CTL = "/usr/local/sbin/desktopctl"
+ADMIN = "/usr/local/libexec/freebsd-desktop/desktop-admin"
+PAGES = ("system", "network", "sound", "power")
+
+
+def size(value):
+    if value is None:
+        return "Unavailable"
+    return f"{value / (1024 ** 3):,.1f} GiB"
+
+
+def label(text=""):
+    result = QLabel(text)
+    result.setTextFormat(Qt.TextFormat.PlainText)
+    result.setWordWrap(True)
+    result.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    return result
+
+
+class Workstation(QMainWindow):
+    def __init__(self, page="system", initial_refresh=True):
+        super().__init__()
+        self.setWindowTitle("Workstation Settings")
+        self.setWindowIcon(QIcon.fromTheme("preferences-system"))
+        self.setMinimumSize(640, 480)
+        self.resize(820, 650)
+        self.settings = QSettings("FreeBSD", "Workstation")
+        geometry = self.settings.value("geometry")
+        if geometry:
+            self.restoreGeometry(geometry)
+        self.inventory = {}
+        self.admin_controls = []
+        self.wifi_controls = []
+        self.ble_controls = []
+        self.fields = {}
+        self.status_process = QProcess(self)
+        self.status_process.finished.connect(self.status_ready)
+        self.status_process.errorOccurred.connect(self.status_error)
+        self.job = QProcess(self)
+        self.job.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        self.job.readyReadStandardOutput.connect(self.job_output)
+        self.job.finished.connect(self.job_finished)
+        self.job.errorOccurred.connect(self.job_error)
+        self.job.setProgram(CTL)
+
+        root = QWidget()
+        layout = QVBoxLayout(root)
+        layout.setContentsMargins(18, 14, 18, 12)
+        header = QHBoxLayout()
+        title = label("Workstation")
+        font = title.font()
+        font.setBold(True)
+        font.setPointSize(font.pointSize() + 6)
+        title.setFont(font)
+        header.addWidget(title)
+        header.addStretch()
+        header.addWidget(self.button("Refresh", self.refresh, "view-refresh"))
+        layout.addLayout(header)
+        self.tabs = QTabWidget()
+        for title, icon, builder in (
+            ("System", "computer", self.system_page),
+            ("Network && Bluetooth", "network-wireless", self.network_page),
+            ("Sound", "audio-volume-high", self.audio_page),
+            ("Power && Storage", "preferences-system-power-management", self.power_page),
+        ):
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+            content = QWidget()
+            body = QVBoxLayout(content)
+            body.setContentsMargins(12, 12, 12, 12)
+            body.setSpacing(12)
+            builder(body)
+            body.addStretch(1)
+            scroll.setWidget(content)
+            self.tabs.addTab(scroll, QIcon.fromTheme(icon), title)
+        layout.addWidget(self.tabs, 1)
+        self.details = QPlainTextEdit()
+        self.details.setReadOnly(True)
+        self.details.setMaximumBlockCount(600)
+        self.details.setVisible(False)
+        self.details.setMinimumHeight(140)
+        layout.addWidget(self.details)
+        self.setCentralWidget(root)
+        self.statusBar().showMessage("Reading host status…")
+        self.timer = QTimer(self)
+        self.timer.setInterval(15000)
+        self.timer.timeout.connect(self.refresh)
+        self.timer.start()
+        self.tabs.setCurrentIndex(PAGES.index(page))
+        self.update_controls()
+        if initial_refresh:
+            self.refresh()
+
+    def button(self, text, action, icon=None, admin=False):
+        result = QPushButton(QIcon.fromTheme(icon), text) if icon else QPushButton(text)
+        result.clicked.connect(lambda _checked=False: action())
+        if admin:
+            self.admin_controls.append(result)
+        return result
+
+    def group(self, parent, title):
+        box = QGroupBox(title)
+        form = QFormLayout(box)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        form.setHorizontalSpacing(18)
+        form.setVerticalSpacing(8)
+        parent.addWidget(box)
+        return form
+
+    def data(self, form, name, key):
+        value = label("—")
+        self.fields[key] = value
+        form.addRow(name, value)
+        return value
+
+    def actions(self, form, *buttons):
+        row = QHBoxLayout()
+        for button in buttons:
+            row.addWidget(button)
+        row.addStretch(1)
+        form.addRow(row)
+
+    def system_page(self, body):
+        form = self.group(body, "FreeBSD host")
+        self.data(form, "Operating system", "release")
+        self.data(form, "Processor", "cpu")
+        self.data(form, "Logical CPUs", "cpus")
+        self.data(form, "Graphics virtualization", "graphics")
+        self.actions(form,
+                     self.button("System Settings", lambda: self.launch("systemsettings"), "preferences-system"),
+                     self.button("System Monitor", lambda: self.launch("plasma-systemmonitor"), "utilities-system-monitor"))
+        memory = self.group(body, "Memory")
+        self.memory_bar = QProgressBar()
+        self.memory_bar.setTextVisible(True)
+        self.memory_bar.setRange(0, 0)
+        memory.addRow(self.memory_bar)
+        self.data(memory, "Physical memory", "memory")
+        self.data(memory, "Free and inactive", "available")
+        self.data(memory, "Wired", "wired")
+        self.data(memory, "ZFS ARC", "arc")
+        vm = self.group(body, "Virtual machines")
+        self.actions(vm,
+                     self.button("Virtual Machines", lambda: self.launch("vmcenter", "--manager"), "computer"),
+                     self.button("Gaming workspace", lambda: self.launch("vmcenter", "--gaming"), "applications-games"))
+        updates = self.group(body, "Software")
+        self.actions(updates,
+                     self.button("Check for updates", lambda: self.privileged("updates"), "system-software-update", True),
+                     self.button("Install updates", self.upgrade, "system-software-update"))
+
+    def network_page(self, body):
+        wifi = self.group(body, "Wi-Fi")
+        self.wifi = QComboBox()
+        self.wifi.currentIndexChanged.connect(self.wifi_details)
+        wifi.addRow("Interface", self.wifi)
+        self.data(wifi, "Connection", "wifi")
+        start = len(self.admin_controls)
+        self.actions(wifi,
+                     self.button("Scan", lambda: self.wifi_action("scan"), "network-wireless", True),
+                     self.button("Scan 6 GHz", lambda: self.wifi_action("scan6"), admin=True),
+                     self.button("Reconnect", lambda: self.wifi_action("reconnect"), "view-refresh", True))
+        self.actions(wifi,
+                     self.button("Wi-Fi manager", lambda: self.launch("wifimgr"), "preferences-system-network"),
+                     self.button("Capabilities", lambda: self.wifi_action("capabilities"), admin=True),
+                     self.button("Recover interface", lambda: self.wifi_action("recover"), admin=True))
+        self.wifi_controls = self.admin_controls[start:]
+        bluetooth = self.group(body, "Bluetooth")
+        self.ble = QComboBox()
+        bluetooth.addRow("Controller", self.ble)
+        self.data(bluetooth, "Controller status", "ble")
+        self.ble.currentIndexChanged.connect(self.ble_details)
+        start = len(self.admin_controls)
+        self.actions(bluetooth,
+                     self.button("Scan LE devices", lambda: self.ble_action("ble-scan", "auto"), "preferences-system-bluetooth", True),
+                     self.button("Controller details", lambda: self.ble_action("ble-status"), admin=True),
+                     self.button("Link information", self.link_info, admin=True))
+        self.actions(bluetooth, self.button("Pair classic device", self.pair, "preferences-system-bluetooth"),
+                     self.button("Pair LE device…", self.pair_le, "preferences-system-bluetooth", True))
+        self.ble_controls = self.admin_controls[start:]
+
+    def audio_page(self, body):
+        form = self.group(body, "Session audio")
+        self.data(form, "Audio server", "audio")
+        self.data(form, "Default output", "sink")
+        self.data(form, "Default input", "source")
+        self.actions(form, self.button("Sound settings", lambda: self.launch("kcmshell6", "kcm_pulseaudio"), "audio-volume-high"),
+                     self.button("Audio diagnostics", lambda: self.run(CTL, "audio-stats")))
+        latency = self.group(body, "PipeWire latency")
+        self.quantum = QComboBox()
+        self.quantum.addItems(["auto", "64", "128", "256", "512", "1024"])
+        latency.addRow("Graph quantum (frames)", self.quantum)
+        self.actions(latency, self.button("Apply", lambda: self.run(CTL, "audio-latency", self.quantum.currentText())),
+                     self.button("Current settings", lambda: self.run(CTL, "audio-latency")))
+
+    def power_page(self, body):
+        power = self.group(body, "Host power")
+        self.data(power, "Sleep support", "suspend")
+        self.data(power, "Hibernate support", "hibernate")
+        self.data(power, "Wake history", "wake")
+        self.data(power, "PCI DMA rehearsal", "dma_rehearsal")
+        self.sleep_button = self.button("Sleep", lambda: self.host_power("sleep"), "system-suspend", True)
+        self.hibernate_button = self.button("Hibernate", lambda: self.host_power("hibernate"), "system-suspend-hibernate", True)
+        self.actions(power, self.sleep_button, self.hibernate_button,
+                     self.button("Power settings", lambda: self.launch("kcmshell6", "kcm_powerdevilprofilesconfig"), "preferences-system-power-management"))
+        self.actions(power,
+                     self.button("Sleep transaction", lambda: self.privileged("sleep-status"), admin=True),
+                     self.button("Wake report", lambda: self.privileged("wake-report"), admin=True),
+                     self.button("Recover devices and guests", lambda: self.privileged("wake-recover"), "view-refresh", True))
+        storage = self.group(body, "Hibernation storage")
+        self.data(storage, "Partition", "storage")
+        self.data(storage, "Partition identifier", "storage_uuid")
+        self.data(storage, "Required capacity", "required")
+        self.data(storage, "Polled writer", "writer")
+        self.claim_button = self.button("Select partition…", self.claim, admin=True)
+        self.release_button = self.button("Release partition", lambda: self.privileged("hibernate-storage", "off"), admin=True)
+        self.actions(storage, self.claim_button, self.release_button,
+                     self.button("Disk Manager", lambda: self.launch("desktop-disks"), "drive-harddisk"))
+        self.storage_test = self.button("Test storage", lambda: self.test_storage("sector"), admin=True)
+        self.image_test = self.button("Test image integrity", lambda: self.test_storage("image"), admin=True)
+        self.actions(storage, self.storage_test, self.image_test)
+
+    def set_fields(self, values):
+        for key, value in values.items():
+            self.fields[key].setText(str(value) if value not in (None, "") else "Unavailable")
+
+    @staticmethod
+    def choices(combo, values):
+        current = combo.currentText()
+        if [combo.itemText(i) for i in range(combo.count())] != values:
+            combo.clear()
+            combo.addItems(values)
+            combo.setCurrentIndex(max(0, combo.findText(current)))
+
+    def show_inventory(self, data):
+        if data.get("version") != 1:
+            raise ValueError("Unsupported workstation inventory")
+        self.inventory = data
+        mem, power, graphics, audio = (data[key] for key in ("memory", "power", "graphics", "audio"))
+        total = mem.get("total")
+        available = sum(mem[key] for key in ("free", "inactive")) if all(mem.get(key) is not None for key in ("free", "inactive")) else None
+        self.memory_bar.setRange(0, 100 if total and available is not None else 0)
+        if total and available is not None:
+            self.memory_bar.setValue(max(0, min(100, round(100 * (total - available) / total))))
+            self.memory_bar.setFormat("%p% used or active")
+        self.set_fields({"release": data.get("release"), "cpu": data.get("cpu"), "cpus": data.get("cpus"),
+                         "memory": size(total), "available": size(available), "wired": size(mem.get("wired")), "arc": size(mem.get("arc")),
+                         "graphics": ("Renderer-owned Vulkan memory" if graphics.get("renderer_memory") else
+                                      "Shared guest memory" if graphics.get("mapped_memory") else "Basic graphics"),
+                         "audio": audio.get("server"), "sink": audio.get("sink"), "source": audio.get("source"),
+                         "suspend": "Available" if power.get("suspend") else "Unavailable",
+                         "hibernate": "Available" if power.get("hibernate") else "Unavailable",
+                         "wake": (f"{power.get('successes')} successful, {power.get('failures')} failed, {power.get('pending')} devices pending"
+                                  if power.get("successes") is not None else "Unavailable"),
+                         "dma_rehearsal": (f"{power.get('dma_cycles')} cycles, {power.get('dma_endpoints')} endpoints checked"
+                                           if power.get("dma_cycles") is not None else "Unavailable"),
+                         "storage": power.get("storage") or "Unconfigured", "storage_uuid": power.get("storage_uuid"),
+                         "required": size(power.get("required_bytes")),
+                         "writer": "Available" if power.get("polled_writer") else "Unavailable"})
+        self.choices(self.wifi, [row["interface"] for row in data.get("wifi", [])])
+        self.choices(self.ble, [row["node"] for row in data.get("bluetooth", [])])
+        self.wifi_details()
+        self.ble_details()
+        self.update_controls()
+
+    def wifi_details(self):
+        current = next((row for row in self.inventory.get("wifi", []) if row["interface"] == self.wifi.currentText()), {})
+        self.set_fields({"wifi": " · ".join(current.get(key, "") for key in ("state", "ssid", "frequency", "security") if current.get(key)) or "No WLAN interface"})
+        for control in self.wifi_controls:
+            control.setEnabled(bool(current) and self.admin_ready())
+
+    def ble_details(self):
+        current = next((row for row in self.inventory.get("bluetooth", []) if row["node"] == self.ble.currentText()), {})
+        self.set_fields({"ble": "Ready" if current.get("available") else "Authentication required" if current else "No controller detected"})
+        for control in self.ble_controls:
+            control.setEnabled(bool(current) and self.admin_ready())
+
+    def admin_ready(self):
+        return self.job.state() == QProcess.ProcessState.NotRunning and os.access(ADMIN, os.X_OK)
+
+    def update_controls(self):
+        admin = self.admin_ready()
+        for control in self.admin_controls:
+            control.setEnabled(admin)
+        for control in self.wifi_controls:
+            control.setEnabled(admin and bool(self.wifi.currentText()))
+        for control in self.ble_controls:
+            control.setEnabled(admin and bool(self.ble.currentText()))
+        power = self.inventory.get("power", {})
+        self.sleep_button.setEnabled(admin and power.get("suspend", False))
+        self.hibernate_button.setEnabled(admin and power.get("hibernate", False))
+        self.claim_button.setEnabled(admin and power.get("storage_supported", False))
+        self.release_button.setEnabled(admin and bool(power.get("storage")))
+        self.storage_test.setEnabled(admin and bool(power.get("polled_writer")))
+        self.image_test.setEnabled(admin and bool(power.get("polled_writer")))
+
+    def refresh(self):
+        if self.status_process.state() == QProcess.ProcessState.NotRunning:
+            self.status_process.start(CTL, ["status-json"])
+
+    def status_ready(self, code, status):
+        try:
+            if code or status != QProcess.ExitStatus.NormalExit:
+                raise ValueError("Host inventory unavailable")
+            self.show_inventory(json.loads(bytes(self.status_process.readAllStandardOutput())))
+            if self.job.state() == QProcess.ProcessState.NotRunning:
+                self.statusBar().showMessage("Ready")
+        except (ValueError, KeyError, TypeError) as error:
+            self.clear_inventory(str(error))
+        self.status_process.readAllStandardError()
+
+    def status_error(self, error):
+        if error == QProcess.ProcessError.FailedToStart:
+            self.clear_inventory("Desktop tools are unavailable")
+
+    def clear_inventory(self, message):
+        self.inventory = {}
+        self.memory_bar.setRange(0, 0)
+        self.set_fields(dict.fromkeys(self.fields))
+        self.choices(self.wifi, [])
+        self.choices(self.ble, [])
+        self.update_controls()
+        self.statusBar().showMessage(message)
+
+    def run(self, program, *args):
+        if self.job.state() != QProcess.ProcessState.NotRunning:
+            return
+        self.details.clear()
+        self.details.show()
+        self.statusBar().showMessage("Operation in progress…")
+        self.job.start(program, list(args))
+        self.update_controls()
+
+    def privileged(self, *args):
+        if os.access(ADMIN, os.X_OK):
+            self.run("pkexec", "--disable-internal-agent", ADMIN, *args)
+
+    def job_output(self):
+        data = bytes(self.job.readAllStandardOutput()).decode("utf-8", "replace")
+        if data:
+            self.details.appendPlainText(data.rstrip())
+
+    def job_finished(self, code, status):
+        self.job_output()
+        self.statusBar().showMessage("Completed" if code == 0 and status == QProcess.ExitStatus.NormalExit else "Operation failed or was cancelled")
+        self.update_controls()
+        self.refresh()
+
+    def job_error(self, error):
+        if error == QProcess.ProcessError.FailedToStart:
+            self.details.appendPlainText(self.job.errorString())
+            self.update_controls()
+
+    def wifi_action(self, action):
+        if self.wifi.currentText():
+            self.privileged("wifi", action, self.wifi.currentText())
+
+    def ble_action(self, action, *args):
+        if self.ble.currentText():
+            self.privileged(action, self.ble.currentText(), *args)
+
+    def link_info(self):
+        handle, ok = QInputDialog.getInt(self, "LE connection", "Connection handle", 0, 0, 0xeff)
+        if ok:
+            self.ble_action("ble-link", str(handle))
+
+    def claim(self):
+        provider, ok = QInputDialog.getText(self, "Hibernation partition", "Dedicated GPT provider (for example nda0p5)")
+        if ok and provider.strip():
+            self.privileged("hibernate-storage", provider.strip().removeprefix("/dev/"))
+
+    def test_storage(self, mode):
+        partition = self.inventory.get("power", {}).get("storage")
+        description = "a synthetic hibernation image" if mode == "image" else "a reserved sector"
+        if QMessageBox.question(self, "Hibernation storage", f"Temporarily suspend the storage driver, test {description} on {partition}, and restore its original contents?") == QMessageBox.StandardButton.Yes:
+            self.privileged("hibernate-test", mode)
+
+    def host_power(self, mode):
+        if QMessageBox.question(self, "Host power", f"Gracefully stop the managed guests and {mode} this host?") == QMessageBox.StandardButton.Yes:
+            self.privileged(mode)
+
+    def launch(self, program, *args):
+        executable = shutil.which(program)
+        if not executable:
+            self.statusBar().showMessage(f"{program} is unavailable")
+            return
+        if not QProcess.startDetached(executable, list(args))[0]:
+            self.statusBar().showMessage(f"Unable to start {program}")
+
+    def pair(self):
+        self.launch("konsole", "--hold", "-e", "/usr/local/bin/sudo", "/usr/sbin/bluetooth-config", "scan")
+
+    def pair_le(self):
+        node = self.ble.currentText()
+        if not node:
+            return
+        address, ok = QInputDialog.getText(self, "Pair LE device", "Device address (from the LE scan)")
+        address = address.strip()
+        if not ok:
+            return
+        if re.fullmatch(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", address) is None:
+            self.statusBar().showMessage("Enter a Bluetooth device address")
+            return
+        address_type, ok = QInputDialog.getItem(self, "Pair LE device", "Remote address type", ["Public", "Static random"], 0, False)
+        if not ok:
+            return
+        method, ok = QInputDialog.getItem(self, "Pairing security", "LE Secure Connections method", ["Numeric Comparison", "Just Works (unauthenticated)"], 0, False)
+        if not ok:
+            return
+        args = ["-n", node, "-t", "90"]
+        if address_type == "Static random":
+            args.append("-r")
+        if method.startswith("Just Works"):
+            args.append("-j")
+        self.launch("konsole", "--hold", "-e", "/usr/local/bin/sudo", "/usr/sbin/btgatt", *args, address, "pair")
+
+    def upgrade(self):
+        self.launch("konsole", "--hold", "-e", "/usr/local/bin/sudo", CTL, "upgrade")
+
+    def closeEvent(self, event):
+        if self.job.state() != QProcess.ProcessState.NotRunning:
+            event.ignore()
+            self.statusBar().showMessage("Wait for the current operation to complete")
+            return
+        self.settings.setValue("geometry", self.saveGeometry())
+        self.status_process.kill()
+        self.status_process.waitForFinished(300)
+        super().closeEvent(event)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--page", choices=PAGES, default="system")
+    args = parser.parse_args()
+    app = QApplication(sys.argv[:1])
+    app.setDesktopFileName("freebsd-host-settings")
+    window = Workstation(args.page)
+    window.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,4 +1,13 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause
 
-exec /bin/sh /usr/share/bsdinstall/desktop/setup.sh "${BSDINSTALL_CHROOT:-/mnt}" "${1:-auto}" 2>&1
+target=${BSDINSTALL_CHROOT:-/mnt}
+if [ "${1:-}" = --installed ]; then
+	target=/
+	shift
+fi
+if [ "$#" -gt 1 ]; then
+	echo 'usage: bsdinstall desktop [--installed] [graphics]' >&2
+	exit 64
+fi
+exec /bin/sh /usr/share/bsdinstall/desktop/setup.sh "$target" "${1:-auto}" 2>&1

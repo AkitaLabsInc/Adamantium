@@ -207,13 +207,18 @@ if [ -z "${BSDINSTALL_DESKTOP_PROFILE:-}" ] && [ -z "$BSDINSTALL_SKIP_FINALCONFI
 		    --title "System Profile" --default-item desktop --menu \
 		    "Choose the installed system profile. The desktop profile installs packages and requires a working network connection." 0 0 0 \
 		    desktop "Plasma desktop, sudo, audio, applications, VM tools" \
+		    desktop-lts "Plasma LTS desktop, sudo, audio, applications, VM tools" \
 		    base "Base system" 2>&1 1>&5) || BSDINSTALL_DESKTOP_PROFILE=base
 		exec 5>&-
 		;;
 	*) BSDINSTALL_DESKTOP_PROFILE=base ;;
 	esac
 fi
-export BSDINSTALL_DESKTOP_PROFILE
+if [ "$BSDINSTALL_DESKTOP_PROFILE" = desktop-lts ]; then
+	BSDINSTALL_DESKTOP_PROFILE=desktop
+	BSDINSTALL_PLASMA_FLAVOR=lts
+fi
+export BSDINSTALL_DESKTOP_PROFILE BSDINSTALL_PLASMA_FLAVOR
 case "${BSDINSTALL_DESKTOP_PROFILE:-base}" in
 desktop|base) ;;
 *) error "Invalid BSDINSTALL_DESKTOP_PROFILE" ;;

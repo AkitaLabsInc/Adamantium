@@ -10,20 +10,20 @@ work for this configuration.
 
 Build and install this source tree using the usual FreeBSD buildworld,
 buildkernel and release procedures. On amd64 and aarch64, interactive
-`bsdinstall auto` selects the desktop profile by default. The base profile
-remains available in the installation menu. A working package repository and
+`bsdinstall auto` offers the current Plasma desktop by default, a Plasma LTS
+desktop, and the base profile in the installation menu. A working package repository and
 network connection are required for desktop setup.
 
 On an installed system built from this tree, run the desktop installer as an
 administrator.
 
 ```
-BSDINSTALL_CHROOT=/ bsdinstall desktop
+bsdinstall desktop --installed
 ```
 
 The optional argument `nvidia`, `intel`, `amd`, `radeon` or `none` overrides
 automatic graphics-vendor detection. For example, a modern NVIDIA desktop
-uses `BSDINSTALL_CHROOT=/ bsdinstall desktop nvidia`. The installed driver
+uses `bsdinstall desktop --installed nvidia`. The installed driver
 packages must match the running FreeBSD kernel ABI. On a custom CURRENT
 kernel, build the matching driver port when binary modules are unavailable
 or incompatible. The installer already offers firmware installation using
@@ -35,8 +35,18 @@ wheel, video and dialer groups. For an existing account, an administrator can ad
 only the appropriate membership using `pw groupmod`. Plasma, SDDM, the
 Breeze Dark default, Xwayland, PipeWire, WirePlumber, the OSS audio backend,
 Vulkan tools, Wi-Fi manager, VM Center, Moonlight on amd64, the Rocky Linux userland and the included desktop
-utilities are installed through pkg. On aarch64 the profile uses the Plasma
-6 LTS packages. The display manager is enabled for the next boot.
+utilities are installed through pkg. Current Plasma is selected automatically
+with aarch64 LTS fallback when the corresponding packages are available. An
+existing LTS installation is detected. SDDM is enabled for the next boot with
+Breeze and a valid installed session, preferring Wayland. The login remains
+password-authenticated. You can explicitly select Plasma LTS and X11.
+
+```sh
+BSDINSTALL_PLASMA_FLAVOR=lts BSDINSTALL_PLASMA_SESSION=x11 bsdinstall desktop --installed
+```
+
+Use `BSDINSTALL_PLASMA_FLAVOR=latest` for the current packages, or
+`BSDINSTALL_PLASMA_SESSION=wayland` to require a Wayland session.
 
 The companion [vm-bhyve](https://github.com/sh4un-dot-com/vm-bhyve) manager
 provides guest provisioning, a Plasma application, performance plans and
@@ -47,7 +57,27 @@ to select another checkout. On an existing system, set
 `BSDINSTALL_VM_BHYVE_SOURCE=/path/to/vm-bhyve` when running `bsdinstall desktop`.
 The installer builds and installs the manager, provisions its Python/Qt and
 authorization dependencies, and initializes a dedicated ZFS dataset or
-directory for new installations. Its existing configuration is reused.
+directory for new installations. Its existing configuration is reused. The
+installer also provides a one-time Plasma shell update script which adds the
+**Virtual Machines** widget beside the primary panel's system tray when it
+is installed. The widget and the manager tray receive live guest and workspace
+updates from the same session D-Bus service. They invoke the manager's
+validated guest and workspace actions through its PolicyKit path. Existing
+widgets are detected and Plasma records execution of the update script.
+
+**Workstation Settings** opens native system, network, Bluetooth, audio, power
+and hibernation storage controls. It refreshes host metrics asynchronously and
+uses a typed PolicyKit helper for privileged operations with active local
+user authorization. The VM tray links to these settings, and the Plasma power
+menu uses the FreeBSD desktop sleep workflow through ConsoleKit. The manager
+inhibits automatic suspend during active guests and workspace changes.
+
+```sh
+vm-bhyve-plasma --open cachyos
+vm-bhyve-plasma --profile gaming
+vm-bhyve-plasma --page devices
+desktop-settings --page power
+```
 
 ## Audio, graphics and updates
 
@@ -289,7 +319,12 @@ Install the guest Mesa Venus ICD and use
 guest Vulkan and high-refresh display validation remain pending. The native
 renderer regression has executed a real Vulkan memory allocation, GPU buffer
 transfer and asynchronous fence on the RTX 3070, and verified the resulting
-pixels through the shared scanout. The dedicated
+pixels through the shared scanout. For a linear GPU-only DMA-BUF resource,
+the isolated helper imports the buffer into a separate EGL context and reads
+the selected scanout region into the shared frame. Full and cropped images
+from Vulkan device-local memory that cannot be mapped on the CPU passed on
+the RTX 3070. Physical FreeBSD EGL import, opaque GPU-only resource exports
+and guest presentation measurements remain open. The dedicated
 PCI GPU provides the gaming, VR and GPU-compute path.
 [VirtIO GPU specification](https://docs.oasis-open.org/virtio/virtio/v1.3/virtio-v1.3.html),
 [Mesa Venus host requirements](https://docs.mesa3d.org/drivers/venus.html),
@@ -465,10 +500,47 @@ configured in `kern.power.hibernate` through `zzz -H`. The available production
 power request uses firmware S4BIOS support. For the experimental software
 hibernate engine, Disk Manager and `gpart` recognize a dedicated
 `freebsd-hibernate` GPT partition. `desktopctl hibernate-storage` reports the
-required capacity and current storage claim. To register a suitable partition,
+required capacity, current storage claim, partition UUID and polled writer
+availability. To register a suitable partition,
 pass its device name to `sudo desktopctl hibernate-storage`. The kernel checks
 the partition type, size and sector geometry and excludes conflicting writers.
 `sudo desktopctl hibernate-storage off` releases the claim.
+For modern VirtIO PCI block storage with supported geometry and direct coherent
+DMA, the kernel registers an independent polled transport. Its queue, descriptors
+and bounce buffer reside in reserved pages. The test drains and resets the normal
+driver, fences PCI bus mastering, transfers directly with the polled queue,
+then fences the isolated queue and restores the normal driver.
+
+```sh
+sudo desktopctl hibernate-test sector
+sudo desktopctl hibernate-test image
+```
+
+The sector test writes and restores one reserved-prefix block. The image test
+requires an empty commit block, temporarily saves the first 128 KiB of the
+claimed partition, writes a synthetic ELF image, verifies and loads its payload,
+consumes the commit and restores the original bytes. Both diagnostics are
+available under Power and Storage in Workstation Settings. The tests passed ten
+consecutive cycles on a disposable FreeBSD VirtIO disk, including preservation
+of an occupied commit block.
+
+The amd64 kernel also provides a PCI DMA rehearsal in the ACPI suspend-bounce
+path. After processes, filesystems and all device drivers are suspended, it
+records the PCI endpoint bus-master permissions, clears them, checks pending
+transactions and restores the original permissions before driver resume.
+On an idle test host, use the existing suspend-bounce control together with
+the DMA diagnostic.
+
+```sh
+sudo sysctl debug.acpi.suspend_bounce=1 hw.hibernate.dma_test=1
+sudo acpiconf -s 3
+sysctl hw.hibernate.dma_test_cycles hw.hibernate.dma_test_endpoints
+sudo sysctl debug.acpi.suspend_bounce=0 hw.hibernate.dma_test=0
+```
+
+Three complete driver-suspend and resume rehearsals checked seven PCI
+endpoints in a FreeBSD KVM guest, with resumed disk I/O and zero remaining
+suspended devices. Workstation Settings reports the diagnostic counters.
 
 The amd64 image engine reserves low-memory restore pages, excludes those pages
 from saved RAM, writes the ELF image and commits a SHA-256 integrity record
@@ -484,10 +556,11 @@ path verifies the hardware signature, firmware memory map and CPU paging mode,
 loads free pages directly, stages overlapping boot-services pages, consumes
 the commit, and restores the saved memory and CPU continuation after exiting EFI
 boot services. A synthetic continuation has resumed in OVMF through both
-explicit and automatic resume. Full software hibernate still requires a
-quiesced polled block writer, DMA-safe driver suspension, kernel arming of the
-boot request after successful capture and complete post-power-loss device
-recovery.
+explicit and automatic resume. Full software hibernate still requires
+whole-system DMA/IOMMU and driver quiescence, kernel arming of the boot request
+after real RAM capture, authenticated images for Secure Boot and complete
+post-power-loss device recovery. The implemented polled transport is available
+for supported modern VirtIO block storage.
 [FreeBSD hibernation project status](https://freebsdfoundation.github.io/proj-laptop/quarterly-updates/2026-Q3/).
 
 Disk Manager reads GEOM's XML topology without requiring administrator access.
@@ -629,9 +702,15 @@ S1G channel definitions, including a 2 MHz primary sibling lookup and
 operation-element resolution against the driver's regional channel table.
 On suitable hardware-offload drivers, `ifconfig wlan0 scan6` performs a passive
 6 GHz discovery scan using the driver's permitted channels. The station scan
-list includes the validated HE 6 GHz operation fields. Complete secure 6 GHz
-association, 320 MHz EHT, MLO and a native HaLow driver and association path
-require further engineering and radio validation.
+list includes the validated HE 6 GHz operation fields. `ifconfig -v wlan0 list scan`
+reports management frame protection (PMF), the group-management cipher and
+RSN compatibility with 6 GHz requirements. The station protection path now
+verifies BIP-CMAC-128/256 integrity and replay counters, keeps separate IGTK
+slots, handles protected CCMP/GCMP unicast management frames, and responds
+to authenticated SA Query requests. Native PMF vectors and replay rejection
+passed. Complete SA Query initiation, WPA3 authentication, hardware-driver
+PMF interoperability, secure 6 GHz association, 320 MHz EHT, MLO and a native
+HaLow radio and association path require further engineering and radio validation.
 [FreeBSD wireless status](https://www.freebsd.org/status/report-2026-07-2026-09/lkpi-wireless/),
 [experimental HE station work](https://lists.freebsd.org/archives/freebsd-wireless/2026-November/004526.html),
 [integrated HE source revision](https://github.com/denislemire/freebsd-src/tree/d9d1261fa59b697a5ef22600b4774c3b0698e839).
@@ -685,7 +764,8 @@ rates for future connections. Use `le_set_phy 0 hdt --hdt-rates 0x7
 feature command correlates the completion event with the selected connection
 and reports only valid feature pages. `desktopctl ble-link ubt0hci 0` reports
 the negotiated parameters, PHY, cached data limits and remote features from
-the native kernel HCI state. The initial low-latency connection preference and
+the native kernel HCI state, including encryption state and Core 7.0 key
+schedule and MIC metadata when reported. The initial low-latency connection preference and
 automatic replies to valid remote connection parameter requests are controlled
 by `net.bluetooth.hci.le_low_latency` and `net.bluetooth.hci.le_auto_params`.
 The native `btgatt` client uses the LE ATT fixed L2CAP channel. It negotiates
@@ -704,10 +784,28 @@ btgatt -e 01:23:45:67:89:ab descriptors 0x0026 0x0029
 btgatt -e 01:23:45:67:89:ab subscribe 0x0025 0x0026 notify 60
 ```
 
-Complete native GATT server and pairing/bonding through SMP, HID over GATT,
-LE Audio and the Bluetooth 7.0 HDT and encryption data paths remain engineering
-and hardware-validation work. The client and Core 7.0 command encoding have
-passed synthetic peer tests on a booted FreeBSD kernel.
+Native LE Secure Connections pairing uses P-256 ECDH, authenticated Numeric
+Comparison by default, and explicit Just Works when required. The local bond
+store is administrator-owned and per-adapter/per-peer, with atomic publication
+and reuse through controller encryption. Public and static random addresses
+are supported. The native GATT diagnostic server supports discovery, long reads,
+transactional writes, notifications and confirmed indications. HID diagnostics
+discover Report Maps and Report References, subscribe to multiple input reports
+and restore changed subscriptions on normal exit.
+
+```sh
+sudo btgatt -n ubt0hci 01:23:45:67:89:ab pair
+sudo btgatt -b -n ubt0hci 01:23:45:67:89:ab services
+sudo btgatt -b -n ubt0hci 01:23:45:67:89:ab hid 30
+sudo btgatt -b -n ubt0hci 01:23:45:67:89:ab serve abcd
+```
+
+Workstation Settings provides the LE pairing launcher. Pairing vectors, bond
+identity/permission checks, GATT transactions, multiple HID input reports and
+Core 7.0 HCI event processing passed native FreeBSD tests. Physical pairing and
+reconnect, privacy-address resolution, native HID input injection, general
+peripheral-side advertising/listening, LE Audio and Bluetooth 7.0 HDT/encryption
+data-path validation remain open.
 [Bluetooth Core 7.0](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core_v7.0/out/en/index-en.html).
 
 The included radio gateway profile binds dedicated PCI or USB hardware to a

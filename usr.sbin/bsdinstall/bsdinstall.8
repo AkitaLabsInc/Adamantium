@@ -287,7 +287,7 @@ executes
 inside the
 .Ev BSDINSTALL_CHROOT
 to install any needed and available firmware for the new system.
-.It Cm desktop Op Ar graphics
+.It Cm desktop Op Fl -installed Op Ar graphics
 Install the desktop profile into
 .Ev BSDINSTALL_CHROOT
 using its configured package repositories.
@@ -301,7 +301,11 @@ Set
 .Ev BSDINSTALL_CHROOT
 to
 .Pa /
+or specify
+.Fl -installed
 to configure the running system.
+The installer selects an available Plasma session, enables SDDM for the
+next boot and installs the Workstation Settings and virtual machine controls.
 .It Cm rootpass
 Interactively invokes
 .Xr passwd 1
@@ -409,7 +413,7 @@ Default:
 .Dq Pa $TMPDIR/bsdinstall_log
 .It Ev BSDINSTALL_DESKTOP_PROFILE
 Select
-.Cm desktop
+.Cm desktop , desktop-lts ,
 or
 .Cm base
 for the
@@ -419,6 +423,22 @@ When unset, interactive amd64 and aarch64 installations offer the desktop
 profile as the default selection.
 Installations skipping final configuration use the base profile unless this
 variable is explicitly set.
+.It Ev BSDINSTALL_PLASMA_FLAVOR
+Select
+.Cm auto , latest ,
+or
+.Cm lts
+for the Plasma desktop installation.
+The default is
+.Cm auto .
+.It Ev BSDINSTALL_PLASMA_SESSION
+Select
+.Cm auto , wayland ,
+or
+.Cm x11
+as the initial desktop session.
+Automatic selection prefers an available Wayland session.
+Select the Plasma LTS packages for an explicit X11 session.
 .It Ev BSDINSTALL_SKIP_FIRMWARE
 If not empty, the
 .Cm auto

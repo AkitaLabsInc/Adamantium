@@ -19,7 +19,7 @@ root_required()
 
 usage()
 {
-	fail 'usage: desktopctl status|devices|radios|wifi status|wifi capabilities interface|wifi scan interface|wifi scan6 interface|wifi reconnect interface|wifi recover interface|ble-status node|ble-link node handle|ble-scan node [auto|legacy|extended|coded [interval window [duplicates]]]|vm-cache|audio|audio-stats|audio-latency [auto|frames]|graphics|updates|upgrade|sleep [--guests]|hibernate [--guests]|hibernate-storage [provider|off]|sleep-status|sleep-recover|wake-report|wake-recover|vm profile|vm-start profile|vm-check profile|vm-log profile|vm-recover vm-name|vm-agent vm-name action'
+	fail 'usage: desktopctl status|status-json|devices|radios|wifi status|wifi capabilities interface|wifi scan interface|wifi scan6 interface|wifi reconnect interface|wifi recover interface|ble-status node|ble-link node handle|ble-scan node [auto|legacy|extended|coded [interval window [duplicates]]]|vm-cache|audio|audio-stats|audio-latency [auto|frames]|graphics|updates|upgrade|sleep [--guests]|hibernate [--guests]|hibernate-storage [provider|off]|hibernate-test sector|image|sleep-status|sleep-recover|wake-report|wake-recover|vm profile|vm-start profile|vm-check profile|vm-log profile|vm-recover vm-name|vm-agent vm-name action'
 }
 
 known_wlan()
@@ -74,6 +74,10 @@ wifi_status()
 }
 
 case "${1:-}" in
+status-json)
+	[ "$#" -eq 1 ] || usage
+	exec /usr/local/libexec/freebsd-desktop/hoststate
+	;;
 status)
 	uname -KU
 	sysctl kern.power.supported_stype kern.power.suspend kern.power.hibernate 2>/dev/null || :
@@ -249,7 +253,17 @@ hibernate-storage)
 		[ "$provider" != off ] || provider=
 		sysctl "hw.hibernate.storage=$provider"
 	fi
-	exec sysctl hw.hibernate.storage hw.hibernate.required_bytes
+	exec sysctl -i hw.hibernate.storage hw.hibernate.storage_uuid hw.hibernate.required_bytes hw.hibernate.polled_writer
+	;;
+hibernate-test)
+	root_required
+	[ "$#" -eq 2 ] || usage
+	case "$2" in
+	sector) mode=1 ;;
+	image) mode=2 ;;
+	*) usage ;;
+	esac
+	exec sysctl "hw.hibernate.polled_test=$mode"
 	;;
 sleep-status|sleep-recover)
 	root_required
@@ -265,7 +279,8 @@ wake-report)
 	root_required
 	[ "$#" -eq 1 ] || usage
 	sysctl -i hw.acpi.sleep_successes hw.acpi.sleep_failures hw.acpi.sleep_bounces \
-	    hw.acpi.resume_pending hw.acpi.resume_incomplete
+	    hw.acpi.resume_pending hw.acpi.resume_incomplete \
+	    hw.hibernate.dma_test_cycles hw.hibernate.dma_test_endpoints
 	devinfo -s -v
 	log=/var/log/freebsd-desktop-sleep
 	if [ -r "$log/history.log" ]; then
