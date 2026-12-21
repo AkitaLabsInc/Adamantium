@@ -21,6 +21,61 @@
 #define MGT_HDRLEN 24
 
 bool
+ieee80211_saq_start(struct ieee80211_saq_state *q, uint64_t now, int subtype,
+    uint16_t reason)
+{
+	if ((subtype != IEEE80211_FC0_SUBTYPE_DEAUTH &&
+	    subtype != IEEE80211_FC0_SUBTYPE_DISASSOC) ||
+	    (reason != IEEE80211_REASON_NOT_AUTHED &&
+	    reason != IEEE80211_REASON_NOT_ASSOCED) ||
+	    q->deadline != 0 || now < q->inhibit)
+		return (false);
+	/* Repeated frames must neither extend the deadline nor flood the AP. */
+	q->deadline = now + IEEE80211_SAQ_MAX_US;
+	q->next = now;
+	q->inhibit = now + 10000000;
+	q->count = 0;
+	q->sent = false;
+	return (true);
+}
+
+bool
+ieee80211_saq_request(struct ieee80211_saq_state *q, uint64_t now, uint16_t id)
+{
+	if (now < q->next || now >= q->deadline ||
+	    q->count >= IEEE80211_SAQ_SLOTS)
+		return (false);
+	q->ids[q->count++] = id;
+	q->next = MIN(now + IEEE80211_SAQ_RETRY_US, q->deadline);
+	return (true);
+}
+
+bool
+ieee80211_saq_response(struct ieee80211_saq_state *q, uint64_t now, uint16_t id)
+{
+	if (now >= q->deadline)
+		return (false);
+	/* A delayed reply to any request in this transaction is valid. */
+	for (unsigned int i = 0; i < q->count; i++) {
+		if (q->ids[i] == id) {
+			q->deadline = 0;
+			return (true);
+		}
+	}
+	return (false);
+}
+
+bool
+ieee80211_saq_expired(struct ieee80211_saq_state *q, uint64_t now)
+{
+	if (q->deadline == 0 || now < q->deadline)
+		return (false);
+	q->deadline = 0;
+	/* Local allocation or transmit failure is not evidence of AP loss. */
+	return (q->sent);
+}
+
+bool
 ieee80211_pmf_robust(const uint8_t *frame, size_t len)
 {
 	uint8_t subtype;

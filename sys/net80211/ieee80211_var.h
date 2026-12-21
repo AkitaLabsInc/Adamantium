@@ -672,7 +672,14 @@ struct ieee80211vap {
 	struct ieee80211_rx_histogram	*rx_histogram;
 	struct ieee80211_tx_histogram	*tx_histogram;
 
-	uint64_t		iv_spare[36];
+	/* Keep the size and offset of iv_pmf stable for existing drivers. */
+	union {
+		uint64_t	iv_spare[36];
+		struct {
+			struct callout timer;
+			struct ieee80211_saq_state query;
+		} iv_saq;
+	};
 	struct ieee80211_pmf_state iv_pmf;
 };
 MALLOC_DECLARE(M_80211_VAP);

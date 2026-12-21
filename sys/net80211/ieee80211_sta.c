@@ -72,6 +72,7 @@ static	int sta_input(struct ieee80211_node *, struct mbuf *,
 static void sta_recv_mgmt(struct ieee80211_node *, struct mbuf *,
 	    int subtype, const struct ieee80211_rx_stats *, int rssi, int nf);
 static void sta_recv_ctl(struct ieee80211_node *, struct mbuf *, int subtype);
+static void sta_sa_query_start(struct ieee80211_node *, struct mbuf *, int);
 
 void
 ieee80211_sta_attach(struct ieee80211com *ic)
@@ -87,11 +88,14 @@ ieee80211_sta_detach(struct ieee80211com *ic)
 static void
 sta_vdetach(struct ieee80211vap *vap)
 {
+	callout_drain(&vap->iv_saq.timer);
 }
 
 static void
 sta_vattach(struct ieee80211vap *vap)
 {
+	CTASSERT(sizeof(vap->iv_saq) <= sizeof(vap->iv_spare));
+	callout_init_mtx(&vap->iv_saq.timer, IEEE80211_LOCK_OBJ(vap->iv_ic), 0);
 	vap->iv_newstate = sta_newstate;
 	vap->iv_input = sta_input;
 	vap->iv_recv_mgmt = sta_recv_mgmt;
@@ -249,6 +253,10 @@ sta_newstate(struct ieee80211vap *vap, enum ieee80211_state nstate, int arg)
 	    __func__, ieee80211_state_name[ostate],
 	    ieee80211_state_name[nstate], arg);
 	vap->iv_state = nstate;			/* state transition */
+	if (nstate != IEEE80211_S_RUN || ostate != IEEE80211_S_RUN) {
+		callout_stop(&vap->iv_saq.timer);
+		memset(&vap->iv_saq.query, 0, sizeof(vap->iv_saq.query));
+	}
 	callout_stop(&vap->iv_mgtsend);		/* XXX callout_drain */
 	if (ostate != IEEE80211_S_SCAN)
 		ieee80211_cancel_scan(vap);	/* background scan */
@@ -975,8 +983,11 @@ sta_input(struct ieee80211_node *ni, struct mbuf *m,
 				goto out;
 			/* Some hardware removes both the IV and the protected bit. */
 			if (!IEEE80211_IS_PROTECTED(wh) &&
-			    (!is_hw_decrypted || (rxs->c_pktflags & IEEE80211_RX_F_IV_STRIP) == 0))
+			    (!is_hw_decrypted || (rxs->c_pktflags & IEEE80211_RX_F_IV_STRIP) == 0)) {
+				if (!is_hw_decrypted)
+					sta_sa_query_start(ni, m, subtype);
 				goto out;
+			}
 			if (rxs != NULL && (rxs->c_pktflags & IEEE80211_RX_F_IV_STRIP) != 0 &&
 			    (rxs->c_pktflags & IEEE80211_RX_F_PN_VALIDATED) == 0)
 				goto out;
@@ -1444,8 +1455,8 @@ compare_quiet_ie(const struct ieee80211_quiet_ie *q1,
 }
 #endif
 
-static void
-sta_sa_query_response(struct ieee80211_node *ni, const uint8_t *request)
+static int
+sta_sa_query_send(struct ieee80211_node *ni, bool response, uint16_t id)
 {
 	struct ieee80211_bpf_params params = {0};
 	struct mbuf *m;
@@ -1454,17 +1465,75 @@ sta_sa_query_response(struct ieee80211_node *ni, const uint8_t *request)
 	m = ieee80211_getmgtframe(&frm, ni->ni_ic->ic_headroom +
 	    sizeof(struct ieee80211_frame), 4);
 	if (m == NULL)
-		return;
+		return (ENOMEM);
 	frm[0] = IEEE80211_ACTION_CAT_SA_QUERY;
-	frm[1] = 1;		/* SA Query Response */
-	memcpy(frm + 2, request + 2, 2);
+	frm[1] = response ? 1 : 0;
+	le16enc(frm + 2, id);
 	m->m_len = m->m_pkthdr.len = 4;
+	params.ibp_flags = IEEE80211_BPF_CRYPTO;
 	params.ibp_pri = WME_AC_VO;
 	params.ibp_rate0 = ni->ni_txparms->mgmtrate;
 	params.ibp_try0 = ni->ni_txparms->maxretry;
 	params.ibp_power = ni->ni_txpower;
 	ieee80211_ref_node(ni);
-	(void)ieee80211_mgmt_output(ni, m, IEEE80211_FC0_SUBTYPE_ACTION, &params);
+	return (ieee80211_mgmt_output(ni, m, IEEE80211_FC0_SUBTYPE_ACTION,
+	    &params));
+}
+
+static void
+sta_sa_query_tick(void *arg)
+{
+	struct ieee80211vap *vap = arg;
+	struct ieee80211_saq_state *q = &vap->iv_saq.query;
+	struct ieee80211_node *ni = vap->iv_bss;
+	uint64_t now = sbttous(sbinuptime());
+	uint16_t id;
+
+	IEEE80211_LOCK_ASSERT(vap->iv_ic);
+	if (q->deadline == 0)
+		return;
+	if (vap->iv_state != IEEE80211_S_RUN || ni == NULL ||
+	    !ieee80211_node_is_authorized(ni) || !ieee80211_pmf_active(ni) ||
+	    (vap->iv_ic->ic_flags & IEEE80211_F_SCAN) != 0) {
+		q->deadline = 0;
+		return;
+	}
+	if (now >= q->deadline) {
+		if (ieee80211_saq_expired(q, now))
+			ieee80211_new_state_locked(vap, IEEE80211_S_SCAN,
+			    IEEE80211_SCAN_FAIL_TIMEOUT);
+		return;
+	}
+	id = arc4random();
+	if (ieee80211_saq_request(q, now, id)) {
+		if (sta_sa_query_send(ni, false, id) == 0)
+			q->sent = true;
+		else
+			q->count--;
+	}
+	callout_reset_sbt(&vap->iv_saq.timer, ustosbt(q->next), 0,
+	    sta_sa_query_tick, vap, C_ABSOLUTE);
+}
+
+static void
+sta_sa_query_start(struct ieee80211_node *ni, struct mbuf *m, int subtype)
+{
+	struct ieee80211vap *vap = ni->ni_vap;
+	uint8_t reason[2];
+
+	/* The caller has checked unicast destination, source and BSSID. */
+	if ((subtype != IEEE80211_FC0_SUBTYPE_DEAUTH &&
+	    subtype != IEEE80211_FC0_SUBTYPE_DISASSOC) ||
+	    m->m_pkthdr.len < sizeof(struct ieee80211_frame) + sizeof(reason))
+		return;
+	m_copydata(m, sizeof(struct ieee80211_frame), sizeof(reason), reason);
+	IEEE80211_LOCK(ni->ni_ic);
+	if (vap->iv_bss == ni && vap->iv_state == IEEE80211_S_RUN &&
+	    ieee80211_node_is_authorized(ni) && ieee80211_pmf_active(ni) &&
+	    ieee80211_saq_start(&vap->iv_saq.query, sbttous(sbinuptime()),
+	    subtype, le16dec(reason)))
+		sta_sa_query_tick(vap);
+	IEEE80211_UNLOCK(ni->ni_ic);
 }
 
 static void
@@ -2235,11 +2304,20 @@ sta_recv_mgmt(struct ieee80211_node *ni, struct mbuf *m0, int subtype,
 			    ieee80211_state_name[vap->iv_state]);
 			vap->iv_stats.is_rx_mgtdiscard++;
 		} else if (efrm - frm >= 1 && frm[0] == IEEE80211_ACTION_CAT_SA_QUERY) {
-			/* Answer only a verified unicast request from our AP. */
-			if (subtype == IEEE80211_FC0_SUBTYPE_ACTION && efrm - frm == 4 &&
-			    frm[1] == 0 && (m0->m_flags & M_PMF_VERIFIED) != 0 &&
-			    IEEE80211_ADDR_EQ(wh->i_addr1, vap->iv_myaddr))
-				sta_sa_query_response(ni, frm);
+			if (subtype != IEEE80211_FC0_SUBTYPE_ACTION || efrm - frm != 4 ||
+			    (m0->m_flags & M_PMF_VERIFIED) == 0 ||
+			    !IEEE80211_ADDR_EQ(wh->i_addr1, vap->iv_myaddr))
+				break;
+			IEEE80211_LOCK(ic);
+			if (vap->iv_bss == ni && vap->iv_state == IEEE80211_S_RUN &&
+			    ieee80211_pmf_active(ni)) {
+				if (frm[1] == 0)
+					(void)sta_sa_query_send(ni, true, le16dec(frm + 2));
+				else if (frm[1] == 1 && ieee80211_saq_response(
+				    &vap->iv_saq.query, sbttous(sbinuptime()), le16dec(frm + 2)))
+					callout_stop(&vap->iv_saq.timer);
+			}
+			IEEE80211_UNLOCK(ic);
 		} else {
 			if (ieee80211_parse_action(ni, m0) == 0)
 				(void)ic->ic_recv_action(ni, wh, frm, efrm);

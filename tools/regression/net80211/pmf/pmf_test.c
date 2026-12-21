@@ -11,6 +11,45 @@
 #include <net80211/ieee80211.h>
 #include <net80211/ieee80211_pmf.h>
 
+static void
+test_sa_query(void)
+{
+	struct ieee80211_saq_state q = {0};
+	const int deauth = IEEE80211_FC0_SUBTYPE_DEAUTH;
+	const int disassoc = IEEE80211_FC0_SUBTYPE_DISASSOC;
+	uint64_t now = 500;
+
+	assert(!ieee80211_saq_start(&q, now, IEEE80211_FC0_SUBTYPE_ACTION, 6));
+	assert(!ieee80211_saq_start(&q, now, deauth, 3));
+	assert(ieee80211_saq_start(&q, now, deauth, 6));
+	assert(ieee80211_saq_request(&q, now, 0x5103));
+	q.sent = true;
+	assert(!ieee80211_saq_start(&q, now + 1, disassoc, 7));
+	assert(!ieee80211_saq_request(&q, q.next - 1, 0));
+	assert(ieee80211_saq_request(&q, q.next, 0x434a));
+	assert(!ieee80211_saq_response(&q, q.next, 0x9999));
+	assert(ieee80211_saq_response(&q, q.next, 0x5103));
+	assert(!ieee80211_saq_response(&q, q.next, 0x434a));
+	assert(!ieee80211_saq_expired(&q, now + IEEE80211_SAQ_MAX_US));
+	assert(!ieee80211_saq_start(&q, q.inhibit - 1, disassoc, 7));
+	now = q.inhibit;
+	assert(ieee80211_saq_start(&q, now, disassoc, 7));
+	assert(!ieee80211_saq_response(&q, now, 0x5103));
+	for (unsigned int i = 0; i < IEEE80211_SAQ_SLOTS; i++)
+		assert(ieee80211_saq_request(&q, q.next, i));
+	q.sent = true;
+	assert(q.next == now + IEEE80211_SAQ_MAX_US);
+	assert(!ieee80211_saq_request(&q, q.next, 6));
+	assert(!ieee80211_saq_expired(&q, q.next - 1));
+	assert(!ieee80211_saq_response(&q, q.next, 1));
+	assert(ieee80211_saq_expired(&q, q.next));
+	assert(!ieee80211_saq_expired(&q, q.next));
+	assert(ieee80211_saq_start(&q, q.inhibit, deauth, 6));
+	assert(!ieee80211_saq_expired(&q, q.deadline));
+	assert(q.deadline == 0);
+	puts("Station SA Query reason, retry, response and deadline tests passed");
+}
+
 int
 main(void)
 {
@@ -47,6 +86,7 @@ main(void)
 	size_t len, miclen;
 	uint64_t ipn = UINT64_C(0x060504030201);
 
+	test_sa_query();
 	for (size_t i = 0; i < sizeof(data); i++)
 		data[i] = i;
 	for (size_t size = 16; size <= 32; size += 16) {

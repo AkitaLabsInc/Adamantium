@@ -17,6 +17,24 @@
 #define IEEE80211_BIP_MMIE_128	18
 #define IEEE80211_BIP_MMIE_256	26
 
+/* Station SA Query. Times are absolute monotonic microseconds. */
+#define IEEE80211_SAQ_RETRY_US	(201 * 1024)
+#define IEEE80211_SAQ_MAX_US	(1000 * 1024)
+#define IEEE80211_SAQ_SLOTS	5
+struct ieee80211_saq_state {
+	uint64_t deadline;
+	uint64_t next;
+	uint64_t inhibit;
+	uint16_t ids[IEEE80211_SAQ_SLOTS];
+	uint8_t count;
+	bool sent;
+};
+
+bool ieee80211_saq_start(struct ieee80211_saq_state *, uint64_t, int, uint16_t);
+bool ieee80211_saq_request(struct ieee80211_saq_state *, uint64_t, uint16_t);
+bool ieee80211_saq_response(struct ieee80211_saq_state *, uint64_t, uint16_t);
+bool ieee80211_saq_expired(struct ieee80211_saq_state *, uint64_t);
+
 struct ieee80211_pmf_rsn {
 	uint16_t caps;
 	uint16_t pmkid_count;
