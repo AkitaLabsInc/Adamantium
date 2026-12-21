@@ -9,6 +9,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -31,7 +32,10 @@ struct bond_record {
 	uint8_t local[7], remote[7];
 	uint8_t authenticated;
 	uint8_t ltk[16];	/* HCI wire byte order */
+	uint8_t irk[16];	/* SMP wire byte order; zero if not distributed */
 };
+
+#define BOND_V1_SIZE offsetof(struct bond_record, irk)
 
 struct pairing_io {
 	int fd;
@@ -296,11 +300,22 @@ bond_directory(void)
 	return (dir);
 }
 
-static int
-load_bond(int dir, const char *name, struct bond_record *record, bool allow_unauthenticated)
+static void
+bond_name(char name[48], const struct bond_record *record)
 {
-	struct bond_record stored;
+	snprintf(name, 48, "%02x%02x%02x%02x%02x%02x-%u-%02x%02x%02x%02x%02x%02x",
+	    record->local[1], record->local[2], record->local[3],
+	    record->local[4], record->local[5], record->local[6],
+	    record->remote[0], record->remote[1], record->remote[2],
+	    record->remote[3], record->remote[4], record->remote[5], record->remote[6]);
+}
+
+static int
+read_bond(int dir, const char *name, struct bond_record *record)
+{
+	struct bond_record stored = {0};
 	struct stat st;
+	char expected[48];
 	int fd, error = 0;
 	ssize_t n;
 
@@ -308,22 +323,95 @@ load_bond(int dir, const char *name, struct bond_record *record, bool allow_unau
 	if (fd < 0)
 		return (-1);
 	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
-	    st.st_uid != 0 || (st.st_mode & 077) != 0 || st.st_size != sizeof(stored))
+	    st.st_uid != 0 || (st.st_mode & 077) != 0 ||
+	    (st.st_size != BOND_V1_SIZE && st.st_size != sizeof(stored)))
 		error = EPERM;
 	else {
 		n = read(fd, &stored, sizeof(stored));
-		if (n != sizeof(stored) ||
-		    memcmp(stored.magic, record->magic, sizeof(stored.magic)) != 0 ||
-		    memcmp(stored.local, record->local, sizeof(stored.local)) != 0 ||
-		    memcmp(stored.remote, record->remote, sizeof(stored.remote)) != 0 ||
-		    stored.authenticated > 1 ||
-		    (!allow_unauthenticated && !stored.authenticated))
+		bond_name(expected, &stored);
+		if (n != st.st_size ||
+		    (n == BOND_V1_SIZE ? memcmp(stored.magic, "FBLESC1", 8) != 0 :
+		    memcmp(stored.magic, "FBLESC2", 8) != 0) ||
+		    strcmp(expected, name) != 0 || stored.local[0] != 0 ||
+		    !smp_identity_address_valid(stored.local) ||
+		    !smp_identity_address_valid(stored.remote) || stored.authenticated > 1)
 			error = EACCES;
 		else
 			*record = stored;
 	}
 	OPENSSL_cleanse(&stored, sizeof(stored));
 	close(fd);
+	errno = error;
+	return (error == 0 ? 0 : -1);
+}
+
+static int
+load_bond(int dir, const char *name, struct bond_record *record,
+    bool allow_unauthenticated)
+{
+	struct bond_record saved = {0};
+	int error;
+
+	error = read_bond(dir, name, &saved) == 0 ? 0 : errno;
+	if (error == 0 && (memcmp(saved.local, record->local, 7) != 0 ||
+	    memcmp(saved.remote, record->remote, 7) != 0 ||
+	    (!allow_unauthenticated && !saved.authenticated)))
+		error = EACCES;
+	if (error == 0)
+		*record = saved;
+	OPENSSL_cleanse(&saved, sizeof(saved));
+	errno = error;
+	return (error == 0 ? 0 : -1);
+}
+
+/*
+ * Resolve only administrator-owned records for this controller. The hash
+ * is a candidate identity lookup; subsequent link encryption with the
+ * record's LTK still authenticates the selected peer.
+ */
+static int
+find_private_bond(int dir, char name[48], struct bond_record *record,
+    const uint8_t address[7])
+{
+	struct bond_record stored = {0};
+	struct dirent *entry;
+	DIR *entries;
+	int fd, error = ENOENT;
+
+	/* A separate open file description keeps directory offsets independent. */
+	fd = openat(dir, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (fd < 0)
+		return (-1);
+	entries = fdopendir(fd);
+	if (entries == NULL) {
+		error = errno;
+		close(fd);
+		errno = error;
+		return (-1);
+	}
+	for (;;) {
+		errno = 0;
+		entry = readdir(entries);
+		if (entry == NULL) {
+			if (errno != 0)
+				error = errno;
+			break;
+		}
+		if (strlen(entry->d_name) != 27 || strncmp(entry->d_name, name, 13) != 0 ||
+		    read_bond(dir, entry->d_name, &stored) != 0 ||
+		    memcmp(stored.local, record->local, sizeof(stored.local)) != 0 ||
+		    !smp_resolve_private(stored.irk, address))
+			continue;
+		if (error == 0) {
+			error = EEXIST;
+			break;
+		}
+		*record = stored;
+		bond_name(name, record);
+		error = 0;
+	}
+	OPENSSL_cleanse(&stored, sizeof(stored));
+	closedir(entries);
 	errno = error;
 	return (error == 0 ? 0 : -1);
 }
@@ -365,42 +453,56 @@ btgatt_bond(const char *node, const struct sockaddr_l2cap *remote,
     const bdaddr_t *requested_local, enum bond_operation op, bool just_works,
     unsigned int timeout)
 {
-	struct bond_record record = { .magic = "FBLESC1" };
+	struct bond_record record = { .magic = "FBLESC2" };
+	struct smp_identity identity = {0};
 	bdaddr_t local;
 	struct pairing_io context;
+	struct smp_transport io = { &context, smp_send, smp_receive, confirm_number };
 	struct stat existing;
 	char name[48], lock_name[56];
 	int hci = -1, dir = -1, fd = -1, lock = -1, result = -1, error;
-	uint8_t reason;
+	uint8_t reason, connected[7];
+	bool private_address, peer_id = false;
 
 	if (node == NULL || !bt_devaddr(node, &local) ||
 	    (requested_local != NULL && bacmp(&local, requested_local) != 0)) {
 		errno = EADDRNOTAVAIL;
 		goto out;
 	}
-	/* A stable public or static random peer address is required until the
-	 * LE identity-resolving-key database and controller resolving list exist. */
 	if (remote->l2cap_bdaddr_type != BDADDR_LE_PUBLIC &&
-	    (remote->l2cap_bdaddr_type != BDADDR_LE_RANDOM ||
-	    (remote->l2cap_bdaddr.b[5] & 0xc0) != 0xc0)) {
+	    remote->l2cap_bdaddr_type != BDADDR_LE_RANDOM) {
 		errno = EOPNOTSUPP;
 		goto out;
 	}
 	record.remote[0] = remote->l2cap_bdaddr_type == BDADDR_LE_RANDOM ? 1 : 0;
 	smp_reverse(record.local + 1, local.b, 6);
 	smp_reverse(record.remote + 1, remote->l2cap_bdaddr.b, 6);
-	snprintf(name, sizeof(name),
-	    "%02x%02x%02x%02x%02x%02x-%u-%02x%02x%02x%02x%02x%02x",
-	    record.local[1], record.local[2], record.local[3], record.local[4],
-	    record.local[5], record.local[6], record.remote[0], record.remote[1],
-	    record.remote[2], record.remote[3], record.remote[4], record.remote[5], record.remote[6]);
+	memcpy(connected, record.remote, sizeof(connected));
+	private_address = connected[0] == 1 && (connected[1] & 0xc0) == 0x40;
+	if (!private_address && !smp_identity_address_valid(connected)) {
+		errno = EOPNOTSUPP;
+		goto out;
+	}
+	bond_name(name, &record);
 	dir = bond_directory();
 	if (dir < 0)
 		goto out;
-	snprintf(lock_name, sizeof(lock_name), "%s.lock", name);
+	/* Pairing can discover an identity different from the current address.
+	 * Serialize identity lookup and publication per adapter. */
+	snprintf(lock_name, sizeof(lock_name), "%.12s.lock", name);
 	lock = openat(dir, lock_name, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
 	if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB) != 0)
 		goto out;
+	if (private_address) {
+		if (find_private_bond(dir, name, &record, connected) == 0) {
+			if (op == BOND_PAIR) {
+				errno = EEXIST;
+				goto out;
+			}
+		} else if (op != BOND_PAIR || errno != ENOENT) {
+			goto out;
+		}
+	}
 	if (op == BOND_FORGET) {
 		result = unlinkat(dir, name, 0);
 		if (result == 0)
@@ -414,18 +516,24 @@ btgatt_bond(const char *node, const struct sockaddr_l2cap *remote,
 		}
 		if (errno != ENOENT)
 			goto out;
-	} else if (load_bond(dir, name, &record, just_works) != 0)
-		goto out;
+	} else {
+		if (!private_address && load_bond(dir, name, &record, just_works) != 0)
+			goto out;
+		if (!just_works && !record.authenticated) {
+			errno = EACCES;
+			goto out;
+		}
+	}
 	hci = bt_devopen(node);
 	if (hci < 0)
 		goto out;
 	fd = connect_smp(remote, &local, timeout);
 	if (fd < 0)
 		goto out;
+	context = (struct pairing_io){ .fd = fd, .timeout = MAX(timeout, 30) };
 	if (op == BOND_PAIR) {
-		context = (struct pairing_io){ .fd = fd, .timeout = MAX(timeout, 30) };
-		struct smp_transport io = { &context, smp_send, smp_receive, confirm_number };
-		reason = smp_pair_initiator(&io, record.local, record.remote, !just_works, record.ltk);
+		reason = smp_pair_initiator(&io, record.local, connected,
+		    !just_works, record.ltk, &peer_id);
 		if (reason != 0) {
 			fprintf(stderr, "LE Secure Connections pairing failed (SMP 0x%02x)\n", reason);
 			errno = EACCES;
@@ -435,13 +543,29 @@ btgatt_bond(const char *node, const struct sockaddr_l2cap *remote,
 	}
 	if (start_encryption(hci, remote, record.ltk, MAX(timeout, 30)) != 0)
 		goto out;
-	if (op == BOND_PAIR && save_bond(dir, name, &record) != 0)
-		goto out;
+	if (op == BOND_PAIR) {
+		if (peer_id) {
+			reason = smp_receive_identity(&io, connected, &identity);
+			if (reason != 0) {
+				errno = EACCES;
+				goto out;
+			}
+			memcpy(record.remote, identity.address, sizeof(record.remote));
+			memcpy(record.irk, identity.irk, sizeof(record.irk));
+		} else if (private_address) {
+			errno = EOPNOTSUPP;
+			goto out;
+		}
+		bond_name(name, &record);
+		if (save_bond(dir, name, &record) != 0)
+			goto out;
+	}
 	result = fd;
 	fd = -1;
 out:
 	error = errno;
 	OPENSSL_cleanse(&record, sizeof(record));
+	OPENSSL_cleanse(&identity, sizeof(identity));
 	if (fd >= 0)
 		close(fd);
 	if (lock >= 0)

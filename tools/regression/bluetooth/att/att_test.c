@@ -259,42 +259,68 @@ hogp_native_test(void)
 static void
 bond_test(void)
 {
-	char path[] = "/tmp/btgatt-bond-test.XXXXXX";
-	struct bond_record source = { .magic = "FBLESC1", .local = {0, 1, 2, 3, 4, 5, 6},
-	    .remote = {1, 0xca, 2, 3, 4, 5, 6}, .authenticated = 1, .ltk = {0x12, 0x34} };
+	char path[] = "/tmp/btgatt-bond-test.XXXXXX", name[48], second[48], lookup[48];
+	const uint8_t rpa[] = {1, 0x41, 0x23, 0x45, 0xc4, 0xd0, 0xdf};
+	struct bond_record source = { .magic = "FBLESC2", .local = {0, 1, 2, 3, 4, 5, 6},
+	    .remote = {1, 0xca, 2, 3, 4, 5, 6}, .authenticated = 1, .ltk = {0x12, 0x34},
+	    .irk = {0x9b,0x7d,0x39,0x0a,0xa6,0x10,0x10,0x34,
+	        0x05,0xad,0xc8,0x57,0xa3,0x34,0x02,0xec} };
 	struct bond_record result, replacement = source;
-	int dir;
+	int dir, fd;
 
 	if (geteuid() != 0)
 		return;
 	assert(mkdtemp(path) != NULL);
 	dir = open(path, O_DIRECTORY | O_RDONLY | O_CLOEXEC);
 	assert(dir >= 0);
-	assert(save_bond(dir, "peer", &source) == 0);
+	bond_name(name, &source);
+	assert(save_bond(dir, name, &source) == 0);
 	result = source;
 	memset(result.ltk, 0, sizeof(result.ltk));
-	assert(load_bond(dir, "peer", &result, false) == 0);
+	assert(load_bond(dir, name, &result, false) == 0);
 	assert(memcmp(&source, &result, sizeof(source)) == 0);
 	replacement.ltk[0] = 0x99;
-	assert(save_bond(dir, "peer", &replacement) != 0 && errno == EEXIST);
-	assert(load_bond(dir, "peer", &result, false) == 0 && result.ltk[0] == 0x12);
+	assert(save_bond(dir, name, &replacement) != 0 && errno == EEXIST);
+	assert(load_bond(dir, name, &result, false) == 0 && result.ltk[0] == 0x12);
 	result.remote[6] ^= 1;
-	assert(load_bond(dir, "peer", &result, false) != 0 && errno == EACCES);
-	assert(fchmodat(dir, "peer", 0644, 0) == 0);
+	assert(load_bond(dir, name, &result, false) != 0 && errno == EACCES);
+	assert(fchmodat(dir, name, 0644, 0) == 0);
 	result = source;
-	assert(load_bond(dir, "peer", &result, false) != 0 && errno == EPERM);
-	assert(fchmodat(dir, "peer", 0600, 0) == 0);
-	assert(symlinkat("peer", dir, "symlink") == 0);
+	assert(load_bond(dir, name, &result, false) != 0 && errno == EPERM);
+	assert(fchmodat(dir, name, 0600, 0) == 0);
+	assert(symlinkat(name, dir, "symlink") == 0);
 	assert(load_bond(dir, "symlink", &result, false) != 0);
+
+	memcpy(result.remote, rpa, sizeof(rpa));
+	bond_name(lookup, &result);
+	assert(find_private_bond(dir, lookup, &result, rpa) == 0);
+	assert(strcmp(lookup, name) == 0 && memcmp(&source, &result, sizeof(source)) == 0);
+
+	replacement.remote[6]++;
 	replacement.authenticated = 0;
-	assert(save_bond(dir, "just-works", &replacement) == 0);
-	assert(load_bond(dir, "just-works", &result, false) != 0 && errno == EACCES);
-	assert(load_bond(dir, "just-works", &result, true) == 0 && result.authenticated == 0);
-	assert(unlinkat(dir, "peer", 0) == 0 && unlinkat(dir, "symlink", 0) == 0 &&
-	    unlinkat(dir, "just-works", 0) == 0);
+	bond_name(second, &replacement);
+	assert(save_bond(dir, second, &replacement) == 0);
+	result = replacement;
+	assert(load_bond(dir, second, &result, false) != 0 && errno == EACCES);
+	assert(load_bond(dir, second, &result, true) == 0 && result.authenticated == 0);
+	assert(find_private_bond(dir, lookup, &result, rpa) != 0 && errno == EEXIST);
+	assert(unlinkat(dir, second, 0) == 0);
+
+	/* Existing v1 records retain their LTK and authentication policy. */
+	memcpy(replacement.magic, "FBLESC1", 8);
+	fd = openat(dir, second, O_WRONLY | O_CREAT | O_EXCL, 0600);
+	assert(fd >= 0 && write(fd, &replacement, BOND_V1_SIZE) == BOND_V1_SIZE);
+	assert(close(fd) == 0);
+	result = replacement;
+	assert(load_bond(dir, second, &result, false) != 0 && errno == EACCES);
+	assert(load_bond(dir, second, &result, true) == 0);
+	assert(memcmp(result.ltk, replacement.ltk, 16) == 0 &&
+	    memcmp(result.irk, (uint8_t[16]){0}, 16) == 0);
+	assert(unlinkat(dir, name, 0) == 0 && unlinkat(dir, "symlink", 0) == 0 &&
+	    unlinkat(dir, second, 0) == 0);
 	close(dir);
 	assert(rmdir(path) == 0);
-	puts("LE bond persistence, identity, permissions and authenticated reuse passed");
+	puts("LE bond persistence, privacy, previous-format compatibility and authenticated reuse passed");
 }
 
 static void
@@ -372,20 +398,52 @@ audio_peer(int fd)
 {
 	const uint8_t codec[] = {0x12, 9, 0, 1, 1, 1, 1, 2, 6, 0, 0, 0, 0, 13,
 	    2, 1, 8, 2, 2, 1, 3, 4, 80, 0, 2, 5, 1};
+	uint8_t state[3 + 25 + 13] = {0x1b, 10, 0, 1, BAP_ASE_CODEC};
+	uint8_t *ase = state + 3;
+	uint8_t command[32] = {0x12, 9, 0};
+	size_t n;
+
+	ase[3] = 2;
+	le16enc(ase + 5, 20);
+	ase[10] = 0xff; ase[11] = 0xff;
+	ase[19] = BAP_CODEC_LC3;
+	ase[24] = 13;
+	memcpy(ase + 25, codec + 14, 13);
 	expect_packet(fd, codec, sizeof(codec));
-	/* A notification can precede the acknowledged ATT write response. */
+	/* The state and control point notifications can precede the ATT reply. */
+	reply(fd, state, sizeof(state));
+	reply(fd, (const uint8_t[]){0x1b, 9, 0, 1, 1, 2, 0, 0}, 8);
 	reply(fd, (const uint8_t[]){0x1b, 9, 0, 1, 1, 1, 0, 0}, 8);
 	reply(fd, (const uint8_t[]){0x13}, 1);
+	n = bap_config_qos(command + 3, 1, 0, 0, 10000, 0, 2, 80, 2, 10, 30000);
+	expect_packet(fd, command, n + 3);
+	reply(fd, (const uint8_t[]){0x13}, 1);
+	reply(fd, (const uint8_t[]){0x1b, 9, 0, 2, 1, 1, 0, 0}, 8);
+	/* The characteristic value is the ASE ID, state and configured QoS. */
+	ase[0] = 1;
+	ase[1] = BAP_ASE_QOS;
+	memcpy(ase + 2, command + 6, 15);
+	reply(fd, state, 3 + 17);
+	expect_packet(fd, (const uint8_t[]){0x12, 9, 0, 3, 1, 1, 4, 3, 2, 4, 0}, 11);
+	reply(fd, (const uint8_t[]){0x13}, 1);
+	reply(fd, (const uint8_t[]){0x1b, 9, 0, 3, 1, 1, 0, 0}, 8);
+	reply(fd, (const uint8_t[]){0x1b, 10, 0, 1, BAP_ASE_STREAMING, 0, 0, 0}, 8);
+	expect_packet(fd, (const uint8_t[]){0x12, 9, 0, 5, 1, 1}, 6);
+	reply(fd, state, 3 + 17);
+	reply(fd, (const uint8_t[]){0x13}, 1);
+	reply(fd, (const uint8_t[]){0x1b, 9, 0, 5, 1, 1, 0, 0}, 8);
 	expect_packet(fd, (const uint8_t[]){0x12, 9, 0, 8, 1, 1}, 6);
 	reply(fd, (const uint8_t[]){0x13}, 1);
 	reply(fd, (const uint8_t[]){0x1b, 9, 0, 8, 1, 1, 0, 0}, 8);
+	reply(fd, (const uint8_t[]){0x1b, 10, 0, 1, BAP_ASE_IDLE}, 5);
 }
 
 static void
 test_audio(void)
 {
 	struct bap_lc3_capability caps;
-	struct audio_session audio = { .control = 9, .ases = {0, 1} };
+	struct audio_session audio = { .control = 9,
+	    .ases = {[1] = { .handle = 10, .direction = BAP_ASE_SINK }} };
 	struct att_session session = { .mtu = 64, .timeout = 3 };
 	uint8_t data[32];
 	int pair[2], status;
@@ -406,6 +464,12 @@ test_audio(void)
 	assert(le16dec(data + 5) == 10000 && le16dec(data + 10) == 80 &&
 	    le16dec(data + 15) == 30000);
 	assert(bap_config_qos(data, 1, 0, 0, 10000, 0, 2, 4096, 2, 10, 30000) == 0);
+	assert(bap_ase_valid((const uint8_t[]){1, BAP_ASE_IDLE}, 2));
+	assert(!bap_ase_valid((const uint8_t[]){1, BAP_ASE_CODEC}, 2));
+	assert(!bap_ase_valid((const uint8_t[]){1, BAP_ASE_STREAMING, 0, 0, 1}, 5));
+	assert(bap_ase_next(BAP_ASE_SOURCE, BAP_ASE_ENABLING, 4) == 1U << BAP_ASE_STREAMING);
+	assert(bap_ase_next(BAP_ASE_SOURCE, BAP_ASE_DISABLING, 6) == 1U << BAP_ASE_QOS);
+	assert(bap_ase_next(BAP_ASE_SINK, BAP_ASE_ENABLING, 4) == 0);
 
 	assert(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, pair) == 0);
 	pid = fork();
@@ -421,12 +485,24 @@ test_audio(void)
 	session.notification = audio_response;
 	session.notification_arg = &audio;
 	size_t len = bap_config_codec(data, 1, 8, 1, 80, 2);
-	assert(len == 24 && audio_control(&session, &audio, data, len) && audio.owned[1]);
+	assert(len == 24 && audio_control(&session, &audio, data, len) &&
+	    audio.ases[1].owned && audio.ases[1].state == BAP_ASE_CODEC);
+	len = bap_config_qos(data, 1, 0, 0, 10000, 0, 2, 80, 2, 10, 30000);
+	assert(audio_control(&session, &audio, data, len) && audio.ases[1].state == BAP_ASE_QOS);
+	uint8_t enable[] = {3, 1, 1, 4, 3, 2, 4, 0};
+	assert(audio_control(&session, &audio, enable, sizeof(enable)) &&
+	    audio.ases[1].state == BAP_ASE_STREAMING);
+	uint8_t start[] = {4, 1, 1};
+	assert(!audio_control(&session, &audio, start, sizeof(start)));
+	uint8_t disable[] = {5, 1, 1};
+	assert(audio_control(&session, &audio, disable, sizeof(disable)) &&
+	    audio.ases[1].state == BAP_ASE_QOS);
 	uint8_t release[] = {8, 1, 1};
-	assert(audio_control(&session, &audio, release, sizeof(release)) && !audio.owned[1]);
+	assert(audio_control(&session, &audio, release, sizeof(release)) &&
+	    !audio.ases[1].owned && audio.ases[1].state == BAP_ASE_IDLE);
 	close(pair[0]);
 	assert(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
-	puts("LE Audio PACS, LC3 codec/QoS framing and ASCS notification correlation passed");
+	puts("LE Audio PACS, LC3 codec/QoS framing and verified ASCS state transitions passed");
 }
 
 int

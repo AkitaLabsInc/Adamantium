@@ -34,6 +34,62 @@ smp_reverse(uint8_t *dst, const uint8_t *src, size_t len)
 }
 
 bool
+smp_identity_address_valid(const uint8_t address[7])
+{
+	unsigned int any, all;
+
+	if (address[0] == 0) {
+		any = 0;
+		for (unsigned int i = 1; i < 7; i++)
+			any |= address[i];
+		return (any != 0);
+	}
+	if (address[0] != 1 || (address[1] & 0xc0) != 0xc0)
+		return (false);
+	/* A random static address must contain both a zero and a one in
+	 * the 46 random bits, excluding the two address-type bits. */
+	any = address[1] & 0x3f;
+	all = address[1] | 0xc0;
+	for (unsigned int i = 2; i < 7; i++) {
+		any |= address[i];
+		all &= address[i];
+	}
+	return (any != 0 && all != 0xff);
+}
+
+/* Bluetooth ah() uses the three most significant bytes of an RPA as
+ * prand. The other three bytes are the least significant bytes of AES
+ * applied to the zero-extended prand with the peer's identity key. */
+bool
+smp_resolve_private(const uint8_t irk[16], const uint8_t address[7])
+{
+	const uint8_t zero[16] = {0};
+	uint8_t key[16], plain[16] = {0}, result[32];
+	EVP_CIPHER_CTX *ctx;
+	int n = 0, final = 0;
+	bool match;
+
+	if (address[0] != 1 || (address[1] & 0xc0) != 0x40 ||
+	    (address[1] == 0x40 && address[2] == 0 && address[3] == 0) ||
+	    (address[1] == 0x7f && address[2] == 0xff && address[3] == 0xff) ||
+	    CRYPTO_memcmp(irk, zero, sizeof(zero)) == 0)
+		return (false);
+	smp_reverse(key, irk, sizeof(key));
+	memcpy(plain + 13, address + 1, 3);
+	ctx = EVP_CIPHER_CTX_new();
+	match = ctx != NULL &&
+	    EVP_EncryptInit_ex(ctx, EVP_aes_128_ecb(), NULL, key, NULL) == 1 &&
+	    EVP_CIPHER_CTX_set_padding(ctx, 0) == 1 &&
+	    EVP_EncryptUpdate(ctx, result, &n, plain, sizeof(plain)) == 1 &&
+	    n == 16 && EVP_EncryptFinal_ex(ctx, result + n, &final) == 1 &&
+	    final == 0 && CRYPTO_memcmp(result + 13, address + 4, 3) == 0;
+	EVP_CIPHER_CTX_free(ctx);
+	OPENSSL_cleanse(key, sizeof(key));
+	OPENSSL_cleanse(result, sizeof(result));
+	return (match);
+}
+
+bool
 smp_f4(const uint8_t u[32], const uint8_t v[32], const uint8_t x[16],
     uint8_t z, uint8_t out[16])
 {
@@ -202,9 +258,9 @@ receive(const struct smp_transport *io, uint8_t opcode, uint8_t *pdu,
 
 uint8_t
 smp_pair_initiator(const struct smp_transport *io, const uint8_t local[7],
-    const uint8_t remote[7], bool authenticated, uint8_t ltk[16])
+    const uint8_t remote[7], bool authenticated, uint8_t ltk[16], bool *peer_id)
 {
-	uint8_t req[7] = {1, 1, 0, 0x0d, 16, 0, 0}, rsp[7];
+	uint8_t req[7] = {1, 1, 0, 0x0d, 16, 0, 2}, rsp[7];
 	uint8_t pub_a[64], pub_b[64], packet[65], confirm[16];
 	uint8_t nonce_a[16], nonce_b[16], dh[32], mackey[16], key[16], check[16];
 	uint8_t zero[16] = {0}, io_a[3], io_b[3], error = 0x08;
@@ -213,6 +269,7 @@ smp_pair_initiator(const struct smp_transport *io, const uint8_t local[7],
 	bool peer_failed = false;
 
 	memset(ltk, 0, 16);
+	*peer_id = false;
 	if (!authenticated) {
 		req[1] = 3; /* NoInputNoOutput */
 		req[3] = 0x09; /* Secure Connections, bonding */
@@ -223,7 +280,7 @@ smp_pair_initiator(const struct smp_transport *io, const uint8_t local[7],
 	if (error != 0)
 		goto out;
 	if (rsp[1] > 4 || rsp[2] != 0 || (rsp[3] & 0x0b) != 0x09 ||
-	    rsp[4] != 16 || rsp[5] != 0 || rsp[6] != 0 ||
+	    rsp[4] != 16 || rsp[5] != 0 || (rsp[6] & ~req[6]) != 0 ||
 	    (authenticated && (rsp[1] != 1 && rsp[1] != 4))) {
 		error = 0x03; /* Authentication Requirements */
 		goto out;
@@ -289,6 +346,7 @@ smp_pair_initiator(const struct smp_transport *io, const uint8_t local[7],
 		goto out;
 	}
 	smp_reverse(ltk, key, 16);
+	*peer_id = (rsp[6] & 2) != 0;
 out:
 	if (error != 0 && !peer_failed) {
 		packet[0] = 0x05;
@@ -302,5 +360,40 @@ out:
 	OPENSSL_cleanse(mackey, sizeof(mackey));
 	OPENSSL_cleanse(key, sizeof(key));
 	OPENSSL_cleanse(check, sizeof(check));
+	return (error);
+}
+
+/* Called only after the new LTK has enabled encryption on the ACL link. */
+uint8_t
+smp_receive_identity(const struct smp_transport *io, const uint8_t connected[7],
+    struct smp_identity *identity)
+{
+	uint8_t packet[17], error;
+	bool peer_failed = false;
+
+	memset(identity, 0, sizeof(*identity));
+	error = receive(io, 0x08, packet, sizeof(packet), &peer_failed);
+	if (error != 0)
+		goto out;
+	memcpy(identity->irk, packet + 1, sizeof(identity->irk));
+	error = receive(io, 0x09, packet, 8, &peer_failed);
+	if (error != 0)
+		goto out;
+	identity->address[0] = packet[1];
+	smp_reverse(identity->address + 1, packet + 2, 6);
+	if (!smp_identity_address_valid(identity->address) ||
+	    (smp_identity_address_valid(connected) ?
+	    CRYPTO_memcmp(identity->address, connected, 7) != 0 :
+	    !smp_resolve_private(identity->irk, connected)))
+		error = 0x0a;
+out:
+	OPENSSL_cleanse(packet, sizeof(packet));
+	if (error != 0) {
+		OPENSSL_cleanse(identity, sizeof(*identity));
+		if (!peer_failed) {
+			const uint8_t failure[] = {5, error};
+			(void)io->send(io->arg, failure, sizeof(failure));
+		}
+	}
 	return (error);
 }

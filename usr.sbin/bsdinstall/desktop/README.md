@@ -26,8 +26,10 @@ automatic graphics-vendor detection. For example, a modern NVIDIA desktop
 uses `bsdinstall desktop --installed nvidia`. The installed driver
 packages must match the running FreeBSD kernel ABI. On a custom CURRENT
 kernel, build the matching driver port when binary modules are unavailable
-or incompatible. The installer already offers firmware installation using
-`fwget(8)`.
+or incompatible. The installer offers firmware installation using `fwget(8)`.
+Installing the desktop on an existing system also runs PCI and USB firmware
+discovery. Intel USB Bluetooth controllers supported by `iwmbtfw` now select
+`iwmbt-firmware`, including the 8087:0026 controller paired with the AX201.
 
 The profile installs sudo and enables password-authenticated administration
 for wheel members. Desktop account creation in the installer suggests the
@@ -496,19 +498,22 @@ menu item opens the pairing utility in a terminal.
 On the QEMU Q35 virtual chipset, the amd64 wake path restores the saved PCIe
 configuration aperture and ACPI PM I/O decode before starting APs. The
 rebuilt kernel has passed repeated real S3 transitions with VirtIO storage
-I/O and zero remaining suspended devices inside KVM. Physical firmware and
-driver recovery remain part of acceptance testing.
+I/O and zero remaining suspended devices inside KVM. Three additional cycles
+also restored I/O to a mounted NVMe filesystem. Physical firmware and driver
+recovery remain part of acceptance testing.
 
 `sudo desktopctl hibernate [--guests]` requests the hibernation sleep type
 configured in `kern.power.hibernate` through `zzz -H`. The kernel supports
 firmware S4BIOS and the opt-in EFI software S4 transaction on supported KVM
 guests. Disk Manager and `gpart` recognize a dedicated
 `freebsd-hibernate` GPT partition. `desktopctl hibernate-storage` reports the
-enablement flag, required capacity, current storage claim, partition UUID
-and polled writer availability.
+enablement flag, required capacity, current storage claim, partition UUID,
+storage transport (`virtio-pci` or `nvme-pci`) and polled writer availability.
 
 The validated software S4 configuration uses a Q35 KVM guest booted with EFI,
-a modern VirtIO PCI block device and the matching FreeBSD kernel and EFI loader.
+modern VirtIO PCI block or standard PCI NVMe storage and the matching FreeBSD
+kernel and EFI loader. The NVMe transport supports ordinary NVM namespaces with
+512-byte or 4 KiB sectors and both the CAM `nda` and legacy `nvd` stack.
 Enable the experimental path with `hw.hibernate.enable="1"` in the guest's
 loader configuration before booting. The guest must have no exposed DMA
 remapping tables or enabled Secure Boot. Use Disk Manager to prepare a
@@ -518,11 +523,13 @@ type, size and sector geometry and excludes conflicting writers.
 Workstation Settings enables Hibernate after the configured software path
 has a claimed partition with a polled writer.
 `sudo desktopctl hibernate-storage off` releases the claim.
-For modern VirtIO PCI block storage with supported geometry and direct coherent
-DMA, the kernel registers an independent polled transport. Its queue, descriptors
-and bounce buffer reside in reserved pages. The test drains and resets the normal
-driver, fences PCI bus mastering, transfers directly with the polled queue,
-then fences the isolated queue and restores the normal driver.
+For supported modern VirtIO PCI block and PCI NVMe devices with direct coherent
+DMA, the kernel registers an independent polled transport. Queues, descriptors,
+NVMe PRP lists and bounce buffers reside in reserved pages. The test drains and
+resets the normal driver, fences PCI bus mastering, transfers directly with
+the polled queues, then fences the isolated queues and restores the normal
+driver. NVMe registration records the controller and namespace identity and
+validates the LBA format and capacity at transport takeover.
 
 ```sh
 sudo desktopctl hibernate-test sector
@@ -573,14 +580,27 @@ automatic resume. The kernel now prearms a unique EFI transaction token,
 freezes processes and filesystems, stops normal device I/O, fences PCI DMA,
 suspends secondary CPUs and captures the live kernel on a reserved writer
 stack. The loader discovers the dedicated storage device, verifies the
-transaction and stages overlapping firmware memory including low memory.
+transaction and original PCI endpoint fingerprint, and stages overlapping
+firmware memory including low memory. It reserves individual EFI memory
+extents and replans on allocation conflicts. After EFI boot services exit,
+it fences endpoint bus mastering and checks pending PCIe transactions before
+the trampoline copies staged memory.
 After real poweroff it restores the original CPU continuation and resumes
 drivers. Two sets of three consecutive cold-restoration cycles and a further
 cycle with the standard world-built Lua loader preserved the live shell
-PID and memory and completed fresh disk I/O. Physical NVMe/SATA transports,
-IOMMU restoration, hardware-specific GPU/USB wake, Secure Boot authentication
-and encrypted image support remain under development.
+PID and memory and completed fresh disk I/O. NVMe also passed real poweroff
+and cold restoration with both sector sizes, preserving a live shell and
+working filesystems on the root VirtIO disk and the hibernation NVMe disk.
+The legacy `nvd` stack completed a cold-restoration cycle. Four consecutive
+NVMe and three VirtIO cycles passed with the revised loader, including
+successful replanning after EFI allocation conflicts. Adding a PCI endpoint
+between poweroff and cold boot correctly refused the saved image before its
+commit was consumed.
+Physical storage acceptance, SATA and other transports, IOMMU restoration,
+hardware-specific GPU/USB wake, Secure Boot authentication and encrypted
+image support remain under development.
 [FreeBSD hibernation project status](https://freebsdfoundation.github.io/proj-laptop/quarterly-updates/2026-Q3/).
+[NVMe specifications](https://nvmexpress.org/SPECIFICATIONS/).
 
 Disk Manager reads GEOM's XML topology without requiring administrator access.
 It shows partition sizes, types and free extents. It supports creating an empty
@@ -713,6 +733,23 @@ ifconfig wlan0 list sta
 desktopctl wifi capabilities wlan0
 ```
 
+For Intel AX201/AX1650i (`8086:06f0`), `fwget -n pci` selects the
+22000-series iwlwifi firmware. `fwget -n usb` selects Intel Bluetooth firmware
+for the matching 8087:0026 controller. Run `sudo fwget pci usb` when preparing
+the installed host. The AX201 provides Wi-Fi 6 in 2.4 and 5 GHz. For an
+experimental native HE test on Intel hardware, configure
+`compat.linuxkpi.iwlwifi_11n_disable="0"`,
+`compat.linuxkpi.iwlwifi_disable_11ac="0"` and
+`compat.linuxkpi.iwlwifi_disable_11ax="0"` in the loader configuration before
+driver attachment, then enable HE on the WLAN interface as shown above.
+EHT-capable Intel adapters additionally have the opt-in
+`compat.linuxkpi.iwlwifi_disable_11be="0"` tunable. Validate the actual mode
+with the station listing after association. Firmware package selection passed
+a device-ID fixture test. The radio discovery baseline was exercised on the
+available CachyOS host.
+[Intel wireless driver](https://man.freebsd.org/cgi/man.cgi?apropos=0&manpath=FreeBSD+15.0-RELEASE&query=iwlwifi&sektion=4),
+[Intel Bluetooth firmware package](https://www.freshports.org/comms/iwmbt-firmware/).
+
 The station listing reports HE and EHT after successful negotiation. LinuxKPI
 validates channel geometry in kHz, checks constituent channels against driver
 regulatory flags, validates 6 GHz channel grids, 80/160/320 MHz EHT puncturing
@@ -724,12 +761,17 @@ On suitable hardware-offload drivers, `ifconfig wlan0 scan6` performs a passive
 list includes the validated HE 6 GHz operation fields. `ifconfig -v wlan0 list scan`
 reports management frame protection (PMF), the group-management cipher and
 RSN compatibility with 6 GHz requirements. The station protection path now
-verifies BIP-CMAC-128/256 integrity and replay counters, keeps separate IGTK
+verifies BIP-CMAC-128/256 and BIP-GMAC-128/256 integrity and replay counters, keeps separate IGTK
 slots, handles protected CCMP/GCMP unicast management frames, and responds
 to authenticated SA Query requests. Native PMF vectors and replay rejection
 passed. The BSD supplicant backend now uses its native SAE exchange for WPA3
 authentication, preserves RSN Extension information, verifies selected AKM
-and cipher compatibility and requires hash-to-element and PMF on 6 GHz.
+and cipher compatibility and requires hash-to-element for SAE and PMF on
+6 GHz. OWE is built into the native supplicant. The BSD backend passes its
+Diffie-Hellman association request element and the kernel returns validated
+association-response IEs and reject status through routing-socket events. A
+native `wtap` access point and station exchanged 520 association-response IE
+bytes successfully, including two large vendor elements.
 The managed 6 GHz station path requires explicit HE enablement, an LPI AP,
 firmware self-managed regulatory permission for every constituent channel
 and matching HE 6 GHz capabilities. EHT 320 MHz is selected when the driver,
@@ -737,13 +779,20 @@ AP and channel geometry all permit it. On capable interfaces, supplicant
 scans combine ordinary scans with passive 6 GHz discovery.
 
 Verbose wireless scans decode Basic Multi-Link common information, MLD
-addresses, reported links and EML capabilities, including fragmented elements.
-The HaLow driver compatibility layer validates advertised 1/2/4/8/16 MHz
-capabilities, fractional channel frequencies and S1G beacon metadata.
-The native protocol and channel-geometry regressions passed. Physical WPA3
-association and 320 MHz operation, BIP-GMAC and OWE, full MLO data-path and
-link scheduling, regional power policies and a native HaLow radio driver
-remain under development.
+addresses, affiliated link addresses and EML capabilities, including fragmented
+elements. The traffic-to-link mapping parser validates TID directions, default
+mappings, per-TID link masks and scheduled changes. LinuxKPI exposes valid,
+dormant and usable link masks. The HaLow driver compatibility layer validates
+advertised 1/2/4/8/16 MHz capabilities, fractional channel frequencies and S1G
+beacon metadata, and reports the admissible widths and channel access policy.
+The native SDIO layer provides serialized host claims, checked CMD52/CMD53
+status, checked card-information tuple bounds, block-size setup, function
+enablement, bounded bulk and FIFO transfers.
+Physical WPA3/OWE association, 320 MHz operation, BIP-GMAC interoperability,
+full MLO data-path and link scheduling, regional power policies and a native
+HaLow radio driver remain under development.
+[GMAC definition](https://csrc.nist.gov/pubs/sp/800/38/d/final),
+[Morse Micro HaLow driver](https://github.com/MorseMicro/morse_driver).
 [FreeBSD wireless status](https://www.freebsd.org/status/report-2026-07-2026-09/lkpi-wireless/),
 [experimental HE station work](https://lists.freebsd.org/archives/freebsd-wireless/2026-November/004526.html),
 [integrated HE source revision](https://github.com/denislemire/freebsd-src/tree/d9d1261fa59b697a5ef22600b4774c3b0698e839).
@@ -820,8 +869,11 @@ btgatt -e 01:23:45:67:89:ab subscribe 0x0025 0x0026 notify 60
 Native LE Secure Connections pairing uses P-256 ECDH, authenticated Numeric
 Comparison by default, and explicit Just Works when required. The local bond
 store is administrator-owned and per-adapter/per-peer, with atomic publication
-and reuse through controller encryption. Public and static random addresses
-are supported. The native GATT diagnostic server supports discovery, long reads,
+and reuse through controller encryption. The SMP initiator negotiates identity
+key distribution and persists a peer's IRK and stable public or static random
+identity on the encrypted pairing channel. It resolves the current observed
+resolvable private address against saved bonds and retains compatibility with
+existing bond records. The native GATT diagnostic server supports discovery, long reads,
 transactional writes, notifications and confirmed indications. HID diagnostics
 discover Report Maps and Report References, subscribe to multiple input reports
 and restore changed subscriptions on normal exit.
@@ -831,6 +883,8 @@ sudo btgatt -n ubt0hci 01:23:45:67:89:ab pair
 sudo btgatt -b -n ubt0hci 01:23:45:67:89:ab services
 sudo btgatt -b -n ubt0hci 01:23:45:67:89:ab hid 30
 sudo btgatt -b -n ubt0hci 01:23:45:67:89:ab serve abcd
+# Use the currently observed random address for a bonded private-address device.
+sudo btgatt -r -b -n ubt0hci 70:81:94:0d:fb:aa hid-input
 ```
 
 Workstation Settings provides LE pairing, bonded input and LE Audio launchers.
@@ -845,7 +899,10 @@ data paths and Bluetooth USB bulk serialization support. It incorporates
 standard LC3 from [liblc3 v1.1.3](https://github.com/google/liblc3/releases/tag/v1.1.3)
 in the base build. `btgatt audio-info` displays PACS and ASE capabilities.
 `btgatt audio-session` negotiates codec and QoS configuration over a persistent
-encrypted GATT link, and `hccontrol` initializes ISO, allocates CIG/CIS
+encrypted GATT link. It subscribes to ASE state changes, correlates control
+point results with the observed endpoint state, handles source-specific
+receiver start/stop and releases owned endpoints and subscriptions on exit.
+`hccontrol` initializes ISO, allocates CIG/CIS
 handles and opens transparent data paths. `btiso` streams signed 16-bit
 little-endian PCM, pacing encoded SDUs to the controller and performing
 packet-loss concealment on receive.
@@ -871,8 +928,9 @@ sudo btiso ubt0hci <cis-handle> rx 48000 10000 80 |
 
 The examples assume a negotiated mono 48 kHz, 10 ms, 80-octet LC3 stream.
 Automatic WirePlumber device discovery and routing, broadcast audio, physical
-pairing and reconnect, privacy-address resolution, peripheral-side advertising
-and listening, and Bluetooth 7.0 HDT/encryption and USB ISO radio validation
+pairing and reconnect, controller resolving-list and automatic discovery
+integration, peripheral-side advertising and listening, and Bluetooth 7.0
+HDT/encryption and USB ISO radio validation
 remain open. Native regressions passed the real FreeBSD HCI/Netgraph transport,
 PACS/ASCS framing, end-to-end native PCM-to-ISO-to-PCM transport with a lost
 SDU, and LC3 encoding, decoding and loss concealment at five sample rates and

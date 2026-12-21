@@ -124,6 +124,71 @@ confirm_peer(void *arg, uint32_t number)
 	return (!p->reject_number);
 }
 
+struct identity_peer {
+	uint8_t irk[16], address[7];
+	unsigned int step;
+	bool failed;
+};
+
+static int
+identity_send(void *arg, const uint8_t *data, size_t len)
+{
+	struct identity_peer *peer = arg;
+
+	assert(len == 2 && data[0] == 5);
+	peer->failed = true;
+	return (0);
+}
+
+static ssize_t
+identity_receive(void *arg, uint8_t *out, size_t len)
+{
+	struct identity_peer *peer = arg;
+
+	if (peer->step++ == 0) {
+		assert(len >= 17);
+		out[0] = 8;
+		memcpy(out + 1, peer->irk, 16);
+		return (17);
+	}
+	assert(len >= 8);
+	out[0] = 9;
+	out[1] = peer->address[0];
+	smp_reverse(out + 2, peer->address + 1, 6);
+	return (8);
+}
+
+static void
+test_identity(void)
+{
+	const uint8_t rpa1[] = {1, 0x70, 0x81, 0x94, 0x0d, 0xfb, 0xaa};
+	const uint8_t rpa2[] = {1, 0x41, 0x23, 0x45, 0xc4, 0xd0, 0xdf};
+	struct identity_peer peer = { .address = {0, 1, 2, 3, 4, 5, 6} };
+	struct smp_identity identity;
+	struct smp_transport transport = { &peer, identity_send, identity_receive, NULL };
+	uint8_t changed[7];
+
+	hex("9b7d390aa610103405adc857a33402ec", peer.irk, 16);
+	assert(smp_resolve_private(peer.irk, rpa1));
+	assert(smp_resolve_private(peer.irk, rpa2));
+	memcpy(changed, rpa1, sizeof(changed));
+	changed[6] ^= 1;
+	assert(!smp_resolve_private(peer.irk, changed));
+	assert(smp_receive_identity(&transport, rpa1, &identity) == 0);
+	assert(memcmp(identity.irk, peer.irk, 16) == 0 &&
+	    memcmp(identity.address, peer.address, 7) == 0);
+	peer.step = 0;
+	assert(smp_receive_identity(&transport, changed, &identity) != 0 && peer.failed);
+	assert(smp_identity_address_valid(peer.address));
+	assert(smp_identity_address_valid((uint8_t[]){1, 0xc0, 0, 0, 0, 0, 1}));
+	assert(!smp_identity_address_valid((uint8_t[]){1, 0xc0, 0, 0, 0, 0, 0}));
+	assert(!smp_identity_address_valid((uint8_t[]){1, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}));
+	assert(!smp_resolve_private(peer.irk,
+	    (uint8_t[]){1, 0x40, 0, 0, 0, 0, 0}));
+
+	puts("LE peer identity distribution, rotating private addresses passed");
+}
+
 int
 main(void)
 {
@@ -161,9 +226,10 @@ main(void)
 		memcpy(p.nb, n2, 16);
 		p.private = smp_key_generate(p.public);
 		assert(p.private != NULL);
-		uint8_t result = smp_pair_initiator(&transport, a1, a2, i != 5, wire);
+		bool peer_id;
+		uint8_t result = smp_pair_initiator(&transport, a1, a2, i != 5, wire, &peer_id);
 		if (i == 0 || i == 5) {
-			assert(result == 0 && p.step == 4 && !p.failed);
+			assert(result == 0 && p.step == 4 && !p.failed && peer_id);
 			smp_reverse(expected, p.key, 16);
 			assert(memcmp(wire, expected, 16) == 0);
 		} else {
@@ -174,5 +240,6 @@ main(void)
 		}
 		EVP_PKEY_free(p.private);
 	}
+	test_identity();
 	puts("LE Secure Connections f4/f5/f6/g2 vectors, pairing and rejection paths passed");
 }

@@ -120,7 +120,10 @@ Select the native HCI controller by node name, for example
 .It Fl r
 The remote device uses a random LE address.
 The default is a public LE address.
-Persistent bonds require a public or static random address.
+Persistent bonds support public and static random identities and resolvable
+private addresses when the peer distributes its identity key.
+Use the current address reported by an LE scan to reconnect to a peripheral
+using a private address.
 .It Fl a Ar local-address
 Select a local Bluetooth adapter by its address.
 .It Fl m Ar mtu

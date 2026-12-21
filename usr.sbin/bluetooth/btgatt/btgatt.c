@@ -938,11 +938,18 @@ struct audio_services {
 	uint16_t pacs_start, pacs_end, ascs_start, ascs_end;
 };
 
+struct audio_ase {
+	uint16_t handle, cccd, previous;
+	uint8_t direction, state;
+	unsigned int updates;
+	bool owned, subscribed;
+};
+
 struct audio_session {
 	uint16_t control, cccd;
-	uint8_t ases[256], owned[256];
+	struct audio_ase ases[256];
 	uint8_t expected_opcode, expected_ase, result, reason;
-	bool waiting, done;
+	bool waiting, done, invalid_state;
 };
 
 static void
@@ -1020,11 +1027,23 @@ audio_discover(struct att_session *s, struct audio_session *audio)
 			audio->control = ch->value;
 			audio->cccd = descriptors.cccd;
 		} else if (ch->uuid == BAP_SINK_ASE || ch->uuid == BAP_SOURCE_ASE) {
+			struct hogp_descriptors descriptors = {0};
+			struct audio_ase *ase;
+			uint16_t last = i + 1 < chars.count ?
+			    chars.entries[i + 1].declaration - 1 : services.ascs_end;
+
 			length = read_attribute(s, ch->value, value);
-			if (length < 2 || value[0] == 0 || value[1] > 6 ||
-			    audio->ases[value[0]] != 0)
+			if (!bap_ase_valid(value, length) ||
+			    audio->ases[value[0]].handle != 0 || ch->value >= last ||
+			    (ch->properties & 0x12) != 0x12)
 				errx(1, "invalid Audio Stream Endpoint");
-			audio->ases[value[0]] = ch->uuid == BAP_SINK_ASE ? 1 : 2;
+			walk_descriptors(s, ch->value + 1, last, hogp_descriptor, &descriptors);
+			if (descriptors.cccd == 0)
+				errx(1, "ASE state notifications unavailable");
+			ase = &audio->ases[value[0]];
+			*ase = (struct audio_ase){ .handle = ch->value,
+			    .cccd = descriptors.cccd, .state = value[1],
+			    .direction = ch->uuid == BAP_SINK_ASE ? BAP_ASE_SINK : BAP_ASE_SOURCE };
 			printf("ASE %u %s state=%u handle=%#x\n", value[0],
 			    ch->uuid == BAP_SINK_ASE ? "sink" : "source", value[1], ch->value);
 		}
@@ -1038,11 +1057,33 @@ audio_response(void *arg, uint16_t handle, const uint8_t *data, size_t len)
 {
 	struct audio_session *audio = arg;
 
-	if (handle != audio->control || !audio->waiting)
+	if (handle != audio->control) {
+		for (unsigned int i = 1; i <= UINT8_MAX; i++) {
+			struct audio_ase *ase = &audio->ases[i];
+
+			if (ase->handle != handle || handle == 0)
+				continue;
+			if (!bap_ase_valid(data, len) || data[0] != i) {
+				audio->invalid_state = true;
+				return;
+			}
+			ase->state = data[1];
+			ase->updates++;
+			printf("ASE %u state=%u\n", i, ase->state);
+			fflush(stdout);
+			return;
+		}
 		return;
-	if (len < 5 || data[0] != audio->expected_opcode ||
-	    (data[1] != 1 && data[1] != 0xff) || len != 5 ||
-	    (data[1] == 1 && data[2] != audio->expected_ase)) {
+	}
+	if (!audio->waiting)
+		return;
+	/* Ignore unrelated control point notifications, including another
+	 * endpoint's operation. Only the outstanding command can complete. */
+	if (len != 0 && data[0] != audio->expected_opcode)
+		return;
+	if (len >= 3 && data[1] == 1 && data[2] != audio->expected_ase)
+		return;
+	if (len != 5 || (data[1] != 1 && data[1] != 0xff)) {
 		audio->result = 0xff;
 	} else {
 		audio->result = data[3];
@@ -1056,11 +1097,18 @@ audio_control(struct att_session *s, struct audio_session *audio, uint8_t *pdu,
     size_t len)
 {
 	uint8_t response[ATT_MTU_MAX], status;
+	struct audio_ase *ase;
+	unsigned int expected, updates;
 	int64_t deadline;
 	size_t n;
 
-	if (len < 3 || audio->ases[pdu[2]] == 0 || len > s->mtu - 3)
+	if (len < 3 || pdu[2] == 0 || len > s->mtu - 3 || audio->invalid_state)
 		return (false);
+	ase = &audio->ases[pdu[2]];
+	expected = bap_ase_next(ase->direction, ase->state, pdu[0]);
+	if (ase->handle == 0 || expected == 0)
+		return (false);
+	updates = ase->updates;
 	audio->expected_opcode = pdu[0];
 	audio->expected_ase = pdu[2];
 	audio->done = false;
@@ -1068,21 +1116,42 @@ audio_control(struct att_session *s, struct audio_session *audio, uint8_t *pdu,
 	audio->result = audio->reason = 0xff;
 	status = write_attribute_status(s, audio->control, pdu, len);
 	deadline = now_ms() + s->timeout * 1000LL;
-	while (status == 0 && !audio->done) {
+	while (status == 0 && !audio->done && !audio->invalid_state) {
 		n = receive_pdu(s, response, deadline, true);
 		if (n == 0 || !handle_event(s, response, n, deadline))
 			break;
 	}
 	audio->waiting = false;
-	if (!audio->done || audio->result != 0 || status != 0) {
+	if (!audio->done || audio->result != 0 || status != 0 || audio->invalid_state) {
 		fprintf(stderr, "ASCS opcode %#x ASE %u ATT=%#x response=%#x reason=%#x\n",
 		    pdu[0], pdu[2], status, audio->result, audio->reason);
 		return (false);
 	}
-	if (pdu[0] == 1)
-		audio->owned[pdu[2]] = 1;
-	else if (pdu[0] == 8)
-		audio->owned[pdu[2]] = 0;
+	/* A successful control point reply and the corresponding observed
+	 * ASE state are separate protocol messages and may arrive in either
+	 * order. Re-read an unchanged state after an idempotent command. */
+	if (pdu[0] != 8)
+		ase->owned = true;
+	if ((expected & (1U << ase->state)) != 0 && ase->updates == updates) {
+		uint8_t value[ATT_VALUE_MAX];
+		size_t length = read_attribute(s, ase->handle, value);
+
+		audio_response(audio, ase->handle, value, length);
+	}
+	while (!audio->invalid_state && ((expected & (1U << ase->state)) == 0 ||
+	    ase->updates == updates)) {
+		n = receive_pdu(s, response, deadline, true);
+		if (n == 0 || !handle_event(s, response, n, deadline))
+			break;
+	}
+	if (audio->invalid_state || (expected & (1U << ase->state)) == 0 ||
+	    ase->updates == updates) {
+		fprintf(stderr, "ASE %u did not reach the expected state after opcode %#x\n",
+		    pdu[2], pdu[0]);
+		return (false);
+	}
+	if (pdu[0] == 8)
+		ase->owned = false;
 	printf("ASCS opcode %#x ASE %u accepted\n", pdu[0], pdu[2]);
 	fflush(stdout);
 	return (true);
@@ -1162,15 +1231,42 @@ audio_capture(struct att_session *s, bool interactive)
 	if (!interactive)
 		return;
 	previous = read_cccd(s, audio.cccd);
+	/* Read every previous CCCD before changing any of them. */
+	for (unsigned int i = 1; i <= UINT8_MAX; i++)
+		if (audio.ases[i].handle != 0)
+			audio.ases[i].previous = read_cccd(s, audio.ases[i].cccd);
 	s->notification = audio_response;
 	s->notification_arg = &audio;
-	le16enc(value, previous | 1);
-	if (!(previous & 1) && write_attribute_status(s, audio.cccd, value, sizeof(value)) != 0)
-		errx(1, "Cannot subscribe to ASE Control Point");
 	stop_requested = 0;
 	sigemptyset(&action.sa_mask);
 	if (sigaction(SIGINT, &action, &oldint) != 0 || sigaction(SIGTERM, &action, &oldterm) != 0)
 		err(1, "Audio session signal handler");
+	le16enc(value, previous | 1);
+	if (!(previous & 1) && write_attribute_status(s, audio.cccd, value, sizeof(value)) != 0) {
+		failed = true;
+		goto restore;
+	}
+	for (unsigned int i = 1; i <= UINT8_MAX; i++) {
+		struct audio_ase *ase = &audio.ases[i];
+		uint8_t state[ATT_VALUE_MAX];
+
+		if (ase->handle == 0)
+			continue;
+		le16enc(value, ase->previous | 1);
+		if (!(ase->previous & 1) &&
+		    write_attribute_status(s, ase->cccd, value, sizeof(value)) != 0) {
+			failed = true;
+			goto restore;
+		}
+		ase->subscribed = true;
+		/* Close the discovery/subscription race by reading the live state. */
+		len = read_attribute(s, ase->handle, state);
+		audio_response(&audio, ase->handle, state, len);
+	}
+	if (audio.invalid_state) {
+		failed = true;
+		goto restore;
+	}
 	setvbuf(stdin, NULL, _IONBF, 0);
 	puts("ASCS ready (codec, qos, enable, start, disable, stop, release, quit)");
 	fflush(stdout);
@@ -1191,6 +1287,10 @@ audio_capture(struct att_session *s, bool interactive)
 			len = receive_pdu(s, response, deadline, true);
 			if (len != 0 && !handle_event(s, response, len, deadline))
 				errx(1, "unexpected ASCS event");
+			if (audio.invalid_state) {
+				failed = true;
+				break;
+			}
 		} else if (pollfds[1].revents & (POLLHUP | POLLERR))
 			break;
 		if (!(pollfds[0].revents & (POLLIN | POLLHUP)))
@@ -1209,14 +1309,26 @@ audio_capture(struct att_session *s, bool interactive)
 			break;
 		}
 	}
+restore:
 	stop_requested = 0;
 	for (unsigned int i = 1; i <= UINT8_MAX; i++)
-		if (audio.owned[i]) {
+		if (audio.ases[i].owned &&
+		    audio.ases[i].state != BAP_ASE_IDLE &&
+		    audio.ases[i].state != BAP_ASE_RELEASING) {
 			uint8_t release[] = {8, 1, i};
 
 			if (!audio_control(s, &audio, release, sizeof(release)))
 				failed = true;
 		}
+	for (unsigned int i = 1; i <= UINT8_MAX; i++) {
+		struct audio_ase *ase = &audio.ases[i];
+
+		if (ase->subscribed && !(ase->previous & 1)) {
+			le16enc(value, ase->previous);
+			if (write_attribute_status(s, ase->cccd, value, sizeof(value)) != 0)
+				failed = true;
+		}
+	}
 	le16enc(value, previous);
 	if (!(previous & 1) && write_attribute_status(s, audio.cccd, value, sizeof(value)) != 0)
 		failed = true;

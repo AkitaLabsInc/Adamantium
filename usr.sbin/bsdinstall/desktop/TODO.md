@@ -4,6 +4,37 @@ Checked items have an implementation in this source tree or an integrated
 Ports/base-system component. The validation lists track the hardware and guest
 results required before declaring the workstation production-ready.
 
+## Beta release readiness
+
+- [x] Inventory the available workstation radios and Linux baseline. Intel
+  AX201/AX1650i PCI 8086:06f0 exposes Wi-Fi 6 on 2.4/5 GHz, and USB
+  8087:0026 exposes Bluetooth Core 5.2 with LE and privacy capabilities.
+  Scan on the idle WLAN interface while retaining the wired connection and
+  connected Bluetooth peripheral. Select the corresponding Intel firmware
+  packages through installer-integrated `fwget`.
+- [x] Pass the native FreeBSD KVM protocol regressions for secure Wi-Fi
+  management frames, BLE bond reuse and private-address resolution, actual
+  evdev HID delivery, connected HCI ISO and LC3 PCM exchange. Pass 42 desktop
+  Python regressions on CachyOS.
+- [x] Exercise software S4 with the modern VirtIO and PCI NVMe transports in
+  disposable EFI Q35 KVM guests, including 512-byte and 4 KiB NVMe namespaces,
+  CAM nda and legacy nvd, and fresh filesystem writes after power restoration.
+  Validate NVMe I/O after three consecutive S3 transitions and reject a changed
+  PCI topology before consuming a committed image. Pass four consecutive
+  NVMe and three VirtIO S4 cycles with the updated EFI loader including
+  recovery from actual restore allocation conflicts.
+- [ ] Install the synced beta image on a physical FreeBSD workstation. Verify
+  Plasma login and native driver/firmware attachment, repeat S3 and S4, verify
+  filesystem integrity, and exercise native Wi-Fi and Bluetooth pairing,
+  reconnect and concurrent guest operation on the AX201 and Intel controller.
+- [ ] Complete the radio and hibernation engineering and physical acceptance
+  below, including a 6 GHz/320 MHz MLO-capable adapter and access point, HaLow
+  radio, LE Audio endpoints and a Core 7.0 controller. Test repeated wake and
+  interrupted power with IOMMU enabled and real PCI/USB devices.
+- [ ] Complete the guest OS, GPU, VR and measured latency acceptance matrix
+  below. Build and verify beta installation and upgrade media from the synced
+  source and companion vm-bhyve revision.
+
 ## Bhyve devices and latency
 
 - [x] Modern VirtIO PCI split-ring transport and VirtIO input, including
@@ -244,7 +275,17 @@ results required before declaring the workstation production-ready.
   transaction exactly once. Pass two sets of three consecutive Q35 KVM
   poweroff/resume cycles and a further cycle with the standard world-built Lua
   loader, preserving the original shell PID, live memory and fresh disk I/O.
-- [ ] Extend software S4 to physical NVMe, SATA and other storage transports,
+- [x] PCI NVMe reserved-memory polled admin and I/O queues, checked namespace
+  identity and capacity, aligned PRPs and bounce transfers, durable flush and
+  checked controller shutdown/reset. Add CAM nda and legacy nvd registration,
+  normal NVMe suspend failure recovery and transport availability diagnostics
+  in desktopctl and Workstation Settings.
+- [x] Bind the kernel's EFI resume transaction to its PCI endpoint fingerprint.
+  Verify it against the cold-boot enumeration, fence PCI endpoint DMA after
+  ExitBootServices and check pending transactions before staged-page copies.
+  Split reservations at EFI memory descriptor boundaries and replan within
+  bounded retries on firmware allocation conflicts.
+- [ ] Extend software S4 acceptance to physical NVMe, SATA and other storage transports,
   IOMMU and remaining DMA sources, full physical chipset and peripheral
   restoration, authenticated/encrypted images and Secure Boot. Validate
   repeated physical wake and interrupted-power recovery.
@@ -380,6 +421,21 @@ results required before declaring the workstation production-ready.
 - [x] S1G capability and short-beacon parsing, extension-header compatibility,
   driver-advertised channel-width admission and duplicate-safe channel
   discovery. Validate fractional frequencies and channel restrictions.
+- [x] Native BIP-GMAC-128/256 management-frame authentication and independent
+  IGTK replay state with integrity vectors, firmware capability exposure and
+  RSN group-management cipher selection. Build OWE into the supplicant and
+  exchange association IEs and reject status via the BSD driver backend.
+  Bound route-event mbuf construction for large association-response IEs and
+  deliver 520 response IE bytes through a native wtap AP/station association.
+- [x] TID-to-link mapping parsing, transactional immediate mapping updates,
+  active/usable link mask validation and affiliated link diagnostics.
+  Inventory exact S1G width-admissible frequencies and access restrictions.
+  Extend native SDIO with host claims, CMD52/CMD53 error decoding, function
+  readiness and block-size verification, bounded card-information tuples,
+  bulk and FIFO transfers.
+- [x] Match supported Intel USB Bluetooth devices to `iwmbt-firmware` in
+  `fwget`; install detected PCI and USB firmware for existing desktop hosts.
+  Verify duplicate firmware requests collapse and unknown IDs are excluded.
 - [ ] Physical WPA3 H2E and enterprise association at 6 GHz, full PMF
   interoperability including BIP-GMAC, SA Query initiation, OWE and regulatory
   power policies beyond LPI. Validate 320 MHz EHT on physical Wi-Fi 7 hardware.
@@ -417,8 +473,15 @@ results required before declaring the workstation production-ready.
   Integrate the upstream standard LC3 codec in the base build. Pass native
   PCM-to-LC3-to-HCI-to-PCM transport, including a lost SDU, and exercise five
   sample rates and both standard frame durations.
+- [x] Distribute and persist peer identity keys and addresses during native
+  encrypted SMP pairing. Resolve current private addresses against saved
+  bonds, reject ambiguous matches and retain existing bond-file compatibility.
+- [x] Discover and subscribe to ASCS endpoint state, validate endpoint payloads
+  and direction-specific transitions, correlate asynchronous state and control
+  responses, and release owned endpoints and restore CCCDs on exit.
 - [ ] Complete physical LE pairing/bond reuse and HID input with real devices,
-  peripheral advertising and listening, privacy and identity resolution,
+  peripheral advertising and listening, controller resolving-list integration
+  and automatic rediscovery,
   Secure Simple Pairing, automatic WirePlumber LE Audio policy and broadcast
   audio, Bluetooth 7.0 HDT/encryption and ISO USB radio validation,
   DualSense full features and reliable reconnect on wake.

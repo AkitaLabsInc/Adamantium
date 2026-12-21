@@ -20,8 +20,8 @@ and input while the FreeBSD desktop remains available.
 | Shared memory | Private VirtIO GPU scanout and IVSHMEM regions, latest-frame publication with checked sequence counters, Linux ScreenCast capture and native-versus-guest round-trip measurement. Device regions and VirtIO GPU resource pools are included in host memory admission. |
 | Storage | ZFS snapshots and boot environments, read working-set learning and ARC warming, file-backed disk and firmware-variable locks, profile storage and network reservations |
 | Desktop | Current or LTS Plasma installer, SDDM login, Breeze Dark, sudo, PolicyKit Workstation Settings, integrated VM panel, PipeWire, WirePlumber, configurable audio buffers, Vulkan and GEOM Disk Manager |
-| Wireless and Bluetooth | HE/EHT station negotiation, secure managed 6 GHz admission and 320 MHz channel geometry, WPA3 SAE and protected management frames, MLO discovery and HaLow channel validation, Bluetooth 7.0 HCI tracking, bonded native HID input, connected ISO transport, LC3 audio and ASCS controls |
-| Power and recovery | Managed guest shutdown before host sleep, durable workspace journal, PCI readiness and device retry after wake, checked filesystem freeze, VirtIO block transport restoration, dedicated GPT hibernation storage, reserved-memory polled modern VirtIO writes with storage-device DMA fencing, durable SHA-256 image commits, one-shot EFI boot selection and a memory restore trampoline |
+| Wireless and Bluetooth | HE/EHT station negotiation, secure managed 6 GHz admission and 320 MHz channel geometry, WPA3 SAE, OWE and BIP-CMAC/GMAC protection, MLO discovery and traffic-to-link mapping validation, HaLow channel inventory and native SDIO transport, Intel Wi-Fi/Bluetooth firmware discovery, Bluetooth 7.0 HCI tracking, private-address bond resolution, bonded native HID input, connected ISO transport, LC3 audio and ASCS endpoint state control |
+| Power and recovery | Managed guest shutdown before host sleep, durable workspace journal, PCI readiness and device retry after wake, checked filesystem freeze, VirtIO and NVMe storage restoration, dedicated GPT hibernation storage, reserved-memory polled modern VirtIO and NVMe writes with DMA fencing, durable SHA-256 image commits, one-shot EFI boot selection tied to PCI endpoint identity and a memory restore trampoline |
 | Performance validation | Reproducible frame-time, input latency, HID report timing, VR frame counts, shared-memory, fio and iperf3 comparisons with hardware inventories. Guest acceptance and repeated graceful, abrupt poweroff and VMM crash recovery tests for prepared profiles. |
 | Linux applications | LinuxBox with Linux ABI, Debian Linux jails, on-demand SSH/VM application launch and package-manager integration |
 | Communications | Independently assignable wireless and USB radio profiles, Wireshark, MeshCore, Meshtastic, Reticulum and Linux radio gateway integration |
@@ -63,11 +63,36 @@ amd64 buildworld and GENERIC buildkernel passed on CachyOS, including the
 standard Lua and Forth EFI loaders and native LC3 utility. Native BLE HID
 input reached two evdev collections. The native HCI ISO, PACS/ASCS,
 LC3 codec, secure RSN and 320 MHz channel geometry regressions passed.
+The NVMe writer also completed actual poweroff and cold restoration with
+512-byte and 4 KiB logical sectors, including continued I/O to a mounted
+filesystem on the same NVMe namespace and a legacy `nvd` namespace. Three
+consecutive S3 wake cycles restored both the VirtIO root disk and NVMe data
+disk. EFI resume requests now bind the original PCI topology, which the loader
+verifies before image consumption. The loader fences endpoint DMA after EFI
+boot services exit. With the revised EFI allocation logic, four additional
+NVMe and three VirtIO cold-restoration cycles passed, including recovery from
+actual firmware allocation conflicts. A changed PCI topology was rejected
+before consuming the image.
+Native regressions passed BIP-GMAC-128/256, a simulated AP/station association
+with 520 response IE bytes delivered through the native routing socket, MLO
+mapping and S1G geometry checks, LE private-address resolution against
+persisted bonds and ASCS endpoint states. All 42 desktop Python regressions
+passed.
+
+## Beta readiness and hardware validation
+
+The available CachyOS workstation has an Intel AX201/AX1650i-class Wi-Fi 6
+adapter (2.4/5 GHz) and Intel Bluetooth 5.2 controller. Firmware selection
+for both is integrated into the installer. A native Linux radio scan found
+networks on 2.4 and 5 GHz, and the connected Bluetooth peripheral remained
+available throughout testing. The current workstation tests exercise the
+FreeBSD drivers' protocol and power paths through disposable KVM guests.
 Physical FreeBSD-host hibernation and IOMMU restoration, secure 6 GHz/Wi-Fi 7
 radio interoperability, full MLO, a native HaLow radio driver, automatic LE
 Audio routing, Bluetooth 7.0 radio validation, complete Linux guest Venus
 execution and physical device compatibility and latency validation remain
-open.
+open. The [beta checklist](usr.sbin/bsdinstall/desktop/TODO.md) tracks these
+items alongside install and compatibility testing.
 
 The current Plasma installation completed from the FreeBSD package repositories
 in a disposable FreeBSD KVM guest. The installer's Plasma 6.6 LTS/X11 option
