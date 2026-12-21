@@ -25,15 +25,24 @@
 #
 
 #include <sys/bus.h>
+#include <sys/errno.h>
 #include <machine/bus.h>
 
 INTERFACE virtio_bus;
 
 HEADER {
 struct vq_alloc_info;
+struct g_hibernate_disk;
 };
 
 CODE {
+	static int
+	virtio_bus_default_hibernate_info(device_t dev,
+	    struct g_hibernate_disk *disk)
+	{
+		return (EOPNOTSUPP);
+	}
+
 	static int
 	virtio_bus_default_finalize_features(device_t dev)
 	{
@@ -109,3 +118,9 @@ METHOD void write_device_config {
 	int		len;
 };
 
+
+# Copy a coherent, untranslated modern PCI block transport description.
+METHOD int hibernate_info {
+	device_t	dev;
+	struct g_hibernate_disk *disk;
+} DEFAULT virtio_bus_default_hibernate_info;

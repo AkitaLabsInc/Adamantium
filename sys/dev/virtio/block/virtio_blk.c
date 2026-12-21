@@ -43,6 +43,7 @@
 
 #include <geom/geom.h>
 #include <geom/geom_disk.h>
+#include <geom/geom_hibernate.h>
 
 #include <machine/bus.h>
 #include <machine/resource.h>
@@ -54,6 +55,7 @@
 #include <dev/virtio/block/virtio_blk.h>
 
 #include "virtio_if.h"
+#include "virtio_bus_if.h"
 
 struct vtblk_request {
 	struct vtblk_softc		*vbr_sc;
@@ -148,6 +150,7 @@ static int	vtblk_config_change(device_t);
 
 static int	vtblk_open(struct disk *);
 static int	vtblk_close(struct disk *);
+static int	vtblk_getattr(struct bio *);
 static int	vtblk_ioctl(struct disk *, u_long, void *, int,
 		    struct thread *);
 static int	vtblk_dump(void *, void *, off_t, size_t);
@@ -658,6 +661,53 @@ vtblk_ioctl(struct disk *dp, u_long cmd, void *addr, int flag,
 }
 
 static int
+vtblk_getattr(struct bio *bp)
+{
+	struct g_hibernate_disk *disk;
+	struct vtblk_softc *sc;
+	int error;
+
+	if (strcmp(bp->bio_attribute, "GEOM::hibernate") != 0)
+		return (-1);
+	/* This must be the private request forwarded by the GPT provider. */
+	if (bp->bio_from == NULL || bp->bio_parent == NULL ||
+	    bp->bio_parent->bio_from == NULL ||
+	    strcmp(bp->bio_from->geom->class->name, "PART") != 0 ||
+	    strcmp(bp->bio_parent->bio_from->geom->class->name, "HIBERNATE") != 0 ||
+	    bp->bio_length != sizeof(*disk))
+		return (EPERM);
+	sc = bp->bio_disk->d_drv1;
+	if (sc == NULL)
+		return (ENXIO);
+	disk = (struct g_hibernate_disk *)bp->bio_data;
+	if (disk->sector_size == 0 || disk->sector_size != bp->bio_disk->d_sectorsize ||
+	    bp->bio_disk->d_mediasize <= 0 ||
+	    disk->offset > (uint64_t)bp->bio_disk->d_mediasize ||
+	    disk->length > (uint64_t)bp->bio_disk->d_mediasize - disk->offset ||
+	    disk->offset % disk->sector_size != 0 ||
+	    disk->length % disk->sector_size != 0)
+		return (EINVAL);
+	VTBLK_LOCK(sc);
+	if ((sc->vtblk_flags & (VTBLK_FLAG_DETACH | VTBLK_FLAG_SUSPEND)) != 0) {
+		error = EBUSY;
+	} else if (!virtio_with_feature(sc->vtblk_dev, VIRTIO_F_VERSION_1) ||
+	    !virtio_with_feature(sc->vtblk_dev, VIRTIO_BLK_F_FLUSH) ||
+	    virtio_with_feature(sc->vtblk_dev, VIRTIO_BLK_F_RO) ||
+	    virtio_with_feature(sc->vtblk_dev, VIRTIO_F_IOMMU_PLATFORM)) {
+		error = EOPNOTSUPP;
+	} else {
+		error = VIRTIO_BUS_HIBERNATE_INFO(device_get_parent(sc->vtblk_dev), disk);
+		if (error == 0) {
+			disk->device = sc->vtblk_dev;
+			device_busy(disk->device);
+			bp->bio_completed = bp->bio_length;
+		}
+	}
+	VTBLK_UNLOCK(sc);
+	return (error);
+}
+
+static int
 vtblk_dump(void *arg, void *virtual, off_t offset, size_t length)
 {
 	struct disk *dp;
@@ -831,6 +881,7 @@ vtblk_alloc_disk(struct vtblk_softc *sc, struct virtio_blk_config *blkcfg)
 	dp->d_open = vtblk_open;
 	dp->d_close = vtblk_close;
 	dp->d_ioctl = vtblk_ioctl;
+	dp->d_getattr = vtblk_getattr;
 	dp->d_strategy = vtblk_strategy;
 	dp->d_name = VTBLK_DISK_NAME;
 	dp->d_unit = device_get_unit(dev);

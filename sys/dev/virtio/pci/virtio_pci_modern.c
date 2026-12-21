@@ -49,6 +49,7 @@
 #include <dev/virtio/virtqueue.h>
 #include <dev/virtio/pci/virtio_pci.h>
 #include <dev/virtio/pci/virtio_pci_modern_var.h>
+#include <geom/geom_hibernate.h>
 
 #include "virtio_bus_if.h"
 #include "virtio_pci_if.h"
@@ -117,6 +118,7 @@ static int	vtpci_modern_alloc_virtqueues(device_t, int,
 static int	vtpci_modern_setup_interrupts(device_t, enum intr_type);
 static void	vtpci_modern_stop(device_t);
 static int	vtpci_modern_reinit(device_t, uint64_t);
+static int	vtpci_modern_hibernate_info(device_t, struct g_hibernate_disk *);
 static void	vtpci_modern_reinit_complete(device_t);
 static void	vtpci_modern_notify_vq(device_t, uint16_t, bus_size_t);
 static int	vtpci_modern_config_generation(device_t);
@@ -229,6 +231,7 @@ static device_method_t vtpci_modern_methods[] = {
 	DEVMETHOD(virtio_bus_setup_intr,	  vtpci_modern_setup_interrupts),
 	DEVMETHOD(virtio_bus_stop,		  vtpci_modern_stop),
 	DEVMETHOD(virtio_bus_reinit,		  vtpci_modern_reinit),
+	DEVMETHOD(virtio_bus_hibernate_info, vtpci_modern_hibernate_info),
 	DEVMETHOD(virtio_bus_reinit_complete,	  vtpci_modern_reinit_complete),
 	DEVMETHOD(virtio_bus_notify_vq,		  vtpci_modern_notify_vq),
 	DEVMETHOD(virtio_bus_config_generation,	  vtpci_modern_config_generation),
@@ -559,6 +562,26 @@ static void
 vtpci_modern_stop(device_t dev)
 {
 	vtpci_modern_reset(device_get_softc(dev));
+}
+
+static int
+vtpci_modern_hibernate_info(device_t dev, struct g_hibernate_disk *disk)
+{
+	struct vtpci_modern_softc *sc = device_get_softc(dev);
+
+	/* The isolated writer uses coherent guest physical addresses. */
+	if (sc->vtpci_common_res_map.vtrm_type != SYS_RES_MEMORY ||
+	    sc->vtpci_notify_res_map.vtrm_type != SYS_RES_MEMORY ||
+	    sc->vtpci_device_res_map.vtrm_type != SYS_RES_MEMORY ||
+	    sc->vtpci_common_res_map.vtrm_map.r_size < sizeof(struct virtio_pci_common_cfg) ||
+	    sc->vtpci_device_res_map.vtrm_map.r_size < sizeof(uint64_t))
+		return (EOPNOTSUPP);
+	disk->virtio.common = sc->vtpci_common_res_map.vtrm_map;
+	disk->virtio.notify = sc->vtpci_notify_res_map.vtrm_map;
+	disk->virtio.config = sc->vtpci_device_res_map.vtrm_map;
+	disk->virtio.notify_multiplier = sc->vtpci_notify_offset_multiplier;
+	disk->type = G_HIBERNATE_DISK_VIRTIO_PCI;
+	return (0);
 }
 
 static int

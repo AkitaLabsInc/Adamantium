@@ -44,6 +44,7 @@
 #include <sys/sysctl.h>
 #include <sys/uuid.h>
 #include <geom/geom.h>
+#include <geom/geom_hibernate.h>
 #include <geom/geom_int.h>
 #include <geom/part/g_part.h>
 
@@ -113,6 +114,8 @@ static int g_part_gpt_destroy(struct g_part_table *, struct g_part_parms *);
 static void g_part_gpt_dumpconf(struct g_part_table *, struct g_part_entry *,
     struct sbuf *, const char *);
 static int g_part_gpt_dumpto(struct g_part_table *, struct g_part_entry *);
+static int g_part_gpt_getattr(struct g_part_table *, struct g_part_entry *,
+    struct bio *);
 static int g_part_gpt_modify(struct g_part_table *, struct g_part_entry *,
     struct g_part_parms *);
 static const char *g_part_gpt_name(struct g_part_table *, struct g_part_entry *,
@@ -135,6 +138,7 @@ static kobj_method_t g_part_gpt_methods[] = {
 	KOBJMETHOD(g_part_destroy,	g_part_gpt_destroy),
 	KOBJMETHOD(g_part_dumpconf,	g_part_gpt_dumpconf),
 	KOBJMETHOD(g_part_dumpto,	g_part_gpt_dumpto),
+	KOBJMETHOD(g_part_getattr,	g_part_gpt_getattr),
 	KOBJMETHOD(g_part_modify,	g_part_gpt_modify),
 	KOBJMETHOD(g_part_resize,	g_part_gpt_resize),
 	KOBJMETHOD(g_part_name,		g_part_gpt_name),
@@ -799,6 +803,33 @@ g_part_gpt_dumpconf(struct g_part_table *table, struct g_part_entry *baseentry,
 	} else {
 		/* confxml: scheme information */
 	}
+}
+
+static int
+g_part_gpt_getattr(struct g_part_table *table __unused,
+    struct g_part_entry *baseentry, struct bio *bp)
+{
+	struct g_part_gpt_entry *entry = (struct g_part_gpt_entry *)baseentry;
+	struct g_hibernate_disk *disk;
+
+	if (!strcmp(bp->bio_attribute, "PART::uuid")) {
+		if (bp->bio_length != 16)
+			return (EINVAL);
+		le_uuid_enc(bp->bio_data, &entry->ent.ent_uuid);
+		bp->bio_completed = 16;
+		return (0);
+	}
+	if (strcmp(bp->bio_attribute, "GEOM::hibernate") != 0 ||
+	    bp->bio_length != sizeof(*disk) ||
+	    !EQUUID(&entry->ent.ent_type, &gpt_uuid_freebsd_hibernate))
+		return (EOPNOTSUPP);
+	disk = (struct g_hibernate_disk *)bp->bio_data;
+	memset(disk, 0, sizeof(*disk));
+	disk->offset = baseentry->gpe_offset;
+	disk->length = bp->bio_to->mediasize;
+	disk->sector_size = bp->bio_to->sectorsize;
+	le_uuid_enc(disk->partition_id, &entry->ent.ent_uuid);
+	return (0);
 }
 
 static int

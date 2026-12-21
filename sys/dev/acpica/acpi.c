@@ -57,6 +57,10 @@
 #include <sys/uuid.h>
 
 #if defined(__amd64__)
+#include "opt_hibernate_image.h"
+#ifdef HIBERNATE_IMAGE
+#include <machine/hibernate_dma.h>
+#endif
 #include <machine/clock.h>
 #include <machine/intr_machdep.h>
 #include <machine/pci_cfgreg.h>
@@ -3765,6 +3769,9 @@ acpi_EnterSleepState(struct acpi_softc *sc, enum power_stype stype)
     enum acpi_sleep_state slp_state;
     int acpi_sstate, error;
     bool slept;
+#if defined(__amd64__) && defined(HIBERNATE_IMAGE)
+    struct hibernate_dma_guard *dma_guard = NULL;
+#endif
 
     ACPI_FUNCTION_TRACE_U32((char *)(uintptr_t)__func__, stype);
 
@@ -3856,6 +3863,18 @@ acpi_EnterSleepState(struct acpi_softc *sc, enum power_stype stype)
     if (sc->acpi_sleep_delay > 0)
 	DELAY(sc->acpi_sleep_delay * 1000000);
 
+#if defined(__amd64__) && defined(HIBERNATE_IMAGE)
+    /* Exercise the platform PCI fence only during an explicit suspend
+     * rehearsal. All device drivers and filesystems are now quiesced. */
+    if (acpi_susp_bounce && hibernate_dma_test_enabled()) {
+	error = hibernate_dma_quiesce(&dma_guard);
+	if (error != 0) {
+	    device_printf(sc->acpi_dev, "hibernation DMA test failed: %d\n", error);
+	    status = AE_ERROR;
+	    goto backout;
+	}
+    }
+#endif
     suspendclock();
     intr = intr_disable();
     switch (stype) {
@@ -3884,6 +3903,10 @@ acpi_EnterSleepState(struct acpi_softc *sc, enum power_stype stype)
      */
 backout:
     slept = (slp_state & ACPI_SS_SLEPT) != 0;
+#if defined(__amd64__) && defined(HIBERNATE_IMAGE)
+    if (hibernate_dma_restore(dma_guard) != 0)
+	status = AE_ERROR;
+#endif
     if ((slp_state & ACPI_SS_GPE_SET) != 0) {
 	acpi_wake_prep_walk(sc, stype);
 	sc->acpi_stype = POWER_STYPE_AWAKE;

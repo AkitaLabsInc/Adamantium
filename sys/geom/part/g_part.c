@@ -41,6 +41,8 @@
 #include <sys/systm.h>
 #include <sys/uuid.h>
 #include <geom/geom.h>
+#include <geom/geom_disk.h>
+#include <geom/geom_hibernate.h>
 #include <geom/geom_ctl.h>
 #include <geom/geom_int.h>
 #include <geom/part/g_part.h>
@@ -2281,6 +2283,26 @@ g_part_start(struct bio *bp)
 		if (g_handleattr_str(bp, "PART::type",
 		    G_PART_TYPE(table, entry, buf, sizeof(buf))))
 			return;
+		if (!strcmp("PART::uuid", bp->bio_attribute)) {
+			g_io_deliver(bp, G_PART_GETATTR(table, entry, bp));
+			return;
+		}
+		if (!strcmp("GEOM::hibernate", bp->bio_attribute)) {
+			int error;
+
+			/* Kernel-only device handles must never reach DIOCGATTR. */
+			if (bp->bio_from == NULL ||
+			    strcmp(bp->bio_from->geom->class->name, "HIBERNATE") != 0 ||
+			    strcmp(cp->provider->geom->class->name, G_DISK_CLASS_NAME) != 0) {
+				g_io_deliver(bp, EOPNOTSUPP);
+				return;
+			}
+			error = G_PART_GETATTR(table, entry, bp);
+			if (error != 0) {
+				g_io_deliver(bp, error);
+				return;
+			}
+		}
 		if (!strcmp("GEOM::physpath", bp->bio_attribute)) {
 			done_func = g_part_get_physpath_done;
 			break;
