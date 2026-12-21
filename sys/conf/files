@@ -5260,8 +5260,8 @@ opencrypto/cryptodev.c		optional cryptodev
 opencrypto/cryptodev_if.m	optional crypto
 opencrypto/cryptosoft.c		optional crypto
 opencrypto/cryptodeflate.c	optional crypto
-opencrypto/gmac.c		optional crypto
-opencrypto/gfmult.c		optional crypto
+opencrypto/gmac.c		optional crypto | wlan
+opencrypto/gfmult.c		optional crypto | wlan
 opencrypto/ktls_ocf.c		optional kern_tls
 opencrypto/rmd160.c		optional crypto
 opencrypto/xform_aes_cbc.c	optional crypto

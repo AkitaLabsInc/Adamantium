@@ -408,6 +408,14 @@ bsd_set_key(void *priv, struct wpa_driver_set_key_params *params)
 		wk.ik_type = IEEE80211_CIPHER_BIP_CMAC_256;
 		break;
 #endif
+#ifdef IEEE80211_CIPHER_BIP_GMAC_128
+	case WPA_ALG_BIP_GMAC_128:
+		wk.ik_type = IEEE80211_CIPHER_BIP_GMAC_128;
+		break;
+	case WPA_ALG_BIP_GMAC_256:
+		wk.ik_type = IEEE80211_CIPHER_BIP_GMAC_256;
+		break;
+#endif
 	default:
 		wpa_printf(MSG_ERROR, "%s: unknown alg=%d", __func__, alg);
 		return -1;
@@ -420,7 +428,8 @@ bsd_set_key(void *priv, struct wpa_driver_set_key_params *params)
 	if (addr == NULL) {
 		os_memset(wk.ik_macaddr, 0xff, IEEE80211_ADDR_LEN);
 		wk.ik_keyix = key_idx;
-		if (alg == WPA_ALG_BIP_CMAC_128 || alg == WPA_ALG_BIP_CMAC_256)
+		if (alg == WPA_ALG_BIP_CMAC_128 || alg == WPA_ALG_BIP_CMAC_256 ||
+		    alg == WPA_ALG_BIP_GMAC_128 || alg == WPA_ALG_BIP_GMAC_256)
 			wk.ik_flags |= IEEE80211_KEY_GROUP;
 	} else {
 		os_memcpy(wk.ik_macaddr, addr, IEEE80211_ADDR_LEN);
@@ -923,8 +932,45 @@ bsd_wireless_event_receive(int sock, void *ctx, void *sock_ctx)
 		case RTM_IEEE80211_REASSOC:
 			if (drv->is_ap)
 				break;
+#ifdef IEEE80211_IOC_STA_ASSOC_INFO
+			if (rtm->rtm_msglen >= sizeof(*ifan) +
+			    sizeof(struct ieee80211_assoc_event)) {
+				const struct ieee80211_assoc_event *assoc = (const void *) &ifan[1];
+				size_t len = rtm->rtm_msglen - sizeof(*ifan) - sizeof(*assoc);
+				u8 bssid[ETH_ALEN];
+
+				if (assoc->iev_ies_len != len ||
+				    get80211var(drv, IEEE80211_IOC_BSSID, bssid,
+				    sizeof(bssid)) != sizeof(bssid) ||
+				    os_memcmp(bssid, assoc->iev_addr, ETH_ALEN) != 0)
+					break;
+				event.assoc_info.reassoc = ifan->ifan_what == RTM_IEEE80211_REASSOC;
+				event.assoc_info.resp_ies = assoc->iev_ies;
+				event.assoc_info.resp_ies_len = len;
+				wpa_supplicant_event(drv->ctx, EVENT_ASSOC, &event);
+				break;
+			}
+#endif
 			wpa_supplicant_event(drv->ctx, EVENT_ASSOC, NULL);
 			break;
+#ifdef RTM_IEEE80211_ASSOC_REJECT
+		case RTM_IEEE80211_ASSOC_REJECT: {
+			const struct ieee80211_assoc_reject_event *reject = (const void *) &ifan[1];
+			size_t len;
+
+			if (drv->is_ap || rtm->rtm_msglen < sizeof(*ifan) + sizeof(*reject))
+				break;
+			len = rtm->rtm_msglen - sizeof(*ifan) - sizeof(*reject);
+			if (reject->iev_ies_len != len || reject->iev_status == 0)
+				break;
+			event.assoc_reject.bssid = reject->iev_addr;
+			event.assoc_reject.status_code = reject->iev_status;
+			event.assoc_reject.resp_ies = reject->iev_ies;
+			event.assoc_reject.resp_ies_len = len;
+			wpa_supplicant_event(drv->ctx, EVENT_ASSOC_REJECT, &event);
+			break;
+		}
+#endif
 		case RTM_IEEE80211_DISASSOC:
 			if (drv->is_ap)
 				break;
@@ -1511,13 +1557,26 @@ wpa_driver_bsd_associate(void *priv, struct wpa_driver_associate_params *params)
 #endif
 
 #if defined(IEEE80211_IOC_STA_SAE) && defined(IEEE80211_IOC_APPIE)
-	/* The RSN Extension is separate from the RSN/WPA override. Preserve
-	 * SAE H2E negotiation in association requests and clear stale data. */
+	/* Preserve SAE H2E and OWE DH elements separately from the RSN/WPA
+	 * override. Replace the entire application IE set for each attempt. */
 	if (params->mode == IEEE80211_MODE_INFRA) {
 		const u8 *rsnxe = get_ie(params->wpa_ie, params->wpa_ie_len, WLAN_EID_RSNX);
+		const u8 *owe = get_ie_ext(params->wpa_ie, params->wpa_ie_len,
+		    WLAN_EID_EXT_OWE_DH_PARAM);
+		u8 appie[2 * 257];
+		size_t len = 0;
+
+		if (rsnxe != NULL) {
+			len = rsnxe[1] + 2;
+			os_memcpy(appie, rsnxe, len);
+		}
+		if (owe != NULL) {
+			os_memcpy(appie + len, owe, owe[1] + 2);
+			len += owe[1] + 2;
+		}
 
 		if (bsd_set80211(drv, IEEE80211_IOC_APPIE, IEEE80211_FC0_SUBTYPE_ASSOC_REQ,
-		    rsnxe, rsnxe != NULL ? rsnxe[1] + 2 : 0) < 0)
+		    appie, len) < 0)
 			return -1;
 	}
 #endif
@@ -1833,6 +1892,12 @@ static int wpa_driver_bsd_capa(struct bsd_driver_data *drv)
 	if (devcaps.dc_cryptocaps & IEEE80211_CRYPTO_BIP_CMAC_256)
 		drv->capa.enc |= WPA_DRIVER_CAPA_ENC_BIP_CMAC_256;
 #endif
+#ifdef IEEE80211_CRYPTO_BIP_GMAC_128
+	if (devcaps.dc_cryptocaps & IEEE80211_CRYPTO_BIP_GMAC_128)
+		drv->capa.enc |= WPA_DRIVER_CAPA_ENC_BIP_GMAC_128;
+	if (devcaps.dc_cryptocaps & IEEE80211_CRYPTO_BIP_GMAC_256)
+		drv->capa.enc |= WPA_DRIVER_CAPA_ENC_BIP_GMAC_256;
+#endif
 
 	if (devcaps.dc_drivercaps & IEEE80211_C_HOSTAP)
 		drv->capa.flags |= WPA_DRIVER_FLAGS_AP;
@@ -1871,6 +1936,10 @@ static int wpa_driver_bsd_capa(struct bsd_driver_data *drv)
 		drv->capa.key_mgmt |= WPA_DRIVER_CAPA_KEY_MGMT_SAE |
 		    WPA_DRIVER_CAPA_KEY_MGMT_802_1X_SHA256;
 	}
+#endif
+#if defined(IEEE80211_IOC_STA_ASSOC_INFO) && defined(CONFIG_OWE)
+	if (get80211param(drv, IEEE80211_IOC_STA_ASSOC_INFO) == 1)
+		drv->capa.key_mgmt |= WPA_DRIVER_CAPA_KEY_MGMT_OWE;
 #endif
 	return 0;
 }

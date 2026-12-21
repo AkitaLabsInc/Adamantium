@@ -7,6 +7,7 @@
 #include <sys/systm.h>
 
 #include <net/cfg80211.h>
+#include <dev/sdio/sdio_transfer.h>
 
 #define CHECK(expr) do { \
 	if (!(expr)) { \
@@ -31,6 +32,25 @@ test_channels(void)
 	uint8_t he6[] = { IEEE80211_ELEMID_EXTFIELD, 12,
 	    IEEE80211_ELEMID_EXT_HE_OPER, 0, 0, 2, 0, 0, 0, 5, 0, 5, 0, 12 };
 	uint8_t s1g[] = { IEEE80211_ELEMID_SIG_OP, 6, 0x26, 1, 12, 14, 0, 0 };
+
+	/* The SDIO transport is also used by wireless radio ports. */
+	CHECK(sdio_transfer_range(0x1ffff, 1, true));
+	CHECK(!sdio_transfer_range(0x1ffff, 2, true));
+	CHECK(sdio_transfer_range(0x1ffff, 4096, false));
+	CHECK(!sdio_transfer_range(0x20000, 1, false));
+	CHECK(sdio_cis_range(SD_IO_CIS_START, 1));
+	CHECK(!sdio_cis_range(SD_IO_CIS_START - 1, 1));
+	CHECK(sdio_cis_range(SD_IO_CIS_START + SD_IO_CIS_SIZE - 1, 1));
+	CHECK(!sdio_cis_range(SD_IO_CIS_START + SD_IO_CIS_SIZE - 1, 2));
+	CHECK(!sdio_cis_range(SD_IO_CIS_START + SD_IO_CIS_SIZE, 1));
+	CHECK(sdio_byte_count(2048, 2048) == 512);
+	CHECK(sdio_byte_count(500, 256) == 256);
+	CHECK(sdio_r5_error(0xa5) == 0);
+	CHECK(sdio_r5_error(R5_COM_CRC_ERROR) == EILSEQ);
+	CHECK(sdio_r5_error(R5_FUNCTION_NUMBER) == ENXIO);
+	CHECK(sdio_r5_error(R5_OUT_OF_RANGE) == EINVAL);
+	CHECK(sdio_r5_error(R5_ILLEGAL_COMMAND) == EOPNOTSUPP);
+	CHECK(sdio_r5_error(R5_ERROR) == EIO);
 
 	for (unsigned int i = 0; i < nitems(channels); i++) {
 		channels[i].center_freq = 5955 + i * 20;
@@ -82,6 +102,13 @@ test_channels(void)
 	CHECK(!cfg80211_chandef_usable(&wiphy, &cd, 0));
 	band.s1g_cap.cap[0] = 0x40; /* Supported channel widths up to 4 MHz. */
 	CHECK(cfg80211_chandef_usable(&wiphy, &cd, 0));
+	CHECK(linuxkpi_cfg80211_s1g_widths(&wiphy, &channels[1], 0) == (1 | 2 | 4));
+	channels[0].flags = IEEE80211_CHAN_NO_IR;
+	channels[2].flags = IEEE80211_CHAN_NO_IR;
+	CHECK(linuxkpi_cfg80211_s1g_widths(&wiphy, &channels[1], 0) == (1 | 2 | 4));
+	CHECK(linuxkpi_cfg80211_s1g_widths(&wiphy, &channels[1],
+	    IEEE80211_CHAN_NO_IR) == 1);
+	channels[0].flags = channels[2].flags = 0;
 	CHECK(linuxkpi_cfg80211_s1g_chandef(&wiphy, s1g, sizeof(s1g), 1, 0, &other));
 	CHECK(cfg80211_chandef_identical(&cd, &other));
 	CHECK(cfg80211_get_ies_channel_number(s1g, sizeof(s1g), NL80211_BAND_S1GHZ) == 13);

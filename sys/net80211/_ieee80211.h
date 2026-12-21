@@ -589,6 +589,7 @@ struct ieee80211_mimo_info {
 #define	IEEE80211_KEYMGMT_RSN_802_1X_SUITE_B		0x00000400 /* RSN suite 11 */
 #define	IEEE80211_KEYMGMT_RSN_802_1X_SUITE_B_192	0x00000800 /* RSN suite 12 */
 #define	IEEE80211_KEYMGMT_RSN_FT_802_1X_SHA384		0x00001000 /* RSN suite 13 */
+#define	IEEE80211_KEYMGMT_RSN_OWE			0x00020000 /* RSN suite 18 */
 
 /*
  * RX status notification - which fields are valid.

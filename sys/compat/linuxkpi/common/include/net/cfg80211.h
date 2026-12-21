@@ -1352,6 +1352,8 @@ bool linuxkpi_cfg80211_chandef_valid(const struct cfg80211_chan_def *);
 bool linuxkpi_cfg80211_chandef_usable(struct wiphy *, const struct cfg80211_chan_def *, uint32_t);
 bool linuxkpi_cfg80211_s1g_chandef(struct wiphy *, const uint8_t *, size_t,
     uint8_t, uint32_t, struct cfg80211_chan_def *);
+uint8_t linuxkpi_cfg80211_s1g_widths(struct wiphy *,
+    struct linuxkpi_ieee80211_channel *, uint32_t);
 int linuxkpi_cfg80211_he_6ghz_channel(const uint8_t *, size_t);
 struct cfg80211_bss *linuxkpi_cfg80211_get_bss(struct wiphy *,
     struct linuxkpi_ieee80211_channel *, const uint8_t *,

@@ -13,6 +13,21 @@ rsn_suite(const uint8_t *p)
 	return (p[0] == 0 && p[1] == 0x0f && p[2] == 0xac);
 }
 
+size_t
+ieee80211_bip_keylen(uint8_t cipher)
+{
+	switch (cipher) {
+	case RSN_CSE_BIP_CMAC_128:
+	case RSN_CSE_BIP_GMAC_128:
+		return (16);
+	case RSN_CSE_BIP_CMAC_256:
+	case RSN_CSE_BIP_GMAC_256:
+		return (32);
+	default:
+		return (0);
+	}
+}
+
 static bool
 secure_cipher(const uint8_t *p)
 {
@@ -128,10 +143,7 @@ ieee80211_pmf_parse_rsn(const uint8_t *ie, size_t len,
 	rsn.secure_6ghz = secure &&
 	    (rsn.caps & (RSN_CAP_MFP_REQUIRED | RSN_CAP_MFP_CAPABLE)) ==
 	    (RSN_CAP_MFP_REQUIRED | RSN_CAP_MFP_CAPABLE) &&
-	    (rsn.group_management_cipher == RSN_CSE_BIP_CMAC_128 ||
-	    rsn.group_management_cipher == RSN_CSE_BIP_CMAC_256 ||
-	    rsn.group_management_cipher == RSN_CSE_BIP_GMAC_128 ||
-	    rsn.group_management_cipher == RSN_CSE_BIP_GMAC_256);
+	    ieee80211_bip_keylen(rsn.group_management_cipher) != 0;
 	*result = rsn;
 	return (true);
 legacy:
@@ -152,6 +164,5 @@ ieee80211_pmf_6ghz_match(const struct ieee80211_pmf_rsn *local,
 	    (local->pairwise_mask & peer->pairwise_mask) == local->pairwise_mask &&
 	    local->group_cipher == peer->group_cipher &&
 	    local->group_management_cipher == peer->group_management_cipher &&
-	    (local->group_management_cipher == RSN_CSE_BIP_CMAC_128 ||
-	    local->group_management_cipher == RSN_CSE_BIP_CMAC_256));
+	    ieee80211_bip_keylen(local->group_management_cipher) != 0);
 }

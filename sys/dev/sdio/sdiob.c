@@ -73,6 +73,7 @@
 #include <sys/module.h>
 #include <sys/mutex.h>
 #include <sys/sbuf.h>
+#include <sys/sx.h>
 
 #include <cam/cam.h>
 #include <cam/cam_ccb.h>
@@ -87,6 +88,7 @@
 
 #include <dev/sdio/sdiob.h>
 #include <dev/sdio/sdio_subr.h>
+#include <dev/sdio/sdio_transfer.h>
 
 #include "sdio_if.h"
 
@@ -112,6 +114,7 @@ struct sdiob_softc {
 	struct card_info		cardinfo;
 	struct cam_periph		*periph;
 	union ccb			*ccb;
+	struct sx			io_sx;
 	struct task			discover_task;
 
 	/* Newbus side. */
@@ -137,6 +140,22 @@ sdioerror(union ccb *ccb, u_int32_t cam_flags, u_int32_t sense_flags)
 	return (cam_periph_error(ccb, cam_flags, sense_flags));
 }
 
+static void
+sdiob_claim_host(device_t dev)
+{
+	struct sdiob_softc *sc = device_get_softc(dev);
+
+	sx_xlock(&sc->io_sx);
+}
+
+static void
+sdiob_release_host(device_t dev)
+{
+	struct sdiob_softc *sc = device_get_softc(dev);
+
+	sx_xunlock(&sc->io_sx);
+}
+
 /* CMD52: direct byte access. */
 static int
 sdiob_rw_direct_sc(struct sdiob_softc *sc, uint8_t fn, uint32_t addr, bool wr,
@@ -145,7 +164,10 @@ sdiob_rw_direct_sc(struct sdiob_softc *sc, uint8_t fn, uint32_t addr, bool wr,
 	uint32_t arg, flags;
 	int error;
 
-	KASSERT((val != NULL), ("%s val passed as NULL\n", __func__));
+	if (val == NULL || fn >= nitems(sc->cardinfo.f) ||
+	    (fn != 0 && fn >= sc->cardinfo.num_funcs) ||
+	    !sdio_transfer_range(addr, 1, true))
+		return (EINVAL);
 
 	if (sc->ccb == NULL)
 		sc->ccb = xpt_alloc_ccb();
@@ -183,8 +205,11 @@ sdiob_rw_direct_sc(struct sdiob_softc *sc, uint8_t fn, uint32_t addr, bool wr,
 		return (error);
 	}
 
-	/* TODO: Add handling of MMC errors */
-	/* ccb->mmcio.cmd.error ? */
+	if (sc->ccb->mmcio.cmd.error != MMC_ERR_NONE)
+		return (EIO);
+	error = sdio_r5_error(sc->ccb->mmcio.cmd.resp[0]);
+	if (error != 0)
+		return (error);
 	if (wr == false)
 		*val = sc->ccb->mmcio.cmd.resp[0] & 0xff;
 
@@ -199,9 +224,12 @@ sdio_rw_direct(device_t dev, uint8_t fn, uint32_t addr, bool wr,
 	int error;
 
 	sc = device_get_softc(dev);
+	sdiob_claim_host(dev);
 	cam_periph_lock(sc->periph);
-	error = sdiob_rw_direct_sc(sc, fn, addr, wr, val);
+	error = (sc->periph->flags & CAM_PERIPH_INVALID) != 0 ? ENXIO :
+	    sdiob_rw_direct_sc(sc, fn, addr, wr, val);
 	cam_periph_unlock(sc->periph);
+	sdiob_release_host(dev);
 	return (error);
 }
 
@@ -209,7 +237,7 @@ static int
 sdiob_read_direct(device_t dev, uint8_t fn, uint32_t addr, uint8_t *val)
 {
 	int error;
-	uint8_t v;
+	uint8_t v = 0;
 
 	error = sdio_rw_direct(dev, fn, addr, false, &v);
 	/* Be polite and do not touch the value on read error. */
@@ -260,13 +288,10 @@ sdiob_rw_extended_cam(struct sdiob_softc *sc, uint8_t fn, uint32_t addr,
 	    "supported: b_count %u blksz %u, sc %p, fn %u, addr %#10x, %s, "
 	    "buffer %p, %s\n", __func__, b_count, blksz, sc, fn, addr,
 	    wr ? "wr" : "rd", buffer, incaddr ? "incaddr" : "fifo"));
-	/* Blksz needs to be within bounds for both byte and block mode! */
-	KASSERT((blksz <= sc->cardinfo.f[fn].cur_blksize), ("%s: blksz "
-	    "%u > bur_blksize %u, sc %p, fn %u, addr %#10x, %s, "
-	    "buffer %p, %s, b_count %u\n", __func__, blksz,
-	    sc->cardinfo.f[fn].cur_blksize, sc, fn, addr,
-	    wr ? "wr" : "rd", buffer, incaddr ? "incaddr" : "fifo",
-	    b_count));
+	KASSERT(blksz != 0 && (b_count == 0 ?
+	    blksz <= MIN(sc->cardinfo.f[fn].max_blksize, 512) :
+	    blksz == sc->cardinfo.f[fn].cur_blksize),
+	    ("%s: invalid transfer length %u for function %u", __func__, blksz, fn));
 	if (b_count == 0) {
 		/* Byte mode */
 		len = blksz;
@@ -348,9 +373,8 @@ sdiob_rw_extended_cam(struct sdiob_softc *sc, uint8_t fn, uint32_t addr,
 		return (error);
 	}
 
-	/* TODO: Add handling of MMC errors */
-	/* ccb->mmcio.cmd.error ? */
-	error = sc->ccb->mmcio.cmd.resp[0] & 0xff;
+	error = sc->ccb->mmcio.cmd.error != MMC_ERR_NONE ?
+	    EIO : sdio_r5_error(sc->ccb->mmcio.cmd.resp[0]);
 	if (error != 0) {
 		if (sc->dev != NULL)
 			device_printf(sc->dev,
@@ -377,14 +401,26 @@ sdiob_rw_extended_sc(struct sdiob_softc *sc, uint8_t fn, uint32_t addr,
 	int error;
 	uint32_t len;
 	uint32_t b_count;
+	uint16_t blocksize, max_blksize;
+
+	if (fn >= sc->cardinfo.num_funcs || fn >= nitems(sc->cardinfo.f) ||
+	    !sdio_transfer_range(addr, size, incaddr) ||
+	    (size != 0 && buffer == NULL))
+		return (EINVAL);
+	if (size == 0)
+		return (0);
+	blocksize = sc->cardinfo.f[fn].cur_blksize;
+	max_blksize = sc->cardinfo.f[fn].max_blksize;
+	if (max_blksize == 0)
+		return (EIO);
 
 	/*
 	 * If block mode is supported and we have at least 4 bytes to write and
 	 * the size is at least one block, then start doing blk transfers.
 	 */
-	while (sc->cardinfo.support_multiblk &&
-	    size > 4 && size >= sc->cardinfo.f[fn].cur_blksize) {
-		b_count = size / sc->cardinfo.f[fn].cur_blksize;
+	while (sc->cardinfo.support_multiblk && blocksize != 0 &&
+	    size > 4 && size >= blocksize) {
+		b_count = size / blocksize;
 		KASSERT(b_count >= 1, ("%s: block count too small %u size %u "
 		    "cur_blksize %u\n", __func__, b_count, size,
 		    sc->cardinfo.f[fn].cur_blksize));
@@ -395,9 +431,9 @@ sdiob_rw_extended_sc(struct sdiob_softc *sc, uint8_t fn, uint32_t addr,
 		if (b_count > 511)
 			b_count = 511;
 #endif
-		len = b_count * sc->cardinfo.f[fn].cur_blksize;
+		len = b_count * blocksize;
 		error = sdiob_rw_extended_cam(sc, fn, addr, wr, buffer, incaddr,
-		    b_count, sc->cardinfo.f[fn].cur_blksize);
+		    b_count, blocksize);
 		if (error != 0)
 			return (error);
 
@@ -408,7 +444,7 @@ sdiob_rw_extended_sc(struct sdiob_softc *sc, uint8_t fn, uint32_t addr,
 	}
 
 	while (size > 0) {
-		len = MIN(size, sc->cardinfo.f[fn].cur_blksize);
+		len = sdio_byte_count(size, max_blksize);
 
 		error = sdiob_rw_extended_cam(sc, fn, addr, wr, buffer, incaddr,
 		    0, len);
@@ -433,9 +469,12 @@ sdiob_rw_extended(device_t dev, uint8_t fn, uint32_t addr, bool wr,
 	int error;
 
 	sc = device_get_softc(dev);
+	sdiob_claim_host(dev);
 	cam_periph_lock(sc->periph);
-	error = sdiob_rw_extended_sc(sc, fn, addr, wr, size, buffer, incaddr);
+	error = (sc->periph->flags & CAM_PERIPH_INVALID) != 0 ? ENXIO :
+	    sdiob_rw_extended_sc(sc, fn, addr, wr, size, buffer, incaddr);
 	cam_periph_unlock(sc->periph);
+	sdiob_release_host(dev);
 	return (error);
 }
 
@@ -646,6 +685,8 @@ static device_method_t sdiob_methods[] = {
 	DEVMETHOD(bus_child_pnpinfo,	sdiob_child_pnpinfo),
 
 	/* SDIO interface. */
+	DEVMETHOD(sdio_claim_host,	sdiob_claim_host),
+	DEVMETHOD(sdio_release_host,	sdiob_release_host),
 	DEVMETHOD(sdio_read_direct,	sdiob_read_direct),
 	DEVMETHOD(sdio_write_direct,	sdiob_write_direct),
 	DEVMETHOD(sdio_read_extended,	sdiob_read_extended),
@@ -684,7 +725,7 @@ sdio_func_read_cis(struct sdiob_softc *sc, uint8_t fn, uint32_t cis_addr)
 {
 	char cis1_info_buf[256];
 	char *cis1_info[4];
-	int start, i, count, ret;
+	int start, i, count, ret, payload_len;
 	uint32_t addr;
 	uint8_t ch, tuple_id, tuple_len, tuple_count, v;
 
@@ -698,6 +739,8 @@ sdio_func_read_cis(struct sdiob_softc *sc, uint8_t fn, uint32_t cis_addr)
 	memset(cis1_info_buf, 0, 256);
 	do {
 		addr = cis_addr;
+		if (!sdio_cis_range(addr, 1))
+			return (EINVAL);
 		ret = sdio_read_direct_sc(sc, 0, addr++, &tuple_id);
 		ERR_OUT(ret);
 		if (tuple_id == SD_IO_CISTPL_END)
@@ -706,6 +749,8 @@ sdio_func_read_cis(struct sdiob_softc *sc, uint8_t fn, uint32_t cis_addr)
 			cis_addr++;
 			continue;
 		}
+		if (!sdio_cis_range(addr, 1))
+			return (EINVAL);
 		ret = sdio_read_direct_sc(sc, 0, addr++, &tuple_len);
 		ERR_OUT(ret);
 		if (tuple_len == 0) {
@@ -714,12 +759,22 @@ sdio_func_read_cis(struct sdiob_softc *sc, uint8_t fn, uint32_t cis_addr)
 			    __func__, tuple_id));
 			return (EIO);
 		}
+		if (tuple_len != 0xff && !sdio_cis_range(addr, tuple_len))
+			return (EINVAL);
+		/* 0xff in the link field marks the last tuple. Bound its
+		 * readable payload by the remaining CIS address space. */
+		payload_len = MIN((uint32_t)tuple_len,
+		    SD_IO_CIS_START + SD_IO_CIS_SIZE - addr);
 
 		switch (tuple_id) {
 		case SD_IO_CISTPL_VERS_1:
+			if (payload_len < 2)
+				return (EINVAL);
+			memset(cis1_info, 0, sizeof(cis1_info));
+			memset(cis1_info_buf, 0, sizeof(cis1_info_buf));
 			addr += 2;
 			for (count = 0, start = 0, i = 0;
-			     (count < 4) && ((i + 4) < 256); i++) {
+			     count < 4 && i < payload_len - 2; i++) {
 				ret = sdio_read_direct_sc(sc, 0, addr + i, &ch);
 				ERR_OUT(ret);
 				DPRINTF("%s: count=%d, start=%d, i=%d, got "
@@ -741,6 +796,8 @@ sdio_func_read_cis(struct sdiob_softc *sc, uint8_t fn, uint32_t cis_addr)
 			DPRINTF("\n");
 			break;
 		case SD_IO_CISTPL_MANFID:
+			if (payload_len < 4)
+				return (EINVAL);
 			/* TPLMID_MANF */
 			ret = sdio_read_direct_sc(sc, 0, addr++, &v);
 			ERR_OUT(ret);
@@ -760,10 +817,10 @@ sdio_func_read_cis(struct sdiob_softc *sc, uint8_t fn, uint32_t cis_addr)
 			/* Not sure if we need to parse it? */
 			break;
 		case SD_IO_CISTPL_FUNCE:
-			if (tuple_len < 4) {
+			if (payload_len < (fn == 0 ? 4 : 14)) {
 				printf("%s: FUNCE is too short: %d\n",
 				    __func__, tuple_len);
-				break;
+				return (EINVAL);
 			}
 			/* TPLFE_TYPE (Extended Data) */
 			ret = sdio_read_direct_sc(sc, 0, addr++, &v);
@@ -806,7 +863,7 @@ static int
 sdio_get_common_cis_addr(struct sdiob_softc *sc, uint32_t *addr)
 {
 	int error;
-	uint32_t a;
+	uint32_t a = 0;
 	uint8_t val;
 
 	error = sdio_read_direct_sc(sc, 0, SD_IO_CCCR_CISPTR + 0, &val);
@@ -822,7 +879,8 @@ sdio_get_common_cis_addr(struct sdiob_softc *sc, uint32_t *addr)
 		goto err;
 	a |= (val << 16);
 
-	if (a < SD_IO_CIS_START || a > SD_IO_CIS_START + SD_IO_CIS_SIZE) {
+	if (!sdio_cis_range(a, 1)) {
+		error = EINVAL;
 err:
 		CAM_DEBUG(sc->ccb->ccb_h.path, CAM_DEBUG_PERIPH,
 		    ("%s: bad CIS address: %#04x, error %d\n", __func__, a,
@@ -901,7 +959,20 @@ sdiob_get_card_info(struct sdiob_softc *sc)
 		}
 
 		sc->cardinfo.f[fn].fn = fn;
-		sc->cardinfo.f[fn].cur_blksize = sc->cardinfo.f[fn].max_blksize;
+		/* The CIS advertises the maximum. Block mode is available only
+		 * after the card's current FBR block size has been established. */
+		fbr_addr = SD_IO_FBR_START * fn + SD_IO_FBR_IOBLKSZ;
+		error = sdio_read_direct_sc(sc, 0, fbr_addr, &val);
+		if (error != 0)
+			break;
+		sc->cardinfo.f[fn].cur_blksize = val;
+		error = sdio_read_direct_sc(sc, 0, fbr_addr + 1, &val);
+		if (error != 0)
+			break;
+		sc->cardinfo.f[fn].cur_blksize |= (uint16_t)val << 8;
+		if (sc->cardinfo.f[fn].cur_blksize > sc->cardinfo.f[fn].max_blksize ||
+		    sc->cardinfo.f[fn].cur_blksize > 2048)
+			sc->cardinfo.f[fn].cur_blksize = 0;
 		sc->cardinfo.f[fn].retries = 0;
 		sc->cardinfo.f[fn].timeout = 5000;
 
@@ -1062,12 +1133,14 @@ sdiobregister(struct cam_periph *periph, void *arg)
 	}
 	sc->sdio_state = SDIO_STATE_DEAD;
 	sc->nb_state = NB_STATE_DEAD;
+	sx_init_flags(&sc->io_sx, "sdio card I/O", SX_RECURSE);
 	TASK_INIT(&sc->discover_task, 0, sdiobdiscover, periph);
 
 	/* Refcount until we are setup.  Can't block. */
 	error = cam_periph_hold(periph, PRIBIO);
 	if (error != 0) {
 		printf("%s: lost periph during registration!\n", __func__);
+		sx_destroy(&sc->io_sx);
 		free(sc, M_DEVBUF);
 		return(CAM_REQ_CMP_ERR);
 	}

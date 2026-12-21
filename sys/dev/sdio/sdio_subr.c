@@ -60,6 +60,7 @@
 #include <sys/systm.h>
 #include <sys/bus.h>
 #include <sys/endian.h>
+#include <sys/time.h>
 
 #include <dev/mmc/mmcreg.h>
 
@@ -67,6 +68,18 @@
 #include <dev/sdio/sdio_subr.h>
 
 #include "sdio_if.h"
+
+void
+sdio_claim_host(struct sdio_func *f)
+{
+	SDIO_CLAIM_HOST(device_get_parent(f->dev));
+}
+
+void
+sdio_release_host(struct sdio_func *f)
+{
+	SDIO_RELEASE_HOST(device_get_parent(f->dev));
+}
 
 /* Works on F0. */
 static int
@@ -97,17 +110,52 @@ sdio_set_bool_for_func(device_t dev, uint32_t addr, uint8_t fn, bool enable)
 int
 sdio_enable_func(struct sdio_func *f)
 {
+	device_t pdev = device_get_parent(f->dev);
+	sbintime_t deadline;
+	uint8_t enabled, ready, mask;
+	int error;
 
-	return (sdio_set_bool_for_func(f->dev, SD_IO_CCCR_FN_ENABLE,
-	    f->fn, true));
+	if (f->fn == 0 || f->fn > 7)
+		return (EINVAL);
+	mask = 1U << f->fn;
+	sdio_claim_host(f);
+	error = SDIO_READ_DIRECT(pdev, 0, SD_IO_CCCR_FN_ENABLE, &enabled);
+	if (error != 0)
+		goto out;
+	if ((enabled & mask) == 0) {
+		error = SDIO_WRITE_DIRECT(pdev, 0, SD_IO_CCCR_FN_ENABLE, enabled | mask);
+		if (error != 0)
+			goto out;
+	}
+	deadline = sbinuptime() + SBT_1MS * MAX(1U, f->timeout);
+	for (;;) {
+		error = SDIO_READ_DIRECT(pdev, 0, SD_IO_CCCR_FN_READY, &ready);
+		if (error != 0 || (ready & mask) != 0)
+			break;
+		if (sbinuptime() >= deadline) {
+			error = ETIMEDOUT;
+			break;
+		}
+		pause("sdioen", MAX(1, hz / 100));
+	}
+	if (error != 0 && (enabled & mask) == 0)
+		(void)SDIO_WRITE_DIRECT(pdev, 0, SD_IO_CCCR_FN_ENABLE, enabled);
+out:
+	sdio_release_host(f);
+	return (error);
 }
 
 int
 sdio_disable_func(struct sdio_func *f)
 {
+	int error;
 
-	return (sdio_set_bool_for_func(f->dev, SD_IO_CCCR_FN_ENABLE,
-	    f->fn, false));
+	if (f->fn == 0 || f->fn > 7)
+		return (EINVAL);
+	sdio_claim_host(f);
+	error = sdio_set_bool_for_func(f->dev, SD_IO_CCCR_FN_ENABLE, f->fn, false);
+	sdio_release_host(f);
+	return (error);
 }
 
 int
@@ -116,9 +164,9 @@ sdio_set_block_size(struct sdio_func *f, uint16_t bs)
 	device_t pdev;
 	int error;
 	uint32_t addr;
-	uint16_t v;
+	uint8_t previous[2], actual[2];
 
-	if (bs > f->max_blksize)
+	if (f->fn > 7 || bs == 0 || bs > 2048 || bs > f->max_blksize)
 		return (EOPNOTSUPP);
 
 	if (!sdio_get_support_multiblk(f->dev))
@@ -126,16 +174,60 @@ sdio_set_block_size(struct sdio_func *f, uint16_t bs)
 
 	pdev = device_get_parent(f->dev);
 	addr = SD_IO_FBR_START * f->fn + SD_IO_FBR_IOBLKSZ;
-	v = htole16(bs);
+	sdio_claim_host(f);
+	error = SDIO_READ_DIRECT(pdev, 0, addr, &previous[0]);
+	if (error == 0)
+		error = SDIO_READ_DIRECT(pdev, 0, addr + 1, &previous[1]);
+	if (error != 0)
+		goto out;
 	/* Always write through F0. */
-	error = SDIO_WRITE_DIRECT(pdev, 0, addr, v & 0xff);
+	error = SDIO_WRITE_DIRECT(pdev, 0, addr, bs & 0xff);
 	if (error == 0)
 		error = SDIO_WRITE_DIRECT(pdev, 0, addr + 1,
-		    (v >> 8) & 0xff);
+		    bs >> 8);
+	if (error == 0)
+		error = SDIO_READ_DIRECT(pdev, 0, addr, &actual[0]);
+	if (error == 0)
+		error = SDIO_READ_DIRECT(pdev, 0, addr + 1, &actual[1]);
+	if (error == 0 && le16dec(actual) != bs)
+		error = EIO;
 	if (error == 0)
 		f->cur_blksize = bs;
+	else {
+		int restore = SDIO_WRITE_DIRECT(pdev, 0, addr, previous[0]);
 
+		if (SDIO_WRITE_DIRECT(pdev, 0, addr + 1, previous[1]) != 0 ||
+		    restore != 0 ||
+		    SDIO_READ_DIRECT(pdev, 0, addr, &actual[0]) != 0 ||
+		    SDIO_READ_DIRECT(pdev, 0, addr + 1, &actual[1]) != 0 ||
+		    memcmp(previous, actual, sizeof(previous)) != 0)
+			f->cur_blksize = 0;
+		else
+			f->cur_blksize = le16dec(previous);
+	}
+out:
+	sdio_release_host(f);
 	return (error);
+}
+
+int
+sdio_read_multi(struct sdio_func *f, uint32_t addr, void *buffer,
+    size_t size, bool increment)
+{
+	if (size > UINT32_MAX)
+		return (EINVAL);
+	return (SDIO_READ_EXTENDED(device_get_parent(f->dev), f->fn, addr,
+	    size, buffer, increment));
+}
+
+int
+sdio_write_multi(struct sdio_func *f, uint32_t addr, const void *buffer,
+    size_t size, bool increment)
+{
+	if (size > UINT32_MAX)
+		return (EINVAL);
+	return (SDIO_WRITE_EXTENDED(device_get_parent(f->dev), f->fn, addr,
+	    size, __DECONST(void *, buffer), increment));
 }
 
 uint8_t
@@ -172,8 +264,7 @@ sdio_read_2(struct sdio_func *f, uint32_t addr, int *err)
 	int error;
 	uint16_t v;
 
-	error = SDIO_READ_EXTENDED(device_get_parent(f->dev), f->fn, addr,
-	    sizeof(v), (uint8_t *)&v, true);
+	error = sdio_read_multi(f, addr, &v, sizeof(v), true);
 	if (error) {
 		if (err != NULL)
 			*err = error;
@@ -190,8 +281,8 @@ sdio_write_2(struct sdio_func *f, uint32_t addr, uint16_t val, int *err)
 {
 	int error;
 
-	error = SDIO_WRITE_EXTENDED(device_get_parent(f->dev), f->fn, addr,
-	    sizeof(val), (uint8_t *)&val, true);
+	val = htole16(val);
+	error = sdio_write_multi(f, addr, &val, sizeof(val), true);
 	if (err != NULL)
 		*err = error;
 }
@@ -202,8 +293,7 @@ sdio_read_4(struct sdio_func *f, uint32_t addr, int *err)
 	int error;
 	uint32_t v;
 
-	error = SDIO_READ_EXTENDED(device_get_parent(f->dev), f->fn, addr,
-	    sizeof(v), (uint8_t *)&v, true);
+	error = sdio_read_multi(f, addr, &v, sizeof(v), true);
 	if (error) {
 		if (err != NULL)
 			*err = error;
@@ -220,8 +310,8 @@ sdio_write_4(struct sdio_func *f, uint32_t addr, uint32_t val, int *err)
 {
 	int error;
 
-	error = SDIO_WRITE_EXTENDED(device_get_parent(f->dev), f->fn, addr,
-	    sizeof(val), (uint8_t *)&val, true);
+	val = htole32(val);
+	error = sdio_write_multi(f, addr, &val, sizeof(val), true);
 	if (err != NULL)
 		*err = error;
 }

@@ -1690,6 +1690,7 @@ enum ieee80211_elemid_ext {
 	IEEE80211_ELEMID_EXT_EHT_OPER			= 106,
 	IEEE80211_ELEMID_EXT_MULTI_LINK			= 107,
 	IEEE80211_ELEMID_EXT_EHT_CAPA			= 108,
+	IEEE80211_ELEMID_EXT_TID_TO_LINK_MAPPING		= 109,
 	/* Other extension IDs are not decoded here. */
 };
 

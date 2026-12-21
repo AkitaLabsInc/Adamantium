@@ -28,7 +28,13 @@
  */
 
 #include <sys/types.h>
+#ifdef _KERNEL
 #include <sys/systm.h>
+#else
+#include <assert.h>
+#include <string.h>
+#include <strings.h>
+#endif
 #include <opencrypto/gfmult.h>
 #include <opencrypto/gmac.h>
 
@@ -67,7 +73,11 @@ AES_GMAC_Reinit(void *ctx, const uint8_t *iv, u_int ivlen)
 	struct aes_gmac_ctx *agc;
 
 	agc = ctx;
+#ifdef _KERNEL
 	KASSERT(ivlen <= sizeof agc->counter, ("passed ivlen too large!"));
+#else
+	assert(ivlen <= sizeof agc->counter);
+#endif
 	memset(agc->counter, 0, sizeof(agc->counter));
 	bcopy(iv, agc->counter, ivlen);
 	agc->counter[GMAC_BLOCK_LEN - 1] = 1;

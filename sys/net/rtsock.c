@@ -2189,28 +2189,13 @@ rt_ieee80211msg(struct ifnet *ifp, int what, void *data, size_t data_len)
 
 	m = rt_makeifannouncemsg(ifp, RTM_IEEE80211, what, &info, NULL);
 	if (m != NULL) {
-		/*
-		 * Append the ieee80211 data.  Try to stick it in the
-		 * mbuf containing the ifannounce msg; otherwise allocate
-		 * a new mbuf and append.
-		 *
-		 * NB: we assume m is a single mbuf.
-		 */
-		if (data_len > M_TRAILINGSPACE(m)) {
-			struct mbuf *n = m_get(M_NOWAIT, MT_DATA);
-			if (n == NULL) {
-				m_freem(m);
-				return;
-			}
-			bcopy(data, mtod(n, void *), data_len);
-			n->m_len = data_len;
-			m->m_next = n;
-		} else if (data_len > 0) {
-			bcopy(data, mtod(m, u_int8_t *) + m->m_len, data_len);
-			m->m_len += data_len;
+		/* Authentication frames and association IEs can exceed one mbuf. */
+		if (data_len > UINT16_MAX -
+		    mtod(m, struct if_announcemsghdr *)->ifan_msglen ||
+		    (data_len != 0 && !m_append(m, data_len, data))) {
+			m_freem(m);
+			return;
 		}
-		if (m->m_flags & M_PKTHDR)
-			m->m_pkthdr.len += data_len;
 		mtod(m, struct if_announcemsghdr *)->ifan_msglen += data_len;
 		rt_dispatch(m, AF_UNSPEC);
 	}

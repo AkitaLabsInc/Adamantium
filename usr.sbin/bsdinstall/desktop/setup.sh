@@ -182,6 +182,10 @@ install_vm_manager()
 install_vm_manager || fail 'vm-bhyve desktop manager installation failed'
 
 extra_failed=0
+# An installed system has no separate firmware selection step.
+if [ -z "$target" ]; then
+	in_target /usr/sbin/fwget -q pci usb || extra_failed=1
+fi
 for package in wireshark reticulum socat "$python_flavor-pyserial" \
     "$python_flavor-meshcore_cli" "$python_flavor-pipx"; do
 	install_packages "$package" || extra_failed=1

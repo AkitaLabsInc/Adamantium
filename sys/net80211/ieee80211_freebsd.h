@@ -583,6 +583,20 @@ struct ieee80211_join_event {
 	uint8_t		iev_addr[6];
 };
 
+/* RTM_IEEE80211_ASSOC/REASSOC may append response IEs after the MAC. */
+struct ieee80211_assoc_event {
+	uint8_t		iev_addr[6];
+	uint16_t	iev_ies_len;
+	uint8_t		iev_ies[];
+};
+
+struct ieee80211_assoc_reject_event {
+	uint8_t		iev_addr[6];
+	uint16_t	iev_status;
+	uint16_t	iev_ies_len;
+	uint8_t		iev_ies[];
+};
+
 struct ieee80211_leave_event {
 	uint8_t		iev_addr[6];
 };
@@ -666,6 +680,7 @@ struct ieee80211_radio_event {
 #define	RTM_IEEE80211_RADIO	116	/* RF kill switch state change */
 #define	RTM_IEEE80211_STA_SAE	117	/* external station SAE authentication */
 #define	RTM_IEEE80211_STA_SAE_RX	118	/* authentication frame for supplicant */
+#define	RTM_IEEE80211_ASSOC_REJECT	119	/* station association rejected */
 
 struct ieee80211_sae_event {
 	uint32_t generation;

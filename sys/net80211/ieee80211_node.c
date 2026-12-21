@@ -989,7 +989,8 @@ ieee80211_sta_join(struct ieee80211vap *vap, struct ieee80211_channel *chan,
 			(void)ieee80211_pmf_parse_rsn(rsn, rsn[1] + 2, &peer);
 		if (band6 && (!ieee80211_pmf_6ghz_match(&local, &peer) ||
 		    (local.akm_mask != IEEE80211_KEYMGMT_RSN_SAE &&
-		    local.akm_mask != IEEE80211_KEYMGMT_RSN_802_1X_SHA256) ||
+		    local.akm_mask != IEEE80211_KEYMGMT_RSN_802_1X_SHA256 &&
+		    local.akm_mask != IEEE80211_KEYMGMT_RSN_OWE) ||
 		    (local.akm_mask == IEEE80211_KEYMGMT_RSN_SAE &&
 		    (!ic->ic_sta_sae || !local_h2e ||
 		    !rsnxe_h2e(se->se_ies.data, se->se_ies.len)))))
@@ -1339,6 +1340,8 @@ node_cleanup(struct ieee80211_node *ni)
 		    "power save mode off, %u sta's in ps mode", vap->iv_ps_sta);
 	}
 	ieee80211_he_node_cleanup(ni);
+	IEEE80211_FREE(ni->ni_assoc_event, M_80211_NODE_IE);
+	ni->ni_assoc_event = NULL;
 	/* Advertised HE data must not survive a node's association cleanup. */
 	ni->ni_ies.hecap_ie = NULL;
 	ni->ni_ies.heoper_ie = NULL;

@@ -1,8 +1,8 @@
 /*-
  * SPDX-License-Identifier: BSD-2-Clause
- * Protected management frame primitives. BIP-CMAC uses the existing
- * rijndael block implementation with the CMAC final-block construction
- * specified by RFC 4493 and NIST SP 800-38B.
+ * Protected management frame primitives using the existing Rijndael
+ * and GMAC implementations. CMAC follows NIST SP 800-38B, and GMAC
+ * follows SP 800-38D with the 802.11 management-frame AAD and nonce.
  */
 #include <sys/param.h>
 #include <sys/endian.h>
@@ -15,6 +15,7 @@
 #include <net80211/ieee80211.h>
 #include <net80211/ieee80211_pmf.h>
 #include <crypto/rijndael/rijndael.h>
+#include <opencrypto/gmac.h>
 
 #define CMAC_BLOCK 16
 #define MGT_HDRLEN 24
@@ -97,18 +98,24 @@ cmac_double(uint8_t *block)
 }
 
 static void
-bip_mic(const uint8_t *key, size_t keylen, const uint8_t *frame, size_t len,
-    uint8_t *mic)
+bip_aad(const uint8_t *frame, uint8_t aad[20])
+{
+	aad[0] = frame[0];
+	aad[1] = frame[1] & ~(IEEE80211_FC1_RETRY | IEEE80211_FC1_PWR_MGT |
+	    IEEE80211_FC1_MORE_DATA);
+	memcpy(aad + 2, frame + 4, 18);
+}
+
+static void
+bip_cmac_mic(const uint8_t *key, size_t keylen, const uint8_t *frame,
+    size_t len, uint8_t *mic)
 {
 	struct cmac_state s = {0};
 	uint8_t aad[20], subkey[CMAC_BLOCK] = {0}, zero[CMAC_BLOCK] = {0};
 	size_t miclen = keylen == 16 ? 8 : 16;
 
 	rijndael_set_key(&s.aes, key, keylen * 8);
-	aad[0] = frame[0];
-	aad[1] = frame[1] & ~(IEEE80211_FC1_RETRY | IEEE80211_FC1_PWR_MGT |
-	    IEEE80211_FC1_MORE_DATA);
-	memcpy(aad + 2, frame + 4, 18);
+	bip_aad(frame, aad);
 	cmac_update(&s, aad, sizeof(aad));
 	cmac_update(&s, frame + MGT_HDRLEN, len - MGT_HDRLEN - miclen);
 	cmac_update(&s, zero, miclen);
@@ -127,6 +134,63 @@ bip_mic(const uint8_t *key, size_t keylen, const uint8_t *frame, size_t len,
 	explicit_bzero(subkey, sizeof(subkey));
 }
 
+static void
+bip_gmac_mic(const uint8_t *key, size_t keylen, const uint8_t *frame,
+    size_t len, uint8_t *mic)
+{
+	struct aes_gmac_ctx ctx;
+	uint8_t aad[20], nonce[12], block[GMAC_BLOCK_LEN];
+	const uint8_t zero[GMAC_BLOCK_LEN] = {0};
+	const uint8_t *body = frame + MGT_HDRLEN;
+	const uint8_t *ipn = frame + len - GMAC_DIGEST_LEN - 6;
+	size_t remaining = len - MGT_HDRLEN - GMAC_DIGEST_LEN;
+	size_t whole;
+
+	memcpy(nonce, frame + 10, 6);
+	for (unsigned int i = 0; i < 6; i++)
+		nonce[6 + i] = ipn[5 - i];
+	AES_GMAC_Init(&ctx);
+	AES_GMAC_Setkey(&ctx, key, keylen);
+	AES_GMAC_Reinit(&ctx, nonce, sizeof(nonce));
+	bip_aad(frame, aad);
+	/*
+	 * GHASH pads partial updates, so keep the AAD and body contiguous
+	 * across the first two blocks. Every accepted robust frame has at
+	 * least two body bytes and the ten-byte MMIE prefix before the MIC.
+	 */
+	AES_GMAC_Update(&ctx, aad, GMAC_BLOCK_LEN);
+	memcpy(block, aad + GMAC_BLOCK_LEN, 4);
+	memcpy(block + 4, body, 12);
+	AES_GMAC_Update(&ctx, block, sizeof(block));
+	body += 12;
+	remaining -= 12;
+	whole = rounddown(remaining, GMAC_BLOCK_LEN);
+	AES_GMAC_Update(&ctx, body, whole);
+	remaining -= whole;
+	if (remaining != 0) {
+		memset(block, 0, sizeof(block));
+		memcpy(block, body + whole, remaining);
+		AES_GMAC_Update(&ctx, block, sizeof(block));
+	}
+	/* The entire 16-byte MIC is zeroed in the authenticated data. */
+	AES_GMAC_Update(&ctx, zero, sizeof(zero));
+	memset(block, 0, sizeof(block));
+	be64enc(block, (uint64_t)(sizeof(aad) + len - MGT_HDRLEN) * 8);
+	AES_GMAC_Update(&ctx, block, sizeof(block));
+	AES_GMAC_Final(mic, &ctx);
+	explicit_bzero(&ctx, sizeof(ctx));
+}
+
+static void
+bip_mic(uint8_t cipher, const uint8_t *key, size_t keylen,
+    const uint8_t *frame, size_t len, uint8_t *mic)
+{
+	if (cipher == RSN_CSE_BIP_GMAC_128 || cipher == RSN_CSE_BIP_GMAC_256)
+		bip_gmac_mic(key, keylen, frame, len, mic);
+	else
+		bip_cmac_mic(key, keylen, frame, len, mic);
+}
+
 static bool
 group_frame(const uint8_t *frame, size_t len)
 {
@@ -136,21 +200,23 @@ group_frame(const uint8_t *frame, size_t len)
 	    ieee80211_pmf_robust(frame, len));
 }
 
-static size_t
-mmie_len(size_t keylen)
+size_t
+ieee80211_bip_mmie_len(uint8_t cipher)
 {
-	return (keylen == 16 ? IEEE80211_BIP_MMIE_128 :
-	    keylen == 32 ? IEEE80211_BIP_MMIE_256 : 0);
+	if (cipher == RSN_CSE_BIP_CMAC_128)
+		return (IEEE80211_BIP_MMIE_128);
+	return (ieee80211_bip_keylen(cipher) != 0 ? IEEE80211_BIP_MMIE_256 : 0);
 }
 
 bool
-ieee80211_bip_sign(const uint8_t *key, size_t keylen, uint16_t id, uint64_t ipn,
-    uint8_t *frame, size_t *len, size_t capacity)
+ieee80211_bip_sign_cipher(uint8_t cipher, const uint8_t *key, size_t keylen,
+    uint16_t id, uint64_t ipn, uint8_t *frame, size_t *len, size_t capacity)
 {
-	size_t mmie = mmie_len(keylen);
+	size_t mmie = ieee80211_bip_mmie_len(cipher);
 	uint8_t mic[CMAC_BLOCK], *p;
 
 	if (key == NULL || frame == NULL || len == NULL || mmie == 0 ||
+	    keylen != ieee80211_bip_keylen(cipher) ||
 	    id < IEEE80211_IGTK_FIRST || id >= IEEE80211_IGTK_FIRST + IEEE80211_IGTK_COUNT ||
 	    ipn == 0 || ipn > IEEE80211_BIP_IPN_MAX || *len > capacity ||
 	    mmie > capacity - *len || !group_frame(frame, *len))
@@ -162,9 +228,39 @@ ieee80211_bip_sign(const uint8_t *key, size_t keylen, uint16_t id, uint64_t ipn,
 	for (unsigned int i = 0; i < 6; i++)
 		p[4 + i] = ipn >> (8 * i);
 	*len += mmie;
-	bip_mic(key, keylen, frame, *len, mic);
+	bip_mic(cipher, key, keylen, frame, *len, mic);
 	memcpy(p + 10, mic, mmie - 10);
 	explicit_bzero(mic, sizeof(mic));
+	return (true);
+}
+
+bool
+ieee80211_bip_sign(const uint8_t *key, size_t keylen, uint16_t id, uint64_t ipn,
+    uint8_t *frame, size_t *len, size_t capacity)
+{
+	return (ieee80211_bip_sign_cipher(keylen == 16 ? RSN_CSE_BIP_CMAC_128 :
+	    RSN_CSE_BIP_CMAC_256, key, keylen, id, ipn, frame, len, capacity));
+}
+
+bool
+ieee80211_bip_install_cipher(struct ieee80211_bip_key *key, uint8_t cipher,
+    const uint8_t *data, size_t len, uint64_t ipn)
+{
+	if (key == NULL || data == NULL || len == 0 ||
+	    len != ieee80211_bip_keylen(cipher) ||
+	    ipn > IEEE80211_BIP_IPN_MAX)
+		return (false);
+	if (key->cipher == cipher && key->keylen == len &&
+	    timingsafe_bcmp(key->key, data, len) == 0) {
+		/* A retransmitted key install must never lower the replay floor. */
+		key->rx_ipn = MAX(key->rx_ipn, ipn);
+		return (true);
+	}
+	explicit_bzero(key, sizeof(*key));
+	key->cipher = cipher;
+	memcpy(key->key, data, len);
+	key->keylen = len;
+	key->rx_ipn = ipn;
 	return (true);
 }
 
@@ -172,19 +268,8 @@ bool
 ieee80211_bip_install(struct ieee80211_bip_key *key, const uint8_t *data,
     size_t len, uint64_t ipn)
 {
-	if (key == NULL || data == NULL || mmie_len(len) == 0 ||
-	    ipn > IEEE80211_BIP_IPN_MAX)
-		return (false);
-	if (key->keylen == len && timingsafe_bcmp(key->key, data, len) == 0) {
-		/* A retransmitted key install must never lower the replay floor. */
-		key->rx_ipn = MAX(key->rx_ipn, ipn);
-		return (true);
-	}
-	explicit_bzero(key, sizeof(*key));
-	memcpy(key->key, data, len);
-	key->keylen = len;
-	key->rx_ipn = ipn;
-	return (true);
+	return (ieee80211_bip_install_cipher(key, len == 16 ?
+	    RSN_CSE_BIP_CMAC_128 : RSN_CSE_BIP_CMAC_256, data, len, ipn));
 }
 
 bool
@@ -197,7 +282,9 @@ ieee80211_bip_verify(struct ieee80211_bip_key *key, uint16_t id,
 	const uint8_t *p;
 	bool valid;
 
-	if (key == NULL || frame == NULL || (mmie = mmie_len(key->keylen)) == 0 ||
+	if (key == NULL || frame == NULL ||
+	    (mmie = ieee80211_bip_mmie_len(key->cipher)) == 0 ||
+	    key->keylen != ieee80211_bip_keylen(key->cipher) ||
 	    id < IEEE80211_IGTK_FIRST || id >= IEEE80211_IGTK_FIRST + IEEE80211_IGTK_COUNT ||
 	    len < MGT_HDRLEN + 2 + mmie || !group_frame(frame, len))
 		return (false);
@@ -208,7 +295,7 @@ ieee80211_bip_verify(struct ieee80211_bip_key *key, uint16_t id,
 		ipn |= (uint64_t)p[4 + i] << (8 * i);
 	if (ipn <= key->rx_ipn)
 		return (false);
-	bip_mic(key->key, key->keylen, frame, len, mic);
+	bip_mic(key->cipher, key->key, key->keylen, frame, len, mic);
 	valid = timingsafe_bcmp(mic, p + 10, mmie - 10) == 0;
 	explicit_bzero(mic, sizeof(mic));
 	if (valid)

@@ -837,8 +837,17 @@ ieee80211_notify_node_join(struct ieee80211_node *ni, int newassoc)
 	    (ni == vap->iv_bss) ? "bss " : "");
 
 	if (ni == vap->iv_bss) {
-		notify_macaddr(ifp, newassoc ?
-		    RTM_IEEE80211_ASSOC : RTM_IEEE80211_REASSOC, ni->ni_bssid);
+		int op = newassoc ? RTM_IEEE80211_ASSOC : RTM_IEEE80211_REASSOC;
+		struct ieee80211_assoc_event *event = ni->ni_assoc_event;
+
+		if (event != NULL) {
+			ni->ni_assoc_event = NULL;
+			rt_ieee80211msg(ifp, op, event,
+			    sizeof(*event) + event->iev_ies_len);
+			IEEE80211_FREE(event, M_80211_NODE_IE);
+		} else {
+			notify_macaddr(ifp, op, ni->ni_bssid);
+		}
 		if_link_state_change(ifp, LINK_STATE_UP);
 	} else {
 		notify_macaddr(ifp, newassoc ?
@@ -1081,6 +1090,28 @@ ieee80211_notify_sae_rx(struct ieee80211_node *ni, struct mbuf *m)
 	m_copydata(m, 0, len, event->frame);
 	CURVNET_SET_QUIET(ifp->if_vnet);
 	rt_ieee80211msg(ifp, RTM_IEEE80211_STA_SAE_RX, event, sizeof(*event) + len);
+	CURVNET_RESTORE();
+	free(event, M_TEMP);
+}
+
+void
+ieee80211_notify_assoc_reject(struct ieee80211_node *ni, uint16_t status,
+    const uint8_t *ies, size_t len)
+{
+	struct ieee80211_assoc_reject_event *event;
+	struct ifnet *ifp = ni->ni_vap->iv_ifp;
+
+	if (len > IEEE80211_MAX_LEN)
+		return;
+	event = malloc(sizeof(*event) + len, M_TEMP, M_NOWAIT | M_ZERO);
+	if (event == NULL)
+		return;
+	IEEE80211_ADDR_COPY(event->iev_addr, ni->ni_bssid);
+	event->iev_status = status;
+	event->iev_ies_len = len;
+	memcpy(event->iev_ies, ies, len);
+	CURVNET_SET_QUIET(ifp->if_vnet);
+	rt_ieee80211msg(ifp, RTM_IEEE80211_ASSOC_REJECT, event, sizeof(*event) + len);
 	CURVNET_RESTORE();
 	free(event, M_TEMP);
 }

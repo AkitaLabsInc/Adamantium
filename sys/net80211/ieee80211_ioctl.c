@@ -792,9 +792,10 @@ ieee80211_ioctl_gettxparams(struct ieee80211vap *vap,
 }
 
 static int
-ieee80211_ioctl_getdevcaps(struct ieee80211com *ic,
+ieee80211_ioctl_getdevcaps(struct ieee80211vap *vap,
 	const struct ieee80211req *ireq)
 {
+	struct ieee80211com *ic = vap->iv_ic;
 	struct ieee80211_devcaps_req *dc;
 	struct ieee80211req_chaninfo *ci;
 	int maxchans, error;
@@ -818,6 +819,10 @@ ieee80211_ioctl_getdevcaps(struct ieee80211com *ic,
 	 * ciphers.
 	 */
 	dc->dc_cryptocaps = ic->ic_cryptocaps | ic->ic_sw_cryptocaps;
+	if (vap->iv_opmode == IEEE80211_M_STA)
+		dc->dc_cryptocaps |= IEEE80211_CRYPTO_BIP_CMAC_128 |
+		    IEEE80211_CRYPTO_BIP_CMAC_256 | IEEE80211_CRYPTO_BIP_GMAC_128 |
+		    IEEE80211_CRYPTO_BIP_GMAC_256;
 	dc->dc_htcaps = ic->ic_htcaps;
 	dc->dc_vhtcaps = ic->ic_vht_cap.vht_cap_info;
 	ci = &dc->dc_chaninfo;
@@ -1222,7 +1227,7 @@ ieee80211_ioctl_get80211(struct ieee80211vap *vap, u_long cmd,
 		ireq->i_val = (vap->iv_flags_ext & IEEE80211_FEXT_DOTD) != 0;
 		break;
 	case IEEE80211_IOC_DEVCAPS:
-		error = ieee80211_ioctl_getdevcaps(ic, ireq);
+		error = ieee80211_ioctl_getdevcaps(vap, ireq);
 		break;
 	case IEEE80211_IOC_HTPROTMODE:
 		ireq->i_val = vap->iv_htprotmode;
@@ -1291,6 +1296,9 @@ ieee80211_ioctl_get80211(struct ieee80211vap *vap, u_long cmd,
 		ireq->i_val = vap->iv_opmode == IEEE80211_M_STA &&
 		    ic->ic_check_6ghz != NULL &&
 		    (vap->iv_flags_ext & IEEE80211_FEXT_HE) != 0;
+		break;
+	case IEEE80211_IOC_STA_ASSOC_INFO:
+		ireq->i_val = vap->iv_opmode == IEEE80211_M_STA && ic->ic_sta_sae;
 		break;
 	case IEEE80211_IOC_VHTCONF:
 		ireq->i_val = vap->iv_vht_flags & IEEE80211_FVHT_MASK;

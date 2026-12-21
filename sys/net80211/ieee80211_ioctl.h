@@ -777,6 +777,7 @@ struct ieee80211req {
 #define	IEEE80211_IOC_STA_SAE_TX		212	/* SAE authentication frame */
 #define	IEEE80211_IOC_STA_SAE_STATUS	213	/* external SAE result */
 #define	IEEE80211_IOC_STA_6GHZ		214	/* secure managed 6 GHz STA */
+#define	IEEE80211_IOC_STA_ASSOC_INFO	215	/* association response IEs */
 
 #define IEEE80211_SAE_MAX_FRAME 2048
 struct ieee80211req_sae_frame {

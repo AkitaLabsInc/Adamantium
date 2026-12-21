@@ -53,6 +53,37 @@ test_multilink_s1g(void)
 	assert(ml.links == 6);
 	assert(ieee80211_mlo_parse_basic(fragmented, sizeof(fragmented) - 1, &ml) != 0);
 
+	struct net80211_mlo_ttlm map;
+	uint16_t tx[IEEE80211_MLO_TIDS] = {0}, rx[IEEE80211_MLO_TIDS] = {0};
+	uint8_t mapping[] = {IEEE80211_ELEMID_EXTFIELD, 5,
+	    IEEE80211_ELEMID_EXT_TID_TO_LINK_MAPPING,
+	    IEEE80211_TTLM_UPLINK, 1, 4, 0};
+	assert(ieee80211_mlo_parse_ttlm(mapping, sizeof(mapping), &map) == 0);
+	assert(map.direction == IEEE80211_TTLM_UPLINK && map.links[0] == 4);
+	assert(ieee80211_mlo_apply_ttlm(&map, 6, tx, rx) == 0);
+	assert(tx[0] == 4 && tx[1] == 6 && rx[0] == 6);
+	assert(ieee80211_mlo_active_valid(4, 6, tx, rx));
+	assert(!ieee80211_mlo_active_valid(2, 6, tx, rx));
+	assert(!ieee80211_mlo_active_valid(4, 2, tx, rx));
+	map.links[0] = 8;
+	assert(ieee80211_mlo_apply_ttlm(&map, 6, tx, rx) != 0 && tx[0] == 4);
+	uint8_t default_map[] = {IEEE80211_ELEMID_EXTFIELD, 2,
+	    IEEE80211_ELEMID_EXT_TID_TO_LINK_MAPPING, IEEE80211_TTLM_BOTH | IEEE80211_TTLM_DEFAULT};
+	assert(ieee80211_mlo_parse_ttlm(default_map, sizeof(default_map), &map) == 0);
+	assert(ieee80211_mlo_apply_ttlm(&map, 6, tx, rx) == 0 && tx[0] == 6 && rx[0] == 6);
+	uint8_t timed[] = {IEEE80211_ELEMID_EXTFIELD, 10,
+	    IEEE80211_ELEMID_EXT_TID_TO_LINK_MAPPING,
+	    IEEE80211_TTLM_BOTH | IEEE80211_TTLM_SWITCH_TIME | IEEE80211_TTLM_DURATION |
+	    IEEE80211_TTLM_SINGLE_OCTET, 0x81, 0x34, 0x12, 1, 2, 3, 2, 4};
+	assert(ieee80211_mlo_parse_ttlm(timed, sizeof(timed), &map) == 0);
+	assert(map.switch_time == 0x1234 && map.duration == 0x030201 &&
+	    map.links[0] == 2 && map.links[7] == 4);
+	assert(ieee80211_mlo_apply_ttlm(&map, 6, tx, rx) != 0);
+	for (size_t i = 0; i < sizeof(timed); i++)
+		assert(ieee80211_mlo_parse_ttlm(timed, i, &map) != 0);
+	mapping[6] = 0x80; /* Reserved link ID 15. */
+	assert(ieee80211_mlo_parse_ttlm(mapping, sizeof(mapping), &map) != 0);
+
 	uint8_t s1g[] = {
 	    IEEE80211_FC0_TYPE_EXT | IEEE80211_FC0_SUBTYPE_S1G_BEACON,
 	    7, 0, 0, 2, 1, 2, 3, 4, 5, 1, 2, 3, 4, 9,

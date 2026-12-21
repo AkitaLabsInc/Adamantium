@@ -15,6 +15,16 @@
 
 #define IEEE80211_MLO_LINKS 15
 #define IEEE80211_MLO_MAX_LENGTH 2048
+#define IEEE80211_MLO_TIDS 8
+#define IEEE80211_MLO_LINK_MASK ((1U << IEEE80211_MLO_LINKS) - 1)
+
+#define IEEE80211_TTLM_DOWNLINK 0
+#define IEEE80211_TTLM_UPLINK 1
+#define IEEE80211_TTLM_BOTH 2
+#define IEEE80211_TTLM_DEFAULT 0x04
+#define IEEE80211_TTLM_SWITCH_TIME 0x08
+#define IEEE80211_TTLM_DURATION 0x10
+#define IEEE80211_TTLM_SINGLE_OCTET 0x20
 
 struct net80211_mlo_link {
 	uint8_t addr[6];
@@ -26,6 +36,131 @@ struct net80211_mlo_basic {
 	uint16_t control, eml_cap, mld_cap, ext_mld_cap, links;
 	struct net80211_mlo_link profile[IEEE80211_MLO_LINKS];
 };
+
+struct net80211_mlo_ttlm {
+	uint16_t links[IEEE80211_MLO_TIDS];
+	uint16_t switch_time;
+	uint32_t duration;
+	uint8_t direction, present;
+	bool is_default, has_switch_time, has_duration;
+};
+
+/* Parse the optional fields in on-air order, including short link bitmaps. */
+static inline int
+ieee80211_mlo_parse_ttlm(const uint8_t *ie, size_t len,
+    struct net80211_mlo_ttlm *out)
+{
+	struct net80211_mlo_ttlm map = {0};
+	const uint8_t *p;
+	uint8_t control;
+	size_t left, width;
+
+	if (out == NULL)
+		return (EINVAL);
+	memset(out, 0, sizeof(*out));
+	if (ie == NULL || len < 4 || ie[0] != IEEE80211_ELEMID_EXTFIELD ||
+	    ie[2] != IEEE80211_ELEMID_EXT_TID_TO_LINK_MAPPING ||
+	    (size_t)ie[1] + 2 != len)
+		return (EINVAL);
+	control = ie[3];
+	map.direction = control & 3;
+	if (map.direction == 3 || (control & 0xc0) != 0)
+		return (EINVAL);
+	map.is_default = (control & IEEE80211_TTLM_DEFAULT) != 0;
+	map.has_switch_time = (control & IEEE80211_TTLM_SWITCH_TIME) != 0;
+	map.has_duration = (control & IEEE80211_TTLM_DURATION) != 0;
+	p = ie + 4;
+	left = len - 4;
+	if (!map.is_default) {
+		if (left == 0 || *p == 0)
+			return (EINVAL);
+		map.present = *p++;
+		left--;
+	}
+	if (map.has_switch_time) {
+		if (left < 2)
+			return (EMSGSIZE);
+		map.switch_time = le16dec(p);
+		p += 2;
+		left -= 2;
+	}
+	if (map.has_duration) {
+		if (left < 3)
+			return (EMSGSIZE);
+		map.duration = le16dec(p) | (uint32_t)p[2] << 16;
+		p += 3;
+		left -= 3;
+	}
+	width = (control & IEEE80211_TTLM_SINGLE_OCTET) != 0 ? 1 : 2;
+	for (unsigned int tid = 0; tid < IEEE80211_MLO_TIDS; tid++) {
+		if ((map.present & (1U << tid)) == 0)
+			continue;
+		if (left < width)
+			return (EMSGSIZE);
+		map.links[tid] = width == 1 ? *p : le16dec(p);
+		if (map.links[tid] == 0 || (map.links[tid] & ~IEEE80211_MLO_LINK_MASK) != 0)
+			return (EINVAL);
+		p += width;
+		left -= width;
+	}
+	if (left != 0)
+		return (EINVAL);
+	*out = map;
+	return (0);
+}
+
+/*
+ * Apply an immediately effective negotiated map to the setup links. Preserve
+ * omitted TIDs and reject the entire operation if any TID would lose its
+ * usable link. Timed advertisements must first be synchronized to the TSF.
+ */
+static inline int
+ieee80211_mlo_apply_ttlm(const struct net80211_mlo_ttlm *map,
+    uint16_t setup, uint16_t uplink[IEEE80211_MLO_TIDS],
+    uint16_t downlink[IEEE80211_MLO_TIDS])
+{
+	uint16_t tx[IEEE80211_MLO_TIDS], rx[IEEE80211_MLO_TIDS];
+
+	if (map == NULL || setup == 0 || (setup & ~IEEE80211_MLO_LINK_MASK) != 0 ||
+	    map->direction > IEEE80211_TTLM_BOTH || map->has_switch_time ||
+	    map->has_duration)
+		return (EINVAL);
+	for (unsigned int tid = 0; tid < IEEE80211_MLO_TIDS; tid++) {
+		uint16_t links = map->is_default ? setup : map->links[tid];
+
+		if ((links & ~setup) != 0)
+			return (EINVAL);
+		tx[tid] = uplink[tid] != 0 ? uplink[tid] : setup;
+		rx[tid] = downlink[tid] != 0 ? downlink[tid] : setup;
+		if (links != 0) {
+			if (map->direction != IEEE80211_TTLM_DOWNLINK)
+				tx[tid] = links;
+			if (map->direction != IEEE80211_TTLM_UPLINK)
+				rx[tid] = links;
+		}
+		if (((tx[tid] | rx[tid]) & ~setup) != 0 ||
+		    tx[tid] == 0 || rx[tid] == 0)
+			return (EINVAL);
+	}
+	memcpy(uplink, tx, sizeof(tx));
+	memcpy(downlink, rx, sizeof(rx));
+	return (0);
+}
+
+/* A driver link switch must leave a usable transmit and receive path per TID. */
+static inline bool
+ieee80211_mlo_active_valid(uint16_t active, uint16_t usable,
+    const uint16_t uplink[IEEE80211_MLO_TIDS],
+    const uint16_t downlink[IEEE80211_MLO_TIDS])
+{
+	if (active == 0 || (active & ~usable) != 0 ||
+	    (usable & ~IEEE80211_MLO_LINK_MASK) != 0)
+		return (false);
+	for (unsigned int tid = 0; tid < IEEE80211_MLO_TIDS; tid++)
+		if ((active & uplink[tid]) == 0 || (active & downlink[tid]) == 0)
+			return (false);
+	return (true);
+}
 
 static inline bool
 ieee80211_mlo_addr_valid(const uint8_t *addr)

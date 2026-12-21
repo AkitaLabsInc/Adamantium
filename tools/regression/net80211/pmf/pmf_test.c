@@ -24,6 +24,21 @@ main(void)
 		0x63,0x93,0x1f,0x08,0xde,0x39,0x82,0x4c,
 		0xe3,0xb0,0xe7,0xce,0xb4,0xd2,0x02,0x4e
 	};
+	/* Independently generated using AES-GCM with empty plaintext and
+	 * the 802.11 BIP nonce and complete masked frame as associated data. */
+	static const uint8_t gmac[2][2][16] = {
+		{
+			{0xd4,0x3c,0xb4,0x6c,0x1e,0x0c,0x6f,0x0d,
+			    0x66,0x96,0xc2,0x77,0x25,0x20,0xd8,0x06},
+			{0x02,0x59,0x5c,0x08,0x8e,0xf7,0xeb,0x2d,
+			    0xa7,0xfc,0xef,0xe9,0x55,0x9c,0x34,0x58},
+		}, {
+			{0xcb,0xbb,0xd5,0xba,0x36,0x2a,0x26,0x98,
+			    0xd5,0x23,0x5a,0xec,0x75,0xee,0xe1,0xf2},
+			{0x80,0x3e,0xf1,0x45,0x22,0x99,0xea,0x83,
+			    0x85,0xbb,0xf7,0xa8,0x5e,0x3d,0xc5,0x73},
+		},
+	};
 	uint8_t rsn[] = {48,26,1,0, 0,0x0f,0xac,4, 1,0,0,0x0f,0xac,4,
 	    1,0,0,0x0f,0xac,8, 0xc0,0,0,0, 0,0x0f,0xac,6};
 	struct ieee80211_pmf_rsn info, selected;
@@ -58,6 +73,37 @@ main(void)
 		assert(!ieee80211_bip_sign(data, size, 4, IEEE80211_BIP_IPN_MAX + 1,
 		    packet, &len, sizeof(packet)));
 	}
+	for (unsigned int extra = 0; extra < 2; extra++) {
+		for (unsigned int k = 0; k < 2; k++) {
+			uint8_t cipher = k == 0 ? RSN_CSE_BIP_GMAC_128 : RSN_CSE_BIP_GMAC_256;
+			size_t size = (k + 1) * 16;
+
+			memset(&key, 0, sizeof(key));
+			assert(ieee80211_bip_install_cipher(&key, cipher, data, size, 0));
+			memcpy(packet, frame, sizeof(frame));
+			len = sizeof(frame);
+			if (extra != 0) {
+				for (unsigned int i = 1; i <= 21; i++)
+					packet[len++] = i;
+			}
+			assert(ieee80211_bip_sign_cipher(cipher, data, size, 4, ipn,
+			    packet, &len, sizeof(packet)));
+			assert(memcmp(packet + len - 16, gmac[extra][k], 16) == 0);
+			memcpy(changed, packet, len);
+			changed[24] ^= 1;
+			assert(!ieee80211_bip_verify(&key, 4, changed, len));
+			memcpy(changed, packet, len);
+			changed[len - 22] ^= 1; /* IPN is part of both the nonce and AAD. */
+			assert(!ieee80211_bip_verify(&key, 4, changed, len));
+			assert(key.rx_ipn == 0);
+			assert(!ieee80211_bip_verify(&key, 5, packet, len));
+			packet[1] ^= 0x38;
+			assert(ieee80211_bip_verify(&key, 4, packet, len));
+			assert(ieee80211_bip_install_cipher(&key, cipher, data, size, 0));
+			assert(key.rx_ipn == ipn && !ieee80211_bip_verify(&key, 4, packet, len));
+			assert(!ieee80211_bip_install_cipher(&key, cipher, data, 20, 0));
+		}
+	}
 	assert(ieee80211_pmf_parse_rsn(rsn, sizeof(rsn), &info));
 	assert(info.secure_6ghz && info.secure_pairwise && info.group_management_cipher == 6);
 	selected = info;
@@ -70,9 +116,13 @@ main(void)
 	assert(ieee80211_pmf_parse_rsn(rsn, sizeof(rsn), &info) && info.secure_6ghz);
 	assert(!ieee80211_pmf_6ghz_match(&selected, &info));
 	rsn[13] = 4;
-	rsn[27] = 11; /* GMAC needs a separate native BIP implementation. */
+	rsn[27] = RSN_CSE_BIP_GMAC_128;
 	assert(ieee80211_pmf_parse_rsn(rsn, sizeof(rsn), &info) && info.secure_6ghz);
-	assert(!ieee80211_pmf_6ghz_match(&info, &info));
+	assert(ieee80211_pmf_6ghz_match(&info, &info));
+	assert(!ieee80211_pmf_6ghz_match(&selected, &info));
+	rsn[27] = RSN_CSE_BIP_GMAC_256;
+	assert(ieee80211_pmf_parse_rsn(rsn, sizeof(rsn), &info) && info.secure_6ghz);
+	assert(ieee80211_pmf_6ghz_match(&info, &info));
 	rsn[27] = 6;
 	rsn[19] = 2; /* WPA2 PSK */
 	assert(ieee80211_pmf_parse_rsn(rsn, sizeof(rsn), &info) && !info.secure_6ghz);
@@ -90,6 +140,6 @@ main(void)
 	assert(!ieee80211_pmf_robust(packet, sizeof(frame)));
 	packet[24] = IEEE80211_ACTION_CAT_SA_QUERY;
 	assert(ieee80211_pmf_robust(packet, sizeof(frame)));
-	puts("BIP-CMAC-128/256 interoperability vectors, replay and 6 GHz RSN validation passed");
+	puts("BIP-CMAC and BIP-GMAC 128/256 vectors, replay and 6 GHz RSN validation passed");
 	return (0);
 }

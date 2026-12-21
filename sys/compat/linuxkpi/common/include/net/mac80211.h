@@ -859,6 +859,7 @@ struct ieee80211_vif {
 	uint8_t				hw_queue[IEEE80211_NUM_ACS];
 	uint16_t			active_links;
 	uint16_t			valid_links;
+	uint16_t			dormant_links;
 	struct ieee80211_vif		*mbssid_tx_vif;
 
 /* #ifdef CONFIG_MAC80211_DEBUGFS */	/* Do not change structure depending on compile-time option. */
@@ -2636,15 +2637,17 @@ ieee80211_get_eht_iftype_cap_vif(const struct ieee80211_supported_band *band,
 static inline uint32_t
 ieee80211_vif_usable_links(const struct ieee80211_vif *vif)
 {
-	IMPROVE("MLO usable links likely are not just valid");
-	return (vif->valid_links);
+	return (vif->valid_links & ~vif->dormant_links);
 }
 
 static inline bool
 ieee80211_vif_link_active(const struct ieee80211_vif *vif, uint8_t link_id)
 {
+	if (link_id >= IEEE80211_MLD_MAX_NUM_LINKS)
+		return (false);
 	if (ieee80211_vif_is_mld(vif))
-		return (vif->active_links & BIT(link_id));
+		return ((vif->active_links & ieee80211_vif_usable_links(vif) &
+		    BIT(link_id)) != 0);
 	return (link_id == 0);
 }
 
@@ -2652,6 +2655,10 @@ static inline void
 ieee80211_set_active_links_async(struct ieee80211_vif *vif,
     uint32_t new_active_links)
 {
+	if ((!ieee80211_vif_is_mld(vif) && new_active_links == BIT(0)) ||
+	    new_active_links == vif->active_links)
+		return;
+	/* Actual link changes require net80211 multi-link channel ownership. */
 	TODO();
 }
 
@@ -2659,8 +2666,13 @@ static inline int
 ieee80211_set_active_links(struct ieee80211_vif *vif,
     uint32_t active_links)
 {
-	TODO();
-	return (-ENXIO);
+	if (!ieee80211_vif_is_mld(vif))
+		return (active_links == BIT(0) ? 0 : -EINVAL);
+	if (active_links == 0 || (active_links & ~ieee80211_vif_usable_links(vif)) != 0)
+		return (-EINVAL);
+	if (active_links == vif->active_links)
+		return (0);
+	return (-EOPNOTSUPP);
 }
 
 static inline void

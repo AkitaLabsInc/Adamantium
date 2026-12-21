@@ -71,8 +71,7 @@ ieee80211_pmf_associate(struct ieee80211_node *ni)
 		return (false);
 	if (negotiated && (!local.secure_pairwise ||
 	    local.group_management_cipher != peer.group_management_cipher ||
-	    (local.group_management_cipher != RSN_CSE_BIP_CMAC_128 &&
-	    local.group_management_cipher != RSN_CSE_BIP_CMAC_256)))
+	    ieee80211_bip_keylen(local.group_management_cipher) == 0))
 		return (false);
 
 	mtx_lock(&pmf->lock);
@@ -120,6 +119,13 @@ ieee80211_pmf_robust_mbuf(struct mbuf *m)
 	return (ieee80211_pmf_robust(header, len));
 }
 
+static const uint8_t bip_ciphers[] = {
+	[IEEE80211_CIPHER_BIP_CMAC_128] = RSN_CSE_BIP_CMAC_128,
+	[IEEE80211_CIPHER_BIP_CMAC_256] = RSN_CSE_BIP_CMAC_256,
+	[IEEE80211_CIPHER_BIP_GMAC_128] = RSN_CSE_BIP_GMAC_128,
+	[IEEE80211_CIPHER_BIP_GMAC_256] = RSN_CSE_BIP_GMAC_256,
+};
+
 int
 ieee80211_pmf_setkey(struct ieee80211vap *vap, const struct ieee80211req_key *ik)
 {
@@ -127,6 +133,7 @@ ieee80211_pmf_setkey(struct ieee80211vap *vap, const struct ieee80211req_key *ik
 	struct ieee80211_pmf_rsn local;
 	struct ieee80211_bip_key *key;
 	const uint8_t *ie;
+	uint8_t cipher;
 	size_t len;
 	bool valid = false;
 
@@ -138,20 +145,20 @@ ieee80211_pmf_setkey(struct ieee80211vap *vap, const struct ieee80211req_key *ik
 	    (ik->ik_flags & (IEEE80211_KEY_XMIT | IEEE80211_KEY_NOREPLAY)) != 0 ||
 	    !IEEE80211_IS_MULTICAST(ik->ik_macaddr))
 		return (EINVAL);
-	len = ik->ik_type == IEEE80211_CIPHER_BIP_CMAC_128 ? 16 :
-	    ik->ik_type == IEEE80211_CIPHER_BIP_CMAC_256 ? 32 : 0;
+	cipher = ik->ik_type < nitems(bip_ciphers) ? bip_ciphers[ik->ik_type] : 0;
+	len = ieee80211_bip_keylen(cipher);
 	if (len == 0 || ik->ik_keylen != len || ik->ik_keyrsc > IEEE80211_BIP_IPN_MAX)
 		return (EINVAL);
 	IEEE80211_LOCK(vap->iv_ic);
 	ie = vap->iv_rsn_ie;
 	if (ie != NULL && ieee80211_pmf_parse_rsn(ie, ie[1] + 2, &local) &&
-	    local.group_management_cipher == (len == 16 ? RSN_CSE_BIP_CMAC_128 :
-	    RSN_CSE_BIP_CMAC_256)) {
+	    local.group_management_cipher == cipher) {
 		mtx_lock(&pmf->lock);
 		if (pmf->negotiated &&
 		    IEEE80211_ADDR_EQ(pmf->peer, vap->iv_bss->ni_bssid)) {
 			key = &pmf->igtk[ik->ik_keyix - IEEE80211_IGTK_FIRST];
-			valid = ieee80211_bip_install(key, ik->ik_keydata, len, ik->ik_keyrsc);
+			valid = ieee80211_bip_install_cipher(key, cipher,
+			    ik->ik_keydata, len, ik->ik_keyrsc);
 		}
 		mtx_unlock(&pmf->lock);
 	}
@@ -174,8 +181,12 @@ ieee80211_pmf_getkey(struct ieee80211vap *vap, struct ieee80211req_key *ik, bool
 	if (key->keylen == 0) {
 		error = ENOENT;
 	} else {
-		ik->ik_type = key->keylen == 16 ? IEEE80211_CIPHER_BIP_CMAC_128 :
-		    IEEE80211_CIPHER_BIP_CMAC_256;
+		for (unsigned int i = 0; i < nitems(bip_ciphers); i++) {
+			if (bip_ciphers[i] == key->cipher) {
+				ik->ik_type = i;
+				break;
+			}
+		}
 		ik->ik_flags = IEEE80211_KEY_RECV | IEEE80211_KEY_GROUP;
 		ik->ik_keylen = key->keylen;
 		memset(ik->ik_macaddr, 0xff, IEEE80211_ADDR_LEN);
@@ -226,8 +237,7 @@ ieee80211_pmf_group_rx(struct ieee80211_node *ni, struct mbuf *m)
 		for (unsigned int i = 0; i < IEEE80211_IGTK_COUNT; i++) {
 			key = &pmf->igtk[i];
 			if (ieee80211_bip_verify(key, IEEE80211_IGTK_FIRST + i, frame, len)) {
-				trim = key->keylen == 16 ? IEEE80211_BIP_MMIE_128 :
-				    IEEE80211_BIP_MMIE_256;
+				trim = ieee80211_bip_mmie_len(key->cipher);
 				break;
 			}
 		}

@@ -29,6 +29,7 @@ struct ieee80211_pmf_rsn {
 
 struct ieee80211_bip_key {
 	uint8_t key[32];
+	uint8_t cipher;
 	size_t keylen;
 	uint64_t rx_ipn;
 };
@@ -44,6 +45,12 @@ bool ieee80211_bip_sign(const uint8_t *, size_t, uint16_t, uint64_t,
 bool ieee80211_bip_verify(struct ieee80211_bip_key *, uint16_t,
     const uint8_t *, size_t);
 bool ieee80211_bip_install(struct ieee80211_bip_key *, const uint8_t *, size_t, uint64_t);
+size_t ieee80211_bip_keylen(uint8_t);
+size_t ieee80211_bip_mmie_len(uint8_t);
+bool ieee80211_bip_sign_cipher(uint8_t, const uint8_t *, size_t, uint16_t,
+    uint64_t, uint8_t *, size_t *, size_t);
+bool ieee80211_bip_install_cipher(struct ieee80211_bip_key *, uint8_t,
+    const uint8_t *, size_t, uint64_t);
 
 #ifdef _KERNEL
 #include <sys/_mutex.h>

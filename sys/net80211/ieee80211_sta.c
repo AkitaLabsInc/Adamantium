@@ -406,6 +406,8 @@ sta_newstate(struct ieee80211vap *vap, enum ieee80211_state nstate, int arg)
 		switch (ostate) {
 		case IEEE80211_S_AUTH:
 		case IEEE80211_S_ASSOC:
+			IEEE80211_FREE(ni->ni_assoc_event, M_80211_NODE_IE);
+			ni->ni_assoc_event = NULL;
 			IEEE80211_SEND_MGMT(ni,
 			    IEEE80211_FC0_SUBTYPE_ASSOC_REQ, 0);
 			break;
@@ -1845,6 +1847,8 @@ sta_recv_mgmt(struct ieee80211_node *ni, struct mbuf *m0, int subtype,
 	case IEEE80211_FC0_SUBTYPE_REASSOC_RESP: {
 		uint16_t capinfo, associd;
 		uint16_t status;
+		const uint8_t *response_ies;
+		struct ieee80211_assoc_event *event = NULL;
 		const uint8_t *hecap, *heoper, *he6cap, *ehtcap, *ehtoper;
 		size_t hecap_len, heoper_len, he6cap_len, ehtcap_len, ehtoper_len;
 		bool he_bad, eht_bad, band6;
@@ -1867,11 +1871,16 @@ sta_recv_mgmt(struct ieee80211_node *ni, struct mbuf *m0, int subtype,
 		 */
 		IEEE80211_VERIFY_LENGTH(efrm - frm, 6, return);
 		ni = vap->iv_bss;
+		if (!IEEE80211_ADDR_EQ(wh->i_addr1, vap->iv_myaddr) ||
+		    !IEEE80211_ADDR_EQ(wh->i_addr2, ni->ni_bssid) ||
+		    !IEEE80211_ADDR_EQ(wh->i_addr3, ni->ni_bssid))
+			return;
 		capinfo = le16toh(*(uint16_t *)frm);
 		frm += 2;
 		status = le16toh(*(uint16_t *)frm);
 		frm += 2;
 		if (status != IEEE80211_STATUS_SUCCESS) {
+			ieee80211_notify_assoc_reject(ni, status, frm + 2, efrm - frm - 2);
 			ieee80211_he_node_cleanup(ni);
 			/*
 			 * See ieee80211_tx_mgt_cb() for state handling.  This
@@ -1886,6 +1895,7 @@ sta_recv_mgmt(struct ieee80211_node *ni, struct mbuf *m0, int subtype,
 		}
 		associd = le16toh(*(uint16_t *)frm);
 		frm += 2;
+		response_ies = frm;
 
 		rates = xrates = wme = htcap = htinfo = NULL;
 		vhtcap = vhtopmode = NULL;
@@ -1967,6 +1977,8 @@ sta_recv_mgmt(struct ieee80211_node *ni, struct mbuf *m0, int subtype,
 			frm += frm[1] + 2;
 		}
 
+		if (frm != efrm)
+			return;
 		if (band6 && rates == NULL)
 			rates = __DECONST(uint8_t *, ieee80211_6ghz_rates);
 		IEEE80211_VERIFY_ELEMENT(rates, IEEE80211_RATE_MAXSIZE, return);
@@ -2109,7 +2121,35 @@ sta_recv_mgmt(struct ieee80211_node *ni, struct mbuf *m0, int subtype,
 			ieee80211_new_state(vap, IEEE80211_S_SCAN, 0);
 			break;
 		}
-		ieee80211_new_state(vap, IEEE80211_S_RUN, subtype);
+		/* Publish the response with its corresponding association event
+		 * after the driver has entered RUN. This includes OWE DH parameters
+		 * and RSN/PMKID data required by the supplicant. */
+		if (efrm - response_ies <= IEEE80211_MAX_LEN) {
+			size_t len = efrm - response_ies;
+
+			event = IEEE80211_MALLOC(sizeof(*event) + len, M_80211_NODE_IE,
+			    IEEE80211_M_NOWAIT);
+			if (event != NULL) {
+				IEEE80211_ADDR_COPY(event->iev_addr, ni->ni_bssid);
+				event->iev_ies_len = len;
+				memcpy(event->iev_ies, response_ies, len);
+			}
+		}
+		IEEE80211_LOCK(ic);
+		if (vap->iv_state == IEEE80211_S_ASSOC && vap->iv_bss == ni) {
+			int error;
+
+			IEEE80211_FREE(ni->ni_assoc_event, M_80211_NODE_IE);
+			ni->ni_assoc_event = event;
+			event = NULL;
+			error = ieee80211_new_state_locked(vap, IEEE80211_S_RUN, subtype);
+			if (error != 0 && error != EINPROGRESS) {
+				event = ni->ni_assoc_event;
+				ni->ni_assoc_event = NULL;
+			}
+		}
+		IEEE80211_UNLOCK(ic);
+		IEEE80211_FREE(event, M_80211_NODE_IE);
 		break;
 	}
 

@@ -230,6 +230,7 @@ struct ieee80211_node {
 	uint32_t		ni_jointime;	/* time of join (secs) */
 	uint32_t		*ni_challenge;	/* shared-key challenge */
 	struct ieee80211_ies	ni_ies;		/* captured ie's */
+	struct ieee80211_assoc_event *ni_assoc_event; /* pending STA response */
 						/* tx seq per-tid */
 	ieee80211_seq		ni_txseqs[IEEE80211_TID_SIZE];
 						/* rx seq previous per-tid*/

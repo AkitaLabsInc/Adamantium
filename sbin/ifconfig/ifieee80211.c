@@ -3929,6 +3929,7 @@ ie_ext_name(uint8_t ext_elemid)
 	case IEEE80211_ELEMID_EXT_EHT_OPER:		return " EHTOPER";
 	case IEEE80211_ELEMID_EXT_EHT_CAPA:		return " EHTCAP";
 	case IEEE80211_ELEMID_EXT_MULTI_LINK:		return " MULTILINK";
+	case IEEE80211_ELEMID_EXT_TID_TO_LINK_MAPPING:	return " TTLM";
 	}
 	snprintf(iename_buf, sizeof(iename_buf), " ELEMID_EXT_%d",
 	    ext_elemid & 0xff);
@@ -4011,8 +4012,35 @@ printexties(if_ctx *ctx, const u_int8_t *vp, size_t available, unsigned int maxc
 			if (ml.reporting_link != 0xff)
 				printf(" link=%u", ml.reporting_link);
 			printf(" links=%#x", ml.links);
-			if (verbose)
+			if (verbose) {
 				printf(" eml=%#x mldcap=%#x", ml.eml_cap, ml.mld_cap);
+				for (unsigned int i = 0; i < IEEE80211_MLO_LINKS; i++)
+					if (ml.profile[i].has_addr)
+						printf(" link%u=%s%s", i,
+						    ether_ntoa((const struct ether_addr *)ml.profile[i].addr),
+						    ml.profile[i].complete ? "(complete)" : "");
+			}
+		} else if (verbose)
+			printie(ctx, ie_ext_name(vp[2]), vp, 2 + vp[1], maxcols);
+		else
+			printf("%s", ie_ext_name(vp[2]));
+		break;
+	}
+	case IEEE80211_ELEMID_EXT_TID_TO_LINK_MAPPING: {
+		struct net80211_mlo_ttlm map;
+		static const char *const directions[] = {"downlink", "uplink", "both"};
+
+		if (ieee80211_mlo_parse_ttlm(vp, vp[1] + 2, &map) == 0) {
+			printf(" TTLM/%s%s", directions[map.direction],
+			    map.is_default ? "/default" : "");
+			if (map.has_switch_time)
+				printf(" switch=%uTU", map.switch_time);
+			if (map.has_duration)
+				printf(" duration=%uTU", map.duration);
+			if (verbose)
+				for (unsigned int tid = 0; tid < IEEE80211_MLO_TIDS; tid++)
+					if ((map.present & (1U << tid)) != 0)
+						printf(" tid%u=%#x", tid, map.links[tid]);
 		} else if (verbose)
 			printie(ctx, ie_ext_name(vp[2]), vp, 2 + vp[1], maxcols);
 		else

@@ -32,6 +32,18 @@
 INTERFACE sdio;
 
 #
+# Serialize a complete card transaction, including accesses to function zero.
+# Individual read/write methods may be called while the host is claimed.
+#
+METHOD void claim_host {
+	device_t dev;
+};
+
+METHOD void release_host {
+	device_t dev;
+};
+
+#
 # READ DIRECT (1byte)
 #
 METHOD int read_direct {

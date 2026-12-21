@@ -454,6 +454,7 @@ lkpi_80211_radio_caps(SYSCTL_HANDLER_ARGS)
 	struct lkpi_vif *lvif = arg1;
 	struct lkpi_hw *lhw = LVIF_TO_VAP(lvif)->iv_ic->ic_softc;
 	struct wiphy *wiphy = LHW_TO_HW(lhw)->wiphy;
+	struct ieee80211_vif *vif = LVIF_TO_VIF(lvif);
 	struct ieee80211_supported_band *sband;
 	const struct ieee80211_sta_eht_cap *eht;
 	struct sbuf s;
@@ -483,7 +484,34 @@ lkpi_80211_radio_caps(SYSCTL_HANDLER_ARGS)
 		    ieee80211_get_he_iftype_cap(sband, NL80211_IFTYPE_STATION) != NULL,
 		    eht != NULL, eht != NULL && (eht->eht_cap_elem.phy_cap_info[0] &
 		    IEEE80211_EHT_PHY_CAP0_320MHZ_IN_6GHZ) != 0);
+		if (band == NL80211_BAND_S1GHZ && sband->s1g_cap.s1g) {
+			sbuf_printf(&s, "; S1G maximum %u MHz",
+			    ieee80211_s1g_max_width(sband->s1g_cap.cap[0]));
+			for (i = 0; i < sband->n_channels; i++) {
+				struct linuxkpi_ieee80211_channel *ch = &sband->channels[i];
+				uint8_t widths = linuxkpi_cfg80211_s1g_widths(wiphy, ch, 0);
+				uint8_t tx = linuxkpi_cfg80211_s1g_widths(wiphy, ch,
+				    IEEE80211_CHAN_NO_IR);
+
+				sbuf_printf(&s, "\n  S1G channel %u, %u kHz, max %d dBm; widths",
+				    ch->hw_value, ieee80211_channel_to_khz(ch), ch->max_power);
+				for (unsigned int width = 1; width <= 16; width *= 2)
+					if (widths & width)
+						sbuf_printf(&s, " %u", width);
+				if (widths == 0)
+					sbuf_printf(&s, " none");
+				sbuf_printf(&s, "; initiate");
+				for (unsigned int width = 1; width <= 16; width *= 2)
+					if (tx & width)
+						sbuf_printf(&s, " %u", width);
+				if (tx == 0)
+					sbuf_printf(&s, " none");
+			}
+		}
 	}
+	sbuf_printf(&s, "\nMLO hardware %d, setup links %#x, active links %#x, usable links %#x",
+	    !!(wiphy->flags & WIPHY_FLAG_SUPPORTS_MLO), vif->valid_links,
+	    vif->active_links, ieee80211_vif_usable_links(vif));
 	wiphy_unlock(wiphy);
 	error = sbuf_finish(&s);
 	sbuf_delete(&s);
@@ -10039,6 +10067,45 @@ linuxkpi_cfg80211_s1g_chandef(struct wiphy *wiphy, const uint8_t *ie, size_t len
 		return (false);
 	*out = cd;
 	return (true);
+}
+
+/*
+ * Enumerate widths for a driver's exact 1 MHz primary channel. Candidate
+ * centres are accepted only if every constituent channel is in its
+ * regional table and permitted by the requested regulatory flags.
+ */
+uint8_t
+linuxkpi_cfg80211_s1g_widths(struct wiphy *wiphy,
+    struct linuxkpi_ieee80211_channel *primary, uint32_t prohibited)
+{
+	static const enum nl80211_chan_width widths[] = { NL80211_CHAN_WIDTH_1,
+	    NL80211_CHAN_WIDTH_2, NL80211_CHAN_WIDTH_4, NL80211_CHAN_WIDTH_8,
+	    NL80211_CHAN_WIDTH_16 };
+	struct cfg80211_chan_def cd = { .chan = primary };
+	uint8_t result = 0;
+	int64_t frequency, center;
+
+	if (wiphy == NULL || primary == NULL || primary->band != NL80211_BAND_S1GHZ ||
+	    primary->freq_offset >= 1000)
+		return (0);
+	frequency = ieee80211_channel_to_khz(primary);
+	for (unsigned int i = 0; i < nitems(widths); i++) {
+		unsigned int width = 1U << i;
+
+		cd.width = widths[i];
+		for (unsigned int slot = 0; slot < width; slot++) {
+			center = frequency + (int64_t)(width - 1) * 500 - (int64_t)slot * 1000;
+			if (center < 750000 || center >= 1000000)
+				continue;
+			cd.center_freq1 = center / 1000;
+			cd.freq1_offset = center % 1000;
+			if (linuxkpi_cfg80211_chandef_usable(wiphy, &cd, prohibited)) {
+				result |= width;
+				break;
+			}
+		}
+	}
+	return (result);
 }
 
 uint32_t

@@ -17,9 +17,10 @@ SRCS=	aes-siv.c \
 	sha256-kdf.c \
 	sha256-prf.c \
 	sha256-tlsprf.c \
+	sha384-kdf.c \
 	sha384-prf.c \
 	sha384-tlsprf.c \
-	sha512.c
+	sha512-kdf.c
 .else
 SRCS=	crypto_internal.c \
 	random.c
