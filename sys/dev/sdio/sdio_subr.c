@@ -81,6 +81,22 @@ sdio_release_host(struct sdio_func *f)
 	SDIO_RELEASE_HOST(device_get_parent(f->dev));
 }
 
+int
+sdio_claim_irq(struct sdio_func *f, sdio_irq_handler_t *handler, void *arg)
+{
+	if (f->fn == 0 || f->fn > 7 || handler == NULL)
+		return (EINVAL);
+	return (SDIO_CLAIM_IRQ(device_get_parent(f->dev), f->fn, handler, arg));
+}
+
+int
+sdio_release_irq(struct sdio_func *f)
+{
+	if (f->fn == 0 || f->fn > 7)
+		return (EINVAL);
+	return (SDIO_RELEASE_IRQ(device_get_parent(f->dev), f->fn));
+}
+
 /* Works on F0. */
 static int
 sdio_set_bool_for_func(device_t dev, uint32_t addr, uint8_t fn, bool enable)

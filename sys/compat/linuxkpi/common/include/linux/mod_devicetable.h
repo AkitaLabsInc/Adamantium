@@ -98,6 +98,13 @@ struct x86_cpu_id {
 #define	X86_STEP_MAX		0xf
 #define	X86_FEATURE_ANY		0
 
+struct sdio_device_id {
+	uint8_t class;
+	uint16_t vendor;
+	uint16_t device;
+	kernel_ulong_t driver_data;
+};
+
 /* -----------------------------------------------------------------------------
  * USB
  */

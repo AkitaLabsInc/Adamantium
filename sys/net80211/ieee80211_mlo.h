@@ -162,6 +162,83 @@ ieee80211_mlo_active_valid(uint16_t active, uint16_t usable,
 	return (true);
 }
 
+/* Beacon/probe-response advertised mappings apply to both directions and
+ * all eight TIDs equally. An AP may advertise links we did not set up. */
+static inline int
+ieee80211_mlo_advertised_links(const struct net80211_mlo_ttlm *map,
+    uint16_t setup, uint16_t *links)
+{
+	uint16_t mask;
+
+	if (map == NULL || links == NULL || setup == 0 ||
+	    (setup & ~IEEE80211_MLO_LINK_MASK) != 0 || map->direction != IEEE80211_TTLM_BOTH)
+		return (EINVAL);
+	if (map->is_default)
+		mask = setup;
+	else {
+		if (map->present != 0xff || map->links[0] == 0 ||
+		    (map->links[0] & ~IEEE80211_MLO_LINK_MASK) != 0)
+			return (EINVAL);
+		for (unsigned int tid = 1; tid < IEEE80211_MLO_TIDS; tid++)
+			if (map->links[tid] != map->links[0])
+				return (EINVAL);
+		mask = setup & map->links[0];
+	}
+	if (mask == 0)
+		return (ENETUNREACH);
+	*links = mask;
+	return (0);
+}
+
+/* Mapping Switch Time is TSF bits 10..25, not an absolute timestamp.
+ * Use the timestamp of the beacon carrying the map. A large backwards
+ * distance may be an old announcement rather than a future switch. */
+static inline int
+ieee80211_mlo_switch_delay(const struct net80211_mlo_ttlm *map,
+    uint64_t beacon_tsf, uint64_t *delay_us)
+{
+	uint16_t delta;
+
+	if (map == NULL || delay_us == NULL || !map->has_switch_time)
+		return (EINVAL);
+	delta = (uint16_t)(map->switch_time - (uint16_t)(beacon_tsf >> 10));
+	if (delta >= 0x8000)
+		return (ESTALE);
+	*delay_us = delta == 0 ? 0 : (uint64_t)delta * 1024 - (beacon_tsf & 1023);
+	return (0);
+}
+
+/* Choose an active link set for a management transition. Every TID needs
+ * a usable path in both directions. Retain existing links when possible,
+ * then prefer the smallest set satisfying the hardware concurrency budget. */
+static inline uint16_t
+ieee80211_mlo_choose_active(uint16_t usable, uint16_t preferred, unsigned int limit,
+    const uint16_t uplink[IEEE80211_MLO_TIDS],
+    const uint16_t downlink[IEEE80211_MLO_TIDS])
+{
+	uint16_t best = 0;
+	unsigned int best_changes = IEEE80211_MLO_LINKS + 1, best_count = best_changes;
+
+	if (limit == 0 || (usable & ~IEEE80211_MLO_LINK_MASK) != 0)
+		return (0);
+	preferred &= usable;
+	for (uint16_t mask = usable; mask != 0; mask = (mask - 1) & usable) {
+		unsigned int count = __builtin_popcount(mask);
+		unsigned int changes = __builtin_popcount(mask ^ preferred);
+
+		if (count > limit || changes > best_changes ||
+		    (changes == best_changes && count >= best_count) ||
+		    !ieee80211_mlo_active_valid(mask, usable, uplink, downlink))
+			continue;
+		best = mask;
+		best_changes = changes;
+		best_count = count;
+		if (changes == 0)
+			break;
+	}
+	return (best);
+}
+
 static inline bool
 ieee80211_mlo_addr_valid(const uint8_t *addr)
 {

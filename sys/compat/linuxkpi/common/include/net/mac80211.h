@@ -860,6 +860,8 @@ struct ieee80211_vif {
 	uint16_t			active_links;
 	uint16_t			valid_links;
 	uint16_t			dormant_links;
+	uint16_t			suspended_links;
+	struct ieee80211_neg_ttlm	neg_ttlm;
 	struct ieee80211_vif		*mbssid_tx_vif;
 
 /* #ifdef CONFIG_MAC80211_DEBUGFS */	/* Do not change structure depending on compile-time option. */
@@ -1187,6 +1189,7 @@ void linuxkpi_ieee80211_txq_get_depth(struct ieee80211_txq *, unsigned long *,
 struct wireless_dev *linuxkpi_ieee80211_vif_to_wdev(struct ieee80211_vif *);
 void linuxkpi_ieee80211_connection_loss(struct ieee80211_vif *);
 void linuxkpi_ieee80211_beacon_loss(struct ieee80211_vif *);
+bool linuxkpi_ieee80211_mlo_active_valid(const struct ieee80211_vif *, uint16_t);
 struct sk_buff *linuxkpi_ieee80211_probereq_get(struct ieee80211_hw *,
     const uint8_t *, const uint8_t *, size_t, size_t);
 void linuxkpi_ieee80211_tx_status(struct ieee80211_hw *, struct sk_buff *);
@@ -2637,7 +2640,7 @@ ieee80211_get_eht_iftype_cap_vif(const struct ieee80211_supported_band *band,
 static inline uint32_t
 ieee80211_vif_usable_links(const struct ieee80211_vif *vif)
 {
-	return (vif->valid_links & ~vif->dormant_links);
+	return (vif->valid_links & ~(vif->dormant_links | vif->suspended_links));
 }
 
 static inline bool
@@ -2669,6 +2672,8 @@ ieee80211_set_active_links(struct ieee80211_vif *vif,
 	if (!ieee80211_vif_is_mld(vif))
 		return (active_links == BIT(0) ? 0 : -EINVAL);
 	if (active_links == 0 || (active_links & ~ieee80211_vif_usable_links(vif)) != 0)
+		return (-EINVAL);
+	if (!linuxkpi_ieee80211_mlo_active_valid(vif, active_links))
 		return (-EINVAL);
 	if (active_links == vif->active_links)
 		return (0);

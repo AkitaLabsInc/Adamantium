@@ -1722,6 +1722,7 @@ wpa_driver_bsd_add_scan_entry(struct wpa_scan_results *res,
 	struct wpa_scan_res *result, **tmp;
 	size_t extra_len;
 	u8 *pos;
+	const u8 *data = (const u8 *)(sr + 1);
 
 	extra_len = 2 + sr->isr_ssid_len;
 	extra_len += 2 + sr->isr_nrates;
@@ -1737,6 +1738,15 @@ wpa_driver_bsd_add_scan_entry(struct wpa_scan_results *res,
 	result->caps = sr->isr_capinfo;
 	result->qual = sr->isr_rssi;
 	result->noise = sr->isr_noise;
+#ifdef IEEE80211_IOC_SCAN_RESULTS_V2
+	data = (const u8 *)sr + sr->isr_ie_off;
+	if (sr->isr_ie_off >= sizeof(*sr) + sizeof(struct ieee80211req_scan_timing)) {
+		const struct ieee80211req_scan_timing *timing = (const void *)(sr + 1);
+
+		result->tsf = WPA_GET_LE64(timing->isrt_tsf);
+		result->age = WPA_GET_LE32(timing->isrt_age_ms);
+	}
+#endif
 
 #ifdef __FreeBSD__
 	/*
@@ -1753,7 +1763,7 @@ wpa_driver_bsd_add_scan_entry(struct wpa_scan_results *res,
 
 	*pos++ = WLAN_EID_SSID;
 	*pos++ = sr->isr_ssid_len;
-	os_memcpy(pos, sr + 1, sr->isr_ssid_len);
+	os_memcpy(pos, data, sr->isr_ssid_len);
 	pos += sr->isr_ssid_len;
 
 	/*
@@ -1770,10 +1780,10 @@ wpa_driver_bsd_add_scan_entry(struct wpa_scan_results *res,
 	*pos++ = sr->isr_erp;
 
 #if defined(__DragonFly__) || defined(__FreeBSD__) || defined(__FreeBSD_kernel__)
-	os_memcpy(pos, (u8 *)(sr + 1) + sr->isr_ssid_len + sr->isr_meshid_len,
+	os_memcpy(pos, data + sr->isr_ssid_len + sr->isr_meshid_len,
 		  sr->isr_ie_len);
 #else
-	os_memcpy(pos, (u8 *)(sr + 1) + sr->isr_ssid_len, sr->isr_ie_len);
+	os_memcpy(pos, data + sr->isr_ssid_len, sr->isr_ie_len);
 #endif
 	pos += sr->isr_ie_len;
 
@@ -1800,7 +1810,12 @@ wpa_driver_bsd_get_scan_results2(void *priv)
 	bool scan6 = get80211param(priv, IEEE80211_IOC_STA_6GHZ) == 1;
 #endif
 
-	len = get80211var(priv, IEEE80211_IOC_SCAN_RESULTS, buf, 24*1024);
+	len = -1;
+#ifdef IEEE80211_IOC_SCAN_RESULTS_V2
+	len = get80211var(priv, IEEE80211_IOC_SCAN_RESULTS_V2, buf, sizeof(buf));
+#endif
+	if (len < 0)
+		len = get80211var(priv, IEEE80211_IOC_SCAN_RESULTS, buf, sizeof(buf));
 	if (len < 0)
 		return NULL;
 
@@ -1811,16 +1826,23 @@ wpa_driver_bsd_get_scan_results2(void *priv)
 	pos = buf;
 	rest = len;
 	while (rest >= sizeof(struct ieee80211req_scan_result)) {
+		size_t offset = sizeof(*sr);
+
 		sr = (struct ieee80211req_scan_result *)pos;
 		if (sr->isr_len < sizeof(*sr) || sr->isr_len > rest ||
 		    sr->isr_nrates > sizeof(sr->isr_rates) || sr->isr_ssid_len > 32)
 			break;
+#ifdef IEEE80211_IOC_SCAN_RESULTS_V2
+		offset = sr->isr_ie_off;
+		if (offset < sizeof(*sr) || offset > sr->isr_len)
+			break;
+#endif
 #if defined(__DragonFly__) || defined(__FreeBSD__) || defined(__FreeBSD_kernel__)
 		if ((size_t)sr->isr_ssid_len + sr->isr_meshid_len + sr->isr_ie_len >
-		    sr->isr_len - sizeof(*sr))
+		    sr->isr_len - offset)
 			break;
 #else
-		if ((size_t)sr->isr_ssid_len + sr->isr_ie_len > sr->isr_len - sizeof(*sr))
+		if ((size_t)sr->isr_ssid_len + sr->isr_ie_len > sr->isr_len - offset)
 			break;
 #endif
 #if defined(__FreeBSD__) && defined(IEEE80211_CHAN_6GHZ)

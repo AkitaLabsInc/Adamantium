@@ -67,6 +67,7 @@
 #include <sys/types.h>
 #include <sys/kernel.h>
 #include <sys/bus.h>
+#include <sys/callout.h>
 #include <sys/endian.h>
 #include <sys/lock.h>
 #include <sys/malloc.h>
@@ -74,6 +75,8 @@
 #include <sys/mutex.h>
 #include <sys/sbuf.h>
 #include <sys/sx.h>
+#include <sys/taskqueue.h>
+#include <machine/atomic.h>
 
 #include <cam/cam.h>
 #include <cam/cam_ccb.h>
@@ -116,6 +119,14 @@ struct sdiob_softc {
 	union ccb			*ccb;
 	struct sx			io_sx;
 	struct task			discover_task;
+	struct callout			irq_callout;
+	struct task			irq_task;
+	struct {
+		sdio_irq_handler_t	*handler;
+		void			*arg;
+	} irq[8];
+	uint8_t				irq_mask;
+	volatile u_int			irq_invalid;
 
 	/* Newbus side. */
 	device_t			dev;	/* Ourselves. */
@@ -251,6 +262,119 @@ sdiob_write_direct(device_t dev, uint8_t fn, uint32_t addr, uint8_t val)
 {
 
 	return (sdio_rw_direct(dev, fn, addr, true, &val));
+}
+
+/* CAM SDIO hosts without an interrupt notification path can poll the
+ * standardized CCCR pending register. Never perform card I/O or invoke
+ * a driver from a callout. The sleepable worker holds the host claim. */
+static void
+sdiob_irq_tick(void *arg)
+{
+	struct sdiob_softc *sc = arg;
+
+	if (!atomic_load_acq_int(&sc->irq_invalid))
+		taskqueue_enqueue(taskqueue_thread, &sc->irq_task);
+}
+
+static void
+sdiob_irq_poll(void *arg, int pending __unused)
+{
+	struct sdiob_softc *sc = arg;
+	uint8_t status = 0;
+	int error;
+
+	sx_xlock(&sc->io_sx);
+	if (sc->irq_mask == 0 || atomic_load_acq_int(&sc->irq_invalid))
+		goto out;
+	error = sdiob_read_direct(sc->dev, 0, SD_IO_CCCR_INT_PENDING, &status);
+	if (error == 0) {
+		status &= sc->irq_mask;
+		for (unsigned int fn = 1; fn < nitems(sc->irq); fn++)
+			if ((status & (1U << fn)) != 0 && sc->irq[fn].handler != NULL &&
+			    !atomic_load_acq_int(&sc->irq_invalid))
+				sc->irq[fn].handler(&sc->cardinfo.f[fn], sc->irq[fn].arg);
+	}
+	if (sc->irq_mask != 0 && !atomic_load_acq_int(&sc->irq_invalid))
+		callout_reset_sbt(&sc->irq_callout, SBT_1MS * (error == 0 ? 1 : 10),
+		    0, sdiob_irq_tick, sc, 0);
+out:
+	sx_xunlock(&sc->io_sx);
+}
+
+static int
+sdiob_claim_irq(device_t dev, uint8_t fn, sdio_irq_handler_t *handler, void *arg)
+{
+	struct sdiob_softc *sc = device_get_softc(dev);
+	uint8_t previous, enabled, actual;
+	int error;
+
+	if (fn == 0 || fn >= sc->cardinfo.num_funcs || fn >= nitems(sc->irq) ||
+	    handler == NULL)
+		return (EINVAL);
+	sx_xlock(&sc->io_sx);
+	if (atomic_load_acq_int(&sc->irq_invalid)) {
+		error = ENXIO;
+		goto out;
+	}
+	if (sc->irq[fn].handler != NULL) {
+		error = EBUSY;
+		goto out;
+	}
+	error = sdiob_read_direct(dev, 0, SD_IO_CCCR_INT_ENABLE, &previous);
+	if (error != 0)
+		goto out;
+	enabled = sdio_irq_enable(previous, fn, true);
+	error = sdiob_write_direct(dev, 0, SD_IO_CCCR_INT_ENABLE, enabled);
+	if (error == 0)
+		error = sdiob_read_direct(dev, 0, SD_IO_CCCR_INT_ENABLE, &actual);
+	if (error == 0 && actual != enabled)
+		error = EIO;
+	if (error != 0) {
+		(void)sdiob_write_direct(dev, 0, SD_IO_CCCR_INT_ENABLE, previous);
+		goto out;
+	}
+	sc->irq[fn].handler = handler;
+	sc->irq[fn].arg = arg;
+	sc->irq_mask |= 1U << fn;
+	callout_reset_sbt(&sc->irq_callout, SBT_1MS, 0, sdiob_irq_tick, sc, 0);
+out:
+	sx_xunlock(&sc->io_sx);
+	return (error);
+}
+
+static int
+sdiob_release_irq(device_t dev, uint8_t fn)
+{
+	struct sdiob_softc *sc = device_get_softc(dev);
+	uint8_t enabled, actual;
+	int error;
+
+	if (fn == 0 || fn >= sc->cardinfo.num_funcs || fn >= nitems(sc->irq))
+		return (EINVAL);
+	sx_xlock(&sc->io_sx);
+	if (sc->irq[fn].handler == NULL) {
+		error = ENOENT;
+		goto out;
+	}
+	/* Unpublish the callback even if the removed card cannot be reached.
+	 * The host claim serializes this with an in-progress callback. */
+	sc->irq[fn].handler = NULL;
+	sc->irq[fn].arg = NULL;
+	sc->irq_mask &= ~(1U << fn);
+	if (sc->irq_mask == 0)
+		callout_stop(&sc->irq_callout);
+	error = sdiob_read_direct(dev, 0, SD_IO_CCCR_INT_ENABLE, &enabled);
+	if (error == 0) {
+		enabled = sdio_irq_enable(enabled, fn, false);
+		error = sdiob_write_direct(dev, 0, SD_IO_CCCR_INT_ENABLE, enabled);
+	}
+	if (error == 0)
+		error = sdiob_read_direct(dev, 0, SD_IO_CCCR_INT_ENABLE, &actual);
+	if (error == 0 && actual != enabled)
+		error = EIO;
+out:
+	sx_xunlock(&sc->io_sx);
+	return (error);
 }
 
 /*
@@ -419,7 +543,7 @@ sdiob_rw_extended_sc(struct sdiob_softc *sc, uint8_t fn, uint32_t addr,
 	 * the size is at least one block, then start doing blk transfers.
 	 */
 	while (sc->cardinfo.support_multiblk && blocksize != 0 &&
-	    size > 4 && size >= blocksize) {
+	    blocksize <= maxphys && size > 4 && size >= blocksize) {
 		b_count = size / blocksize;
 		KASSERT(b_count >= 1, ("%s: block count too small %u size %u "
 		    "cur_blksize %u\n", __func__, b_count, size,
@@ -428,8 +552,7 @@ sdiob_rw_extended_sc(struct sdiob_softc *sc, uint8_t fn, uint32_t addr,
 #ifdef __notyet__
 		/* XXX support inifinite transfer with b_count = 0. */
 #else
-		if (b_count > 511)
-			b_count = 511;
+		b_count = MIN(b_count, MIN(511, maxphys / blocksize));
 #endif
 		len = b_count * blocksize;
 		error = sdiob_rw_extended_cam(sc, fn, addr, wr, buffer, incaddr,
@@ -687,6 +810,8 @@ static device_method_t sdiob_methods[] = {
 	/* SDIO interface. */
 	DEVMETHOD(sdio_claim_host,	sdiob_claim_host),
 	DEVMETHOD(sdio_release_host,	sdiob_release_host),
+	DEVMETHOD(sdio_claim_irq,	sdiob_claim_irq),
+	DEVMETHOD(sdio_release_irq,	sdiob_release_irq),
 	DEVMETHOD(sdio_read_direct,	sdiob_read_direct),
 	DEVMETHOD(sdio_write_direct,	sdiob_write_direct),
 	DEVMETHOD(sdio_read_extended,	sdiob_read_extended),
@@ -1135,6 +1260,8 @@ sdiobregister(struct cam_periph *periph, void *arg)
 	sc->nb_state = NB_STATE_DEAD;
 	sx_init_flags(&sc->io_sx, "sdio card I/O", SX_RECURSE);
 	TASK_INIT(&sc->discover_task, 0, sdiobdiscover, periph);
+	callout_init(&sc->irq_callout, 1);
+	TASK_INIT(&sc->irq_task, 0, sdiob_irq_poll, sc);
 
 	/* Refcount until we are setup.  Can't block. */
 	error = cam_periph_hold(periph, PRIBIO);
@@ -1162,8 +1289,11 @@ sdiobregister(struct cam_periph *periph, void *arg)
 static void
 sdioboninvalidate(struct cam_periph *periph)
 {
+	struct sdiob_softc *sc = periph->softc;
 
 	CAM_DEBUG(periph->path, CAM_DEBUG_TRACE, ("%s:\n", __func__));
+	atomic_store_rel_int(&sc->irq_invalid, 1);
+	callout_stop(&sc->irq_callout);
 
 	return;
 }

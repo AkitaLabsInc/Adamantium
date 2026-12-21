@@ -28,6 +28,19 @@ sdio_cis_range(uint32_t address, uint32_t length)
 	    length <= end - address);
 }
 
+/* CCCR IENx bit zero enables the card-wide interrupt output. Preserve
+ * other functions' enables when registering or releasing one callback. */
+static inline uint8_t
+sdio_irq_enable(uint8_t value, unsigned int function, bool enable)
+{
+	if (function == 0 || function > 7)
+		return (value);
+	if (enable)
+		return (value | (1U << function) | 1U);
+	value &= ~(1U << function);
+	return ((value & 0xfe) != 0 ? value : value & ~1U);
+}
+
 /* R5 status occupies bits 15:8; bits 7:0 are the CMD52 read data. */
 static inline int
 sdio_r5_error(uint32_t response)

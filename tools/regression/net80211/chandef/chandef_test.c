@@ -51,6 +51,10 @@ test_channels(void)
 	CHECK(sdio_r5_error(R5_OUT_OF_RANGE) == EINVAL);
 	CHECK(sdio_r5_error(R5_ILLEGAL_COMMAND) == EOPNOTSUPP);
 	CHECK(sdio_r5_error(R5_ERROR) == EIO);
+	CHECK(sdio_irq_enable(0, 2, true) == 5);
+	CHECK(sdio_irq_enable(5, 1, true) == 7);
+	CHECK(sdio_irq_enable(7, 2, false) == 3);
+	CHECK(sdio_irq_enable(3, 1, false) == 0);
 
 	for (unsigned int i = 0; i < nitems(channels); i++) {
 		channels[i].center_freq = 5955 + i * 20;

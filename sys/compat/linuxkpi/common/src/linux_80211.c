@@ -70,6 +70,7 @@
 #include <net80211/ieee80211_radiotap.h>
 #include <net80211/ieee80211_vht.h>
 #include <net80211/ieee80211_he.h>
+#include <net80211/ieee80211_mlo.h>
 
 #define	LINUXKPI_NET80211
 #include <net/mac80211.h>
@@ -443,6 +444,24 @@ lkpi_80211_dump_stas(SYSCTL_HANDLER_ARGS)
 	return (0);
 }
 
+static void
+lkpi_mlo_link_maps(const struct ieee80211_vif *vif, uint16_t *tx, uint16_t *rx)
+{
+	for (unsigned int tid = 0; tid < IEEE80211_MLO_TIDS; tid++) {
+		tx[tid] = vif->neg_ttlm.uplink[tid] != 0 ? vif->neg_ttlm.uplink[tid] : vif->valid_links;
+		rx[tid] = vif->neg_ttlm.downlink[tid] != 0 ? vif->neg_ttlm.downlink[tid] : vif->valid_links;
+	}
+}
+
+bool
+linuxkpi_ieee80211_mlo_active_valid(const struct ieee80211_vif *vif, uint16_t mask)
+{
+	uint16_t tx[IEEE80211_MLO_TIDS], rx[IEEE80211_MLO_TIDS];
+
+	lkpi_mlo_link_maps(vif, tx, rx);
+	return (ieee80211_mlo_active_valid(mask, ieee80211_vif_usable_links(vif), tx, rx));
+}
+
 static int
 lkpi_80211_radio_caps(SYSCTL_HANDLER_ARGS)
 {
@@ -512,6 +531,17 @@ lkpi_80211_radio_caps(SYSCTL_HANDLER_ARGS)
 	sbuf_printf(&s, "\nMLO hardware %d, setup links %#x, active links %#x, usable links %#x",
 	    !!(wiphy->flags & WIPHY_FLAG_SUPPORTS_MLO), vif->valid_links,
 	    vif->active_links, ieee80211_vif_usable_links(vif));
+	if (vif->valid_links != 0) {
+		uint16_t tx[IEEE80211_MLO_TIDS], rx[IEEE80211_MLO_TIDS];
+		uint16_t single;
+
+		lkpi_mlo_link_maps(vif, tx, rx);
+		single = ieee80211_mlo_choose_active(ieee80211_vif_usable_links(vif),
+		    vif->active_links, 1, tx, rx);
+		sbuf_printf(&s, "; single-radio candidate %#x", single);
+		for (unsigned int tid = 0; tid < IEEE80211_MLO_TIDS; tid++)
+			sbuf_printf(&s, "\n  TID %u TX %#x RX %#x", tid, tx[tid], rx[tid]);
+	}
 	wiphy_unlock(wiphy);
 	error = sbuf_finish(&s);
 	sbuf_delete(&s);

@@ -65,6 +65,11 @@ test_multilink_s1g(void)
 	assert(ieee80211_mlo_active_valid(4, 6, tx, rx));
 	assert(!ieee80211_mlo_active_valid(2, 6, tx, rx));
 	assert(!ieee80211_mlo_active_valid(4, 2, tx, rx));
+	assert(ieee80211_mlo_choose_active(6, 2, 1, tx, rx) == 4);
+	tx[1] = 2;
+	assert(ieee80211_mlo_choose_active(6, 2, 1, tx, rx) == 0);
+	assert(ieee80211_mlo_choose_active(6, 2, 2, tx, rx) == 6);
+	tx[1] = 6;
 	map.links[0] = 8;
 	assert(ieee80211_mlo_apply_ttlm(&map, 6, tx, rx) != 0 && tx[0] == 4);
 	uint8_t default_map[] = {IEEE80211_ELEMID_EXTFIELD, 2,
@@ -78,6 +83,20 @@ test_multilink_s1g(void)
 	assert(ieee80211_mlo_parse_ttlm(timed, sizeof(timed), &map) == 0);
 	assert(map.switch_time == 0x1234 && map.duration == 0x030201 &&
 	    map.links[0] == 2 && map.links[7] == 4);
+	uint64_t delay;
+	uint16_t advertised;
+	assert(ieee80211_mlo_switch_delay(&map, (uint64_t)0x1232 << 10, &delay) == 0 &&
+	    delay == 2048);
+	assert(ieee80211_mlo_switch_delay(&map, (uint64_t)0x1235 << 10, &delay) == ESTALE);
+	assert(ieee80211_mlo_advertised_links(&map, 6, &advertised) != 0);
+	map.switch_time = 1;
+	assert(ieee80211_mlo_switch_delay(&map, (uint64_t)0xffff << 10, &delay) == 0 &&
+	    delay == 2048);
+	map.present = 0xff;
+	for (unsigned int tid = 0; tid < IEEE80211_MLO_TIDS; tid++)
+		map.links[tid] = 0x12;
+	assert(ieee80211_mlo_advertised_links(&map, 6, &advertised) == 0 && advertised == 2);
+	assert(ieee80211_mlo_advertised_links(&map, 4, &advertised) == ENETUNREACH);
 	assert(ieee80211_mlo_apply_ttlm(&map, 6, tx, rx) != 0);
 	for (size_t i = 0; i < sizeof(timed); i++)
 		assert(ieee80211_mlo_parse_ttlm(timed, i, &map) != 0);

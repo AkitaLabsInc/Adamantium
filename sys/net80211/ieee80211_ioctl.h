@@ -778,6 +778,7 @@ struct ieee80211req {
 #define	IEEE80211_IOC_STA_SAE_STATUS	213	/* external SAE result */
 #define	IEEE80211_IOC_STA_6GHZ		214	/* secure managed 6 GHz STA */
 #define	IEEE80211_IOC_STA_ASSOC_INFO	215	/* association response IEs */
+#define	IEEE80211_IOC_SCAN_RESULTS_V2	216	/* scan results with TSF and age */
 
 #define IEEE80211_SAE_MAX_FRAME 2048
 struct ieee80211req_sae_frame {
@@ -877,6 +878,13 @@ struct ieee80211req_scan_result {
 	uint8_t		isr_meshid_len;		/* MESH ID length */
 	/* variable length SSID, followed by variable length MESH ID,
 	  followed by IE data */
+};
+
+/* The V2 ioctl appends this extension before SSID/IE data and increases
+ * isr_ie_off accordingly. Both fields use little-endian byte encoding. */
+struct ieee80211req_scan_timing {
+	uint8_t		isrt_tsf[8];
+	uint8_t		isrt_age_ms[4];
 };
 
 /*

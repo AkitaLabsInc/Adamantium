@@ -28,6 +28,7 @@
 
 #include <sys/bus.h>
 #include <machine/bus.h>
+#include <dev/sdio/sdio_subr.h>
 
 INTERFACE sdio;
 
@@ -41,6 +42,22 @@ METHOD void claim_host {
 
 METHOD void release_host {
 	device_t dev;
+};
+
+#
+# Register a function interrupt callback. The host is claimed during the
+# callback, which runs in a sleepable context.
+#
+METHOD int claim_irq {
+	device_t dev;
+	uint8_t fn;
+	sdio_irq_handler_t *handler;
+	void *arg;
+};
+
+METHOD int release_irq {
+	device_t dev;
+	uint8_t fn;
 };
 
 #

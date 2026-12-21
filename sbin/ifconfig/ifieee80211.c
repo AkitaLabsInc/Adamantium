@@ -4220,6 +4220,42 @@ printbssidname(const struct ether_addr *n)
 }
 
 static void
+print_mlo_timing(const uint8_t *ies, size_t len,
+    const struct ieee80211req_scan_timing *timing)
+{
+	uint64_t tsf = le64dec(timing->isrt_tsf);
+	uint64_t age = le32dec(timing->isrt_age_ms);
+
+	printf(" age=%jums", (uintmax_t)age);
+	while (len >= 2 && (size_t)ies[1] + 2 <= len) {
+		size_t n = (size_t)ies[1] + 2;
+		struct net80211_mlo_ttlm map;
+		uint16_t links;
+		uint64_t delay;
+
+		if (ieee80211_mlo_parse_ttlm(ies, n, &map) == 0) {
+			if (ieee80211_mlo_advertised_links(&map, IEEE80211_MLO_LINK_MASK,
+			    &links) != 0) {
+				printf(" TTLM-invalid-advertisement");
+				goto next;
+			}
+			printf(" TTLM-advertised=%#x", links);
+			if (map.has_switch_time) {
+				if (ieee80211_mlo_switch_delay(&map, tsf, &delay) != 0)
+					printf(" switch-stale");
+				else if (delay > age * 1000)
+					printf(" switch-in=%juus", (uintmax_t)(delay - age * 1000));
+				else
+					printf(" switch-time-elapsed");
+			}
+		}
+next:
+		ies += n;
+		len -= n;
+	}
+}
+
+static void
 list_scan(if_ctx *ctx, bool scan6)
 {
 	uint8_t buf[24*1024];
@@ -4227,7 +4263,8 @@ list_scan(if_ctx *ctx, bool scan6)
 	const uint8_t *cp;
 	int len, idlen;
 
-	if (get80211len(ctx, IEEE80211_IOC_SCAN_RESULTS, buf, sizeof(buf), &len) < 0)
+	if (get80211len(ctx, IEEE80211_IOC_SCAN_RESULTS_V2, buf, sizeof(buf), &len) < 0 &&
+	    get80211len(ctx, IEEE80211_IOC_SCAN_RESULTS, buf, sizeof(buf), &len) < 0)
 		errx(1, "unable to get scan results");
 	if (len < (int)sizeof(struct ieee80211req_scan_result))
 		return;
@@ -4283,6 +4320,10 @@ list_scan(if_ctx *ctx, bool scan6)
 		);
 		printies(ctx, vp + sr->isr_ssid_len + sr->isr_meshid_len,
 		    sr->isr_ie_len, 24);
+		if (ctx->args->verbose && sr->isr_ie_off >= sizeof(*sr) +
+		    sizeof(struct ieee80211req_scan_timing))
+			print_mlo_timing(vp + sr->isr_ssid_len + sr->isr_meshid_len,
+			    sr->isr_ie_len, (const void *)(sr + 1));
 		if (sr->isr_freq >= 5935 && sr->isr_freq <= 7115)
 			printf(" 6GHz/%uMHz", sr->isr_freq);
 		printbssidname((const struct ether_addr *)sr->isr_bssid);

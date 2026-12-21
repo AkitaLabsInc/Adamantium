@@ -5,6 +5,7 @@
  * Run on two isolated wtap radios, with the AP already configured.
  */
 #include <sys/param.h>
+#include <sys/endian.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -17,6 +18,7 @@
 
 #include <err.h>
 #include <poll.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -32,6 +34,43 @@ set80211(int fd, const char *name, uint16_t type, uint16_t value,
 	strlcpy(req.i_name, name, sizeof(req.i_name));
 	if (ioctl(fd, SIOCS80211, &req) != 0)
 		err(1, "%s: SIOCS80211 type %u", name, type);
+}
+
+static void
+check_scan(int fd, const char *name, const char *ssid, bool timing)
+{
+	uint8_t buffer[24 * 1024];
+	struct ieee80211req req = { .i_type = timing ? IEEE80211_IOC_SCAN_RESULTS_V2 :
+	    IEEE80211_IOC_SCAN_RESULTS, .i_len = sizeof(buffer), .i_data = buffer };
+	size_t header = sizeof(struct ieee80211req_scan_result);
+
+	if (timing)
+		header += sizeof(struct ieee80211req_scan_timing);
+	strlcpy(req.i_name, name, sizeof(req.i_name));
+	if (ioctl(fd, SIOCG80211, &req) != 0)
+		err(1, "get scan results");
+	for (size_t offset = 0; offset + header <= req.i_len;) {
+		const struct ieee80211req_scan_result *sr = (const void *)(buffer + offset);
+
+		if (sr->isr_len < header || sr->isr_len > req.i_len - offset ||
+		    sr->isr_ie_off != header || (size_t)sr->isr_ssid_len +
+		    sr->isr_meshid_len + sr->isr_ie_len > sr->isr_len - header)
+			errx(1, "invalid scan result ABI");
+		if (sr->isr_ssid_len == strlen(ssid) &&
+		    memcmp(buffer + offset + header, ssid, sr->isr_ssid_len) == 0) {
+			if (timing) {
+				const struct ieee80211req_scan_timing *t = (const void *)(sr + 1);
+
+				if (le32dec(t->isrt_age_ms) > 30000)
+					errx(1, "invalid scan age");
+				printf("Native scan V2 TSF=%ju age=%u ms\n",
+				    (uintmax_t)le64dec(t->isrt_tsf), le32dec(t->isrt_age_ms));
+			}
+			return;
+		}
+		offset += sr->isr_len;
+	}
+	errx(1, "test SSID missing from scan cache");
 }
 
 int
@@ -105,6 +144,8 @@ main(int argc, char **argv)
 		    event->iev_ies_len);
 		break;
 	}
+	check_scan(control, argv[2], argv[3], false);
+	check_scan(control, argv[2], argv[3], true);
 	close(route);
 	close(control);
 	return (0);

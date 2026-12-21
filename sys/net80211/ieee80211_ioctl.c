@@ -271,10 +271,11 @@ ieee80211_ioctl_getstastats(struct ieee80211vap *vap, struct ieee80211req *ireq)
 struct scanreq {
 	struct ieee80211req_scan_result *sr;
 	size_t space;
+	bool timing;
 };
 
 static size_t
-scan_space(const struct ieee80211_scan_entry *se, int *ielen)
+scan_space(const struct ieee80211_scan_entry *se, bool timing, int *ielen)
 {
 	size_t len;
 
@@ -286,6 +287,8 @@ scan_space(const struct ieee80211_scan_entry *se, int *ielen)
 	 */
 	len = sizeof(struct ieee80211req_scan_result) + se->se_ssid[1] +
 	    se->se_meshid[1] + *ielen;
+	if (timing)
+		len += sizeof(struct ieee80211req_scan_timing);
 	return roundup(len, sizeof(uint32_t));
 }
 
@@ -295,7 +298,7 @@ get_scan_space(void *arg, const struct ieee80211_scan_entry *se)
 	struct scanreq *req = arg;
 	int ielen;
 
-	req->space += scan_space(se, &ielen);
+	req->space += scan_space(se, req->timing, &ielen);
 }
 
 static void
@@ -306,7 +309,7 @@ get_scan_result(void *arg, const struct ieee80211_scan_entry *se)
 	int ielen, len, nr, nxr;
 	uint8_t *cp;
 
-	len = scan_space(se, &ielen);
+	len = scan_space(se, req->timing, &ielen);
 	if (len > req->space)
 		return;
 
@@ -329,6 +332,14 @@ get_scan_result(void *arg, const struct ieee80211_scan_entry *se)
 	nxr = min(se->se_xrates[1], IEEE80211_RATE_MAXSIZE - nr);
 	memcpy(sr->isr_rates+nr, se->se_xrates+2, nxr);
 	sr->isr_nrates = nr + nxr;
+	if (req->timing) {
+		struct ieee80211req_scan_timing *t = (void *)(sr + 1);
+		uint64_t age = (uint64_t)se->se_age * 1000 / hz;
+
+		memcpy(t->isrt_tsf, se->se_tstamp.data, sizeof(t->isrt_tsf));
+		le32enc(t->isrt_age_ms, MIN(age, UINT32_MAX));
+		sr->isr_ie_off += sizeof(*t);
+	}
 
 	/* copy SSID */
 	sr->isr_ssid_len = se->se_ssid[1];
@@ -360,6 +371,7 @@ ieee80211_ioctl_getscanresults(struct ieee80211vap *vap,
 
 	error = 0;
 	req.space = 0;
+	req.timing = ireq->i_type == IEEE80211_IOC_SCAN_RESULTS_V2;
 	ieee80211_scan_iterate(vap, get_scan_space, &req);
 	if (req.space > ireq->i_len)
 		req.space = ireq->i_len;
@@ -1062,6 +1074,7 @@ ieee80211_ioctl_get80211(struct ieee80211vap *vap, u_long cmd,
 		error = ieee80211_ioctl_getwpaie(vap, ireq, ireq->i_type);
 		break;
 	case IEEE80211_IOC_SCAN_RESULTS:
+	case IEEE80211_IOC_SCAN_RESULTS_V2:
 		error = ieee80211_ioctl_getscanresults(vap, ireq);
 		break;
 	case IEEE80211_IOC_STA_STATS:
