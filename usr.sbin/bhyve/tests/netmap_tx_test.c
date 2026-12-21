@@ -64,6 +64,7 @@ main(void)
 	struct net_backend *be;
 	struct netmap_priv *priv;
 	uint8_t packet[3000];
+	uint8_t prefix[2500];
 	struct iovec iov[2];
 	uint32_t head;
 
@@ -92,6 +93,14 @@ main(void)
 	assert(memcmp(NETMAP_BUF(test_ring, 0), packet, bufsize) == 0);
 	assert(memcmp(NETMAP_BUF(test_ring, 1), packet + bufsize,
 	    sizeof(packet) - bufsize) == 0);
+	/* Inspect across a fragment boundary without changing queue indexes. */
+	priv->rx = test_ring;
+	test_ring->head = 0;
+	test_ring->tail = 2;
+	assert(netmap_peek_prefix(be, prefix, sizeof(prefix)) == sizeof(prefix));
+	assert(memcmp(packet, prefix, sizeof(prefix)) == 0 && test_ring->head == 0);
+	test_ring->head = test_ring->cur = 2;
+	test_ring->tail = slots - 1;
 
 	assert(netmap_send_deferred(be, iov, 2) == sizeof(packet));
 	assert(syncs == 0 && test_ring->head == 4);

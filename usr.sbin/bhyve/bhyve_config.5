@@ -537,6 +537,16 @@ device model.
 .It Sy Name Ta Sy Format Ta Sy Default Ta Sy Description
 .It Va modern Ta bool Ta false Ta
 Use the VirtIO 1.x PCI transport with event-index notification suppression.
+.It Va queues Ta integer Ta 1 Ta
+Maximum number of receive/transmit queue pairs, from 1 through 16.
+Values above 1 require
+.Va modern=true .
+The guest can change the active queue count and program receive-side
+scaling (RSS) with a Toeplitz key and an indirection table.
+Each pair has a transmit worker.
+With multiple pairs, netmap and VALE require matching RX and TX ring counts
+and open one descriptor per pair.
+Other backends share a descriptor and serialize transmit batches.
 .It Va batch_size Ta integer Ta 64 Ta
 Maximum packets processed per RX or TX batch, between 1 and 1024.
 For netmap and VALE, queued transmissions are synchronized at the end of
@@ -568,6 +578,8 @@ The optional boolean
 enables direct reads into guest buffers using the next packet length
 reported by the tap driver.
 It defaults to false.
+With multiple active receive queues, the device buffers incoming frames
+to inspect their headers before selecting a guest queue.
 .It netgraph
 Use a
 .Xr netgraph 4

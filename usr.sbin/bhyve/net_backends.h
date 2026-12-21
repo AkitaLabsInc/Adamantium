@@ -31,6 +31,7 @@
 #include <sys/nv.h>
 #include <sys/time.h>
 #include <sys/uio.h>
+#include <stdbool.h>
 
 #include "mevent.h"
 
@@ -41,6 +42,9 @@ typedef struct net_backend net_backend_t;
 typedef void (*net_be_rxeof_t)(int, enum ev_type, void *param);
 int	netbe_init(net_backend_t **be, nvlist_t *nvl, net_be_rxeof_t cb,
             void *param);
+int	netbe_init_queue(net_backend_t **be, nvlist_t *nvl, net_be_rxeof_t cb,
+	    void *param, unsigned int index, unsigned int count);
+bool	netbe_multiqueue(nvlist_t *nvl);
 int	netbe_legacy_config(nvlist_t *nvl, const char *opts);
 void	netbe_cleanup(net_backend_t *be);
 uint64_t netbe_get_cap(net_backend_t *be);
@@ -52,6 +56,7 @@ ssize_t	netbe_send_deferred(net_backend_t *be, const struct iovec *iov,
 	    int iovcnt);
 int	netbe_tx_flush(net_backend_t *be);
 ssize_t	netbe_peek_recvlen(net_backend_t *be);
+ssize_t	netbe_peek_prefix(net_backend_t *be, void *buf, size_t len);
 ssize_t	netbe_recv(net_backend_t *be, const struct iovec *iov, int iovcnt);
 ssize_t	netbe_rx_discard(net_backend_t *be);
 void	netbe_rx_disable(net_backend_t *be);
@@ -84,6 +89,13 @@ void	netbe_rx_enable(net_backend_t *be);
 #define	VIRTIO_NET_F_GUEST_ANNOUNCE \
 				(1 << 21) /* guest can send gratuitous pkts */
 #define	VIRTIO_NET_F_MQ		(1 << 22) /* host supports multiple VQ pairs */
+#define	VIRTIO_NET_F_RSS	(UINT64_C(1) << 60)
+
+#define	VTNET_CTRL_MQ		4
+#define	VTNET_CTRL_VQ_PAIRS_SET	0
+#define	VTNET_CTRL_RSS_CONFIG	1
+#define	VTNET_CTRL_OK		0
+#define	VTNET_CTRL_ERR		1
 
 /*
  * Fixed network header size

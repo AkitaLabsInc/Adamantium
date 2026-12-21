@@ -53,6 +53,7 @@ struct netmap_priv {
 	uint16_t memid;
 	struct netmap_ring *rx;
 	struct netmap_ring *tx;
+	unsigned int rx_next;
 	bool tx_pending;
 	struct mevent *mevp;
 	net_be_rxeof_t cb;
@@ -130,20 +131,43 @@ netmap_init(struct net_backend *be, const char *devname,
     nvlist_t *nvl __unused, net_be_rxeof_t cb, void *param)
 {
 	struct netmap_priv *priv = NET_BE_PRIV(be);
+	struct nmreq req = {0};
+	char port[IFNAMSIZ + 32];
 
-	strlcpy(priv->ifname, devname, sizeof(priv->ifname));
-	priv->ifname[sizeof(priv->ifname) - 1] = '\0';
+	if (be->queue_count > 1) {
+		/* Register only this pair of NIC/VALE rings on its own fd.
+		 * For a new VALE port, request the full ring configuration. */
+		if (snprintf(port, sizeof(port), "%s-%u", devname,
+		    be->queue_index) >= (int)sizeof(port))
+			return (EINVAL);
+		if (strncmp(devname, "vale", 4) == 0)
+			req.nr_rx_rings = req.nr_tx_rings = be->queue_count;
+		devname = port;
+	}
 
-	priv->nmd = nm_open(priv->ifname, NULL, NETMAP_NO_TX_POLL, NULL);
+	priv->nmd = nm_open(devname, &req, NETMAP_NO_TX_POLL, NULL);
 	if (priv->nmd == NULL) {
 		EPRINTLN("Unable to nm_open(): interface '%s', errno (%s)",
 		    devname, strerror(errno));
 		return (-1);
 	}
 
+	if (be->queue_count > 1 &&
+	    ((priv->nmd->req.nr_flags & NR_REG_MASK) != NR_REG_ONE_NIC ||
+	    priv->nmd->first_rx_ring != be->queue_index ||
+	    priv->nmd->first_tx_ring != be->queue_index ||
+	    priv->nmd->req.nr_rx_rings != be->queue_count ||
+	    priv->nmd->req.nr_tx_rings != be->queue_count)) {
+		EPRINTLN("netmap: requested queue count must match port TX and RX rings");
+		nm_close(priv->nmd);
+		priv->nmd = NULL;
+		return (EINVAL);
+	}
+	strlcpy(priv->ifname, priv->nmd->req.nr_name, sizeof(priv->ifname));
 	priv->memid = priv->nmd->req.nr_arg2;
-	priv->tx = NETMAP_TXRING(priv->nmd->nifp, 0);
-	priv->rx = NETMAP_RXRING(priv->nmd->nifp, 0);
+	priv->rx_next = priv->nmd->first_rx_ring;
+	priv->tx = NETMAP_TXRING(priv->nmd->nifp, priv->nmd->first_tx_ring);
+	priv->rx = NETMAP_RXRING(priv->nmd->nifp, priv->rx_next);
 	priv->cb = cb;
 	priv->cb_param = param;
 	be->fd = priv->nmd->fd;
@@ -151,6 +175,9 @@ netmap_init(struct net_backend *be, const char *devname,
 	priv->mevp = mevent_add_disabled(be->fd, EVF_READ, cb, param);
 	if (priv->mevp == NULL) {
 		EPRINTLN("Could not register event");
+		nm_close(priv->nmd);
+		priv->nmd = NULL;
+		be->fd = -1;
 		return (-1);
 	}
 
@@ -268,10 +295,8 @@ netmap_send_deferred(struct net_backend *be, const struct iovec *iov, int iovcnt
 }
 
 static ssize_t
-netmap_peek_recvlen(struct net_backend *be)
+netmap_ring_recvlen(struct netmap_ring *ring)
 {
-	struct netmap_priv *priv = NET_BE_PRIV(be);
-	struct netmap_ring *ring = priv->rx;
 	uint32_t head = ring->head;
 	ssize_t totlen = 0;
 
@@ -285,6 +310,59 @@ netmap_peek_recvlen(struct net_backend *be)
 	}
 
 	return (0);
+}
+
+static ssize_t
+netmap_peek_recvlen(struct net_backend *be)
+{
+	struct netmap_priv *priv = NET_BE_PRIV(be);
+	struct nm_desc *nmd = priv->nmd;
+	unsigned int count = nmd->last_rx_ring - nmd->first_rx_ring + 1;
+
+	/* Retain the selected ring until the frame is consumed. Scan all
+	 * registered rings for a single-queue front end as well. */
+	for (unsigned int i = 0; i < count; i++) {
+		unsigned int index = nmd->first_rx_ring +
+		    (priv->rx_next - nmd->first_rx_ring + i) % count;
+		struct netmap_ring *ring = NETMAP_RXRING(nmd->nifp, index);
+		ssize_t len = netmap_ring_recvlen(ring);
+
+		if (len > 0) {
+			priv->rx_next = index;
+			priv->rx = ring;
+			return (len);
+		}
+	}
+	return (0);
+}
+
+static ssize_t
+netmap_peek_prefix(struct net_backend *be, void *buf, size_t len)
+{
+	struct netmap_priv *priv = NET_BE_PRIV(be);
+	struct netmap_ring *ring = priv->rx;
+	uint32_t head = ring->head;
+	size_t copied = 0;
+
+	while (copied < len && head != ring->tail) {
+		struct netmap_slot *slot = &ring->slot[head];
+		size_t count = MIN(len - copied, slot->len);
+
+		memcpy((uint8_t *)buf + copied, NETMAP_BUF(ring, slot->buf_idx),
+		    count);
+		copied += count;
+		if ((slot->flags & NS_MOREFRAG) == 0)
+			break;
+		head = nm_ring_next(ring, head);
+	}
+	return (copied);
+}
+
+static void
+netmap_rx_advance(struct netmap_priv *priv)
+{
+	priv->rx_next = priv->rx_next == priv->nmd->last_rx_ring ?
+	    priv->nmd->first_rx_ring : priv->rx_next + 1;
 }
 
 static ssize_t
@@ -349,6 +427,7 @@ netmap_recv(struct net_backend *be, const struct iovec *iov, int iovcnt)
 						break;
 				}
 				ring->head = ring->cur = head;
+				netmap_rx_advance(priv);
 				return (-ENOSPC);
 			}
 			iov_frag_buf = iov->iov_base;
@@ -361,6 +440,7 @@ netmap_recv(struct net_backend *be, const struct iovec *iov, int iovcnt)
 
 	/* Release slots to netmap. */
 	ring->head = ring->cur = head;
+	netmap_rx_advance(priv);
 
 	return (totlen);
 }
@@ -383,6 +463,7 @@ netmap_recv_disable(struct net_backend *be)
 
 static struct net_backend netmap_backend = {
 	.prefix = "netmap",
+	.multi_queue = true,
 	.priv_size = sizeof(struct netmap_priv),
 	.init = netmap_init,
 	.cleanup = netmap_cleanup,
@@ -390,6 +471,7 @@ static struct net_backend netmap_backend = {
 	.send_deferred = netmap_send_deferred,
 	.tx_flush = netmap_tx_flush,
 	.peek_recvlen = netmap_peek_recvlen,
+	.peek_prefix = netmap_peek_prefix,
 	.recv = netmap_recv,
 	.recv_enable = netmap_recv_enable,
 	.recv_disable = netmap_recv_disable,
@@ -400,6 +482,7 @@ static struct net_backend netmap_backend = {
 /* A clone of the netmap backend, with a different prefix. */
 static struct net_backend vale_backend = {
 	.prefix = "vale",
+	.multi_queue = true,
 	.priv_size = sizeof(struct netmap_priv),
 	.init = netmap_init,
 	.cleanup = netmap_cleanup,
@@ -407,6 +490,7 @@ static struct net_backend vale_backend = {
 	.send_deferred = netmap_send_deferred,
 	.tx_flush = netmap_tx_flush,
 	.peek_recvlen = netmap_peek_recvlen,
+	.peek_prefix = netmap_peek_prefix,
 	.recv = netmap_recv,
 	.recv_enable = netmap_recv_enable,
 	.recv_disable = netmap_recv_disable,

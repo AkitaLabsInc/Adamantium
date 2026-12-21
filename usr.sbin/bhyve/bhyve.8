@@ -630,6 +630,11 @@ devices, the
 parameter can be specified to inform the guest about the largest MTU
 that should be allowed, expressed in bytes.
 .Pp
+To offer two queue pairs and guest-configurable receive-side scaling
+to a modern VirtIO network driver, use
+.Fl s Cm 4,virtio-net,tap0,modern=true,queues=2 .
+The default is a single queue pair.
+.Pp
 With the
 .Cm slirp
 backend, the

@@ -180,6 +180,9 @@ tap_peek_recvlen(struct net_backend *be)
 	ssize_t ret;
 	int pending;
 
+	if (priv->bbuflen > 0)
+		return (priv->bbuflen);
+
 	if (priv->direct_rx) {
 		if (ioctl(be->fd, FIONREAD, &pending) == 0)
 			return (pending);
@@ -187,14 +190,6 @@ tap_peek_recvlen(struct net_backend *be)
 			return (0);
 		priv->direct_rx = false;
 		warn("tap direct receive failed, using bounce buffer");
-	}
-
-	if (priv->bbuflen > 0) {
-		/*
-		 * We already have a packet in the bounce buffer.
-		 * Just return its length.
-		 */
-		return priv->bbuflen;
 	}
 
 	/*
@@ -211,6 +206,25 @@ tap_peek_recvlen(struct net_backend *be)
 		priv->bbuflen = ret;
 
 	return (ret);
+}
+
+ssize_t
+tap_peek_prefix(struct net_backend *be, void *buf, size_t len)
+{
+	struct tap_priv *priv = NET_BE_PRIV(be);
+	ssize_t n;
+
+	/* A direct TAP read cannot peek packet bytes. Buffer this frame for
+	 * the flow classifier, and retain it until netbe_recv consumes it. */
+	if (priv->bbuflen == 0) {
+		n = read(be->fd, priv->bbuf, sizeof(priv->bbuf));
+		if (n <= 0)
+			return (n < 0 && errno == EWOULDBLOCK ? 0 : n);
+		priv->bbuflen = n;
+	}
+	len = MIN(len, (size_t)priv->bbuflen);
+	memcpy(buf, priv->bbuf, len);
+	return (len);
 }
 
 ssize_t
@@ -279,6 +293,7 @@ static struct net_backend tap_backend = {
 	.cleanup = tap_cleanup,
 	.send = tap_send,
 	.peek_recvlen = tap_peek_recvlen,
+	.peek_prefix = tap_peek_prefix,
 	.recv = tap_recv,
 	.recv_enable = tap_recv_enable,
 	.recv_disable = tap_recv_disable,
@@ -294,6 +309,7 @@ static struct net_backend vmnet_backend = {
 	.cleanup = tap_cleanup,
 	.send = tap_send,
 	.peek_recvlen = tap_peek_recvlen,
+	.peek_prefix = tap_peek_prefix,
 	.recv = tap_recv,
 	.recv_enable = tap_recv_enable,
 	.recv_disable = tap_recv_disable,
@@ -309,6 +325,7 @@ static struct net_backend ngd_backend = {
 	.cleanup = tap_cleanup,
 	.send = tap_send,
 	.peek_recvlen = tap_peek_recvlen,
+	.peek_prefix = tap_peek_prefix,
 	.recv = tap_recv,
 	.recv_enable = tap_recv_enable,
 	.recv_disable = tap_recv_disable,
@@ -351,22 +368,15 @@ netbe_legacy_config(nvlist_t *nvl, const char *opts)
  *  @param is a pointer to the frontend, and normally used as
  *	the argument for the callback.
  */
-int
-netbe_init(struct net_backend **ret, nvlist_t *nvl, net_be_rxeof_t cb,
-    void *param)
+static struct net_backend *
+netbe_find(nvlist_t *nvl)
 {
-	struct net_backend **pbe, *nbe, *tbe = NULL;
+	struct net_backend **pbe;
 	const char *value, *type;
-	char *devname;
-	int err;
 
 	value = get_config_value_node(nvl, "backend");
-	if (value == NULL) {
-		return (-1);
-	}
-	devname = strdup(value);
-	if (devname == NULL)
-		return (ENOMEM);
+	if (value == NULL)
+		return (NULL);
 
 	/*
 	 * Use the type given by configuration if exists; otherwise
@@ -374,7 +384,7 @@ netbe_init(struct net_backend **ret, nvlist_t *nvl, net_be_rxeof_t cb,
 	 */
 	type = get_config_value_node(nvl, "type");
 	if (type == NULL)
-		type = devname;
+		type = value;
 
 	/*
 	 * Find the network backend that matches the user-provided
@@ -383,22 +393,38 @@ netbe_init(struct net_backend **ret, nvlist_t *nvl, net_be_rxeof_t cb,
 	SET_FOREACH(pbe, net_backend_set) {
 		if (strncmp(type, (*pbe)->prefix,
 		    strlen((*pbe)->prefix)) == 0) {
-			tbe = *pbe;
-			assert(tbe->init != NULL);
-			assert(tbe->cleanup != NULL);
-			assert(tbe->send != NULL);
-			assert(tbe->recv != NULL);
-			assert(tbe->get_cap != NULL);
-			assert(tbe->set_cap != NULL);
-			break;
+			return (*pbe);
 		}
 	}
+	return (NULL);
+}
+
+bool
+netbe_multiqueue(nvlist_t *nvl)
+{
+	struct net_backend *be = netbe_find(nvl);
+
+	return (be != NULL && be->multi_queue);
+}
+
+int
+netbe_init_queue(struct net_backend **ret, nvlist_t *nvl, net_be_rxeof_t cb,
+    void *param, unsigned int index, unsigned int count)
+{
+	struct net_backend *nbe, *tbe;
+	char *devname;
+	int err;
 
 	*ret = NULL;
-	if (tbe == NULL) {
-		free(devname);
+	tbe = netbe_find(nvl);
+	if (tbe == NULL || count == 0 || index >= count ||
+	    (count > 1 && !tbe->multi_queue))
 		return (EINVAL);
-	}
+	assert(tbe->init != NULL && tbe->cleanup != NULL && tbe->send != NULL &&
+	    tbe->recv != NULL && tbe->get_cap != NULL && tbe->set_cap != NULL);
+	devname = strdup(get_config_value_node(nvl, "backend"));
+	if (devname == NULL)
+		return (ENOMEM);
 
 	nbe = calloc(1, NET_BE_SIZE(tbe));
 	if (nbe == NULL) {
@@ -407,7 +433,8 @@ netbe_init(struct net_backend **ret, nvlist_t *nvl, net_be_rxeof_t cb,
 	}
 	*nbe = *tbe;	/* copy the template */
 	nbe->fd = -1;
-	nbe->sc = param;
+	nbe->queue_index = index;
+	nbe->queue_count = count;
 	nbe->be_vnet_hdr_len = 0;
 	nbe->fe_vnet_hdr_len = 0;
 
@@ -423,6 +450,13 @@ netbe_init(struct net_backend **ret, nvlist_t *nvl, net_be_rxeof_t cb,
 	free(devname);
 
 	return (0);
+}
+
+int
+netbe_init(struct net_backend **ret, nvlist_t *nvl, net_be_rxeof_t cb,
+    void *param)
+{
+	return (netbe_init_queue(ret, nvl, cb, param, 0, 1));
 }
 
 void
@@ -504,6 +538,16 @@ netbe_peek_recvlen(struct net_backend *be)
 {
 
 	return (be->peek_recvlen(be));
+}
+
+ssize_t
+netbe_peek_prefix(struct net_backend *be, void *buf, size_t len)
+{
+	if (be->peek_prefix == NULL) {
+		errno = EOPNOTSUPP;
+		return (-1);
+	}
+	return (be->peek_prefix(be, buf, len));
 }
 
 /*

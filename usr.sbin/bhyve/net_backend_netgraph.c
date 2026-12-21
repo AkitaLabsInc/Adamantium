@@ -181,6 +181,7 @@ static struct net_backend ng_backend = {
 	.cleanup = tap_cleanup,
 	.send = tap_send,
 	.peek_recvlen = tap_peek_recvlen,
+	.peek_prefix = tap_peek_prefix,
 	.recv = tap_recv,
 	.recv_enable = tap_recv_enable,
 	.recv_disable = tap_recv_disable,

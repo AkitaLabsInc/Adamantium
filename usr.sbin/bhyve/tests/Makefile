@@ -38,8 +38,8 @@ CFLAGS.rfb_test=	-I${SRCTOP}/usr.sbin/bhyve -I${SRCTOP}/sys \
 	-DWITHOUT_CAPSICUM
 LIBADD.rfb_test=	pthread z
 .endif
-.PATH: ${SRCTOP}/usr.sbin/bhyve
-SRCS.virtio_pci_test=	virtio_pci_test.c virtio.c virtio_pci.c iov.c
+.PATH: ${SRCTOP}/usr.sbin/bhyve ${SRCTOP}/sys/net
+SRCS.virtio_pci_test=	virtio_pci_test.c virtio.c virtio_pci.c iov.c toeplitz.c
 CFLAGS.virtio_pci_test=	-I${SRCTOP}/usr.sbin/bhyve -I${SRCTOP}/sys \
 	-DWITHOUT_CAPSICUM
 LIBADD.virtio_pci_test=	pthread md nv

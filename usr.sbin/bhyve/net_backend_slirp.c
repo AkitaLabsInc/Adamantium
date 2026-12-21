@@ -251,6 +251,16 @@ slirp_peek_recvlen(struct net_backend *be)
 }
 
 static ssize_t
+slirp_peek_prefix(struct net_backend *be, void *buf, size_t len)
+{
+	struct slirp_priv *priv = NET_BE_PRIV(be);
+	ssize_t n;
+
+	n = recv(priv->s, buf, len, MSG_PEEK | MSG_DONTWAIT);
+	return (n < 0 && errno == EWOULDBLOCK ? 0 : n);
+}
+
+static ssize_t
 slirp_recv(struct net_backend *be, const struct iovec *iov, int iovcnt)
 {
 	struct slirp_priv *priv = NET_BE_PRIV(be);
@@ -315,6 +325,7 @@ static struct net_backend slirp_backend = {
 	.cleanup = slirp_cleanup,
 	.send = slirp_send,
 	.peek_recvlen = slirp_peek_recvlen,
+	.peek_prefix = slirp_peek_prefix,
 	.recv = slirp_recv,
 	.recv_enable = slirp_recv_enable,
 	.recv_disable = slirp_recv_disable,

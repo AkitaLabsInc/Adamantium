@@ -67,6 +67,8 @@ struct net_backend {
 	 * function returns 0.
 	 */
 	ssize_t (*peek_recvlen)(struct net_backend *be);
+	/* Copy the beginning of the next frame without consuming it. */
+	ssize_t (*peek_prefix)(struct net_backend *be, void *buf, size_t len);
 
 	/*
 	 * Called to receive a packet from the backend. When the function
@@ -103,7 +105,10 @@ struct net_backend {
 	int (*set_cap)(struct net_backend *be, uint64_t features,
 	    unsigned int vnet_hdr_len);
 
-	struct pci_vtnet_softc *sc;
+	/* Backends with separate hardware or VALE rings may register one
+	 * descriptor per queue. Other backends keep a single descriptor. */
+	bool multi_queue;
+	unsigned int queue_index, queue_count;
 	int fd;
 
 	/*
@@ -148,6 +153,7 @@ void	tap_cleanup(struct net_backend *be);
 ssize_t	tap_send(struct net_backend *be, const struct iovec *iov, int iovcnt);
 ssize_t	tap_recv(struct net_backend *be, const struct iovec *iov, int iovcnt);
 ssize_t	tap_peek_recvlen(struct net_backend *be);
+ssize_t	tap_peek_prefix(struct net_backend *be, void *buf, size_t len);
 void	tap_recv_enable(struct net_backend *be);
 ssize_t	tap_recv(struct net_backend *be, const struct iovec *iov, int iovcnt);
 void	tap_recv_disable(struct net_backend *be);

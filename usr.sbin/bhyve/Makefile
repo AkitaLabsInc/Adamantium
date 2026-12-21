@@ -12,6 +12,7 @@ BHYVE_SYSDIR?=${SRCTOP}
 
 .PATH:	${.CURDIR}/${MACHINE_CPUARCH}	\
 	${SRCTOP}/sys/libkern		\
+	${SRCTOP}/sys/net		\
 	${SRCTOP}/sys/cam/ctl		\
 	${SRCTOP}/share/examples/bhyve
 
@@ -67,6 +68,7 @@ SRCS=	\
 	qemu_loader.c		\
 	smbiostbl.c		\
 	sockstream.c		\
+	toeplitz.c		\
 	tpm_device.c		\
 	tpm_emul_passthru.c	\
 	tpm_emul_swtpm.c	\
