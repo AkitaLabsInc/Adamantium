@@ -783,16 +783,32 @@ scans combine ordinary scans with passive 6 GHz discovery.
 Verbose wireless scans decode Basic Multi-Link common information, MLD
 addresses, affiliated link addresses and EML capabilities, including fragmented
 elements. The traffic-to-link mapping parser validates TID directions, default
-mappings, per-TID link masks and scheduled changes. LinuxKPI exposes valid,
-dormant and usable link masks. The HaLow driver compatibility layer validates
+mappings, per-TID link masks and scheduled changes. The versioned native scan
+result ABI supplies the beacon TSF and elapsed scan age to ifconfig and the BSD
+supplicant backend, while preserving the original ioctl. Verbose scans report
+the AP's common advertised link mask and switch countdown, including wrapped
+TSF values and stale announcements. LinuxKPI exposes valid, dormant, suspended
+and usable links and evaluates active sets against every uplink and downlink
+TID and the radio concurrency budget. A native wtap association exercised both
+scan result versions. The HaLow driver compatibility layer validates
 advertised 1/2/4/8/16 MHz capabilities, fractional channel frequencies and S1G
 beacon metadata, and reports the admissible widths and channel access policy.
 The native SDIO layer provides serialized host claims, checked CMD52/CMD53
 status, checked card-information tuple bounds, block-size setup, function
-enablement, bounded bulk and FIFO transfers.
+enablement, bounded bulk and FIFO transfers. The CAM SDIO bus now provides
+function interrupt registration, verified CCCR interrupt masks and a sleepable
+pending-register poller for hosts without SDIO interrupt delivery. The
+`linuxkpi_sdio` module connects Linux-style SDIO drivers to the native bus,
+including a shared card/function table, driver matching, CMD52/CMD53 access,
+host claims and IRQ callbacks. Load a ported radio driver as a kernel module
+with a dependency on `linuxkpi_sdio`. A simulated native two-function card
+passed driver attachment, endian-correct register access, bulk and FIFO
+transfers, IRQ gating and release, and detach. The transport currently offers
+polling and reports unsupported host power-preservation capabilities.
 Physical WPA3/OWE association, 320 MHz operation, BIP-GMAC interoperability,
-full MLO data-path and link scheduling, regional power policies and a native
-HaLow radio driver remain under development.
+multi-link association, per-link keys, channel contexts and actual scheduled
+driver link transitions, regional power policies and a complete native HaLow
+MAC/firmware radio driver remain under development.
 [GMAC definition](https://csrc.nist.gov/pubs/sp/800/38/d/final),
 [Morse Micro HaLow driver](https://github.com/MorseMicro/morse_driver).
 [FreeBSD wireless status](https://www.freebsd.org/status/report-2026-07-2026-09/lkpi-wireless/),
@@ -889,7 +905,8 @@ sudo btgatt -b -n ubt0hci 01:23:45:67:89:ab serve abcd
 sudo btgatt -r -b -n ubt0hci 70:81:94:0d:fb:aa hid-input
 ```
 
-Workstation Settings provides LE pairing, bonded input and LE Audio launchers.
+Workstation Settings provides LE pairing, bonded input and LE Audio playback
+and microphone launchers.
 `btgatt hid-input` creates a privileged virtual HID transport and delivers
 validated reports to native FreeBSD HID drivers and evdev input devices.
 Two independent reports reached separate native mouse collections in a
@@ -907,7 +924,8 @@ receiver start/stop and releases owned endpoints and subscriptions on exit.
 `hccontrol` initializes ISO, allocates CIG/CIS
 handles and opens transparent data paths. `btiso` streams signed 16-bit
 little-endian PCM, pacing encoded SDUs to the controller and performing
-packet-loss concealment on receive.
+packet-loss concealment on receive. `btiso cigs ubt0hci` lists the configured
+controller groups so a new desktop stream can allocate an unused CIG.
 
 ```sh
 sudo btgatt -b -n ubt0hci 01:23:45:67:89:ab hid-input
@@ -917,9 +935,31 @@ sudo btgatt -b -n ubt0hci 01:23:45:67:89:ab audio-session
 btiso selftest
 ```
 
-Use the endpoint capabilities and the matching CIG/CIS configuration to select
-the LC3 sample rate, duration, frame size and audio context. After establishing
-the data path, a PipeWire PCM stream can be routed through `btiso`.
+For an already bonded LE Audio peripheral, use the new desktop launcher from
+the signed-in Plasma session. It selects a compatible mono LC3 configuration,
+uses the remote PACS available contexts and ASE QoS preferences, creates the
+CIG and CIS, and verifies the configured QoS before starting PCM transport.
+
+```sh
+desktop-leaudio ubt0hci 01:23:45:67:89:ab --direction playback --default
+desktop-leaudio ubt0hci 01:23:45:67:89:ab --direction capture --default
+```
+
+Run either direction as needed. Use `--random` for the current private address
+of a bonded random-address device and `--context game` or `--context
+conversational` when supported by the endpoint. Explicit `--just-works`
+allows reuse of a previously established Just Works bond. The authenticated
+controller process reserves and releases the native stream resources. A
+private local socket carries PCM to the unprivileged PipeWire session, which
+publishes a real Audio/Sink or Audio/Source node for WirePlumber and Plasma's
+audio controls. `--default` selects the node through `wpctl`, and WirePlumber
+automatically links compatible application streams. Closing the launcher
+releases the path, CIS, CIG and ASCS endpoint. The local PipeWire and
+WirePlumber integration was exercised in both directions with real application
+streams and nonzero PCM samples.
+
+For manual diagnostics with an already configured stream, route signed PCM
+through `btiso` and the PipeWire client.
 
 ```sh
 pw-cat --record --raw --target <monitor-source> --rate 48000 --channels 1 --latency 10ms - |
@@ -928,12 +968,12 @@ sudo btiso ubt0hci <cis-handle> rx 48000 10000 80 |
     pw-cat --playback --raw --rate 48000 --channels 1 --latency 10ms -
 ```
 
-The examples assume a negotiated mono 48 kHz, 10 ms, 80-octet LC3 stream.
-Automatic WirePlumber device discovery and routing, broadcast audio, physical
-pairing and reconnect, controller resolving-list and automatic discovery
+The manual examples assume a negotiated mono 48 kHz, 10 ms, 80-octet LC3 stream.
+Automatic bonded-device discovery and reconnect, concurrent stereo/duplex
+streams, broadcast audio, physical pairing, controller resolving-list
 integration, peripheral-side advertising and listening, and Bluetooth 7.0
-HDT/encryption and USB ISO radio validation
-remain open. Native regressions passed the real FreeBSD HCI/Netgraph transport,
+HDT/encryption and USB ISO radio validation remain open. Native regressions
+passed the real FreeBSD HCI/Netgraph transport,
 PACS/ASCS framing, end-to-end native PCM-to-ISO-to-PCM transport with a lost
 SDU, and LC3 encoding, decoding and loss concealment at five sample rates and
 both standard durations.
@@ -941,6 +981,8 @@ The classic HID daemon also accepts an empty initial configuration. The installe
 creates it when absent, and the native pairing utility can initialize it before
 writing the first device descriptor.
 [Bluetooth Core 7.0](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core_v7.0/out/en/index-en.html).
+[Bluetooth Basic Audio Profile](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/BAP_v1.0/out/en/index-en.html),
+[PipeWire stream API](https://docs.pipewire.org/page_streams.html).
 
 The included radio gateway profile binds dedicated PCI or USB hardware to a
 Linux guest and joins other guests using an isolated VirtIO Ethernet network.

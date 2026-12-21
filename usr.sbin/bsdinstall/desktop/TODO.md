@@ -20,8 +20,13 @@ results required before declaring the workstation production-ready.
   fixture executed with the native FreeBSD shell.
 - [x] Pass the native FreeBSD KVM protocol regressions for secure Wi-Fi
   management frames, BLE bond reuse and private-address resolution, actual
-  evdev HID delivery, connected HCI ISO and LC3 PCM exchange. Pass 42 desktop
-  Python regressions on CachyOS.
+  evdev HID delivery, connected HCI ISO and LC3 PCM exchange, configured CIG
+  tracking, versioned native scan timing and a simulated multi-function
+  LinuxKPI SDIO card. Pass 51 desktop Python regressions on CachyOS, including
+  LE Audio route negotiation and the full acceptance report evaluator.
+- [x] Publish playback and capture LE Audio nodes in real PipeWire and
+  WirePlumber, select them automatically and exchange nonzero PCM with
+  application streams in an isolated local audio session.
 - [x] Exercise software S4 with the modern VirtIO and PCI NVMe transports in
   disposable EFI Q35 KVM guests, including 512-byte and 4 KiB NVMe namespaces,
   CAM nda and legacy nvd, and fresh filesystem writes after power restoration.
@@ -442,16 +447,30 @@ results required before declaring the workstation production-ready.
   readiness and block-size verification, bounded card-information tuples,
   bulk and FIFO transfers. Load the rebuilt SDIO module into the native
   FreeBSD regression guest.
+- [x] Carry beacon TSF and scan age across the versioned native scan ABI and
+  the BSD supplicant backend. Evaluate advertised common link masks, wrapped
+  switch timing and stale announcements. Enforce every TID's transmit and
+  receive coverage when selecting an active set within a radio concurrency
+  budget. Verify old and new scan results during a native wtap association.
+- [x] Provide native SDIO function interrupt claim/release and CCCR mask
+  verification with a sleepable pending-register polling fallback. Bound bulk
+  requests to the host's raw I/O transfer size. Bridge LinuxKPI SDIO driver
+  registration, shared card/function discovery, register, bulk and FIFO I/O,
+  host claims and IRQ callbacks to the native bus. Pass a simulated card's
+  two-function attachment, transfers, interrupt gating and detach in FreeBSD.
 - [x] Match supported Intel USB Bluetooth devices to `iwmbt-firmware` in
   `fwget`; install detected PCI and USB firmware for existing desktop hosts.
   Verify duplicate firmware requests collapse and unknown IDs are excluded.
 - [ ] Physical WPA3 H2E and enterprise association at 6 GHz, full PMF
   interoperability including BIP-GMAC, SA Query initiation, OWE and regulatory
   power policies beyond LPI. Validate 320 MHz EHT on physical Wi-Fi 7 hardware.
-- [ ] Complete MLO link scheduling, per-link keys and address mapping,
-  traffic-to-link negotiation and simultaneous-link driver state. Port and
-  validate a native HaLow radio driver with S1G association, MAC, aggregation,
-  firmware and regional regulatory support.
+- [ ] Complete MLO association, per-link keys and address mapping, channel
+  contexts, traffic-to-link negotiation and actual scheduled link transitions
+  and simultaneous-link data-path state in radio drivers.
+- [ ] Port and validate a native HaLow radio driver with S1G association, MAC,
+  aggregation, firmware and regional regulatory support. Add physical CAM
+  SDIO controller interrupt notification, host power management and repeat
+  the transport tests with a supported HaLow device.
 - [x] GEOM partition management GUI with disk layout, free extents and
   authenticated GPT create/add/grow/delete/empty-table operations.
 - [x] Authenticated native UFS/FAT32 creation and UFS filesystem expansion
@@ -488,11 +507,17 @@ results required before declaring the workstation production-ready.
 - [x] Discover and subscribe to ASCS endpoint state, validate endpoint payloads
   and direction-specific transitions, correlate asynchronous state and control
   responses, and release owned endpoints and restore CCCDs on exit.
+- [x] Track configured CIG identifiers in the native HCI node and serialize
+  controller audio sessions. Expose the bonded ACL handle, PACS available
+  contexts, ASE QoS preferences and observed QoS. Negotiate a supported
+  mono LC3 playback or capture stream and manage its CIS, ISO path and CIG
+  lifecycle. Publish a PipeWire sink/source in the unprivileged Plasma session
+  with WirePlumber default routing and authenticated native device control.
 - [ ] Complete physical LE pairing/bond reuse and HID input with real devices,
   peripheral advertising and listening, controller resolving-list integration
-  and automatic rediscovery,
-  Secure Simple Pairing, automatic WirePlumber LE Audio policy and broadcast
-  audio, Bluetooth 7.0 HDT/encryption and ISO USB radio validation,
+  and automatic rediscovery/reconnect, Secure Simple Pairing, stereo/duplex
+  and broadcast audio, physical WirePlumber LE Audio routing with a supported
+  peripheral, Bluetooth 7.0 HDT/encryption and ISO USB radio validation,
   DualSense full features and reliable reconnect on wake.
 - [ ] Audio backend testing and improvements for USB audio, multiple channels,
   low-period real-time graphs, JACK, microphone, Bluetooth and screen capture.
@@ -657,10 +682,18 @@ results required before declaring the workstation production-ready.
   Pass all 40 desktop Python regressions and the companion shell/UI and D-Bus
   tests on CachyOS, including the Plasma QML module's live API and the panel
   seeding script.
-- [ ] Run L2 guest CPU/mapped Vulkan access and full CachyOS guest graphics.
-  The local nested KVM test encountered an emulation failure at VMLAUNCH
-  with both the locally built and the upstream FreeBSD kernel. A physical
-  FreeBSD host is needed for the passthrough and guest latency results.
+- [x] Exercise actual L2 guest vCPU execution and local/remote shared-memory
+  CPU reads and writes with the rebuilt FreeBSD VMM under KVM. Disable the
+  outer KVM APICv features that cause nested VMLAUNCH emulation failures.
+  Fix the regression harness to accept the VMM's successful HLT suspension
+  and mask unsupported extended CPUID MSR capabilities on Intel and AMD.
+- [x] Boot the native CachyOS 7.3.9-1-cachyos Linux kernel with a minimal
+  initramfs and official bhyve UEFI firmware under the locally rebuilt
+  FreeBSD VMM. Verify two active vCPUs, memory integrity, VirtIO disk write,
+  flush/read integrity, an ICMP exchange over VirtIO Ethernet and clean
+  guest shutdown. The environment is nested in KVM.
+- [ ] Exercise full guest Vulkan execution and accelerated scanout on the
+  FreeBSD renderer. Repeat on a physical FreeBSD host with passthrough.
 - [ ] On installed FreeBSD, exercise the native console through firmware,
   guest installation, resize, disconnect, reconnect, guest reboot and
   malformed-client recovery. Verify wheel-only console permissions,
@@ -685,6 +718,17 @@ results required before declaring the workstation production-ready.
 - [ ] Boot CachyOS, Fedora and Debian guests with the modern VirtIO transport
   and verify storage, network, USB/HID, audio and GPU driver operation. Verify
   Windows 11 and OpenBSD with compatible guest drivers and firmware settings.
+- [x] Provide the release acceptance manifest and matrix evaluator for CachyOS,
+  Fedora, Debian, Windows 11 and OpenBSD. Validate booted guest hypervisor
+  identity, PCI/USB presence, GPU workload, network peer, physical-host
+  recovery and restoration after each device reset. Collect actual OpenVR
+  scene statistics and require matched headset, GPU, device and workload
+  identities and configured acceptance limits for native/guest comparisons.
+- [x] Capture the native CachyOS hardware/OS baseline, including the RTX 3070
+  and selected USB devices, network peer and Vulkan DMA-BUF coherence. The
+  unpinned 1 kHz shared-memory probe completed 10,000 exchanges with zero
+  missed requests, 0.700 microsecond p99 round trip and 70.950 microsecond
+  p99 scheduled latency.
 - [ ] Test the target NVIDIA GPU and dedicated USB controller through at
   least 100 start/stop/reboot/crash-recovery cycles and validate IOMMU isolation.
 - [ ] Benchmark the same GPU, CPU, disk and input devices natively on Linux

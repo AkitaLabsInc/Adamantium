@@ -572,11 +572,21 @@ continuously moving the same physical controller under the same workload.
 
 Attach the corresponding capture to each record using --hid hid.json.
 Kernel report time and userspace arrival time are measured independently,
-and SYN_DROPPED events are counted. This measures report cadence and scheduling.
+the evdev hardware identity is recorded, and SYN_DROPPED events are counted.
+This measures report cadence and scheduling.
 For end-to-end input-to-photon latency supply samples from an external
-instrument using --latency. For VR, supply the matching headset compositor's
-total, dropped and reprojected frame counts as --vr vr.json, with JSON keys
-frames, dropped and reprojected.
+instrument using --latency. For VR, install the OpenVR Python binding inside
+the active SteamVR session and start the target VR application. Capture the
+compositor counters for a fixed period.
+
+    python3 vmbench.py vr --seconds 30 --output vr.json
+
+Attach the capture with --vr vr.json on both native and guest records. The
+capture verifies the active scene PID, records the headset model and serial,
+refresh rate, presented, dropped and reprojected frames, and rejects a scene
+change or reset during the measurement. The matrix compares the same headset
+and refresh rate. External compositor counts remain supported by record and
+compare, with the headset and capture provenance required for the matrix.
 
 The same vmframe executable measures scheduled and actual round-trip
 latency with a single clock. Stop capture before using the probe region.
@@ -640,14 +650,17 @@ Use vmaccept.py inside each prepared guest. Python 3, the appropriate PCI/USB
 inventory utilities and GPU tools are required for the checks selected. For
 example, after booting CachyOS with the NVIDIA card:
 
-    python3 vmaccept.py guest --os cachyos --gpu nvidia \
-        --pci 10de:2488 --usb 054c:0ce6 --peer 192.168.50.1 \
+    python3 vmaccept.py guest --os cachyos --environment bhyve --gpu nvidia \
+        --gpu-frames 120 --pci 10de:2488 --usb 054c:0ce6 --peer 192.168.50.1 \
         --output guest.json
 
 Use the actual hardware IDs and reachable peer from the test environment.
 The checker verifies OS identity, guest disk read/write integrity, optional
 device presence, GPU driver/renderer and peer connectivity. It records the
-CPU, disk, PCI, USB, Vulkan and network inventory available in that guest.
+CPU, disk, PCI, USB, Vulkan, hypervisor and network inventory available in that
+guest. The optional Vulkan frame test selects the matching NVIDIA or Venus
+device and runs vkcube in the graphical session. The native Linux baseline
+can use --environment bare-metal with the same device and peer requirements.
 Select fedora, debian, windows or openbsd for the other guests. The Windows
 check targets Windows 11 and uses PowerShell PCI/USB inventory. Optional
 VirGL checks require glxinfo in the guest desktop session.
@@ -669,3 +682,35 @@ The acceptance runner also supports a trusted guest SSH target and a
 --guest-command that runs vmaccept.py guest --output - in the guest. Use
 --shutdown-command with SSH for graceful shutdown. This permits guest-specific
 tests on OpenBSD and full device checks after each boot on Linux or Windows.
+
+Release acceptance matrix
+-------------------------
+
+Copy /usr/share/examples/bhyve/acceptance.json into a working directory,
+adjust the five profile names, trusted SSH aliases, device IDs, guest paths,
+peer addresses and performance limits to the test hardware. The sample assumes
+disposable test profiles and distributes 100 gaming-profile recovery cycles
+across three termination modes. Install vmaccept.py in each guest, arrange an
+SSH account with the specified shutdown permission, and ensure the graphical
+GPU check executes in the running guest desktop session.
+
+Evaluate available evidence on any supported system.
+
+    vmaccept matrix --manifest acceptance.json --output matrix.json
+
+On the installed FreeBSD host, execute the missing configured cycles using
+the managed profiles. The explicit crash flag authorizes abrupt poweroff and
+worker termination in the selected disposable guests.
+
+    sudo vmaccept matrix --manifest acceptance.json --output matrix.json \
+        --run --allow-crash
+
+The runner reuses completed reports. It verifies full device checks after
+every configured GPU/PCI/USB recovery and requires physical-host provenance
+for recovery acceptance. An absent report or measurements from a nested host
+remain pending. Each failure and missing result is recorded in the matrix.
+Use vmbench record to create the native and guest performance reports with
+matching workload names and settings, GPU identity, probe rate and duration,
+evdev identity and headset identity. The example limits are editable numeric
+acceptance targets. The matrix exits successfully when all required OS checks,
+recovery cycles and native-to-guest performance limits pass.

@@ -20,9 +20,9 @@ and input while the FreeBSD desktop remains available.
 | Shared memory | Private VirtIO GPU scanout and IVSHMEM regions, latest-frame publication with checked sequence counters, Linux ScreenCast capture and native-versus-guest round-trip measurement. Device regions and VirtIO GPU resource pools are included in host memory admission. |
 | Storage | ZFS snapshots and boot environments, read working-set learning and ARC warming, file-backed disk and firmware-variable locks, profile storage and network reservations |
 | Desktop | Current or LTS Plasma installer, SDDM login, Breeze Dark, sudo, PolicyKit Workstation Settings, integrated VM panel, PipeWire, WirePlumber, configurable audio buffers, Vulkan and GEOM Disk Manager |
-| Wireless and Bluetooth | HE/EHT station negotiation, secure managed 6 GHz admission and 320 MHz channel geometry, WPA3 SAE, OWE and BIP-CMAC/GMAC protection, MLO discovery and traffic-to-link mapping validation, HaLow channel inventory and native SDIO transport, Intel Wi-Fi/Bluetooth firmware discovery, Bluetooth 7.0 HCI tracking, private-address bond resolution, bonded native HID input, connected ISO transport, LC3 audio and ASCS endpoint state control |
+| Wireless and Bluetooth | HE/EHT station negotiation, secure managed 6 GHz admission and 320 MHz channel geometry, WPA3 SAE, OWE and BIP-CMAC/GMAC protection, timestamped MLO advertisements and per-TID active-link selection, HaLow channel inventory, LinuxKPI SDIO transport and function interrupts, Intel Wi-Fi/Bluetooth firmware discovery, Bluetooth 7.0 HCI tracking, private-address bond resolution, bonded native HID input, connected ISO transport, LC3 negotiation and automatically routed PipeWire playback or capture endpoints |
 | Power and recovery | Managed guest shutdown before host sleep, durable workspace journal, PCI readiness and device retry after wake, checked filesystem freeze, VirtIO and NVMe storage restoration, dedicated GPT hibernation storage, reserved-memory polled modern VirtIO and NVMe writes with DMA fencing, durable SHA-256 image commits, one-shot EFI boot selection tied to PCI endpoint identity and a memory restore trampoline |
-| Performance validation | Reproducible frame-time, input latency, HID report timing, VR frame counts, shared-memory, fio and iperf3 comparisons with hardware inventories. Guest acceptance and repeated graceful, abrupt poweroff and VMM crash recovery tests for prepared profiles. |
+| Performance validation | Reproducible frame-time, input latency, HID report timing, OpenVR compositor statistics, shared-memory, fio and iperf3 comparisons with hardware inventories. A release acceptance matrix covers five guest operating systems, GPU rendering, native/guest capture provenance and repeated device recovery. |
 | Linux applications | LinuxBox with Linux ABI, Debian Linux jails, on-demand SSH/VM application launch and package-manager integration |
 | Communications | Independently assignable wireless and USB radio profiles, Wireshark, MeshCore, Meshtastic, Reticulum and Linux radio gateway integration |
 
@@ -56,7 +56,15 @@ and consumed its commit in OVMF. Automatic resume also passed partition UUID,
 image digest and one-shot firmware request tests. Early Q35 PCI and ACPI
 timer restoration also passed ten consecutive real S3 transitions with disk
 I/O after wake. Nested guest CPU execution encountered the
-same KVM emulation failure on both the rebuilt and upstream FreeBSD kernels.
+same KVM emulation failure on both the rebuilt and upstream FreeBSD kernels
+with full nested APIC virtualization exposed. Disabling the outer KVM APICv
+features allowed the rebuilt VMM to execute guest code, including shared
+host-memory reads and writes. The subsequent Linux boot exposed an unsupported
+IBPB capability inherited from KVM on Intel. The legacy CPUID mask now covers
+both host vendors, following [FreeBSD review D61316](https://reviews.freebsd.org/D61316).
+The CachyOS 7.3.9 kernel subsequently booted with two vCPUs in bhyve, using a
+minimal initramfs and official UEFI firmware. Guest memory checks, VirtIO block
+write/flush/read, VirtIO network ICMP and guest poweroff all passed.
 Seven real software-hibernation poweroff and cold EFI restoration cycles
 preserved live FreeBSD process state and disk I/O under KVM. The synced
 amd64 buildworld using an external Clang toolchain and GENERIC buildkernel
@@ -80,9 +88,14 @@ after the cold boot.
 Native regressions passed BIP-GMAC-128/256, a simulated AP/station association
 with 520 response IE bytes delivered through the native routing socket, MLO
 mapping and S1G geometry checks, LE private-address resolution against
-persisted bonds and ASCS endpoint states. All 42 desktop Python regressions
-passed. The companion vm-bhyve workstation-native regression also passed
-its hibernation capability and guest-device checks.
+persisted bonds and ASCS endpoint states. Native scan results now carry beacon
+TSF and age, and the SDIO bridge passed a simulated multi-function card's
+attachment, register and FIFO transfers, interrupt dispatch and detach.
+All 51 desktop Python regressions passed. An isolated real PipeWire and
+WirePlumber session selected the new LE Audio sink and source automatically
+and transferred nonzero PCM in both directions. The companion vm-bhyve
+workstation-native regression also passed its hibernation capability and
+guest-device checks.
 
 ## Beta readiness and hardware validation
 
@@ -93,11 +106,20 @@ networks on 2.4 and 5 GHz, and the connected Bluetooth peripheral remained
 available throughout testing. The current workstation tests exercise the
 FreeBSD drivers' protocol and power paths through disposable KVM guests.
 Physical FreeBSD-host hibernation and IOMMU restoration, secure 6 GHz/Wi-Fi 7
-radio interoperability, full MLO, a native HaLow radio driver, automatic LE
-Audio routing, Bluetooth 7.0 radio validation, complete Linux guest Venus
+radio interoperability, full MLO link establishment and switching, a native
+HaLow radio driver, LE Audio rediscovery/reconnect and physical audio routing,
+Bluetooth 7.0 radio validation, complete Linux guest Venus
 execution and physical device compatibility and latency validation remain
 open. The [beta checklist](usr.sbin/bsdinstall/desktop/TODO.md) tracks these
 items alongside install and compatibility testing.
+
+The native CachyOS RTX 3070 GPU and device-inventory checks passed, together
+with Vulkan DMA-BUF CPU/GPU coherence. A 1 kHz native shared-memory probe
+completed all 10,000 exchanges with a 0.700 microsecond p99 round trip and
+70.950 microsecond p99 scheduled latency. The processes were unpinned.
+The [acceptance manifest](share/examples/bhyve/acceptance.json) provides a
+repeatable hardware qualification run with editable profiles, workloads and
+limits. Nested runs and missing physical evidence remain pending in the matrix.
 
 The current Plasma installation completed from the FreeBSD package repositories
 in a disposable FreeBSD KVM guest. The installer's Plasma 6.6 LTS/X11 option
