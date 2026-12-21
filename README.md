@@ -57,8 +57,10 @@ image digest and one-shot firmware request tests. Early Q35 PCI and ACPI
 timer restoration also passed ten consecutive real S3 transitions with disk
 I/O after wake. Nested guest CPU execution encountered the
 same KVM emulation failure on both the rebuilt and upstream FreeBSD kernels.
-Six real software-hibernation poweroff and cold EFI restoration cycles
-preserved live FreeBSD process state and disk I/O under KVM. Native BLE HID
+Seven real software-hibernation poweroff and cold EFI restoration cycles
+preserved live FreeBSD process state and disk I/O under KVM. The synced
+amd64 buildworld and GENERIC buildkernel passed on CachyOS, including the
+standard Lua and Forth EFI loaders and native LC3 utility. Native BLE HID
 input reached two evdev collections. The native HCI ISO, PACS/ASCS,
 LC3 codec, secure RSN and 320 MHz channel geometry regressions passed.
 Physical FreeBSD-host hibernation and IOMMU restoration, secure 6 GHz/Wi-Fi 7

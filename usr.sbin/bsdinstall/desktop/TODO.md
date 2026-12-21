@@ -242,7 +242,8 @@ results required before declaring the workstation production-ready.
   cold EFI restoration. Restore low memory through staging after EFI boot
   services exit, discover the dedicated storage device, and consume the
   transaction exactly once. Pass two sets of three consecutive Q35 KVM
-  poweroff/resume cycles with the original shell PID, live memory and fresh disk I/O.
+  poweroff/resume cycles and a further cycle with the standard world-built Lua
+  loader, preserving the original shell PID, live memory and fresh disk I/O.
 - [ ] Extend software S4 to physical NVMe, SATA and other storage transports,
   IOMMU and remaining DMA sources, full physical chipset and peripheral
   restoration, authenticated/encrypted images and Secure Boot. Validate
@@ -544,6 +545,12 @@ results required before declaring the workstation production-ready.
 - [x] Cross-build the updated EFI loader, GENERIC kernel and modules, bhyve,
   libvmmapi, isolated renderer, ifconfig, wpa_supplicant, btgatt, hccontrol and
   the changed regression executables. Run all 34 desktop Python tests.
+- [x] Merge FreeBSD upstream main and complete the amd64 cross-buildworld
+  and GENERIC buildkernel on CachyOS with external Clang and the target C++
+  headers. Validate both standard Lua and Forth EFI loader builds, standalone
+  wireless headers, and the native LC3 audio utility. Pass 16 desktop
+  integration/power tests, three additional S3 cycles and the native wireless,
+  hibernation image, BLE HID and ISO/LC3 regressions.
 - [x] Build and install the companion vm-bhyve core in a disposable FreeBSD
   host under KVM. Verify live capability detection, generated bhyve options,
   resource conflicts by inode across managers, local display and balloon
