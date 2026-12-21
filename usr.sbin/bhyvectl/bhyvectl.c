@@ -36,6 +36,7 @@
 #include <sys/un.h>
 
 #include <stdio.h>
+#include <inttypes.h>
 #include <stdlib.h>
 #include <stdbool.h>
 #include <string.h>
@@ -49,6 +50,7 @@
 #include <machine/cpufunc.h>
 #include <machine/vmm.h>
 #include <machine/vmm_dev.h>
+#include <dev/vmm/vmm_dev.h>
 #include <vmmapi.h>
 
 #include "ipc.h"
@@ -72,6 +74,8 @@ static uint64_t memsize;
 static int run;
 static int get_cpu_topology;
 static int get_vm_pid;
+static int get_balloon, set_balloon;
+static size_t balloon_size;
 #ifdef BHYVE_SNAPSHOT
 static int vm_suspend_opt;
 #endif
@@ -89,6 +93,7 @@ enum {
 	SET_SUSPEND_FILE,
 #endif
 	SET_RUNDIR,
+	SET_BALLOON,
 	OPT_LAST,
 };
 
@@ -138,6 +143,8 @@ setup_options(void)
 		{ "get-suspended-cpus", NO_ARG,	&get_suspended_cpus, 	1 },
 		{ "get-cpu-topology",	NO_ARG, &get_cpu_topology,	1 },
 		{ "get-vm-pid",		NO_ARG, &get_vm_pid,		1 },
+		{ "get-balloon", NO_ARG, &get_balloon,	1 },
+		{ "set-balloon", REQ_ARG, 0,		SET_BALLOON },
 #ifdef BHYVE_SNAPSHOT
 		{ "checkpoint", 	REQ_ARG, 0,	SET_CHECKPOINT_FILE},
 		{ "suspend", 		REQ_ARG, 0,	SET_SUSPEND_FILE},
@@ -161,6 +168,7 @@ usage(const struct option *opts)
 	    [SET_SUSPEND_FILE] = "filename",
 #endif
 	    [SET_RUNDIR] = "path",
+	    [SET_BALLOON] = "inflated memory size (e.g. 512M or 0)",
 	};
 	(void)fprintf(stderr, "Usage: %s --vm=<vmname>\n", progname);
 	for (const struct option *o = opts; o->name; o++) {
@@ -440,6 +448,11 @@ main(int argc, char *argv[])
 		case SET_RUNDIR:
 			rundir = optarg;
 			break;
+		case SET_BALLOON:
+			if (vm_parse_memsize(optarg, &balloon_size) != 0)
+				usage(opts);
+			set_balloon = 1;
+			break;
 		default:
 			usage(opts);
 		}
@@ -453,7 +466,7 @@ main(int argc, char *argv[])
 	if (rundir == NULL)
 		rundir = BHYVE_RUN_DIR;
 
-	action_opts = create + destroy + force_reset + force_poweroff;
+	action_opts = create + destroy + force_reset + force_poweroff + set_balloon;
 #ifdef BHYVE_SNAPSHOT
 	if (checkpoint_file)
 		action_opts++;
@@ -488,6 +501,21 @@ main(int argc, char *argv[])
 
 	if (!error && (get_memmap || get_all))
 		error = show_memmap(ctx);
+
+	if (!error && (set_balloon || get_balloon)) {
+		struct vm_balloon_state balloon = {
+			.operation = set_balloon ? VM_BALLOON_SET_TARGET : VM_BALLOON_GET,
+			.target = balloon_size,
+		};
+
+		error = vm_balloon_ctl(ctx, &balloon);
+		if (error == 0) {
+			printf("balloon_enabled=%u\nballoon_target_bytes=%" PRIu64
+			    "\nballoon_actual_bytes=%" PRIu64 "\nballoon_discarded_bytes=%" PRIu64
+			    "\nballoon_reclaimed_resident_bytes=%" PRIu64 "\n", balloon.enabled,
+			    balloon.target, balloon.actual, balloon.discarded, balloon.resident);
+		}
+	}
 
 	if (!error)
 		bhyvectl_md_main(ctx, vcpu, vcpuid, get_all);

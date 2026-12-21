@@ -964,6 +964,14 @@ Offer free-page reporting to the guest driver.
 Reports with a negotiated nonzero poison pattern are acknowledged
 without discarding their backing pages.
 .El
+Use
+.Xr bhyvectl 8
+with
+.Fl -get-balloon
+or
+.Fl -set-balloon
+to query current target and cumulative reclamation counters or adjust the
+target while the VM is running.
 .Ss IVSHMEM Device Settings
 The IVSHMEM device exposes shared host and guest memory in a 64-bit
 prefetchable PCI BAR.

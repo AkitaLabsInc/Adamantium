@@ -43,6 +43,7 @@ struct vcpu;
 struct vm;
 struct vm_guest_paging;
 struct vm_mem_reclaim;
+struct vm_balloon_state;
 struct vm_object;
 struct vmspace;
 
@@ -71,6 +72,11 @@ struct vm_mem {
 	struct vmspace		*mem_vmspace;
 	struct vm_user_mappings mem_user_mappings;
 	unsigned int		mem_user_count;
+	bool			mem_balloon_enabled;
+	uint64_t		mem_balloon_target;
+	uint64_t		mem_balloon_actual;
+	uint64_t		mem_balloon_discarded;
+	uint64_t		mem_balloon_resident;
 };
 
 int	vm_mem_init(struct vm_mem *mem, vm_offset_t lo, vm_offset_t hi);
@@ -94,6 +100,7 @@ int vm_map_user_mem(struct vm *vm, struct thread *td, vm_paddr_t gpa,
     vm_offset_t addr, size_t len);
 int vm_unmap_user_mem(struct vm *vm, vm_paddr_t gpa, size_t len);
 int vm_reclaim_mem(struct vm *vm, struct vm_mem_reclaim *reclaim);
+int vm_balloon_ctl(struct vm *vm, struct vm_balloon_state *state);
 int vm_alloc_memseg(struct vm *vm, int ident, size_t len, bool sysmem,
     struct domainset *obj_domainset);
 void vm_free_memseg(struct vm *vm, int ident);

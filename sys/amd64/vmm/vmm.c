@@ -630,6 +630,9 @@ vm_assign_pptdev(struct vm *vm, int bus, int slot, int func)
 	vm_paddr_t maxaddr;
 	bool first;
 
+	if (vm->mem.mem_balloon_enabled)
+		return (EBUSY);
+
 	/* Set up the IOMMU to do the 'gpa' to 'hpa' translation */
 	first = ppt_assigned_devices(vm) == 0;
 	if (first) {

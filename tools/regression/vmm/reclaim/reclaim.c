@@ -7,6 +7,7 @@
 
 #include <machine/vmm.h>
 #include <machine/vmm_dev.h>
+#include <dev/vmm/vmm_dev.h>
 
 #include <err.h>
 #include <errno.h>
@@ -51,6 +52,7 @@ main(void)
 {
 	char name[64];
 	uint8_t *ram, *external;
+	struct vm_balloon_state balloon;
 	size_t pagesize, size, discarded, resident;
 	int fd;
 
@@ -62,6 +64,26 @@ main(void)
 	check(ctx != NULL, "create guest");
 	check(vm_setup_memory(ctx, size, VM_MMAP_ALL) == 0, "allocate RAM");
 	check(vm_limit_rights(ctx) == 0, "limit VMM rights");
+	balloon = (struct vm_balloon_state){ .operation = VM_BALLOON_INIT,
+	    .target = pagesize };
+	check(vm_balloon_ctl(ctx, &balloon) == 0 && balloon.enabled &&
+	    balloon.target == pagesize, "initialize live balloon");
+#ifdef __amd64__
+	check(vm_assign_pptdev(ctx, 255, 31, 7) == -1 && errno == EBUSY,
+	    "reject PCI assignment to balloon-enabled guest before selecting a device");
+#endif
+	vm_set_memflags(ctx, VM_MEM_F_WIRED);
+	check(vm_mmap_memseg(ctx, 2 * size, 0, 0, pagesize, PROT_READ | PROT_WRITE) == -1 &&
+	    errno == EBUSY, "reject new wired system memory mapping");
+	vm_set_memflags(ctx, 0);
+	balloon.operation = VM_BALLOON_SET_TARGET;
+	balloon.target = 2 * pagesize;
+	check(vm_balloon_ctl(ctx, &balloon) == 0 && balloon.target == 2 * pagesize,
+	    "change live balloon target");
+	balloon.operation = VM_BALLOON_SET_ACTUAL;
+	balloon.actual = pagesize;
+	check(vm_balloon_ctl(ctx, &balloon) == 0 && balloon.actual == pagesize,
+	    "record actual guest inflation");
 	ram = vm_map_gpa(ctx, 0, size);
 	check(ram != NULL, "map RAM");
 	memset(ram, 0x5a, size);
@@ -70,6 +92,11 @@ main(void)
 	    "discard unused guest RAM");
 	check(discarded == 2 * pagesize && resident == 2 * pagesize,
 	    "skip the temporarily wired page");
+	balloon.operation = VM_BALLOON_GET;
+	check(vm_balloon_ctl(ctx, &balloon) == 0 && balloon.enabled &&
+	    balloon.discarded == discarded && balloon.resident == resident &&
+	    balloon.target == 2 * pagesize && balloon.actual == pagesize,
+	    "query live balloon counters");
 	check(filled(ram, pagesize, 0) && filled(ram + pagesize, pagesize, 0x5a) &&
 	    filled(ram + 2 * pagesize, pagesize, 0) &&
 	    filled(ram + 3 * pagesize, pagesize, 0x5a), "verify zero-filled refault and preserved pages");
@@ -96,6 +123,14 @@ main(void)
 	check(vm_unmap_user_mem(ctx, size + pagesize, pagesize) == 0, "unmap device aperture");
 	munmap(external, pagesize);
 	close(fd);
+	check(vm_reinit(ctx) == 0, "reinitialize balloon-enabled guest");
+	balloon = (struct vm_balloon_state){ .operation = VM_BALLOON_GET };
+	check(vm_balloon_ctl(ctx, &balloon) == 0 && !balloon.enabled &&
+	    balloon.target == 0 && balloon.actual == 0 && balloon.discarded == 0 &&
+	    balloon.resident == 0, "reset balloon state on VM reinitialization");
+	balloon.operation = VM_BALLOON_INIT;
+	check(vm_balloon_ctl(ctx, &balloon) == 0 && balloon.enabled,
+	    "recreate balloon after VM reset");
 	vm_destroy(ctx);
 	ctx = NULL;
 
@@ -104,6 +139,9 @@ main(void)
 	check(ctx != NULL, "create wired guest");
 	vm_set_memflags(ctx, VM_MEM_F_WIRED);
 	check(vm_setup_memory(ctx, size, VM_MMAP_ALL) == 0, "allocate wired RAM");
+	balloon = (struct vm_balloon_state){ .operation = VM_BALLOON_INIT };
+	check(vm_balloon_ctl(ctx, &balloon) == -1 && errno == EBUSY,
+	    "reject balloon on wired guest");
 	ram = vm_map_gpa(ctx, 0, size);
 	check(ram != NULL, "map wired RAM");
 	memset(ram, 0x91, size);

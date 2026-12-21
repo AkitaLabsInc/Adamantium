@@ -114,6 +114,8 @@ SYSCTL_UINT(_hw_vmm, OID_AUTO, user_mem_mapping, CTLFLAG_RD,
     SYSCTL_NULL_UINT_PTR, 1, "VMM supports shared userspace memory mappings");
 SYSCTL_UINT(_hw_vmm, OID_AUTO, mem_reclaim, CTLFLAG_RD,
     SYSCTL_NULL_UINT_PTR, 1, "VMM supports reclamation of unused guest RAM");
+SYSCTL_UINT(_hw_vmm, OID_AUTO, balloon_ctl, CTLFLAG_RD,
+    SYSCTL_NULL_UINT_PTR, 1, "VMM supports live balloon control and counters");
 
 static void devmem_destroy(void *arg);
 static int devmem_create_cdev(struct vmmdev_softc *sc, int id, char *devmem);
@@ -417,6 +419,7 @@ static const struct vmmdev_ioctl vmmdev_ioctls[] = {
 	VMMDEV_IOCTL(VM_UNMAP_USER_MEM,
 	    VMMDEV_IOCTL_XLOCK_MEMSEGS | VMMDEV_IOCTL_LOCK_ALL_VCPUS),
 	VMMDEV_IOCTL(VM_RECLAIM_MEM, VMMDEV_IOCTL_SLOCK_MEMSEGS),
+	VMMDEV_IOCTL(VM_BALLOON_CTL, VMMDEV_IOCTL_XLOCK_MEMSEGS),
 	VMMDEV_IOCTL(VM_REINIT,
 	    VMMDEV_IOCTL_XLOCK_MEMSEGS | VMMDEV_IOCTL_LOCK_ALL_VCPUS |
 	    VMMDEV_IOCTL_REINIT),
@@ -594,6 +597,9 @@ vmmdev_ioctl(struct cdev *cdev, u_long cmd, caddr_t data, int fflag,
 	}
 	case VM_RECLAIM_MEM:
 		error = vm_reclaim_mem(sc->vm, (struct vm_mem_reclaim *)data);
+		break;
+	case VM_BALLOON_CTL:
+		error = vm_balloon_ctl(sc->vm, (struct vm_balloon_state *)data);
 		break;
 #ifdef __amd64__
 #ifdef COMPAT_FREEBSD12

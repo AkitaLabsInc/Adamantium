@@ -9,6 +9,15 @@
 static _Alignas(BALLOON_PAGESIZE) uint8_t guest[8 * BALLOON_PAGESIZE];
 static unsigned int discard_calls;
 static size_t discarded;
+static uint64_t reported_actual;
+
+int
+vm_balloon_ctl(struct vmctx *ctx __unused, struct vm_balloon_state *state)
+{
+	assert(state->operation == VM_BALLOON_SET_ACTUAL);
+	reported_actual = state->actual;
+	return (0);
+}
 
 void *
 vm_map_gpa(struct vmctx *ctx __unused, vm_paddr_t gpa, size_t len)
@@ -85,6 +94,7 @@ main(void)
 	assert(discarded == 6 * BALLOON_PAGESIZE && guest[2 * BALLOON_PAGESIZE] == 0);
 	assert(balloon_cfgwrite(&sc, 0, 4, 1) != 0);
 	assert(balloon_cfgwrite(&sc, 4, 4, htole32(8)) == 0);
+	assert(reported_actual == 8 * BALLOON_PAGESIZE);
 	assert(balloon_cfgread(&sc, 4, 4, &value) == 0 && le32toh(value) == 8);
 	puts("VirtIO balloon PFN coalescing, report bounds, poison and configuration passed");
 	return (0);

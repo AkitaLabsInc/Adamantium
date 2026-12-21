@@ -385,6 +385,13 @@ vm_reclaim_memory(struct vmctx *ctx, vm_paddr_t gpa, size_t len,
 }
 
 int
+vm_balloon_ctl(struct vmctx *ctx, struct vm_balloon_state *state)
+{
+
+	return (ioctl(ctx->fd, VM_BALLOON_CTL, state));
+}
+
+int
 vm_mmap_getnext(struct vmctx *ctx, vm_paddr_t *gpa, int *segid,
     vm_ooffset_t *segoff, size_t *len, int *prot, int *flags)
 {

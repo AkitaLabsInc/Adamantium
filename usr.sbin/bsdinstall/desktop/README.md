@@ -185,6 +185,21 @@ and guests with passthrough DMA. Host admission continues to reserve the
 configured maximum guest allocation. See the
 [VirtIO balloon specification](https://docs.oasis-open.org/virtio/virtio/v1.3/virtio-v1.3.html).
 
+On a running managed guest with a balloon enabled, use the **Live memory
+balloon** action in Plasma or the following commands. Live target changes
+trigger a guest configuration interrupt. The configured startup size is
+used again on a cold restart.
+
+```
+sudo vm desktop balloon fedora-dev
+sudo vm desktop balloon fedora-dev 512M
+sudo vm desktop balloon fedora-dev 0
+```
+
+The status includes the requested and guest-reported inflation and cumulative
+discarded bytes and resident pages reclaimed by the kernel. Guest response
+depends on the driver and workload.
+
 For NVMe/ZFS storage, use a dedicated dataset or zvol per guest and keep guest
 UEFI variables with that guest. Keep ZFS sync semantics and guest flushes
 intact. Compare `primarycache=metadata` against the default for a guest disk

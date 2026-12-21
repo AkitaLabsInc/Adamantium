@@ -161,9 +161,13 @@ results required before declaring the workstation production-ready.
   reclaim ioctl. Skip busy and temporarily wired pages, exclude device
   mappings and reject wired or active PCI DMA guests. Offer automatic
   free-page reporting for compatible unwired vm-bhyve Linux templates.
-- [ ] Add live balloon target adjustments and resident/reclaimed-memory
-  metrics to the host resource broker. Measure Linux guest page reporting,
-  memory pressure and OOM behavior under concurrent workloads.
+- [x] Live balloon target changes and guest-reported inflation, cumulative
+  discarded and resident-page reclamation counters through bhyvectl, the
+  vm-bhyve CLI and the Plasma live memory action. Reject PPT assignment and
+  new wired RAM while a balloon is enabled.
+- [ ] Integrate guest pressure and OOM feedback into automatic host-wide
+  balloon policies. Measure fully booted Linux guest page reporting and
+  memory pressure under concurrent workloads.
 - [ ] Compare ZFS ARC pressure, guest cache behavior, zvol and image I/O,
   discard, crash consistency, queue depth, and host responsiveness under
   multi-VM workloads. Determine defaults from benchmark results.
@@ -408,6 +412,9 @@ results required before declaring the workstation production-ready.
   root:wheel 0660 console, 0600 agent and 0640 shared-memory permissions, and
   restore the original USB driver and interface state. Exercise the shell and
   Plasma tests on CachyOS and the native shell integration on FreeBSD.
+  Change the initialized guest's live balloon target through the manager CLI
+  from zero to 128 MiB and back, and test kernel inflation and reclamation
+  accounting independently of nested guest execution.
 - [ ] Run L2 guest CPU/mapped Vulkan access and full CachyOS guest graphics.
   The local nested KVM test encountered an emulation failure at VMLAUNCH
   with both the locally built and the upstream FreeBSD kernel. A physical

@@ -38,6 +38,8 @@
 .Op Fl -destroy
 .Op Fl -get-stats
 .Op Fl -get-vm-pid
+.Op Fl -get-balloon
+.Op Fl -set-balloon= Ns Ar size
 .Op Fl -inject-nmi
 .Op Fl -force-reset
 .Op Fl -force-poweroff
@@ -65,6 +67,15 @@ Retrieve statistics for the specified VM.
 .It Fl -get-vm-pid
 Print the process ID of the bhyve process running the specified VM.
 In monitor mode, this is the child process executing the VM.
+.It Fl -get-balloon
+Report whether the VM has an active VirtIO balloon, its requested and
+guest-reported inflation in bytes, and cumulative discarded and
+reclaimed resident-memory bytes.
+.It Fl -set-balloon= Ns Ar size
+Set the requested inflation size of an active VirtIO balloon using the
+usual bhyve memory size syntax.
+A size of zero requests deflation.
+The device notifies the guest of the new target asynchronously.
 .It Fl -inject-nmi
 Inject a non-maskable interrupt (NMI) into the VM.
 .It Fl -force-reset

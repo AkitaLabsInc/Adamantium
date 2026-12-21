@@ -100,4 +100,20 @@ struct vm_mem_reclaim {
 
 #define	VM_RECLAIM_MEM	_IOWR('v', 118, struct vm_mem_reclaim)
 
+/* Sizes and cumulative memory reclamation counters are in bytes. */
+struct vm_balloon_state {
+	uint32_t operation;
+#define	VM_BALLOON_GET		0
+#define	VM_BALLOON_INIT		1
+#define	VM_BALLOON_SET_TARGET	2
+#define	VM_BALLOON_SET_ACTUAL	3
+	uint32_t enabled;
+	uint64_t target;
+	uint64_t actual;
+	uint64_t discarded;
+	uint64_t resident;
+};
+
+#define	VM_BALLOON_CTL	_IOWR('v', 119, struct vm_balloon_state)
+
 #endif /* _DEV_VMM_DEV_H_ */

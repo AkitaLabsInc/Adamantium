@@ -5,6 +5,7 @@
 #include <sys/param.h>
 #include <sys/endian.h>
 #include <sys/sysctl.h>
+#include <sys/time.h>
 #include <sys/uio.h>
 
 #include <dev/virtio/virtio_ids.h>
@@ -20,6 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sysexits.h>
+#include <time.h>
 #include <unistd.h>
 #include <vmmapi.h>
 
@@ -130,6 +132,10 @@ pci_virtio_balloon_configure(size_t memsize)
 	    sysctlbyname("hw.vmm.mem_reclaim", &supported, &len, NULL, 0) != 0 ||
 	    len != sizeof(supported) || supported == 0)
 		errx(EX_UNAVAILABLE, "VirtIO balloon requires VMM guest memory reclamation and 4 KiB host pages");
+	len = sizeof(supported);
+	if (sysctlbyname("hw.vmm.balloon_ctl", &supported, &len, NULL, 0) != 0 ||
+	    len != sizeof(supported) || supported == 0)
+		errx(EX_UNAVAILABLE, "VirtIO balloon requires the VMM balloon control ABI");
 	return (true);
 }
 
@@ -269,10 +275,31 @@ static void *
 balloon_worker(void *arg)
 {
 	struct pci_balloon_softc *sc = arg;
+	struct vm_balloon_state state;
+	struct timespec now, next;
+	uint32_t target;
 	unsigned int q;
 
 	pthread_mutex_lock(&sc->mtx);
+	clock_gettime(CLOCK_MONOTONIC, &next);
 	for (;;) {
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		if (timespeccmp(&now, &next, >=)) {
+			state = (struct vm_balloon_state){ .operation = VM_BALLOON_GET };
+			if (vm_balloon_ctl(sc->vs.vs_pi->pi_vmctx, &state) == 0 && state.enabled) {
+				target = state.target >> BALLOON_PAGESHIFT;
+				if (target != sc->target) {
+					sc->target = target;
+					sc->config.num_pages = htole32(target);
+					sc->vs.vs_config_generation++;
+					if (vi_driver_ready(&sc->vs))
+						vi_interrupt(&sc->vs, VIRTIO_PCI_ISR_CONFIG,
+						    sc->vs.vs_msix_cfg_idx);
+				}
+			}
+			next = now;
+			next.tv_sec++;
+		}
 		if (!vi_driver_ready(&sc->vs))
 			sc->pending = 0;
 		for (q = 0; q < BALLOON_QUEUES && vi_driver_ready(&sc->vs); q++) {
@@ -282,7 +309,7 @@ balloon_worker(void *arg)
 		if (!vi_driver_ready(&sc->vs))
 			sc->pending = 0;
 		if (sc->pending == 0)
-			pthread_cond_wait(&sc->cv, &sc->mtx);
+			pthread_cond_timedwait(&sc->cv, &sc->mtx, &next);
 		else {
 			pthread_mutex_unlock(&sc->mtx);
 			pthread_mutex_lock(&sc->mtx);
@@ -304,8 +331,10 @@ static void
 balloon_reset(void *arg)
 {
 	struct pci_balloon_softc *sc = arg;
+	struct vm_balloon_state state = { .operation = VM_BALLOON_SET_ACTUAL };
 
 	memset(&sc->config, 0, sizeof(sc->config));
+	(void)vm_balloon_ctl(sc->vs.vs_pi->pi_vmctx, &state);
 	sc->config.num_pages = htole32(sc->target);
 	sc->pending = 0;
 	vi_reset_dev(&sc->vs);
@@ -328,12 +357,21 @@ static int
 balloon_cfgwrite(void *arg, int offset, int size, uint32_t value)
 {
 	struct pci_balloon_softc *sc = arg;
+	struct vm_balloon_state state = { .operation = VM_BALLOON_SET_ACTUAL };
+	uint32_t previous = sc->config.actual;
 
 	if (size < 1 || size > 4 ||
 	    !((offset >= 4 && offset <= 8 - size) ||
 	    (offset >= 12 && offset <= 16 - size)))
 		return (1);
 	memcpy((uint8_t *)&sc->config + offset, &value, size);
+	if (offset < 8) {
+		state.actual = (uint64_t)le32toh(sc->config.actual) << BALLOON_PAGESHIFT;
+		if (vm_balloon_ctl(sc->vs.vs_pi->pi_vmctx, &state) != 0) {
+			sc->config.actual = previous;
+			return (1);
+		}
+	}
 	return (0);
 }
 
@@ -354,6 +392,8 @@ static int
 balloon_init(struct pci_devinst *pi, nvlist_t *nvl __unused)
 {
 	struct pci_balloon_softc *sc;
+	struct vm_balloon_state state = { .operation = VM_BALLOON_INIT };
+	pthread_condattr_t attr;
 	pthread_t thread;
 	int error, i;
 
@@ -365,13 +405,24 @@ balloon_init(struct pci_devinst *pi, nvlist_t *nvl __unused)
 	error = pthread_mutex_init(&sc->mtx, NULL);
 	if (error != 0)
 		goto free_sc;
-	error = pthread_cond_init(&sc->cv, NULL);
+	error = pthread_condattr_init(&attr);
+	if (error != 0)
+		goto free_mtx;
+	error = pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+	if (error == 0)
+		error = pthread_cond_init(&sc->cv, &attr);
+	pthread_condattr_destroy(&attr);
 	if (error != 0)
 		goto free_mtx;
 	if (balloon_reporting)
 		balloon_consts.vc_hv_caps |= BALLOON_F_REPORTING;
 	sc->target = balloon_target;
 	sc->config.num_pages = htole32(sc->target);
+	state.target = (uint64_t)sc->target << BALLOON_PAGESHIFT;
+	if (vm_balloon_ctl(pi->pi_vmctx, &state) != 0) {
+		error = errno;
+		goto free_cond;
+	}
 	vi_softc_linkup(&sc->vs, &balloon_consts, sc, pi, sc->queues);
 	sc->vs.vs_mtx = &sc->mtx;
 	for (i = 0; i < BALLOON_QUEUES; i++)
@@ -398,6 +449,7 @@ balloon_init(struct pci_devinst *pi, nvlist_t *nvl __unused)
 free_cv:
 	pi->pi_arg = NULL;
 	pthread_mutex_destroy(&sc->vs.vs_isr_mtx);
+free_cond:
 	pthread_cond_destroy(&sc->cv);
 free_mtx:
 	pthread_mutex_destroy(&sc->mtx);

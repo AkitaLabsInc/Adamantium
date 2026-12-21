@@ -100,6 +100,26 @@ vm_reclaim_mapping(struct vm_mem *mem, vm_paddr_t gpa)
 	return (NULL);
 }
 
+static bool
+vm_mem_reclaimable(struct vm *vm)
+{
+	struct vm_mem *mem = vm_mem(vm);
+	int i;
+
+	vm_assert_memseg_locked(vm);
+#ifdef __amd64__
+	/* PPT assignment and removal take the exclusive memory-map lock. */
+	if (vm->iommu != NULL)
+		return (false);
+#endif
+	for (i = 0; i < VM_MAX_MEMMAPS; i++) {
+		if (sysmem_mapping(mem, i) &&
+		    (mem->mem_maps[i].flags & VM_MEMMAP_F_WIRED) != 0)
+			return (false);
+	}
+	return (true);
+}
+
 /*
  * Reclaim only pages the guest has reported unused. Busy or temporarily wired
  * pages are skipped, including pages held by an emulated device for I/O.
@@ -152,7 +172,6 @@ vm_reclaim_mem(struct vm *vm, struct vm_mem_reclaim *reclaim)
 	vm_paddr_t gpa, end;
 	vm_pindex_t first;
 	size_t len;
-	int i;
 
 	vm_assert_memseg_locked(vm);
 	mem = vm_mem(vm);
@@ -162,16 +181,8 @@ vm_reclaim_mem(struct vm *vm, struct vm_mem_reclaim *reclaim)
 	    ((reclaim->gpa | reclaim->len) & PAGE_MASK) != 0 ||
 	    reclaim->gpa > UINT64_MAX - reclaim->len)
 		return (EINVAL);
-#ifdef __amd64__
-	/* PPT assignment and removal take the exclusive memory-map lock. */
-	if (vm->iommu != NULL)
+	if (!vm_mem_reclaimable(vm))
 		return (EBUSY);
-#endif
-	for (i = 0; i < VM_MAX_MEMMAPS; i++) {
-		map = &mem->mem_maps[i];
-		if (sysmem_mapping(mem, i) && (map->flags & VM_MEMMAP_F_WIRED) != 0)
-			return (EBUSY);
-	}
 	end = reclaim->gpa + reclaim->len;
 	/* Validate the complete range before discarding any backing pages. */
 	for (gpa = reclaim->gpa; gpa < end; gpa += len) {
@@ -187,6 +198,61 @@ vm_reclaim_mem(struct vm *vm, struct vm_mem_reclaim *reclaim)
 		vm_reclaim_object(mem->mem_segs[map->segid].object, first,
 		    first + atop(len), reclaim);
 	}
+	if (mem->mem_balloon_enabled) {
+		atomic_add_64(&mem->mem_balloon_discarded, reclaim->discarded);
+		atomic_add_64(&mem->mem_balloon_resident, reclaim->resident);
+	}
+	return (0);
+}
+
+int
+vm_balloon_ctl(struct vm *vm, struct vm_balloon_state *state)
+{
+	struct vm_mem *mem = vm_mem(vm);
+	uint64_t total, amount;
+	int i;
+
+	vm_assert_memseg_xlocked(vm);
+	if (state->operation != VM_BALLOON_GET) {
+		if (state->operation > VM_BALLOON_SET_ACTUAL)
+			return (EINVAL);
+		if (state->operation == VM_BALLOON_INIT) {
+			if (mem->mem_balloon_enabled)
+				return (EBUSY);
+		} else if (!mem->mem_balloon_enabled)
+			return (ENXIO);
+		if (!vm_mem_reclaimable(vm))
+			return (EBUSY);
+		total = 0;
+		for (i = 0; i < VM_MAX_MEMMAPS; i++) {
+			if (!sysmem_mapping(mem, i))
+				continue;
+			if (total > UINT64_MAX - mem->mem_maps[i].len)
+				return (EOVERFLOW);
+			total += mem->mem_maps[i].len;
+		}
+		amount = state->operation == VM_BALLOON_SET_ACTUAL ?
+		    state->actual : state->target;
+		if (total == 0 || amount > total || (amount & PAGE_MASK) != 0 ||
+		    (amount >> 12) > UINT32_MAX ||
+		    (state->operation != VM_BALLOON_SET_ACTUAL && amount == total))
+			return (EINVAL);
+		if (state->operation == VM_BALLOON_INIT) {
+			mem->mem_balloon_enabled = true;
+			mem->mem_balloon_actual = 0;
+			mem->mem_balloon_discarded = 0;
+			mem->mem_balloon_resident = 0;
+		}
+		if (state->operation == VM_BALLOON_SET_ACTUAL)
+			mem->mem_balloon_actual = amount;
+		else
+			mem->mem_balloon_target = amount;
+	}
+	state->enabled = mem->mem_balloon_enabled;
+	state->target = mem->mem_balloon_target;
+	state->actual = mem->mem_balloon_actual;
+	state->discarded = mem->mem_balloon_discarded;
+	state->resident = mem->mem_balloon_resident;
 	return (0);
 }
 
@@ -197,6 +263,11 @@ vm_mem_cleanup(struct vm *vm)
 	struct vm_user_mapping *mapping;
 
 	mem = vm_mem(vm);
+	mem->mem_balloon_enabled = false;
+	mem->mem_balloon_target = 0;
+	mem->mem_balloon_actual = 0;
+	mem->mem_balloon_discarded = 0;
+	mem->mem_balloon_resident = 0;
 
 	/*
 	 * System memory is removed from the guest address space only when
@@ -422,6 +493,9 @@ vm_mmap_memseg(struct vm *vm, vm_paddr_t gpa, int segid, vm_ooffset_t first,
 	seg = &mem->mem_segs[segid];
 	if (seg->object == NULL)
 		return (EINVAL);
+	if (mem->mem_balloon_enabled && seg->sysmem &&
+	    (flags & VM_MEMMAP_F_WIRED) != 0)
+		return (EBUSY);
 
 	if (first + len < first || gpa + len < gpa)
 		return (EINVAL);
