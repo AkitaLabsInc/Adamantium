@@ -13,6 +13,9 @@
 .Ar octets
 .Op Ar channels
 .Nm
+.Cm cigs
+.Ar node
+.Nm
 .Cm selftest
 .Sh DESCRIPTION
 The
@@ -35,6 +38,9 @@ The
 argument gives the number of encoded octets per channel per frame.
 .Pp
 The utility includes the standard LC3 codec.
+The
+.Cm cigs
+command lists the CIG identifiers currently configured on the selected HCI node.
 The
 .Cm selftest
 command exercises encoding, decoding and packet loss concealment without a

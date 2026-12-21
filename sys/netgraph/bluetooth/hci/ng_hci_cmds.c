@@ -857,9 +857,38 @@ process_le_params(ng_hci_unit_p unit, u_int16_t ocf,
 		    setup && cp[3] == 0);
 		break;
 	}
-	case NG_HCI_OCF_LE_SET_HOST_FEATURE:
 	case NG_HCI_OCF_LE_SET_CIG_PARAMETERS:
-	case NG_HCI_OCF_LE_REMOVE_CIG:
+	case NG_HCI_OCF_LE_SET_CIG_PARAMETERS_TEST:
+	case NG_HCI_OCF_LE_REMOVE_CIG: {
+		uint8_t id, reply[3];
+		bool allocate = ocf != NG_HCI_OCF_LE_REMOVE_CIG;
+		size_t minimum = allocate ? 3 : 2;
+
+		if (mcp->m_pkthdr.len < 1) {
+			error = EINVAL;
+			break;
+		}
+		m_copydata(mcp, 0, 1, &id);
+		/* On a successful allocation, retain the ID even if the rest
+		 * of the controller reply is malformed. A later client must
+		 * not reconfigure a group which may already be in use. */
+		if (allocate)
+			error = ng_hci_iso_cig_update(&unit->iso_state, id, true);
+		if (error != 0 || mrp->m_pkthdr.len < minimum) {
+			error = EINVAL;
+			break;
+		}
+		m_copydata(mrp, 0, minimum, reply);
+		if (reply[1] != id || mrp->m_pkthdr.len !=
+		    (allocate ? 3 + 2 * reply[2] : 2)) {
+			error = EINVAL;
+			break;
+		}
+		if (!allocate)
+			error = ng_hci_iso_cig_update(&unit->iso_state, id, false);
+		break;
+	}
+	case NG_HCI_OCF_LE_SET_HOST_FEATURE:
 	case NG_HCI_OCF_LE_REJECT_CIS_REQUEST:
 	case NG_HCI_OCF_LE_SET_EVENT_MASK:
 	case NG_HCI_OCF_LE_READ_BUFFER_SIZE:

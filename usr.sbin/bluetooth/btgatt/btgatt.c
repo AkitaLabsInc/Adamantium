@@ -1001,6 +1001,14 @@ audio_discover(struct att_session *s, struct audio_session *audio)
 	for (size_t i = 0; i < chars.count; i++) {
 		const struct gatt_characteristic *ch = &chars.entries[i];
 
+		if (ch->uuid == BAP_AVAILABLE_CONTEXTS) {
+			length = read_attribute(s, ch->value, value);
+			if (length != 4)
+				errx(1, "Invalid Available Audio Contexts");
+			printf("PACS contexts sink=%#x source=%#x\n",
+			    le16dec(value), le16dec(value + 2));
+			continue;
+		}
 		if (ch->uuid != BAP_SINK_PAC && ch->uuid != BAP_SOURCE_PAC)
 			continue;
 		length = read_attribute(s, ch->value, value);
@@ -1069,6 +1077,17 @@ audio_response(void *arg, uint16_t handle, const uint8_t *data, size_t len)
 			}
 			ase->state = data[1];
 			ase->updates++;
+			if (ase->state == BAP_ASE_CODEC)
+				printf("ASE %u preferences framing=%u phy=%u rtn=%u latency=%u "
+				    "delay-min=%u delay-max=%u preferred-min=%u preferred-max=%u\n",
+				    i, data[2], data[3], data[4], le16dec(data + 5),
+				    bap_le24(data + 7), bap_le24(data + 10),
+				    bap_le24(data + 13), bap_le24(data + 16));
+			else if (ase->state == BAP_ASE_QOS)
+				printf("ASE %u qos cig=%u cis=%u interval=%u framing=%u phy=%u "
+				    "sdu=%u rtn=%u latency=%u delay=%u\n", i, data[2], data[3],
+				    bap_le24(data + 4), data[7], data[8], le16dec(data + 9),
+				    data[11], le16dec(data + 12), bap_le24(data + 14));
 			printf("ASE %u state=%u\n", i, ase->state);
 			fflush(stdout);
 			return;
@@ -1392,7 +1411,8 @@ main(int argc, char **argv)
 	size_t size = 0;
 	bool encrypted = false, services, chars, descriptors, rd, wr, sub, server, hid, hid_input;
 	bool audio_info, audio_session;
-	int ch, bond_fd = -1;
+	int ch, bond_fd = -1, audio_lock = -1;
+	uint16_t acl_handle = UINT16_MAX;
 	const char *node = NULL;
 	bool bond = false, just_works = false;
 
@@ -1422,7 +1442,7 @@ main(int argc, char **argv)
 		if (node == NULL || bond || encrypted || (just_works && !pair))
 			usage();
 		bond_fd = btgatt_bond(node, &remote, source, pair ? BOND_PAIR : BOND_FORGET,
-		    just_works, session.timeout);
+		    just_works, session.timeout, NULL);
 		if (bond_fd < 0)
 			err(1, "%s LE bond", pair ? "create" : "forget");
 		if (pair) {
@@ -1486,13 +1506,23 @@ main(int argc, char **argv)
 			usage();
 	} else if (!(services || chars || descriptors) || argc != 2)
 		usage();
+	if (audio_session) {
+		audio_lock = btgatt_audio_lock(node);
+		if (audio_lock < 0)
+			err(1, "claim controller for LE Audio");
+	}
 	if (bond) {
-		bond_fd = btgatt_bond(node, &remote, source, BOND_CONNECT, just_works, session.timeout);
+		bond_fd = btgatt_bond(node, &remote, source, BOND_CONNECT, just_works,
+		    session.timeout, audio_session ? &acl_handle : NULL);
 		if (bond_fd < 0)
 			err(1, "encrypt connection with saved LE bond");
 		encrypted = true;
 	}
 	connect_att(&session, &remote, source, encrypted, mtu, !server);
+	if (audio_session) {
+		printf("ACL handle=%#x\n", acl_handle);
+		fflush(stdout);
+	}
 	if (server)
 		serve(&session, value, size);
 	else if (hid || hid_input)
@@ -1512,5 +1542,7 @@ main(int argc, char **argv)
 	close(session.fd);
 	if (bond_fd >= 0)
 		close(bond_fd);
+	if (audio_lock >= 0)
+		close(audio_lock);
 	return (0);
 }

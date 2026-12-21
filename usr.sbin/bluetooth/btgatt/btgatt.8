@@ -204,6 +204,9 @@ The
 .Cm audio-session
 command keeps that connection encrypted while accepting one ASE Control Point
 operation at a time on standard input.
+The session reports the verified ACL handle, available PACS audio contexts,
+remote codec QoS preferences and configured ASE QoS parameters.
+Audio sessions on the same HCI controller are serialized.
 The available command forms are:
 .Bd -literal -offset indent
 codec ASE frequency-code duration-code octets PHY

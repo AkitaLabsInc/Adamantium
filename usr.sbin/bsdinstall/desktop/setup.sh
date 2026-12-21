@@ -259,6 +259,7 @@ install -m 0555 "$assets/vmsleep.py" "$localbase/libexec/freebsd-desktop/vmsleep
 install -m 0555 "$assets/hoststate.py" "$localbase/libexec/freebsd-desktop/hoststate"
 install -m 0555 "$assets/desktop-admin.py" "$localbase/libexec/freebsd-desktop/desktop-admin"
 install -m 0555 "$assets/hostsettings.py" "$localbase/bin/desktop-settings"
+install -m 0555 "$assets/leaudio.py" "$localbase/bin/desktop-leaudio"
 install -m 0555 "$assets/plasma-login.py" "$localbase/libexec/freebsd-desktop/plasma-login"
 if [ -f "$localbase/share/plasma/plasmoids/org.freebsd.vmbhyve/metadata.json" ]; then
 	updates="$localbase/share/plasma/shells/org.kde.plasma.desktop/contents/updates"

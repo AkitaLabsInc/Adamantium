@@ -293,6 +293,8 @@ hci_disconnect(int s, int argc, char **argv)
 {
 	int			 n;
 	char			 b[512];
+	char			 extra;
+	int64_t			 deadline;
 	ng_hci_discon_cp	 cp;
 	ng_hci_event_pkt_t	*e = (ng_hci_event_pkt_t *) b; 
 
@@ -304,14 +306,14 @@ hci_disconnect(int s, int argc, char **argv)
 	switch (argc) {
 	case 2:
 		/* reason */
-		if (sscanf(argv[1], "%d", &n) != 1 || n <= 0x00 || n > 0xff)
+		if (sscanf(argv[1], "%d%c", &n, &extra) != 1 || n <= 0x00 || n > 0xff)
 			return (USAGE);
 
 		cp.reason = (uint8_t) (n & 0xff);
 
 	case 1:
 		/* connection handle */
-		if (sscanf(argv[0], "%d", &n) != 1 || n <= 0 || n > 0x0eff)
+		if (sscanf(argv[0], "%d%c", &n, &extra) != 1 || n < 0 || n > 0x0eff)
 			return (USAGE);
 
 		cp.con_handle = (uint16_t) (n & 0x0fff);
@@ -332,19 +334,24 @@ hci_disconnect(int s, int argc, char **argv)
 	if (*b != 0x00)
 		return (FAILED);
 
-	/* wait for event */
+	/* Other ACLs or CISes can disconnect while this stream is stopping. */
+	deadline = hci_now();
+	if (deadline < 0)
+		return (ERROR);
+	deadline += (int64_t)timeout * 1000;
 again:
 	n = sizeof(b);
-	if (hci_recv(s, b, &n) == ERROR)
+	if (hci_recv_until(s, b, &n, deadline) == ERROR)
 		return (ERROR);
-	if (n < sizeof(*e)) {
-		errno = EIO;
-		return (ERROR);
-	}
+	if (n != sizeof(*e) + sizeof(ng_hci_discon_compl_ep) ||
+	    e->type != NG_HCI_EVENT_PKT || e->length != sizeof(ng_hci_discon_compl_ep))
+		goto again;
 
 	if (e->event == NG_HCI_EVENT_DISCON_COMPL) {
 		ng_hci_discon_compl_ep	*ep = (ng_hci_discon_compl_ep *)(e + 1);
 
+		if (ep->con_handle != cp.con_handle)
+			goto again;
 		if (ep->status != 0x00) {
 			fprintf(stdout, "Status: %s [%#02x]\n", 
 				hci_status2str(ep->status), ep->status);

@@ -200,7 +200,7 @@ connection_handle(int hci, const struct sockaddr_l2cap *remote, uint16_t *handle
 
 static int
 start_encryption(int hci, const struct sockaddr_l2cap *remote,
-    const uint8_t ltk[16], unsigned int timeout)
+    const uint8_t ltk[16], unsigned int timeout, uint16_t *acl_handle)
 {
 	struct ng_btsocket_hci_raw_filter filter = {0};
 	ng_hci_le_start_encryption_cp command = {0};
@@ -253,6 +253,8 @@ start_encryption(int hci, const struct sockaddr_l2cap *remote,
 				errno = EACCES;
 				return (-1);
 			}
+			if (acl_handle != NULL)
+				*acl_handle = handle;
 			return (0);
 		}
 	}
@@ -449,9 +451,41 @@ save_bond(int dir, const char *name, const struct bond_record *record)
 }
 
 int
+btgatt_audio_lock(const char *node)
+{
+	bdaddr_t adapter;
+	char name[48];
+	int dir, fd, error;
+
+	if (!bt_devaddr(node, &adapter)) {
+		errno = ENXIO;
+		return (-1);
+	}
+	dir = bond_directory();
+	if (dir < 0)
+		return (-1);
+	snprintf(name, sizeof(name), "audio-%02x%02x%02x%02x%02x%02x.lock",
+	    adapter.b[0], adapter.b[1], adapter.b[2], adapter.b[3], adapter.b[4], adapter.b[5]);
+	fd = openat(dir, name, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+	error = errno;
+	close(dir);
+	if (fd < 0) {
+		errno = error;
+		return (-1);
+	}
+	if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+		error = errno;
+		close(fd);
+		errno = error;
+		return (-1);
+	}
+	return (fd);
+}
+
+int
 btgatt_bond(const char *node, const struct sockaddr_l2cap *remote,
     const bdaddr_t *requested_local, enum bond_operation op, bool just_works,
-    unsigned int timeout)
+    unsigned int timeout, uint16_t *acl_handle)
 {
 	struct bond_record record = { .magic = "FBLESC2" };
 	struct smp_identity identity = {0};
@@ -541,7 +575,7 @@ btgatt_bond(const char *node, const struct sockaddr_l2cap *remote,
 		}
 		record.authenticated = !just_works;
 	}
-	if (start_encryption(hci, remote, record.ltk, MAX(timeout, 30)) != 0)
+	if (start_encryption(hci, remote, record.ltk, MAX(timeout, 30), acl_handle) != 0)
 		goto out;
 	if (op == BOND_PAIR) {
 		if (peer_id) {

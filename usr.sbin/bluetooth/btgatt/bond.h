@@ -15,6 +15,7 @@ enum bond_operation {
 /* Returns an SMP socket keeping the encrypted ACL connection alive.
  * BOND_FORGET returns zero without connecting. Errors are reported via errno. */
 int btgatt_bond(const char *, const struct sockaddr_l2cap *, const bdaddr_t *,
-    enum bond_operation, bool, unsigned int);
+    enum bond_operation, bool, unsigned int, uint16_t *);
+int btgatt_audio_lock(const char *);
 
 #endif

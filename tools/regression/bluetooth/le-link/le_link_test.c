@@ -136,6 +136,20 @@ iso_info(uint16_t handle)
 	return (info);
 }
 
+static bool
+cig_allocated(uint8_t id)
+{
+	struct ng_hci_iso_cigs cigs;
+	struct ng_mesg *msg;
+	int token = NgSendMsg(cs, path, NGM_HCI_COOKIE, NGM_HCI_NODE_GET_ISO_CIGS, NULL, 0);
+
+	CHECK(token >= 0 && NgAllocRecvMsg(cs, &msg, NULL) >= 0);
+	CHECK(msg->header.token == (uint32_t)token && msg->header.arglen == sizeof(cigs));
+	memcpy(&cigs, msg->data, sizeof(cigs));
+	free(msg);
+	return ((cigs.allocated[id / 8] & (1U << (id % 8))) != 0);
+}
+
 static void
 expect_iso(const char *expected_hook, const uint8_t *expected, size_t len)
 {
@@ -170,9 +184,24 @@ iso_regression(void)
 	const uint8_t lost[] = {NG_HCI_ISO_DATA_PKT, 0x60, 0x20, 4, 0, 3, 0, 0, 0x80};
 	const uint8_t completed[] = {1, 0x60, 0, 2, 0};
 	struct pollfd pending = { .fd = ds, .events = POLLIN };
+	uint8_t cig[24] = {7};
+	uint8_t cig_reply[] = {0, 7, 1, 0x60, 0};
+	uint8_t remove_cig[] = {7}, remove_reply[] = {0, 7};
 
 	/* Validate fragmentation and isolated credit accounting before native I/O. */
 	CHECK(ng_hci_iso_buffers(&state, 16, 2) == 0);
+	CHECK(ng_hci_iso_cig_update(&state, 240, true) == EINVAL);
+	CHECK(ng_hci_iso_cig_update(&state, 239, true) == 0);
+	CHECK((state.cigs.allocated[29] & 0x80) != 0);
+	CHECK(ng_hci_iso_cig_update(&state, 239, false) == 0);
+	cig[14] = 1;
+	CHECK(!cig_allocated(7));
+	request_command(NG_HCI_OPCODE(NG_HCI_OGF_LE, NG_HCI_OCF_LE_SET_CIG_PARAMETERS),
+	    cig, sizeof(cig), cig_reply, sizeof(cig_reply));
+	CHECK(cig_allocated(7));
+	request_command(NG_HCI_OPCODE(NG_HCI_OGF_LE, NG_HCI_OCF_LE_REMOVE_CIG),
+	    remove_cig, sizeof(remove_cig), remove_reply, sizeof(remove_reply));
+	CHECK(!cig_allocated(7));
 	CHECK(ng_hci_iso_cis_event(&state, NG_HCI_LEEV_CIS_ESTABLISHED_V3,
 	    cis, sizeof(cis) - 1) == EINVAL);
 	CHECK(ng_hci_iso_cis_event(&state, NG_HCI_LEEV_CIS_ESTABLISHED_V3,

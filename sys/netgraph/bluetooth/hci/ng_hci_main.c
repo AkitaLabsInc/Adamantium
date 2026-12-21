@@ -476,6 +476,18 @@ ng_hci_default_rcvmsg(node_p node, item_p item, hook_p lasthook)
 			};
 			break;
 		}
+		case NGM_HCI_NODE_GET_ISO_CIGS:
+			if (msg->header.arglen != 0) {
+				error = EMSGSIZE;
+				break;
+			}
+			NG_MKRESPONSE(rsp, msg, sizeof(unit->iso_state.cigs), M_NOWAIT);
+			if (rsp == NULL) {
+				error = ENOMEM;
+				break;
+			}
+			memcpy(rsp->data, &unit->iso_state.cigs, sizeof(unit->iso_state.cigs));
+			break;
 
 		/* Get buffer info */
 		case NGM_HCI_NODE_GET_BUFFER: {

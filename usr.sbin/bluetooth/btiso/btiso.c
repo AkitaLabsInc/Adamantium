@@ -122,18 +122,50 @@ endpoint_info(struct iso_endpoint *endpoint, struct ng_hci_iso_info *info)
 }
 
 static void
+node_path(char *path, size_t size, const char *node)
+{
+	size_t len = strlen(node);
+
+	if (len == 0 || len >= NG_NODESIZ || strspn(node,
+	    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != len)
+		errx(1, "Invalid HCI node name");
+	snprintf(path, size, "%s:", node);
+}
+
+static void
+list_cigs(const char *node)
+{
+	struct ng_hci_iso_cigs cigs;
+	struct ng_mesg *msg;
+	struct timeval timeout = { .tv_sec = 2 };
+	char path[NG_PATHSIZ];
+	int control, token;
+
+	node_path(path, sizeof(path), node);
+	if (NgMkSockNode(NULL, &control, NULL) < 0 ||
+	    setsockopt(control, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) < 0)
+		err(1, "Netgraph control socket");
+	token = NgSendMsg(control, path, NGM_HCI_COOKIE, NGM_HCI_NODE_GET_ISO_CIGS, NULL, 0);
+	if (token < 0 || NgAllocRecvMsg(control, &msg, NULL) < 0)
+		err(1, "Query configured CIGs");
+	if (msg->header.token != (uint32_t)token || msg->header.arglen != sizeof(cigs))
+		errx(1, "Invalid configured CIG reply");
+	memcpy(&cigs, msg->data, sizeof(cigs));
+	free(msg);
+	close(control);
+	for (unsigned int id = 0; id < NG_HCI_ISO_CIG_COUNT; id++)
+		if ((cigs.allocated[id / 8] & (1U << (id % 8))) != 0)
+			printf("%u\n", id);
+}
+
+static void
 endpoint_open(struct iso_endpoint *endpoint, const char *node, uint16_t handle,
     bool tx)
 {
 	struct ngm_connect connect = { .ourhook = "audio", .peerhook = NG_HCI_HOOK_ISO };
 	struct ng_hci_iso_info info;
 	struct timeval timeout = { .tv_sec = 2 };
-	size_t len = strlen(node);
-
-	if (len == 0 || len >= NG_NODESIZ || strspn(node,
-	    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != len)
-		errx(1, "Invalid HCI node name");
-	snprintf(endpoint->path, sizeof(endpoint->path), "%s:", node);
+	node_path(endpoint->path, sizeof(endpoint->path), node);
 	endpoint->handle = handle;
 	if (NgMkSockNode(NULL, &endpoint->control, &endpoint->data) < 0)
 		err(1, "Netgraph socket");
@@ -412,8 +444,12 @@ main(int argc, char **argv)
 		codec_selftest();
 		return (0);
 	}
+	if (argc == 3 && strcmp(argv[1], "cigs") == 0) {
+		list_cigs(argv[2]);
+		return (0);
+	}
 	if (argc != 7 && argc != 8)
-		errx(1, "usage: btiso node handle tx|rx sample-rate 7500|10000 octets [channels]");
+		errx(1, "usage: btiso cigs node | btiso node handle tx|rx sample-rate 7500|10000 octets [channels]");
 	tx = strcmp(argv[3], "tx") == 0;
 	if (!tx && strcmp(argv[3], "rx") != 0)
 		errx(1, "Direction must be tx or rx");

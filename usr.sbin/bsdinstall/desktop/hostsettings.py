@@ -197,6 +197,9 @@ class Workstation(QMainWindow):
                      self.button("Pair LE device…", self.pair_le, "preferences-system-bluetooth", True))
         self.actions(bluetooth,
                      self.button("Connect LE input…", lambda: self.le_device("hid-input"), "input-keyboard", True),
+                     self.button("Connect LE playback…", lambda: self.le_device("audio-playback"), "audio-headphones", True),
+                     self.button("Connect LE microphone…", lambda: self.le_device("audio-capture"), "audio-input-microphone", True))
+        self.actions(bluetooth,
                      self.button("Inspect LE audio…", lambda: self.le_device("audio-info"), "audio-headphones", True),
                      self.button("LE audio session…", lambda: self.le_device("audio-session"), "audio-card", True))
         self.ble_controls = self.admin_controls[start:]
@@ -422,6 +425,7 @@ class Workstation(QMainWindow):
         if not node:
             return
         title = {"pair": "Pair LE device", "hid-input": "Connect bonded LE input",
+                 "audio-playback": "Connect LE playback", "audio-capture": "Connect LE microphone",
                  "audio-info": "Inspect bonded LE audio", "audio-session": "LE audio session"}[operation]
         address, ok = QInputDialog.getText(self, title, "Device address (from the LE scan)")
         address = address.strip()
@@ -439,6 +443,14 @@ class Workstation(QMainWindow):
             "Authenticated bond", "Just Works bond (unauthenticated)"]
         method, ok = QInputDialog.getItem(self, title, "LE Secure Connections", security, 0, False)
         if not ok:
+            return
+        if operation in ("audio-playback", "audio-capture"):
+            args = [node, address, "--direction", operation.removeprefix("audio-"), "--default"]
+            if address_type != "Public":
+                args.append("--random")
+            if method.startswith("Just Works"):
+                args.append("--just-works")
+            self.launch("konsole", "--hold", "-e", "/usr/local/bin/desktop-leaudio", *args)
             return
         args = ["-n", node, "-t", "90"]
         if operation != "pair":

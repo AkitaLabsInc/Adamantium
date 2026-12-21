@@ -24,6 +24,7 @@
 #define NG_HCI_ISO_RX 2
 
 #define NG_HCI_OCF_LE_SET_CIG_PARAMETERS 0x0062
+#define NG_HCI_OCF_LE_SET_CIG_PARAMETERS_TEST 0x0063
 #define NG_HCI_OCF_LE_CREATE_CIS 0x0064
 #define NG_HCI_OCF_LE_REMOVE_CIG 0x0065
 #define NG_HCI_OCF_LE_ACCEPT_CIS_REQUEST 0x0066
@@ -45,6 +46,11 @@
 
 /* Host-order snapshot of a single ISO stream and shared controller credits. */
 #define NGM_HCI_NODE_GET_ISO_INFO 121
+#define NGM_HCI_NODE_GET_ISO_CIGS 122
+#define NG_HCI_ISO_CIG_COUNT 240
+struct ng_hci_iso_cigs {
+	uint8_t allocated[NG_HCI_ISO_CIG_COUNT / 8];
+};
 struct ng_hci_iso_info {
 	uint16_t handle, packet_length, total, free, pending, remaining;
 	uint8_t paths, fragmented;
@@ -118,8 +124,21 @@ struct ng_hci_iso_stream {
 
 struct ng_hci_iso_state {
 	uint16_t packet_length, total, free;
+	struct ng_hci_iso_cigs cigs;
 	struct ng_hci_iso_stream streams[NG_HCI_ISO_MAX_STREAMS];
 };
+
+static inline int
+ng_hci_iso_cig_update(struct ng_hci_iso_state *state, uint8_t id, bool allocated)
+{
+	if (id >= NG_HCI_ISO_CIG_COUNT)
+		return (EINVAL);
+	if (allocated)
+		state->cigs.allocated[id / 8] |= 1U << (id % 8);
+	else
+		state->cigs.allocated[id / 8] &= ~(1U << (id % 8));
+	return (0);
+}
 
 static inline struct ng_hci_iso_stream *
 ng_hci_iso_find(struct ng_hci_iso_state *state, uint16_t handle)

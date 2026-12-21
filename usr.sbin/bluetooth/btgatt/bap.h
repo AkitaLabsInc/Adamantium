@@ -13,6 +13,7 @@
 #define BAP_CONTROL_POINT 0x2bc6
 #define BAP_SINK_PAC 0x2bc9
 #define BAP_SOURCE_PAC 0x2bcb
+#define BAP_AVAILABLE_CONTEXTS 0x2bce
 #define BAP_CODEC_LC3 6
 
 enum bap_ase_state {
