@@ -100,9 +100,9 @@ test_remote_mapping(int fd, size_t pagesize)
 int
 main(int argc, char **argv)
 {
-	/* 32-bit protected-mode: mov ax,[0x8000]; mov [0x8002],ax; hlt */
+	/* 32-bit protected-mode: mov ax,[0x8000]; mov [0x8002],ax; hlt; jmp hlt */
 	const uint8_t code[] = { 0x66, 0xa1, 0x00, 0x80, 0x00, 0x00,
-	    0x66, 0xa3, 0x02, 0x80, 0x00, 0x00, 0xf4 };
+	    0x66, 0xa3, 0x02, 0x80, 0x00, 0x00, 0xf4, 0xeb, 0xfd };
 	char name[64];
 	struct vm_exit exitinfo;
 	cpuset_t cpus;
@@ -127,7 +127,7 @@ main(int argc, char **argv)
 	check(ram != NULL, "map guest code");
 	memcpy(ram, code, sizeof(code));
 	if (cpu_only) {
-		*(uint8_t *)ram = 0xf4;
+		memcpy(ram, code + sizeof(code) - 3, 3);
 		goto run_cpu;
 	}
 	fd = shm_open(SHM_ANON, O_RDWR, 0600);
@@ -170,6 +170,14 @@ main(int argc, char **argv)
 run_cpu:
 	vcpu = vm_vcpu_open(ctx, 0);
 	check(vcpu != NULL, "open vCPU");
+	struct vm_legacy_cpuid leaf = { .vlc_eax = 0x80000000 };
+	check(vm_legacy_cpuid(vcpu, &leaf) == 0, "query extended CPUID maximum");
+	if (leaf.vlc_eax >= 0x80000008) {
+		leaf = (struct vm_legacy_cpuid){ .vlc_eax = 0x80000008 };
+		check(vm_legacy_cpuid(vcpu, &leaf) == 0, "query extended CPU features");
+		check((leaf.vlc_ebx & ~(AMDFEID_CLZERO | AMDFEID_XSAVEERPTR)) == 0,
+		    "hide unsupported extended-feature MSRs on every host vendor");
+	}
 	check(vm_set_capability(vcpu, VM_CAP_UNRESTRICTED_GUEST, 1) == 0,
 	    "enable unrestricted guest");
 	check(vm_set_capability(vcpu, VM_CAP_HALT_EXIT, 1) == 0, "enable halt exit");
@@ -185,7 +193,15 @@ run_cpu:
 		    vm_set_register(vcpu, data_regs[i], 16) == 0, "set protected-mode data segment");
 	check(vm_activate_cpu(vcpu) == 0, "activate vCPU");
 	check(vm_run(vcpu, &run) == 0, "run guest");
-	check(exitinfo.exitcode == VM_EXITCODE_HLT, "guest reached halt");
+	if (exitinfo.exitcode == VM_EXITCODE_VMX)
+		errx(1, "guest VMX exit at %#jx: status %d reason %#x qualification %#jx instruction %d error %d",
+		    (uintmax_t)exitinfo.rip, exitinfo.u.vmx.status, exitinfo.u.vmx.exit_reason,
+		    (uintmax_t)exitinfo.u.vmx.exit_qualification, exitinfo.u.vmx.inst_type, exitinfo.u.vmx.inst_error);
+	/* bhyve consumes HLT in the kernel and suspends an interrupt-disabled VM. */
+	if (exitinfo.exitcode != VM_EXITCODE_HLT &&
+	    (exitinfo.exitcode != VM_EXITCODE_SUSPENDED ||
+	    exitinfo.u.suspended.how != VM_SUSPEND_HALT))
+		errx(1, "guest exited with code %d at %#jx before HLT", exitinfo.exitcode, (uintmax_t)exitinfo.rip);
 	if (cpu_only) {
 		vm_vcpu_close(vcpu);
 		goto done;

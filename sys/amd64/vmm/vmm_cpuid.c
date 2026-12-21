@@ -569,13 +569,14 @@ legacy_emulate_cpuid(struct vcpu *vcpu, uint32_t *eax, uint32_t *ebx,
 			break;
 		case CPUID_8000_0008:
 			cpuid_count(func, param, regs);
+			/*
+			 * Other hypervisors can expose AMD speculation-control
+			 * bits on Intel CPUs, including IBPB.  The corresponding
+			 * MSRs are not implemented by the legacy VMM, so apply the
+			 * same feature mask regardless of the host CPU vendor.
+			 */
+			regs[1] &= AMDFEID_CLZERO | AMDFEID_XSAVEERPTR;
 			if (vmm_is_svm()) {
-				/*
-				 * As on Intel (0000_0007:0, EDX), mask out
-				 * unsupported or unsafe AMD extended features
-				 * (8000_0008 EBX).
-				 */
-				regs[1] &= AMDFEID_CLZERO | AMDFEID_XSAVEERPTR;
 
 				vm_get_topology(vm, &sockets, &cores, &threads,
 				    &maxcpus);
