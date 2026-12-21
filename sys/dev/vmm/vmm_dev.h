@@ -116,4 +116,18 @@ struct vm_balloon_state {
 
 #define	VM_BALLOON_CTL	_IOWR('v', 119, struct vm_balloon_state)
 
+/*
+ * Import a shared mapping belonging to a direct child identified by a
+ * process descriptor with CAP_PTRACE. The ordinary debugger authorization
+ * checks apply, and the guest retains a reference to the backing VM object.
+ */
+struct vm_remote_memmap {
+	uint64_t gpa;
+	uint64_t addr;
+	uint64_t len;
+	int32_t procdesc;
+	uint32_t reserved;
+};
+#define	VM_MAP_REMOTE_MEM	_IOW('v', 120, struct vm_remote_memmap)
+
 #endif /* _DEV_VMM_DEV_H_ */

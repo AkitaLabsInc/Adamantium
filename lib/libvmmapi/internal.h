@@ -45,6 +45,7 @@ extern const char *vm_capstrmap[];
 	VM_MMAP_GETNEXT,	\
 	VM_MUNMAP_MEMSEG,	\
 	VM_MAP_USER_MEM,	\
+	VM_MAP_REMOTE_MEM,	\
 	VM_UNMAP_USER_MEM,	\
 	VM_RECLAIM_MEM,		\
 	VM_BALLOON_CTL,		\

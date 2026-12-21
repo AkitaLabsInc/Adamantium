@@ -8,6 +8,7 @@
 #include <sys/procdesc.h>
 #include <sys/queue.h>
 #include <sys/socket.h>
+#include <sys/sysctl.h>
 #include <sys/stat.h>
 #include <sys/uio.h>
 #include <dev/virtio/gpu/virtio_gpu.h>
@@ -126,7 +127,7 @@ render_send(int fd, const void *data, size_t size)
 	ssize_t sent;
 
 	do {
-		sent = send(fd, data, size, MSG_NOSIGNAL);
+		sent = send(fd, data, size, MSG_NOSIGNAL | MSG_EOR);
 	} while (sent < 0 && errno == EINTR);
 	if (sent != (ssize_t)size) {
 		if (sent >= 0)
@@ -236,9 +237,27 @@ render_remove_mapping(struct gpu_renderer *renderer, struct gpu_blob_mapping *ma
 {
 	render_uninstall(renderer, mapping);
 	TAILQ_REMOVE(&renderer->mappings, mapping, link);
-	munmap(mapping->addr, mapping->size);
-	close(mapping->fd);
+	if (mapping->fd != -1) {
+		munmap(mapping->addr, mapping->size);
+		close(mapping->fd);
+	}
 	free(mapping);
+}
+
+static int
+render_install(struct gpu_renderer *renderer, struct gpu_blob_mapping *mapping)
+{
+	int error;
+
+	if (mapping->fd == -1)
+		error = vm_map_remote_mem(renderer->ctx, renderer->aperture + mapping->offset,
+		    renderer->procdesc, (uintptr_t)mapping->addr, mapping->size);
+	else
+		error = vm_map_user_mem(renderer->ctx, renderer->aperture + mapping->offset,
+		    mapping->addr, mapping->size);
+	if (error == 0)
+		mapping->installed = true;
+	return (error);
 }
 
 static void
@@ -269,15 +288,13 @@ gpu_renderer_baraddr(struct gpu_renderer *renderer, bool enabled, uint64_t addre
 	}
 	renderer->aperture = address;
 	TAILQ_FOREACH(mapping, &renderer->mappings, link) {
-		if (vm_map_user_mem(renderer->ctx, address + mapping->offset,
-		    mapping->addr, mapping->size) != 0) {
+		if (render_install(renderer, mapping) != 0) {
 			int error = errno;
 			TAILQ_FOREACH(mapping, &renderer->mappings, link)
 				render_uninstall(renderer, mapping);
 			errno = error;
 			return (-1);
 		}
-		mapping->installed = true;
 	}
 	renderer->aperture_enabled = true;
 	return (0);
@@ -285,13 +302,15 @@ gpu_renderer_baraddr(struct gpu_renderer *renderer, bool enabled, uint64_t addre
 
 static int
 render_map_blob(struct gpu_renderer *renderer, const struct virtio_gpu_resource_map_blob *cmd,
-    const struct gpu_render_reply *reply, int fd)
+    const struct gpu_render_reply *reply, int fd, bool *retry_remote)
 {
 	struct gpu_blob_mapping *mapping, *other;
 	struct stat st;
 	long pagesize = sysconf(_SC_PAGESIZE);
 	uint64_t size = reply->blob_size, offset = cmd->offset;
+	bool remote = reply->fd_type == GPU_RENDER_FD_REMOTE;
 
+	*retry_remote = false;
 	if (pagesize <= 0 || !renderer->aperture_enabled || cmd->resource_id == 0 ||
 	    size == 0 || size % pagesize != 0 || offset % pagesize != 0 ||
 	    offset > renderer->aperture_size || size > renderer->aperture_size - offset) {
@@ -305,8 +324,16 @@ render_map_blob(struct gpu_renderer *renderer, const struct virtio_gpu_resource_
 			return (-1);
 		}
 	}
-	if (render_limit_mmap(fd) != 0)
+	if (remote && (fd != -1 || (renderer->features & GPU_RENDER_REMOTE_MAP) == 0 ||
+	    reply->blob_address == 0 || reply->blob_address % pagesize != 0 ||
+	    reply->blob_address > UINTPTR_MAX || size > UINTPTR_MAX - reply->blob_address)) {
+		errno = EINVAL;
 		return (-1);
+	}
+	if (!remote && render_limit_mmap(fd) != 0) {
+		*retry_remote = reply->fd_type == GPU_RENDER_FD_DMABUF;
+		return (-1);
+	}
 	if (reply->fd_type == GPU_RENDER_FD_SHM &&
 	    (fstat(fd, &st) != 0 || st.st_size < 0 || (uint64_t)st.st_size < size)) {
 		errno = EINVAL;
@@ -315,25 +342,41 @@ render_map_blob(struct gpu_renderer *renderer, const struct virtio_gpu_resource_
 	mapping = calloc(1, sizeof(*mapping));
 	if (mapping == NULL)
 		return (-1);
-	mapping->addr = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_NOCORE, fd, 0);
+	mapping->fd = fd;
+	mapping->size = size;
+	mapping->offset = offset;
+	mapping->resource = cmd->resource_id;
+	mapping->addr = remote ? (void *)(uintptr_t)reply->blob_address :
+	    mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_NOCORE, fd, 0);
 	if (mapping->addr == MAP_FAILED) {
+		*retry_remote = reply->fd_type == GPU_RENDER_FD_DMABUF;
 		free(mapping);
 		return (-1);
 	}
-	if (vm_map_user_mem(renderer->ctx, renderer->aperture + offset, mapping->addr, size) != 0) {
+	if (render_install(renderer, mapping) != 0) {
 		int error = errno;
-		munmap(mapping->addr, size);
+		*retry_remote = reply->fd_type == GPU_RENDER_FD_DMABUF &&
+		    error != ENOMEM && error != ENOSPC;
+		if (!remote)
+			munmap(mapping->addr, size);
 		free(mapping);
 		errno = error;
 		return (-1);
 	}
-	mapping->resource = cmd->resource_id;
-	mapping->offset = offset;
-	mapping->size = size;
-	mapping->fd = fd;
-	mapping->installed = true;
 	TAILQ_INSERT_TAIL(&renderer->mappings, mapping, link);
 	return (0);
+}
+
+bool
+gpu_renderer_has_remote_mappings(const struct gpu_renderer *renderer)
+{
+	const struct gpu_blob_mapping *mapping;
+
+	if (renderer != NULL)
+		TAILQ_FOREACH(mapping, &renderer->mappings, link)
+			if (mapping->fd == -1)
+				return (true);
+	return (false);
 }
 
 static void
@@ -348,6 +391,22 @@ render_disconnect(struct gpu_renderer *renderer)
 	if (renderer->procdesc != -1)
 		close(renderer->procdesc);
 	renderer->socket = renderer->procdesc = -1;
+}
+
+int
+gpu_renderer_check_alive(struct gpu_renderer *renderer)
+{
+	struct pollfd pfd = { .fd = renderer->procdesc, .events = POLLIN };
+	int result;
+
+	if (renderer->procdesc < 0)
+		return (-1);
+	result = poll(&pfd, 1, 0);
+	if (result == 0 || (result < 0 && errno == EINTR))
+		return (0);
+	render_disconnect(renderer);
+	errno = EIO;
+	return (-1);
 }
 
 void
@@ -379,6 +438,13 @@ gpu_renderer_start(struct vmctx *ctx, const char *rendernode, int stagefd,
 	char *const argv[] = { program, NULL };
 	char *const env[] = { env_path, env_home, env_cache, env_egl, NULL };
 	pid_t pid;
+	unsigned int remote_supported = 0;
+	size_t remote_size = sizeof(remote_supported);
+
+	if (aperture_size != 0 &&
+	    sysctlbyname("hw.vmm.remote_user_mem", &remote_supported, &remote_size, NULL, 0) == 0 &&
+	    remote_supported != 0)
+		init.features |= GPU_RENDER_REMOTE_MAP;
 
 	renderer = calloc(1, sizeof(*renderer));
 	if (renderer == NULL)
@@ -415,7 +481,8 @@ gpu_renderer_start(struct vmctx *ctx, const char *rendernode, int stagefd,
 	for (i = 1; i <= 3; i++)
 		if (render_limit_mmap(pass[i]) != 0)
 			goto fail;
-	pid = pdfork(&renderer->procdesc, PD_CLOEXEC);
+	pid = pdfork(&renderer->procdesc, PD_CLOEXEC |
+	    ((init.features & GPU_RENDER_REMOTE_MAP) != 0 ? PD_PTRACE_CAP : 0));
 	if (pid < 0)
 		goto fail;
 	if (pid == 0) {
@@ -449,7 +516,8 @@ gpu_renderer_start(struct vmctx *ctx, const char *rendernode, int stagefd,
 		goto fail;
 	}
 	if (reply.error != 0 || reply.sequence != 0 || reply.length != 0 ||
-	    reply.reserved != 0 || reply.blob_size != 0 || reply.fd_type != 0 ||
+	    reply.pending != 0 || reply.blob_size != 0 || reply.fd_type != 0 ||
+	    reply.blob_address != 0 ||
 	    reply.capsets == 0 || reply.capsets > (aperture_size != 0 ? 3U : 2U) ||
 	    (aperture_size != 0 && (reply.features & (GPU_RENDER_VENUS | GPU_RENDER_BLOB |
 	    GPU_RENDER_CONTEXT_INIT)) != (GPU_RENDER_VENUS | GPU_RENDER_BLOB | GPU_RENDER_CONTEXT_INIT))) {
@@ -458,7 +526,8 @@ gpu_renderer_start(struct vmctx *ctx, const char *rendernode, int stagefd,
 	}
 	renderer->capsets = reply.capsets;
 	renderer->features = reply.features & (GPU_RENDER_CONTEXT_INIT |
-	    (aperture_size != 0 ? GPU_RENDER_BLOB | GPU_RENDER_VENUS : 0));
+	    (aperture_size != 0 ? GPU_RENDER_BLOB | GPU_RENDER_VENUS |
+	    (init.features & GPU_RENDER_REMOTE_MAP) : 0));
 	return (renderer);
 fail:
 	error = errno;
@@ -501,11 +570,18 @@ render_exchange(struct gpu_renderer *renderer, struct gpu_render_message *messag
 	if (render_send(renderer->socket, message, sizeof(*message)) != 0 ||
 	    render_recv(renderer->socket, reply, received) != 0 ||
 	    reply->sequence != message->sequence || reply->error != 0 ||
-	    reply->capsets != 0 || reply->features != 0 || reply->reserved != 0 ||
+	    reply->capsets != 0 || reply->features != 0 ||
+	    (reply->pending != 0 && (message->operation != GPU_RENDER_REQUEST_ASYNC ||
+	    reply->pending != 1 || *received != -1 || reply->blob_size != 0)) ||
 	    reply->length > message->writable || reply->length > GPU_RENDER_OUTPUT_SIZE ||
+	    ((reply->blob_size != 0 || reply->fd_type != 0) &&
+	    message->operation != GPU_RENDER_REQUEST) ||
+	    (reply->fd_type == GPU_RENDER_FD_REMOTE && (*received != -1 ||
+	    reply->blob_size == 0 || reply->blob_address == 0)) ||
+	    (reply->fd_type != GPU_RENDER_FD_REMOTE && (reply->blob_address != 0 ||
 	    (*received == -1 && (reply->blob_size != 0 || reply->fd_type != 0)) ||
 	    (*received != -1 && (reply->blob_size == 0 ||
-	    (reply->fd_type != GPU_RENDER_FD_DMABUF && reply->fd_type != GPU_RENDER_FD_SHM)))) {
+	    (reply->fd_type != GPU_RENDER_FD_DMABUF && reply->fd_type != GPU_RENDER_FD_SHM)))))) {
 		if (*received != -1)
 			close(*received);
 		*received = -1;
@@ -516,21 +592,45 @@ render_exchange(struct gpu_renderer *renderer, struct gpu_render_message *messag
 	return (0);
 }
 
+static int
+render_drop_remote(struct gpu_renderer *renderer, uint32_t resource)
+{
+	struct gpu_render_message message = { .operation = GPU_RENDER_DROP_MAPPING,
+	    .length = sizeof(resource) };
+	struct gpu_render_reply reply;
+	int received;
+
+	memcpy(renderer->stage, &resource, sizeof(resource));
+	if (render_exchange(renderer, &message, &reply, &received) != 0)
+		return (-1);
+	if (reply.length != 0 || reply.pending != 0 || received != -1) {
+		if (received != -1)
+			close(received);
+		render_disconnect(renderer);
+		errno = EPROTO;
+		return (-1);
+	}
+	return (0);
+}
+
 int
 gpu_renderer_command(struct gpu_renderer *renderer, unsigned int queue, unsigned int features,
-    const struct iovec *iov, unsigned int readable, unsigned int writable, size_t *used)
+    const struct iovec *iov, unsigned int readable, unsigned int writable,
+    size_t *used, uint64_t *token)
 {
 	struct gpu_render_message message = { .operation = GPU_RENDER_REQUEST,
 	    .queue = queue, .features = features & renderer->features };
 	struct gpu_render_reply reply;
-	struct gpu_blob_mapping *mapping;
+	struct gpu_blob_mapping *mapping = NULL;
 	struct virtio_gpu_ctrl_hdr *out;
 	struct virtio_gpu_resource_map_blob command = {0};
 	uint32_t flags = VIRTIO_GPU_FLAG_FENCE;
 	size_t length, offset;
 	unsigned int i;
 	int received, error;
+	bool unmap, unref, installed = false, remote, retry_remote;
 
+	*token = 0;
 	length = count_iov(iov, readable);
 	if (length < sizeof(command.hdr) || length > GPU_RENDER_INPUT_SIZE) {
 		errno = EMSGSIZE;
@@ -547,30 +647,71 @@ gpu_renderer_command(struct gpu_renderer *renderer, unsigned int queue, unsigned
 	memcpy(&command, renderer->stage, MIN(length, sizeof(command)));
 	if ((message.features & GPU_RENDER_CONTEXT_INIT) != 0 && command.hdr.ring_idx < 64)
 		flags |= VIRTIO_GPU_FLAG_INFO_RING_IDX;
-	if (queue == 0 && (command.hdr.flags & ~flags) == 0 &&
+	if (queue == 0 && (message.features & GPU_RENDER_CONTEXT_INIT) != 0 &&
+	    (command.hdr.flags & ~flags) == 0 &&
+	    (command.hdr.flags & VIRTIO_GPU_FLAG_FENCE) != 0 &&
+	    command.hdr.type == VIRTIO_GPU_CMD_SUBMIT_3D && command.hdr.ctx_id != 0)
+		message.operation = GPU_RENDER_REQUEST_ASYNC;
+	unref = queue == 0 && (command.hdr.flags & ~flags) == 0 &&
 	    command.hdr.type == VIRTIO_GPU_CMD_RESOURCE_UNREF &&
-	    length >= sizeof(struct virtio_gpu_resource_unref) &&
-	    (mapping = render_find_mapping(renderer, command.resource_id)) != NULL)
-		render_remove_mapping(renderer, mapping);
+	    length >= sizeof(struct virtio_gpu_resource_unref);
+	unmap = queue == 0 && (message.features & GPU_RENDER_BLOB) != 0 &&
+	    (command.hdr.flags & ~flags) == 0 && command.hdr.type == VIRTIO_GPU_CMD_RESOURCE_UNMAP_BLOB &&
+	    length >= sizeof(struct virtio_gpu_resource_unmap_blob);
+	if (unref || unmap) {
+		mapping = render_find_mapping(renderer, command.resource_id);
+		if (mapping != NULL) {
+			installed = mapping->installed;
+			/* Stop guest access before the helper can unmap Vulkan memory. */
+			render_uninstall(renderer, mapping);
+		}
+	}
+exchange:
 	if (render_exchange(renderer, &message, &reply, &received) != 0)
 		return (-1);
 	out = (void *)(renderer->stage + GPU_RENDER_INPUT_SIZE);
-	if (received != -1) {
+	remote = reply.fd_type == GPU_RENDER_FD_REMOTE;
+	if (reply.pending != 0) {
+		if (reply.length != sizeof(*out) || out->type != VIRTIO_GPU_RESP_OK_NODATA ||
+		    out->flags != command.hdr.flags || out->fence_id != command.hdr.fence_id ||
+		    ((out->flags & VIRTIO_GPU_FLAG_INFO_RING_IDX) != 0 &&
+		    (out->ctx_id != command.hdr.ctx_id || out->ring_idx != command.hdr.ring_idx))) {
+			render_disconnect(renderer);
+			errno = EPROTO;
+			return (-1);
+		}
+		*token = message.sequence;
+	}
+	if (received != -1 || remote) {
 		const struct virtio_gpu_resp_map_info *info = (const void *)out;
 		if (queue != 0 || (message.features & GPU_RENDER_BLOB) == 0 ||
 		    (command.hdr.flags & ~flags) != 0 ||
 		    command.hdr.type != VIRTIO_GPU_CMD_RESOURCE_MAP_BLOB ||
 		    length < sizeof(command) || reply.length != sizeof(struct virtio_gpu_resp_map_info) ||
 		    out->type != VIRTIO_GPU_RESP_OK_MAP_INFO ||
+		    ((message.features & GPU_RENDER_REMOTE_MAP) != 0 && !remote) ||
 		    info->map_info < VIRTIO_GPU_MAP_CACHE_CACHED || info->map_info > VIRTIO_GPU_MAP_CACHE_WC) {
-			close(received);
+			if (received != -1)
+				close(received);
 			render_disconnect(renderer);
 			errno = EPROTO;
 			return (-1);
 		}
-		if (render_map_blob(renderer, &command, &reply, received) != 0) {
+		if (render_map_blob(renderer, &command, &reply, received, &retry_remote) != 0) {
+			struct virtio_gpu_ctrl_hdr failed = *out;
+
 			error = errno;
-			close(received);
+			if (received != -1)
+				close(received);
+			/* Some DRM exports can only be mapped by the Vulkan owner. */
+			if (retry_remote && (renderer->features & GPU_RENDER_REMOTE_MAP) != 0 &&
+			    (message.features & GPU_RENDER_REMOTE_MAP) == 0) {
+				message.features |= GPU_RENDER_REMOTE_MAP;
+				goto exchange;
+			}
+			if (remote && render_drop_remote(renderer, command.resource_id) != 0)
+				return (-1);
+			*out = failed;
 			out->type = error == ENOMEM || error == ENOSPC ? VIRTIO_GPU_RESP_ERR_OUT_OF_MEMORY :
 			    error == EINVAL || error == EEXIST ? VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER :
 			    VIRTIO_GPU_RESP_ERR_UNSPEC;
@@ -582,20 +723,49 @@ gpu_renderer_command(struct gpu_renderer *renderer, unsigned int queue, unsigned
 			errno = EPROTO;
 			return (-1);
 		}
-		if (queue == 0 && (message.features & GPU_RENDER_BLOB) != 0 &&
-		    (command.hdr.flags & ~flags) == 0 &&
-		    command.hdr.type == VIRTIO_GPU_CMD_RESOURCE_UNMAP_BLOB &&
-		    length >= sizeof(struct virtio_gpu_resource_unmap_blob) &&
-		    out->type == VIRTIO_GPU_RESP_OK_NODATA) {
-			mapping = render_find_mapping(renderer, command.resource_id);
-			if (mapping == NULL)
-				out->type = VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER;
-			else
-				render_remove_mapping(renderer, mapping);
+		if (unref || unmap) {
+			if (out->type == VIRTIO_GPU_RESP_OK_NODATA) {
+				if (mapping != NULL)
+					render_remove_mapping(renderer, mapping);
+				else if (unmap)
+					out->type = VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER;
+			} else if (installed && render_install(renderer, mapping) != 0) {
+				render_disconnect(renderer);
+				return (-1);
+			}
 		}
+	} else if (installed) {
+		/* Missing response for an aperture operation is a protocol failure. */
+		render_disconnect(renderer);
+		errno = EPROTO;
+		return (-1);
 	}
 	*used = buf_to_iov(renderer->stage + GPU_RENDER_INPUT_SIZE, reply.length,
 	    iov + readable, writable);
+	return (0);
+}
+
+int
+gpu_renderer_poll_fences(struct gpu_renderer *renderer, uint64_t *tokens,
+    unsigned int *count)
+{
+	struct gpu_render_message message = { .operation = GPU_RENDER_POLL_FENCES,
+	    .writable = GPU_RENDER_MAX_PENDING * sizeof(*tokens) };
+	struct gpu_render_reply reply;
+	int received;
+
+	*count = 0;
+	if (render_exchange(renderer, &message, &reply, &received) != 0)
+		return (-1);
+	if (received != -1 || reply.length % sizeof(*tokens) != 0) {
+		if (received != -1)
+			close(received);
+		render_disconnect(renderer);
+		errno = EPROTO;
+		return (-1);
+	}
+	memcpy(tokens, renderer->stage + GPU_RENDER_INPUT_SIZE, reply.length);
+	*count = reply.length / sizeof(*tokens);
 	return (0);
 }
 

@@ -6,10 +6,15 @@
  */
 
 #include <sys/param.h>
+#include <sys/caprights.h>
+#include <sys/file.h>
 #include <sys/kernel.h>
 #include <sys/lock.h>
 #include <sys/malloc.h>
+#include <sys/mutex.h>
 #include <sys/proc.h>
+#include <sys/procdesc.h>
+#include <sys/ptrace.h>
 #include <sys/rwlock.h>
 #include <sys/sx.h>
 #include <sys/systm.h>
@@ -575,13 +580,13 @@ vm_munmap_memseg(struct vm *vm, vm_paddr_t gpa, size_t len)
  * reference. These mappings are deliberately excluded from vm_gpa_hold(),
  * the system-memory iterator, and the passthrough IOMMU domain.
  */
-int
-vm_map_user_mem(struct vm *vm, struct thread *td, vm_paddr_t gpa,
+static int
+vm_map_user_object(struct vm *vm, struct vm_map *src, vm_paddr_t gpa,
     vm_offset_t addr, size_t len)
 {
 	struct vm_mem *mem = vm_mem(vm);
 	struct vm_user_mapping *mapping;
-	struct vm_map *src, *dst;
+	struct vm_map *dst;
 	vm_map_entry_t entry;
 	vm_object_t obj;
 	vm_ooffset_t offset;
@@ -597,7 +602,6 @@ vm_map_user_mem(struct vm *vm, struct thread *td, vm_paddr_t gpa,
 	if (!vm_map_range_valid(dst, gpa, gpa + len))
 		return (EINVAL);
 
-	src = &td->td_proc->p_vmspace->vm_map;
 	vm_map_lock_read(src);
 	if (!vm_map_lookup_entry(src, addr, &entry) || addr + len > entry->end ||
 	    entry->inheritance != VM_INHERIT_SHARE ||
@@ -650,6 +654,55 @@ vm_map_user_mem(struct vm *vm, struct thread *td, vm_paddr_t gpa,
 	RB_INSERT(vm_user_mappings, &mem->mem_user_mappings, mapping);
 	mem->mem_user_count++;
 	return (0);
+}
+
+int
+vm_map_user_mem(struct vm *vm, struct thread *td, vm_paddr_t gpa,
+    vm_offset_t addr, size_t len)
+{
+	return (vm_map_user_object(vm, &td->td_proc->p_vmspace->vm_map, gpa, addr, len));
+}
+
+int
+vm_map_remote_mem(struct vm *vm, struct thread *td, const struct vm_remote_memmap *um)
+{
+	struct vmspace *vmspace;
+	struct file *fp = NULL;
+	struct proc *p;
+	int error;
+	const int flags = PRVM_BLOCK_EXEC | PRVM_CHECK_DEBUG;
+
+	vm_assert_memseg_xlocked(vm);
+	if (um->reserved != 0 || um->addr > UINTPTR_MAX || um->len > SIZE_MAX)
+		return (EINVAL);
+	/*
+	 * Resolve the process by descriptor, not a reusable PID. Require both
+	 * CAP_PTRACE and the live parent-child relationship before taking a
+	 * vmspace reference under the ordinary debugger credential checks.
+	 */
+	sx_slock(&proctree_lock);
+	error = fget_procdesc(td, um->procdesc, &cap_ptrace_rights, EINVAL,
+	    &fp, NULL, &p);
+	if (error == 0) {
+		if (p->p_pptr != td->td_proc || (p->p_flag & (P_SYSTEM | P_WEXIT)) != 0)
+			error = EPERM;
+		else
+			_PHOLD(p);
+		PROC_UNLOCK(p);
+	}
+	sx_sunlock(&proctree_lock);
+	if (error == 0) {
+		error = proc_vmspace_ref(td, p, flags, &vmspace);
+		if (error == 0) {
+			error = vm_map_user_object(vm, &vmspace->vm_map, um->gpa,
+			    (vm_offset_t)um->addr, (size_t)um->len);
+			proc_vmspace_unref(td, p, flags, vmspace);
+		}
+		PRELE(p);
+	}
+	if (fp != NULL)
+		fdrop(fp, td);
+	return (error);
 }
 
 int

@@ -43,6 +43,7 @@ struct vcpu;
 struct vm;
 struct vm_guest_paging;
 struct vm_mem_reclaim;
+struct vm_remote_memmap;
 struct vm_balloon_state;
 struct vm_object;
 struct vmspace;
@@ -98,6 +99,7 @@ int vm_mmap_memseg(struct vm *vm, vm_paddr_t gpa, int segid, vm_ooffset_t off,
 int vm_munmap_memseg(struct vm *vm, vm_paddr_t gpa, size_t len);
 int vm_map_user_mem(struct vm *vm, struct thread *td, vm_paddr_t gpa,
     vm_offset_t addr, size_t len);
+int vm_map_remote_mem(struct vm *, struct thread *, const struct vm_remote_memmap *);
 int vm_unmap_user_mem(struct vm *vm, vm_paddr_t gpa, size_t len);
 int vm_reclaim_mem(struct vm *vm, struct vm_mem_reclaim *reclaim);
 int vm_balloon_ctl(struct vm *vm, struct vm_balloon_state *state);

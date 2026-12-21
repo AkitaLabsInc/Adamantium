@@ -3,8 +3,12 @@
  */
 
 #include <sys/param.h>
+#include <sys/capsicum.h>
 #include <sys/cpuset.h>
 #include <sys/mman.h>
+#include <sys/procdesc.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
 #include <machine/vmm.h>
 #include <machine/vmm_dev.h>
 #include <machine/specialreg.h>
@@ -36,6 +40,61 @@ check(bool condition, const char *operation)
 {
 	if (!condition)
 		err(1, "%s", operation);
+}
+
+static void
+test_remote_mapping(int fd, size_t pagesize)
+{
+	int pair[2], pd, limited, status;
+	uintptr_t address[2];
+	cap_rights_t rights;
+	pid_t pid;
+	char stop = 0;
+
+	check(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, pair) == 0, "create renderer channel");
+	pid = pdfork(&pd, PD_CLOEXEC | PD_PTRACE_CAP);
+	check(pid >= 0, "create child renderer");
+	if (pid == 0) {
+		close(pair[0]);
+		address[0] = (uintptr_t)mmap(NULL, pagesize, PROT_READ | PROT_WRITE,
+		    MAP_SHARED, fd, 0);
+		address[1] = (uintptr_t)mmap(NULL, pagesize, PROT_READ | PROT_WRITE,
+		    MAP_PRIVATE, fd, 0);
+		if (address[0] == (uintptr_t)MAP_FAILED || address[1] == (uintptr_t)MAP_FAILED ||
+		    send(pair[1], address, sizeof(address), 0) != sizeof(address) ||
+		    recv(pair[1], &stop, sizeof(stop), 0) != sizeof(stop))
+			_exit(1);
+		_exit(0);
+	}
+	close(pair[1]);
+	check(recv(pair[0], address, sizeof(address), 0) == sizeof(address), "receive child addresses");
+	limited = dup(pd);
+	check(limited >= 0 && cap_rights_limit(limited,
+	    cap_rights_init(&rights, CAP_PDGETPID)) == 0, "limit process capability");
+	check(vm_map_remote_mem(ctx, BLOB_GPA, limited, address[0], pagesize) == -1,
+	    "reject process descriptor without CAP_PTRACE");
+	close(limited);
+	check(vm_map_remote_mem(ctx, BLOB_GPA, pair[0], address[0], pagesize) == -1,
+	    "reject non-process descriptor");
+	check(vm_map_remote_mem(ctx, BLOB_GPA, pd, address[1], pagesize) == -1,
+	    "reject child private mapping");
+	check(vm_map_remote_mem(ctx, BLOB_GPA, pd, address[0] + 1, pagesize) == -1,
+	    "reject unaligned child mapping");
+	check(vm_map_remote_mem(ctx, 0, pd, address[0], pagesize) == -1,
+	    "protect guest RAM against remote overlap");
+	check(vm_map_remote_mem(ctx, BLOB_GPA, pd, address[0], pagesize) == 0,
+	    "import child shared mapping");
+	check(vm_unmap_user_mem(ctx, BLOB_GPA, pagesize) == 0, "unmap child mapping");
+	check(vm_map_remote_mem(ctx, BLOB_GPA, pd, address[0], pagesize) == 0,
+	    "remap child shared memory");
+	check(send(pair[0], &stop, sizeof(stop), 0) == sizeof(stop), "stop child renderer");
+	check(pdwait(pd, &status, WEXITED, NULL, NULL) == 0 && WIFEXITED(status) &&
+	    WEXITSTATUS(status) == 0, "wait for child renderer");
+	check(vm_map_remote_mem(ctx, BLOB_GPA + pagesize, pd, address[0], pagesize) == -1,
+	    "reject mapping from exited child");
+	close(pd);
+	close(pair[0]);
+	/* The installed guest mapping retains the same shared backing object. */
 }
 
 int
@@ -99,9 +158,11 @@ main(int argc, char **argv)
 	for (int i = 79; i > 0; i--)
 		check(vm_unmap_user_mem(ctx, BLOB_GPA + (uint64_t)i * pagesize,
 		    pagesize) == 0, "unmap sparse device pages");
+	check(vm_unmap_user_mem(ctx, BLOB_GPA, pagesize) == 0, "release local device page");
+	test_remote_mapping(fd, pagesize);
 	check(munmap(shared, pagesize) == 0 && close(fd) == 0, "release exporting mapping");
 	alias[0] = 0x5aa5;
-	puts("shared host memory mapping, overlap rejection and sparse unmap passed");
+	puts("local and remote shared host memory mapping, capability checks and sparse unmap passed");
 	fflush(stdout);
 	if (mapping_only)
 		goto done;

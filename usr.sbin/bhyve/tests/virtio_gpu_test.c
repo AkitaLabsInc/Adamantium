@@ -44,10 +44,12 @@ command(struct pci_gpu_softc *sc, void *request, size_t length, void *response,
 		  .iov_len = capacity > 7 ? capacity - 7 : 0 },
 	};
 	size_t used;
+	uint64_t token;
 
 	if (capacity != 0)
 		memset(response, 0xa5, capacity);
-	used = gpu_request(sc, cursor, iov, &req);
+	used = gpu_request(sc, cursor, iov, &req, &token);
+	assert(token == 0);
 	if (capacity == 0 || needs_reset) {
 		assert(used == 0);
 		return (0);

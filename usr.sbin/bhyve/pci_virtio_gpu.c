@@ -62,6 +62,8 @@
 #define GPU_HOST_VISIBLE_DEFAULT (4ULL * 1024 * 1024 * 1024)
 #define GPU_HOST_VISIBLE_MIN	(64 * 1024 * 1024UL)
 #define NS_PER_SECOND		UINT64_C(1000000000)
+#define GPU_FENCE_POLL_NS	UINT64_C(250000)
+#define GPU_RENDER_WATCH_NS	UINT64_C(20000000)
 
 static const struct config_option gpu_config_options[] = {
 	{ "size", CONFIG_OPTION_STRING },
@@ -123,6 +125,12 @@ struct gpu_iov_cursor {
 	size_t offset;
 };
 
+struct gpu_pending_fence {
+	uint64_t token;
+	uint16_t idx;
+	uint32_t used;
+};
+
 struct pci_gpu_softc {
 	struct virtio_softc vs;
 	struct gpu_renderer *renderer;
@@ -130,6 +138,8 @@ struct pci_gpu_softc {
 	pthread_mutex_t mtx;
 	pthread_cond_t cv;
 	unsigned int pending;
+	struct gpu_pending_fence fences[GPU_RENDER_MAX_PENDING];
+	unsigned int nfences;
 	struct gpu_allocations allocations;
 	struct gpu_resource resources[GPU_MAX_RESOURCES];
 	struct gpu_resource *scanout;
@@ -792,13 +802,14 @@ gpu_control(struct pci_gpu_softc *sc, const union gpu_request *request,
 
 static size_t
 gpu_request(struct pci_gpu_softc *sc, bool cursor_queue, const struct iovec *iov,
-    const struct vi_req *req)
+    const struct vi_req *req, uint64_t *token)
 {
 	struct gpu_iov_cursor cursor = { .iov = iov, .count = req->readable };
 	struct virtio_gpu_resp_display_info response = {0};
 	union gpu_request request = {0};
 	size_t bytes, writable, response_size = sizeof(response.hdr);
 
+	*token = 0;
 	bytes = count_iov(iov, req->readable);
 	writable = count_iov(iov + req->readable, req->writable);
 	if (bytes < sizeof(request.hdr) ||
@@ -822,7 +833,8 @@ gpu_request(struct pci_gpu_softc *sc, bool cursor_queue, const struct iovec *iov
 		if (negotiated || (request.hdr.ctx_id == 0 && (cursor_queue ||
 		    request.hdr.type < VIRTIO_GPU_CMD_GET_CAPSET_INFO))) {
 			if (gpu_renderer_command(sc->renderer, cursor_queue ? GPU_CURSORQ :
-			    GPU_CONTROLQ, features, iov, req->readable, req->writable, &response_size) != 0) {
+			    GPU_CONTROLQ, features, iov, req->readable, req->writable,
+			    &response_size, token) != 0) {
 				vi_needs_reset(&sc->vs);
 				return (0);
 			}
@@ -849,6 +861,51 @@ gpu_request(struct pci_gpu_softc *sc, bool cursor_queue, const struct iovec *iov
 	return (buf_to_iov(&response, response_size, iov + req->readable, req->writable));
 }
 
+/*
+ * The renderer has copied the response into device-owned descriptors.
+ * Publish their used entries only after the corresponding GPU fences retire.
+ */
+static void
+gpu_retire_fences(struct pci_gpu_softc *sc)
+{
+	struct vqueue_info *vq = &sc->queues[GPU_CONTROLQ];
+	uint64_t tokens[GPU_RENDER_MAX_PENDING];
+	unsigned int slots[GPU_RENDER_MAX_PENDING], count, slot;
+	struct gpu_pending_fence *fence;
+
+	if (sc->nfences == 0)
+		return;
+	if (!vq_ring_ready(vq) ||
+	    gpu_renderer_poll_fences(sc->renderer, tokens, &count) != 0 ||
+	    count > sc->nfences)
+		goto invalid;
+	/* Validate the whole batch before touching the used ring. */
+	for (unsigned int i = 0; i < count; i++) {
+		for (slot = 0; slot < GPU_RENDER_MAX_PENDING; slot++)
+			if (tokens[i] != 0 && sc->fences[slot].token == tokens[i])
+				break;
+		if (slot == GPU_RENDER_MAX_PENDING)
+			goto invalid;
+		for (unsigned int j = 0; j < i; j++)
+			if (slots[j] == slot)
+				goto invalid;
+		slots[i] = slot;
+	}
+	if (count == 0)
+		return;
+	for (unsigned int i = 0; i < count; i++) {
+		fence = &sc->fences[slots[i]];
+		vq_relchain_prepare(vq, fence->idx, fence->used);
+		fence->token = 0;
+		sc->nfences--;
+	}
+	vq_relchain_publish(vq);
+	vq_endchains(vq, sc->nfences == 0 && !vq_has_descs(vq));
+	return;
+invalid:
+	vi_needs_reset(&sc->vs);
+}
+
 /* Process a bounded batch, giving the cursor queue priority between batches. */
 static bool
 gpu_drain(struct pci_gpu_softc *sc, unsigned int queue)
@@ -858,24 +915,37 @@ gpu_drain(struct pci_gpu_softc *sc, unsigned int queue)
 	struct vi_req req;
 	unsigned int batch;
 	size_t used;
+	uint64_t token;
 	int n;
 
 	if (!vq_ring_ready(vq))
 		return (false);
 	for (batch = 0; batch < GPU_BATCH && vq_has_descs(vq); batch++) {
+		if (queue == GPU_CONTROLQ && sc->nfences == GPU_RENDER_MAX_PENDING)
+			break;
 		n = vq_getchain(vq, iov, nitems(iov), &req);
 		if (n <= 0 || n > (int)nitems(iov)) {
 			if (n != 0)
 				vi_needs_reset(&sc->vs);
 			break;
 		}
-		used = gpu_request(sc, queue == GPU_CURSORQ, iov, &req);
-		vq_relchain_prepare(vq, req.idx, used);
+		used = gpu_request(sc, queue == GPU_CURSORQ, iov, &req, &token);
+		if (token != 0) {
+			for (unsigned int i = 0; i < GPU_RENDER_MAX_PENDING; i++)
+				if (sc->fences[i].token == 0) {
+					sc->fences[i] = (struct gpu_pending_fence){
+					    .token = token, .idx = req.idx, .used = used };
+					sc->nfences++;
+					break;
+				}
+		} else
+			vq_relchain_prepare(vq, req.idx, used);
 		if (!vi_driver_ready(&sc->vs))
 			break;
 	}
 	vq_relchain_publish(vq);
-	vq_endchains(vq, !vq_has_descs(vq));
+	vq_endchains(vq, !vq_has_descs(vq) &&
+	    (queue != GPU_CONTROLQ || sc->nfences == 0));
 	if (!vi_driver_ready(&sc->vs))
 		return (false);
 	if (vq_has_descs(vq))
@@ -893,12 +963,24 @@ gpu_worker(void *arg)
 	struct pci_gpu_softc *sc = arg;
 	struct timespec deadline;
 	uint64_t now;
+	uint64_t wake;
+	bool remote_mappings;
 	int q;
 
 	pthread_mutex_lock(&sc->mtx);
 	for (;;) {
+		remote_mappings = gpu_renderer_has_remote_mappings(sc->renderer);
+		if (remote_mappings && gpu_renderer_check_alive(sc->renderer) != 0) {
+			vi_needs_reset(&sc->vs);
+			remote_mappings = false;
+		}
 		if (vi_driver_ready(&sc->vs)) {
+			gpu_retire_fences(sc);
 			for (q = GPU_CURSORQ; q >= GPU_CONTROLQ; q--) {
+				if (!vi_driver_ready(&sc->vs))
+					break;
+				if (q == GPU_CONTROLQ && sc->nfences == GPU_RENDER_MAX_PENDING)
+					continue;
 				if ((sc->pending & (1U << q)) != 0 && !gpu_drain(sc, q))
 					sc->pending &= ~(1U << q);
 				if (!vi_driver_ready(&sc->vs))
@@ -907,15 +989,23 @@ gpu_worker(void *arg)
 		} else
 			sc->pending = 0;
 		now = gpu_now();
+		remote_mappings = gpu_renderer_has_remote_mappings(sc->renderer);
 		if (sc->dirty && now >= sc->next_frame)
 			gpu_present(sc, now);
-		if (sc->pending != 0) {
+		if (sc->pending != 0 && (sc->nfences < GPU_RENDER_MAX_PENDING ||
+		    (sc->pending & (1U << GPU_CURSORQ)) != 0)) {
 			/* Allow configuration writes and notifications between batches. */
 			pthread_mutex_unlock(&sc->mtx);
 			pthread_mutex_lock(&sc->mtx);
-		} else if (sc->dirty) {
-			deadline.tv_sec = sc->next_frame / NS_PER_SECOND;
-			deadline.tv_nsec = sc->next_frame % NS_PER_SECOND;
+		} else if (sc->dirty || remote_mappings ||
+		    (vi_driver_ready(&sc->vs) && sc->nfences != 0)) {
+			wake = sc->dirty ? sc->next_frame : UINT64_MAX;
+			if (vi_driver_ready(&sc->vs) && sc->nfences != 0)
+				wake = MIN(wake, now + GPU_FENCE_POLL_NS);
+			if (remote_mappings)
+				wake = MIN(wake, now + GPU_RENDER_WATCH_NS);
+			deadline.tv_sec = wake / NS_PER_SECOND;
+			deadline.tv_nsec = wake % NS_PER_SECOND;
 			pthread_cond_timedwait(&sc->cv, &sc->mtx, &deadline);
 		} else
 			pthread_cond_wait(&sc->cv, &sc->mtx);
@@ -949,6 +1039,8 @@ gpu_reset(void *arg)
 		}
 	sc->cursor_visible = false;
 	sc->pending = 0;
+	memset(sc->fences, 0, sizeof(sc->fences));
+	sc->nfences = 0;
 	sc->next_frame = 0;
 	vi_reset_dev(&sc->vs);
 	if (error != 0)

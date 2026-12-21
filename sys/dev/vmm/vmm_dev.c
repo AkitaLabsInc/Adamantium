@@ -112,6 +112,8 @@ SYSCTL_UINT(_hw_vmm, OID_AUTO, maxvmms, CTLFLAG_RWTUN,
 
 SYSCTL_UINT(_hw_vmm, OID_AUTO, user_mem_mapping, CTLFLAG_RD,
     SYSCTL_NULL_UINT_PTR, 1, "VMM supports shared userspace memory mappings");
+SYSCTL_UINT(_hw_vmm, OID_AUTO, remote_user_mem, CTLFLAG_RD,
+    SYSCTL_NULL_UINT_PTR, 1, "VMM supports shared mappings owned by a child renderer");
 SYSCTL_UINT(_hw_vmm, OID_AUTO, mem_reclaim, CTLFLAG_RD,
     SYSCTL_NULL_UINT_PTR, 1, "VMM supports reclamation of unused guest RAM");
 SYSCTL_UINT(_hw_vmm, OID_AUTO, balloon_ctl, CTLFLAG_RD,
@@ -416,6 +418,8 @@ static const struct vmmdev_ioctl vmmdev_ioctls[] = {
 	    VMMDEV_IOCTL_XLOCK_MEMSEGS | VMMDEV_IOCTL_LOCK_ALL_VCPUS),
 	VMMDEV_IOCTL(VM_MAP_USER_MEM,
 	    VMMDEV_IOCTL_XLOCK_MEMSEGS | VMMDEV_IOCTL_LOCK_ALL_VCPUS),
+	VMMDEV_IOCTL(VM_MAP_REMOTE_MEM,
+	    VMMDEV_IOCTL_XLOCK_MEMSEGS | VMMDEV_IOCTL_LOCK_ALL_VCPUS),
 	VMMDEV_IOCTL(VM_UNMAP_USER_MEM,
 	    VMMDEV_IOCTL_XLOCK_MEMSEGS | VMMDEV_IOCTL_LOCK_ALL_VCPUS),
 	VMMDEV_IOCTL(VM_RECLAIM_MEM, VMMDEV_IOCTL_SLOCK_MEMSEGS),
@@ -589,6 +593,9 @@ vmmdev_ioctl(struct cdev *cdev, u_long cmd, caddr_t data, int fflag,
 		error = vm_map_user_mem(sc->vm, td, um->gpa, um->addr, um->len);
 		break;
 	}
+	case VM_MAP_REMOTE_MEM:
+		error = vm_map_remote_mem(sc->vm, td, (const struct vm_remote_memmap *)data);
+		break;
 	case VM_UNMAP_USER_MEM: {
 		struct vm_munmap *mu = (struct vm_munmap *)data;
 

@@ -368,6 +368,16 @@ vm_unmap_user_mem(struct vmctx *ctx, vm_paddr_t gpa, size_t len)
 }
 
 int
+vm_map_remote_mem(struct vmctx *ctx, vm_paddr_t gpa, int procdesc,
+    uintptr_t addr, size_t len)
+{
+	struct vm_remote_memmap mapping = { .gpa = gpa, .addr = addr,
+	    .len = len, .procdesc = procdesc };
+
+	return (ioctl(ctx->fd, VM_MAP_REMOTE_MEM, &mapping));
+}
+
+int
 vm_reclaim_memory(struct vmctx *ctx, vm_paddr_t gpa, size_t len,
     size_t *discarded, size_t *resident)
 {

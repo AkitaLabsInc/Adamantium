@@ -117,6 +117,8 @@ int	vm_munmap_memseg(struct vmctx *ctx, vm_paddr_t gpa, size_t len);
 /* Map a writable shared mapping into a guest device aperture. */
 int	vm_map_user_mem(struct vmctx *ctx, vm_paddr_t gpa, void *addr,
 	    size_t len);
+int	vm_map_remote_mem(struct vmctx *ctx, vm_paddr_t gpa, int procdesc,
+	    uintptr_t addr, size_t len);
 int	vm_unmap_user_mem(struct vmctx *ctx, vm_paddr_t gpa, size_t len);
 
 /* Discard unused, unwired guest RAM. Counts are returned in bytes. */

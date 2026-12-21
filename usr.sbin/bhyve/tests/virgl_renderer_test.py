@@ -18,10 +18,11 @@ OUTPUT = 64 * 1024
 REGION = 1024 ** 2
 MEMORY = 16 * 1024 ** 2
 HEADER = struct.Struct("<IIQIB3x")
-REPLY = struct.Struct("<QIIiIQII")
+REPLY = struct.Struct("<QIIiIQIIQ")
+MAX_PENDING = 64
 
 
-def run(helper, render_node, venus=False):
+def run(helper, render_node, venus=False, venus_vulkan=False):
     with (tempfile.TemporaryFile() as memory,
           tempfile.TemporaryFile() as stage_file,
           tempfile.TemporaryFile() as scanout_file,
@@ -51,30 +52,33 @@ def run(helper, render_node, venus=False):
             for fd in passed:
                 os.close(fd)
             try:
-                init = struct.pack("<6I2Q", 3, 1, 64, 64, 120, 4 if venus else 0,
+                init = struct.pack("<6I2Q", 5, 1, 64, 64, 120, 12 if venus else 0,
                                    REGION, 64 * 1024 ** 2)
                 init += struct.pack("<2Q", 0, MEMORY) + bytes(15 * 16)
                 parent.sendall(init)
-                seq, length, capsets, error, features, size, fd_type, reserved = REPLY.unpack(
+                seq, length, capsets, error, features, size, fd_type, reserved, address = REPLY.unpack(
                     parent.recv(REPLY.size))
-                assert (seq, length, error, size, fd_type, reserved) == (0, 0, 0, 0, 0, 0)
+                assert (seq, length, error, size, fd_type, reserved, address) == (0, 0, 0, 0, 0, 0, 0)
                 assert 1 <= capsets <= (3 if venus else 2)
-                assert not venus or features & 7 == 7
+                assert not venus or features & 15 == 15
                 sequence = 0
 
                 def command(kind, payload=b"", context=0, fence=True, expect=0x1100,
-                            queue=0, ring=None, negotiated=features & 3, export=False):
+                            queue=0, ring=None, negotiated=features & 3, export=False,
+                            asynchronous=False, remote=False, mapping=False):
                     nonlocal sequence
                     sequence += 1
                     flags = int(fence) | (2 if ring is not None else 0)
                     request = HEADER.pack(kind, flags, sequence, context, ring or 0) + payload
                     stage[:len(request)] = request
-                    parent.sendall(struct.pack("<Q6I", sequence, 1, len(request), OUTPUT,
-                                               queue, negotiated, 0))
+                    parent.sendall(struct.pack("<Q6I", sequence, 3 if asynchronous else 1,
+                                               len(request), OUTPUT,
+                                               queue, negotiated | (8 if remote else 0), 0))
                     packet, ancillary, recv_flags, _ = parent.recvmsg(
                         REPLY.size, socket.CMSG_SPACE(array.array("i").itemsize))
-                    reply_seq, length, _, error, _, size, fd_type, reserved = REPLY.unpack(packet)
-                    assert reply_seq == sequence and error == 0 and reserved == 0, (hex(kind), reply_seq, error)
+                    reply_seq, length, _, error, _, size, fd_type, pending, address = REPLY.unpack(packet)
+                    assert reply_seq == sequence and error == 0
+                    assert pending == int(asynchronous), (hex(kind), pending, asynchronous)
                     assert not recv_flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC)
                     reply = bytes(stage[INPUT:INPUT + length])
                     response_type, rsp_flags, fence_id, rsp_context, rsp_ring = HEADER.unpack_from(reply)
@@ -82,16 +86,53 @@ def run(helper, render_node, venus=False):
                     assert (rsp_flags, fence_id) == (flags, sequence if fence else 0)
                     if ring is not None:
                         assert (rsp_context, rsp_ring) == (context, ring)
-                    if export:
-                        assert len(ancillary) == 1 and size > 0 and fd_type in (1, 3)
+                    if mapping and fd_type == 4:
+                        assert not ancillary and size > 0
+                        assert address > 0 and address % mmap.PAGESIZE == 0
+                        return reply[HEADER.size:], size, fd_type, address
+                    if export or mapping:
+                        assert len(ancillary) == 1 and size > 0 and fd_type in (1, 3) and address == 0
                         level, msg_type, raw = ancillary[0]
                         assert (level, msg_type) == (socket.SOL_SOCKET, socket.SCM_RIGHTS)
                         fds = array.array("i")
                         fds.frombytes(raw)
                         assert len(fds) == 1
+                        if mapping:
+                            return reply[HEADER.size:], size, fd_type, fds[0]
                         return reply[HEADER.size:], size, fds[0]
-                    assert not ancillary and size == fd_type == 0
+                    if remote:
+                        assert not ancillary and size > 0 and fd_type == 4
+                        assert address > 0 and address % mmap.PAGESIZE == 0
+                        return reply[HEADER.size:], size, address
+                    assert not ancillary and size == fd_type == address == 0
+                    if asynchronous:
+                        return sequence
                     return reply[HEADER.size:]
+
+                def poll_fences():
+                    nonlocal sequence
+                    sequence += 1
+                    parent.sendall(struct.pack("<Q6I", sequence, 4, 0, MAX_PENDING * 8,
+                                               0, 0, 0))
+                    seq, length, caps, error, feat, size, fd_type, pending, address = REPLY.unpack(
+                        parent.recv(REPLY.size))
+                    assert (seq, caps, error, feat, size, fd_type, pending, address) == (
+                        sequence, 0, 0, 0, 0, 0, 0, 0)
+                    assert length % 8 == 0 and length <= MAX_PENDING * 8
+                    tokens = struct.unpack_from(f"<{length // 8}Q", stage, INPUT)
+                    assert len(set(tokens)) == len(tokens)
+                    return set(tokens)
+
+                def retire(tokens):
+                    deadline = time.monotonic() + 5
+                    while tokens and time.monotonic() < deadline:
+                        completed = poll_fences()
+                        assert completed <= tokens
+                        tokens -= completed
+                        if tokens:
+                            time.sleep(.00025)
+                    assert not tokens, f"unretired fences: {tokens}"
+                    assert not poll_fences()
 
                 ids = set()
                 for index in range(capsets):
@@ -109,7 +150,20 @@ def run(helper, render_node, venus=False):
                     command(0x200, struct.pack("<II64s", 4, max(ids & {1, 2}), b"test"),
                             context=2, ring=3)
                     command(0x207, struct.pack("<III", 4, 0, 0), context=2, ring=7)
+                    # Fill the outstanding window across two contexts before
+                    # observing any completion.
+                    tokens = {
+                        command(0x207, struct.pack("<III", 4, 0, 0),
+                                context=1 + i % 2, ring=i % 8, asynchronous=True)
+                        for i in range(MAX_PENDING)
+                    }
+                    assert len(tokens) == MAX_PENDING
+                    retire(tokens)
+                    token = command(0x207, struct.pack("<III", 4, 0, 0),
+                                    context=2, ring=7, asynchronous=True)
                     command(0x201, context=2, ring=3)
+                    # Destroy is a barrier but does not lose an unreported fence.
+                    retire({token})
                 # Resource 1 is a 3D texture with coherent real guest backing.
                 command(0x204, struct.pack("<12I", 1, 2, 2, 2 | 8 | (1 << 18),
                                            64, 64, 1, 1, 0, 0, 1, 0), context=1)
@@ -185,21 +239,63 @@ def run(helper, render_node, venus=False):
                     assert blob_size == 4096 and struct.unpack("<II", info)[0] == 1
                     try:
                         with mmap.mmap(exported, blob_size, flags=mmap.MAP_SHARED) as blob_view:
-                            blob_view[:8] = b"venus123"
-                            assert blob_view[:8] == b"venus123"
-                        command(0x209, struct.pack("<II", 22, 0), context=3, ring=0)
+                            blob_view[:] = bytes((0x12, 0x34, 0x56, 0xff)) * (blob_size // 4)
+                            command(0x209, struct.pack("<II", 22, 0), context=3, ring=0)
+                            _, remote_size, address = command(
+                                0x208, struct.pack("<IIQ", 22, 0, 0), context=3,
+                                ring=0, expect=0x1106, remote=True)
+                            assert remote_size == blob_size and address > 0
+                            host_scanout = struct.pack("<18I", 0, 0, 32, 32, 0, 22,
+                                                       32, 32, 2, 0, 128, 0, 0, 0, 0, 0, 0, 0)
+                            command(0x10d, host_scanout, context=3, ring=0)
+                            command(0x104, struct.pack("<6I", 0, 0, 32, 32, 22, 0),
+                                    context=3, ring=0)
+                            deadline = time.monotonic() + 5
+                            while time.monotonic() < deadline:
+                                published = struct.unpack_from("<Q", display, 16)[0]
+                                if published:
+                                    span = ((REGION - 4096) // 2) & ~63
+                                    slot = 4096 + (published & 1) * span
+                                    stamp, _, w, h = struct.unpack_from("<QQII", display, slot)
+                                    if stamp == published * 2:
+                                        assert (w, h) == (32, 32)
+                                        assert display[slot + 64:slot + 68] == blob_view[:4]
+                                        break
+                                time.sleep(.01)
+                            else:
+                                raise AssertionError("remote blob scanout never published")
+                            # A failed monitor-side import rolls back only the
+                            # guest mapping, while the scanout retains its map.
+                            sequence += 1
+                            struct.pack_into("<I", stage, 0, 22)
+                            parent.sendall(struct.pack("<Q6I", sequence, 5, 4, 0, 0, 0, 0))
+                            assert REPLY.unpack(parent.recv(REPLY.size)) == (
+                                sequence, 0, 0, 0, 0, 0, 0, 0, 0)
+                            _, _, again = command(0x208, struct.pack("<IIQ", 22, 0, 0),
+                                                 context=3, ring=0, expect=0x1106, remote=True)
+                            assert again == address
+                            command(0x209, struct.pack("<II", 22, 0), context=3, ring=0)
+                            if venus_vulkan:
+                                from venus_vulkan_test import run_vulkan
+                                run_vulkan(command, retire, blob_view, display)
                         command(0x102, struct.pack("<II", 22, 0), context=3, fence=False)
                     finally:
                         os.close(exported)
                     command(0x201, context=3, fence=False)
+                if features & 1:
+                    command(0x200, struct.pack("<II64s", 4, max(ids & {1, 2}), b"test"),
+                            context=5)
+                    command(0x207, struct.pack("<III", 4, 0, 0), context=5,
+                            ring=0, asynchronous=True)
                 sequence += 1
                 parent.sendall(struct.pack("<Q6I", sequence, 2, 0, 0, 0, 0, 0))
                 assert REPLY.unpack(parent.recv(REPLY.size))[:4] == (sequence, 0, 0, 0)
+                assert not poll_fences()
                 command(0x200, struct.pack("<II64s", 4, 0, b"test"), context=1)
                 command(0x201, context=1)
-                print("VirGL capsets, contexts, coherent 3D transfers, fences, scanout and reset passed")
+                print("VirGL capsets, contexts, coherent 3D transfers, asynchronous fences, scanout and reset passed")
                 if venus:
-                    print("Venus capset, context, guest blob scanout and exported host SHM passed")
+                    print("Venus capset, context, guest blob scanout, remote mapping and shared scanout passed")
             finally:
                 parent.close()
                 deadline = time.monotonic() + 5
@@ -220,5 +316,7 @@ if __name__ == "__main__":
     parser.add_argument("--helper", default="/usr/libexec/bhyve-virgl-renderer")
     parser.add_argument("--render-node", default="/dev/dri/renderD128")
     parser.add_argument("--venus", action="store_true")
+    parser.add_argument("--venus-vulkan", action="store_true",
+                        help="also allocate Vulkan memory and execute a real GPU transfer")
     args = parser.parse_args()
-    run(args.helper, args.render_node, args.venus)
+    run(args.helper, args.render_node, args.venus or args.venus_vulkan, args.venus_vulkan)
