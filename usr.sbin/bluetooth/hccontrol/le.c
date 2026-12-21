@@ -49,6 +49,7 @@
 #include <time.h>
 #define L2CAP_SOCKET_CHECKED
 #include <bluetooth.h>
+#include <netgraph/bluetooth/include/ng_hci_iso.h>
 #include "hccontrol.h"
 
 static int le_set_scan_param(int s, int argc, char *argv[]);
@@ -471,7 +472,7 @@ static
 int le_enable(int s, int argc, char *argv[])
 {
 	ng_hci_le_read_local_supported_features_rp features;
-	uint64_t mask;
+	uint64_t mask, cis_mask = 0;
 	int result, n;
 
 	if (argc != 1)
@@ -487,18 +488,29 @@ int le_enable(int s, int argc, char *argv[])
 		if (hci_simple_request(s, NG_HCI_OPCODE(NG_HCI_OGF_LE,
 		    NG_HCI_OCF_LE_READ_LOCAL_SUPPORTED_FEATURES),
 		    (void *)&features, &n) == OK && n == sizeof(features) &&
-		    features.status == 0 && (le64toh(features.le_features) &
-		    NG_HCI_LE_FEATURE_EXT_ADV) != 0)
-			mask |= NG_HCI_LE_EVENT_MASK_EXT_SCAN;
+		    features.status == 0) {
+			uint64_t caps = le64toh(features.le_features);
+
+			if ((caps & NG_HCI_LE_FEATURE_EXT_ADV) != 0)
+				mask |= NG_HCI_LE_EVENT_MASK_EXT_SCAN;
+			if ((caps & (NG_HCI_LE_FEATURE_CIS_CENTRAL |
+			    NG_HCI_LE_FEATURE_CIS_PERIPHERAL)) != 0)
+				cis_mask = NG_HCI_LE_EVENT_MASK_CIS;
+		}
+		mask |= cis_mask;
 		result = set_le_event_mask(s, mask | NG_HCI_LE_EVENT_MASK_LINK_UPDATES |
-		    NG_HCI_LE_EVENT_MASK_ENH_CONN | NG_HCI_LE_EVENT_MASK_EXT_FEATURES);
+		    NG_HCI_LE_EVENT_MASK_ENH_CONN | NG_HCI_LE_EVENT_MASK_EXT_FEATURES |
+		    (cis_mask != 0 ? NG_HCI_LE_EVENT_MASK_CIS_NEW : 0));
+		if (result == FAILED)
+			result = set_le_event_mask(s, mask | NG_HCI_LE_EVENT_MASK_LINK_UPDATES |
+			    NG_HCI_LE_EVENT_MASK_ENH_CONN | NG_HCI_LE_EVENT_MASK_EXT_FEATURES);
 		if (result == FAILED)
 			result = set_le_event_mask(s, mask | NG_HCI_LE_EVENT_MASK_LINK_UPDATES |
 			    NG_HCI_LE_EVENT_MASK_ENH_CONN);
 		if (result == FAILED)
 			result = set_le_event_mask(s, mask);
-		if (result == FAILED && mask != NG_HCI_LE_EVENT_MASK_ALL)
-			result = set_le_event_mask(s, NG_HCI_LE_EVENT_MASK_ALL);
+		if (result == FAILED && mask != (NG_HCI_LE_EVENT_MASK_ALL | cis_mask))
+			result = set_le_event_mask(s, NG_HCI_LE_EVENT_MASK_ALL | cis_mask);
 		if (result == OK) {
 			fprintf(stdout, "LE enabled\n"); 
 			return (OK);
@@ -1968,7 +1980,292 @@ static int le_rand(int s, int argc, char *argv[])
 
 
 
+/* Initialize the host ISO feature and controller credit pool before setup. */
+static int
+le_iso_enable(int s, int argc, char *argv[])
+{
+	ng_hci_le_read_local_supported_features_rp features;
+	ng_hci_le_read_buffer_size_rp_v2 buffers;
+	uint8_t cp[2] = { NG_HCI_LE_HOST_FEATURE_ISO, 1 }, status;
+	int error;
+	char *enable[] = { "enable" };
+
+	if (argc != 0)
+		return (USAGE);
+	error = le_command(s, NG_HCI_OCF_LE_READ_LOCAL_SUPPORTED_FEATURES,
+	    NULL, 0, &features, sizeof(features));
+	if (error != OK)
+		return (error);
+	if (!(le64toh(features.le_features) & (NG_HCI_LE_FEATURE_CIS_CENTRAL |
+	    NG_HCI_LE_FEATURE_CIS_PERIPHERAL))) {
+		errno = EOPNOTSUPP;
+		return (ERROR);
+	}
+	error = le_command(s, NG_HCI_OCF_LE_SET_HOST_FEATURE, cp, sizeof(cp),
+	    &status, sizeof(status));
+	if (error != OK)
+		return (error);
+	error = le_command(s, NG_HCI_OCF_LE_READ_BUFFER_SIZE_V2, NULL, 0,
+	    &buffers, sizeof(buffers));
+	if (error != OK)
+		return (error);
+	if (le16toh(buffers.hc_iso_data_packet_length) == 0 ||
+	    buffers.hc_total_num_iso_data_packets == 0) {
+		errno = ENOBUFS;
+		return (ERROR);
+	}
+	return (le_enable(s, 1, enable));
+}
+
+static int
+le_iso_interval(const char *arg, uint32_t *value)
+{
+	char *end;
+	unsigned long n;
+
+	errno = 0;
+	n = strtoul(arg, &end, 0);
+	if (arg[0] == '-' || end == arg || *end != '\0' || errno != 0 ||
+	    n < 255 || n > 0xfffff)
+		return (USAGE);
+	*value = n;
+	return (OK);
+}
+
+/* The controller returns the allocated CIS handles in the requested order. */
+static int
+le_set_cig_parameters(int s, int argc, char *argv[])
+{
+	uint8_t cp[255], rp[255], seen[240] = {0};
+	uint16_t fields[7], count, id, sca, packing, framing, latency_tx, latency_rx;
+	uint32_t interval_tx, interval_rx;
+	int error;
+
+	if (argc < 15 || (argc - 8) % 7 != 0 || (argc - 8) / 7 > 26 ||
+	    le_uint16(argv[0], 0, 0xef, &id) != OK ||
+	    le_iso_interval(argv[1], &interval_tx) != OK ||
+	    le_iso_interval(argv[2], &interval_rx) != OK ||
+	    le_uint16(argv[3], 0, 7, &sca) != OK ||
+	    le_uint16(argv[4], 0, 1, &packing) != OK ||
+	    le_uint16(argv[5], 0, 1, &framing) != OK ||
+	    le_uint16(argv[6], 5, 4000, &latency_tx) != OK ||
+	    le_uint16(argv[7], 5, 4000, &latency_rx) != OK)
+		return (USAGE);
+	count = (argc - 8) / 7;
+	cp[0] = id;
+	le16enc(cp + 1, interval_tx);
+	cp[3] = interval_tx >> 16;
+	le16enc(cp + 4, interval_rx);
+	cp[6] = interval_rx >> 16;
+	cp[7] = sca;
+	cp[8] = packing;
+	cp[9] = framing;
+	le16enc(cp + 10, latency_tx);
+	le16enc(cp + 12, latency_rx);
+	cp[14] = count;
+	for (unsigned int i = 0; i < count; i++) {
+		char **args = argv + 8 + 7 * i;
+		uint8_t *cis = cp + 15 + 9 * i;
+		const uint16_t max[] = { 0xef, 0xfff, 0xfff, 7, 7, 15, 15 };
+		for (unsigned int j = 0; j < 7; j++)
+			if (le_uint16(args[j], (j == 3 || j == 4) ? 1 : 0,
+			    max[j], &fields[j]) != OK)
+				return (USAGE);
+		if (seen[fields[0]] || (fields[1] == 0 && fields[2] == 0))
+			return (USAGE);
+		seen[fields[0]] = 1;
+		cis[0] = fields[0];
+		le16enc(cis + 1, fields[1]);
+		le16enc(cis + 3, fields[2]);
+		for (unsigned int j = 3; j < 7; j++)
+			cis[j + 2] = fields[j];
+	}
+	error = le_command(s, NG_HCI_OCF_LE_SET_CIG_PARAMETERS, cp,
+	    15 + 9 * count, rp, 3 + 2 * count);
+	if (error != OK)
+		return (error);
+	if (rp[1] != id || rp[2] != count) {
+		errno = EPROTO;
+		return (ERROR);
+	}
+	for (unsigned int i = 0; i < count; i++) {
+		uint16_t handle = le16dec(rp + 3 + 2 * i);
+
+		if (handle > 0x0eff) {
+			errno = EPROTO;
+			return (ERROR);
+		}
+		printf("CIG %u CIS %u handle %#x\n", id, cp[15 + 9 * i], handle);
+	}
+	return (OK);
+}
+
+static int
+le_wait_cis(int s, uint16_t handle)
+{
+	struct ng_hci_iso_state state = {0};
+	uint8_t buf[258];
+	int64_t now, deadline;
+	int n;
+
+	now = hci_now();
+	if (now < 0)
+		return (ERROR);
+	deadline = now + (int64_t)timeout * 1000;
+	for (;;) {
+		n = sizeof(buf);
+		if (hci_recv_until(s, (char *)buf, &n, deadline) == ERROR)
+			return (ERROR);
+		if (n < 7 || buf[0] != NG_HCI_EVENT_PKT || buf[1] != NG_HCI_EVENT_LE ||
+		    buf[2] != n - 3 || le16dec(buf + 5) != handle)
+			continue;
+		if (ng_hci_iso_cis_event(&state, buf[3], buf + 4, n - 4) != 0)
+			continue;
+		if (buf[4] != 0) {
+			fprintf(stderr, "CIS %#x: %s [%#x]\n", handle,
+			    hci_status2str(buf[4]), buf[4]);
+			return (FAILED);
+		}
+		printf("CIS %#x established\n", handle);
+		return (OK);
+	}
+}
+
+static int
+le_create_cis(int s, int argc, char *argv[])
+{
+	uint16_t cis, acl;
+	uint8_t cp[5] = { 1 }, status;
+	int error;
+
+	if (argc != 2 || le_uint16(argv[0], 0, 0x0eff, &cis) != OK ||
+	    le_uint16(argv[1], 0, 0x0eff, &acl) != OK || cis == acl)
+		return (USAGE);
+	le16enc(cp + 1, cis);
+	le16enc(cp + 3, acl);
+	error = le_command(s, NG_HCI_OCF_LE_CREATE_CIS, cp, sizeof(cp), &status, 1);
+	return (error == OK ? le_wait_cis(s, cis) : error);
+}
+
+static int
+le_accept_cis(int s, int argc, char *argv[])
+{
+	uint16_t handle;
+	uint8_t cp[2], status;
+	int error;
+
+	if (argc != 1 || le_uint16(argv[0], 0, 0x0eff, &handle) != OK)
+		return (USAGE);
+	le16enc(cp, handle);
+	error = le_command(s, NG_HCI_OCF_LE_ACCEPT_CIS_REQUEST, cp, sizeof(cp), &status, 1);
+	return (error == OK ? le_wait_cis(s, handle) : error);
+}
+
+static int
+le_setup_iso_path(int s, int argc, char *argv[])
+{
+	uint8_t cp[13] = {0}, rp[3];
+	uint16_t handle;
+	int error;
+
+	if (argc != 2 || le_uint16(argv[0], 0, 0x0eff, &handle) != OK)
+		return (USAGE);
+	if (strcmp(argv[1], "tx") == 0)
+		cp[2] = 0;
+	else if (strcmp(argv[1], "rx") == 0)
+		cp[2] = 1;
+	else
+		return (USAGE);
+	le16enc(cp, handle);
+	cp[4] = 3; /* Transparent coding, host encodes/decodes LC3. */
+	error = le_command(s, NG_HCI_OCF_LE_SETUP_ISO_DATA_PATH, cp, sizeof(cp), rp, sizeof(rp));
+	if (error == OK && le16dec(rp + 1) != handle) {
+		errno = EPROTO;
+		return (ERROR);
+	}
+	return (error);
+}
+
+static int
+le_remove_iso_path(int s, int argc, char *argv[])
+{
+	uint8_t cp[3], rp[3];
+	uint16_t handle;
+	int error;
+
+	if (argc != 2 || le_uint16(argv[0], 0, 0x0eff, &handle) != OK)
+		return (USAGE);
+	if (strcmp(argv[1], "tx") == 0)
+		cp[2] = NG_HCI_ISO_TX;
+	else if (strcmp(argv[1], "rx") == 0)
+		cp[2] = NG_HCI_ISO_RX;
+	else if (strcmp(argv[1], "both") == 0)
+		cp[2] = NG_HCI_ISO_TX | NG_HCI_ISO_RX;
+	else
+		return (USAGE);
+	le16enc(cp, handle);
+	error = le_command(s, NG_HCI_OCF_LE_REMOVE_ISO_DATA_PATH, cp, sizeof(cp), rp, sizeof(rp));
+	if (error == OK && le16dec(rp + 1) != handle) {
+		errno = EPROTO;
+		return (ERROR);
+	}
+	return (error);
+}
+
+static int
+le_remove_cig(int s, int argc, char *argv[])
+{
+	uint16_t id;
+	uint8_t cp, rp[2];
+	int error;
+
+	if (argc != 1 || le_uint16(argv[0], 0, 0xef, &id) != OK)
+		return (USAGE);
+	cp = id;
+	error = le_command(s, NG_HCI_OCF_LE_REMOVE_CIG, &cp, 1, rp, sizeof(rp));
+	if (error == OK && rp[1] != id) {
+		errno = EPROTO;
+		return (ERROR);
+	}
+	return (error);
+}
+
 struct hci_command le_commands[] = {
+  {
+	  "le_iso_enable",
+	  "le_iso_enable\nEnable connected isochronous host support and read ISO buffer credits",
+	  &le_iso_enable,
+  },
+  {
+	  "le_set_cig_parameters",
+	  "le_set_cig_parameters <cig> <tx_interval_us> <rx_interval_us> <sca> <packing> <framing> <tx_latency_ms> <rx_latency_ms> <cis> <tx_sdu> <rx_sdu> <tx_phy_mask> <rx_phy_mask> <tx_rtn> <rx_rtn> [...]\nAllocate CIS handles in a CIG",
+	  &le_set_cig_parameters,
+  },
+  {
+	  "le_create_cis",
+	  "le_create_cis <cis_handle> <acl_handle>\nCreate and wait for a connected isochronous stream",
+	  &le_create_cis,
+  },
+  {
+	  "le_accept_cis",
+	  "le_accept_cis <cis_handle>\nAccept an incoming CIS request",
+	  &le_accept_cis,
+  },
+  {
+	  "le_setup_iso_path",
+	  "le_setup_iso_path <cis_handle> tx|rx\nSet up a transparent HCI ISO data path",
+	  &le_setup_iso_path,
+  },
+  {
+	  "le_remove_iso_path",
+	  "le_remove_iso_path <cis_handle> tx|rx|both\nRemove the specified ISO path",
+	  &le_remove_iso_path,
+  },
+  {
+	  "le_remove_cig",
+	  "le_remove_cig <cig>\nRemove a disconnected CIG",
+	  &le_remove_cig,
+  },
 {
 	"le_enable",
 	"le_enable [enable|disable] \n"

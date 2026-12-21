@@ -680,6 +680,9 @@ le_event(ng_hci_unit_p unit, struct mbuf *event)
 	}
 	m_copydata(event, 0, len, data);
 	NG_FREE_M(event);
+	error = ng_hci_iso_cis_event(&unit->iso_state, subevent, data, len);
+	if (error != EOPNOTSUPP)
+		return (error);
 	error = ng_hci_le_event_handle(subevent, data, len, &handle);
 	if (error == EOPNOTSUPP)
 		return (0); /* Other events remain available through the raw HCI socket. */
@@ -993,6 +996,10 @@ discon_compl(ng_hci_unit_p unit, struct mbuf *event)
 
 	if (ep->status == 0) {
 		h = NG_HCI_CON_HANDLE(le16toh(ep->con_handle));
+		if (ng_hci_iso_disconnect(&unit->iso_state, h)) {
+			NG_FREE_M(event);
+			return (0);
+		}
 		con = ng_hci_con_by_handle(unit, h);
 		if (con != NULL) {
 			error = ng_hci_lp_discon_ind(con, ep->reason);
@@ -1209,15 +1216,21 @@ num_compl_pkts(ng_hci_unit_p unit, struct mbuf *event)
 	ng_hci_num_compl_pkts_ep	*ep = NULL;
 	ng_hci_unit_con_p		 con = NULL;
 	u_int16_t			 h, p;
+	unsigned int count;
 
 	NG_HCI_M_PULLUP(event, sizeof(*ep));
 	if (event == NULL)
 		return (ENOBUFS);
 
 	ep = mtod(event, ng_hci_num_compl_pkts_ep *);
+	count = ep->num_con_handles;
+	if (event->m_pkthdr.len != sizeof(*ep) + count * (sizeof(h) + sizeof(p))) {
+		NG_FREE_M(event);
+		return (EINVAL);
+	}
 	m_adj(event, sizeof(*ep));
 
-	for (; ep->num_con_handles > 0; ep->num_con_handles --) {
+	for (; count > 0; count--) {
 		/* Get connection handle */
 		m_copydata(event, 0, sizeof(h), (caddr_t) &h);
 		m_adj(event, sizeof(h));
@@ -1227,6 +1240,8 @@ num_compl_pkts(ng_hci_unit_p unit, struct mbuf *event)
 		m_copydata(event, 0, sizeof(p), (caddr_t) &p);
 		m_adj(event, sizeof(p));
 		p = le16toh(p);
+		if (ng_hci_iso_completed(&unit->iso_state, h, p))
+			continue;
 
 		/* Check if we have this connection handle */
 		con = ng_hci_con_by_handle(unit, h);

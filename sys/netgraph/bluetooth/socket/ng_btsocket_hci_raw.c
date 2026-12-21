@@ -711,6 +711,7 @@ NG_HCI_OCF(opcode) - 1))
 
 	case NG_HCI_ACL_DATA_PKT:
 	case NG_HCI_SCO_DATA_PKT:
+	case NG_HCI_ISO_DATA_PKT:
 		if (!(pcb->flags & NG_BTSOCKET_HCI_RAW_PRIVILEGED) ||
 		    !bit_test(pcb->filter.packet_mask, type - 1) ||
 		    !d)

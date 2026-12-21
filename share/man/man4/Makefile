@@ -641,6 +641,7 @@ MAN=	aac.4 \
 	veriexec.4 \
 	vga.4 \
 	vge.4 \
+	vhid.4 \
 	viapm.4 \
 	${_viawd.4} \
 	video.4 \

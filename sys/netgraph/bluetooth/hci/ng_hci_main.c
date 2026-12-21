@@ -98,6 +98,7 @@ MODULE_VERSION(ng_hci, NG_BLUETOOTH_VERSION);
 MODULE_DEPEND(ng_hci, ng_bluetooth, NG_BLUETOOTH_VERSION,
 	NG_BLUETOOTH_VERSION, NG_BLUETOOTH_VERSION);
 static int ng_hci_linktype_to_addrtype(int linktype);
+static int ng_hci_iso_rcvdata(hook_p, item_p);
 
 static int ng_hci_linktype_to_addrtype(int linktype)
 {
@@ -245,6 +246,8 @@ ng_hci_newhook(node_p node, hook_p hook, char const *name)
 		h = &unit->acl;
 	else if (strcmp(name, NG_HCI_HOOK_SCO) == 0)
 		h = &unit->sco;
+	else if (strcmp(name, NG_HCI_HOOK_ISO) == 0)
+		h = &unit->iso;
 	else if (strcmp(name, NG_HCI_HOOK_RAW) == 0)
 		h = &unit->raw;
 	else
@@ -274,6 +277,8 @@ ng_hci_connect(hook_p hook)
 		} else if (hook == unit->sco) {
 			NG_HOOK_SET_RCVMSG(hook, ng_hci_upper_rcvmsg);
 			NG_HOOK_SET_RCVDATA(hook, ng_hci_sco_rcvdata);
+		} else if (hook == unit->iso) {
+			NG_HOOK_SET_RCVDATA(hook, ng_hci_iso_rcvdata);
 		} else
 			NG_HOOK_SET_RCVDATA(hook, ng_hci_raw_rcvdata);
 
@@ -299,6 +304,8 @@ ng_hci_disconnect(hook_p hook)
 		unit->acl = NULL;
 	else if (hook == unit->sco)
 		unit->sco = NULL;
+	else if (hook == unit->iso)
+		unit->iso = NULL;
 	else if (hook == unit->raw)
 		unit->raw = NULL;
 	else if (hook == unit->drv) {
@@ -439,6 +446,36 @@ ng_hci_default_rcvmsg(node_p node, item_p item, hook_p lasthook)
 
 			unit->debug = *((ng_hci_node_debug_ep *)(msg->data));
 			break;
+
+		case NGM_HCI_NODE_GET_ISO_INFO: {
+			const struct ng_hci_iso_stream *stream;
+			struct ng_hci_iso_info *info;
+			uint16_t handle;
+
+			if (msg->header.arglen != sizeof(handle)) {
+				error = EMSGSIZE;
+				break;
+			}
+			memcpy(&handle, msg->data, sizeof(handle));
+			stream = ng_hci_iso_find(&unit->iso_state, handle);
+			if (stream == NULL) {
+				error = ENOENT;
+				break;
+			}
+			NG_MKRESPONSE(rsp, msg, sizeof(*info), M_NOWAIT);
+			if (rsp == NULL) {
+				error = ENOMEM;
+				break;
+			}
+			info = (struct ng_hci_iso_info *)rsp->data;
+			*info = (struct ng_hci_iso_info){
+			    .handle = handle, .packet_length = unit->iso_state.packet_length,
+			    .total = unit->iso_state.total, .free = unit->iso_state.free,
+			    .pending = stream->pending, .remaining = stream->remaining,
+			    .paths = stream->paths, .fragmented = stream->fragmented,
+			};
+			break;
+		}
 
 		/* Get buffer info */
 		case NGM_HCI_NODE_GET_BUFFER: {
@@ -798,6 +835,28 @@ ng_hci_drv_rcvdata(hook_p hook, item_p item)
 	 */
 
 	switch (*mtod(m, u_int8_t *)) {
+	case NG_HCI_ISO_DATA_PKT: {
+		struct ng_hci_iso_packet p;
+		struct ng_hci_iso_stream *stream;
+		uint8_t header[NG_HCI_ISO_MAX_HEADER];
+		size_t len = MIN(m->m_pkthdr.len, sizeof(header));
+
+		m_copydata(m, 0, len, header);
+		error = ng_hci_iso_decode(header, len, m->m_pkthdr.len, false, &p);
+		if (error != 0) {
+			NG_FREE_ITEM(item);
+			break;
+		}
+		stream = ng_hci_iso_find(&unit->iso_state, p.handle);
+		if ((unit->state & NG_HCI_UNIT_READY) != NG_HCI_UNIT_READY ||
+		    stream == NULL || (stream->paths & NG_HCI_ISO_RX) == 0 ||
+		    unit->iso == NULL || NG_HOOK_NOT_VALID(unit->iso)) {
+			NG_FREE_ITEM(item);
+			break;
+		}
+		NG_FWD_ITEM_HOOK(error, item, unit->iso);
+		break;
+	}
 	case NG_HCI_ACL_DATA_PKT:
 		NG_HCI_STAT_ACL_RECV(unit->stat);
 
@@ -852,6 +911,45 @@ ng_hci_drv_rcvdata(hook_p hook, item_p item)
 
 	return (error);
 } /* ng_hci_drv_rcvdata */
+
+/* A privileged ISO consumer supplies HCI fragments directly. Keep the
+ * controller queue bounded by its advertised ISO packet credits and return
+ * backpressure immediately, avoiding a second latency-sensitive audio queue. */
+static int
+ng_hci_iso_rcvdata(hook_p hook, item_p item)
+{
+	ng_hci_unit_p unit = NG_NODE_PRIVATE(NG_HOOK_NODE(hook));
+	struct mbuf *m = NGI_M(item);
+	struct ng_hci_iso_packet p;
+	struct ng_hci_iso_stream next;
+	uint8_t header[NG_HCI_ISO_MAX_HEADER];
+	size_t len = MIN(m->m_pkthdr.len, sizeof(header));
+	int error;
+
+	if ((unit->state & NG_HCI_UNIT_READY) != NG_HCI_UNIT_READY ||
+	    unit->drv == NULL || NG_HOOK_NOT_VALID(unit->drv)) {
+		error = ENETDOWN;
+		goto drop;
+	}
+	m_copydata(m, 0, len, header);
+	error = ng_hci_iso_decode(header, len, m->m_pkthdr.len, true, &p);
+	if (error == 0)
+		error = ng_hci_iso_tx_prepare(&unit->iso_state, &p, &next);
+	if (error != 0)
+		goto drop;
+	m->m_flags &= ~M_PROTO1;
+	ng_hci_mtap(unit, m);
+	len = m->m_pkthdr.len;
+	NG_FWD_ITEM_HOOK(error, item, unit->drv);
+	if (error == 0) {
+		ng_hci_iso_tx_commit(&unit->iso_state, &next);
+		NG_HCI_STAT_BYTES_SENT(unit->stat, len);
+	}
+	return (error);
+drop:
+	NG_FREE_ITEM(item);
+	return (error);
+}
 
 /*
  * Process data packet from ACL upstream hook.

@@ -1,0 +1,55 @@
+.Dd December 21, 2026
+.Dt BTISO 8
+.Os
+.Sh NAME
+.Nm btiso
+.Nd transfer LC3 audio over a connected Bluetooth LE isochronous stream
+.Sh SYNOPSIS
+.Nm
+.Ar node handle
+.Cm tx | rx
+.Ar sample-rate
+.Cm 7500 | 10000
+.Ar octets
+.Op Ar channels
+.Nm
+.Cm selftest
+.Sh DESCRIPTION
+The
+.Nm
+utility connects to the HCI Netgraph ISO hook of an established CIS.
+Its arguments must match the codec and QoS configuration negotiated with
+the remote Audio Stream Endpoint.
+The
+.Cm tx
+direction reads signed 16-bit little-endian PCM from standard input,
+encodes LC3 frames and transmits them at the negotiated interval.
+The
+.Cm rx
+direction writes decoded PCM to standard output.
+It performs ISO fragment reassembly and LC3 packet loss concealment.
+The optional channel count is one or two, with one LC3 frame per channel
+in each SDU.
+The
+.Ar octets
+argument gives the number of encoded octets per channel per frame.
+.Pp
+The utility includes the standard LC3 codec.
+The
+.Cm selftest
+command exercises encoding, decoding and packet loss concealment without a
+Bluetooth controller.
+Only one consumer may connect to a controller's ISO hook at a time.
+Use
+.Xr hccontrol 8
+to establish and remove the CIS and HCI data path.
+Codec configuration and endpoint state are managed through the remote
+Audio Stream Control Service.
+.Pp
+On transmit, the utility paces SDUs using a monotonic clock.
+It bounds outstanding audio by the controller credits and drops complete
+SDUs on overload to avoid accumulating audio latency.
+.Sh SEE ALSO
+.Xr btgatt 8 ,
+.Xr hccontrol 8 ,
+.Xr netgraph 4

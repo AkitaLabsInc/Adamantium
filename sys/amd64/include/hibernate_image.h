@@ -9,21 +9,28 @@
 
 #define HIBERNATE_IMAGE_OFFSET	65536ULL
 #define HIBERNATE_IMAGE_VERSION	1
+#define HIBERNATE_IMAGE_TRANSACTION_VERSION 2
 #define HIBERNATE_IMAGE_SEGMENTS 256
 #define HIBERNATE_IMAGE_PAGE_SIZE 4096
 #define HIBERNATE_IMAGE_MAGIC "FBSDHIB1"
 #define HIBERNATE_RESUME_VARIABLE "HibernateResume"
 #define HIBERNATE_RESUME_VERSION 1
+#define HIBERNATE_RESUME_TRANSACTION_VERSION 2
 
 /*
- * A one-shot EFI variable in the FreeBSD vendor namespace, armed after
- * durable image commit. The UUID uses GPT's on-disk byte order.
+ * A one-shot EFI variable in the FreeBSD vendor namespace. Version 1
+ * binds a manually armed image digest. Version 2 is prepared before
+ * freezing the machine and binds a unique transaction token to the
+ * subsequently committed image. The UUID uses GPT's on-disk byte order.
  */
 struct hibernate_resume_request {
 	uint32_t version;
 	uint32_t reserved;
 	uint8_t partition_id[16];
-	uint8_t digest[32];
+	union {
+		uint8_t digest[32];
+		uint8_t transaction[32];
+	};
 };
 
 /* Written only after the complete ELF payload has been flushed. */
@@ -34,6 +41,7 @@ struct hibernate_image_commit {
 	uint64_t image_length;
 	uint64_t hardware_signature;
 	uint8_t digest[32];
+	uint8_t transaction[32];	/* Version 2 only, included in the digest. */
 };
 
 struct hibernate_image_segment {
@@ -46,6 +54,7 @@ struct hibernate_image {
 	uint64_t hardware_signature;
 	uint64_t image_length;
 	uint8_t digest[32];	/* Set by successful image verification. */
+	uint8_t transaction[32];	/* Zero for a version 1 image. */
 	struct hibernate_pcb pcb;
 	uint32_t nsegments;
 	uint32_t nchunks;
@@ -119,6 +128,9 @@ int hibernate_image_reserve(struct hibernate_image *, size_t, uint64_t);
 void hibernate_image_release(struct hibernate_image *);
 int hibernate_image_capture(const struct hibernate_image_io *, struct hibernate_image *,
     void *, size_t);
+/* Capture the continuation previously saved by the ACPI CPU suspend path. */
+int hibernate_image_capture_saved(const struct hibernate_image_io *,
+    struct hibernate_image *, struct susppcb *, void *, size_t, void *, size_t);
 /*
  * Enter with processes, I/O, DMA and other CPUs quiesced. The image, I/O
  * descriptor, scratch and stack are in spare pages; the CPU/FPU save area

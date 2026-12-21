@@ -72,6 +72,14 @@ struct bsd_driver_data {
 	int	prev_privacy;	/* privacy state to restore on deinit */
 	int	prev_wpa;	/* wpa state to restore on deinit */
 	enum ieee80211_opmode opmode;	/* operation mode */
+#ifdef IEEE80211_IOC_STA_SAE
+	u32 sae_generation;
+	unsigned int sae_freq;
+	u8 sae_bssid[ETH_ALEN];
+#endif
+#ifdef IEEE80211_IOC_STA_6GHZ
+	bool sta6_scan_pending;
+#endif
 };
 
 /* Generic functions for hostapd and wpa_supplicant */
@@ -795,10 +803,71 @@ bsd_route_overflow(int sock, void *ctx, struct bsd_driver_global *global)
 }
 #endif /* SO_RERROR */
 
+#ifdef IEEE80211_IOC_STA_SAE
+static void
+bsd_sae_event(struct bsd_driver_data *drv, const void *data, size_t len)
+{
+	const struct ieee80211_sae_event *ev = data;
+	union wpa_event_data event;
+
+	if (drv->is_ap || len != sizeof(*ev) || ev->ssid_len > sizeof(ev->ssid) ||
+	    ev->generation == 0)
+		return;
+	if (ev->abort && ev->generation != drv->sae_generation)
+		return;
+	if (!ev->abort) {
+		drv->sae_generation = ev->generation;
+		drv->sae_freq = ev->freq;
+		os_memcpy(drv->sae_bssid, ev->bssid, ETH_ALEN);
+	}
+	os_memset(&event, 0, sizeof(event));
+	event.external_auth.action = ev->abort ? EXT_AUTH_ABORT : EXT_AUTH_START;
+	event.external_auth.auth_alg = WLAN_AUTH_SAE;
+	event.external_auth.key_mgmt_suite = RSN_AUTH_KEY_MGMT_SAE;
+	event.external_auth.bssid = ev->bssid;
+	event.external_auth.ssid = ev->ssid;
+	event.external_auth.ssid_len = ev->ssid_len;
+	wpa_supplicant_event(drv->ctx, EVENT_EXTERNAL_AUTH, &event);
+	if (ev->abort)
+		drv->sae_generation = 0;
+}
+
+static void
+bsd_sae_rx(struct bsd_driver_data *drv, const void *data, size_t len)
+{
+	const struct ieee80211_sae_rx_event *ev = data;
+	union wpa_event_data event;
+
+	if (drv->is_ap || len < sizeof(*ev) || ev->length != len - sizeof(*ev) ||
+	    ev->length < 30 || ev->generation != drv->sae_generation ||
+	    ev->freq != drv->sae_freq || drv->sae_generation == 0)
+		return;
+	os_memset(&event, 0, sizeof(event));
+	event.rx_mgmt.frame = ev->frame;
+	event.rx_mgmt.frame_len = ev->length;
+	event.rx_mgmt.freq = ev->freq;
+	wpa_supplicant_event(drv->ctx, EVENT_RX_MGMT, &event);
+}
+#endif
+
+#ifdef IEEE80211_IOC_STA_6GHZ
+static int
+bsd_scan_6ghz(struct bsd_driver_data *drv)
+{
+	struct ieee80211_scan_req sr;
+
+	os_memset(&sr, 0, sizeof(sr));
+	sr.sr_flags = IEEE80211_IOC_SCAN_6GHZ | IEEE80211_IOC_SCAN_ONCE |
+	    IEEE80211_IOC_SCAN_NOJOIN;
+	sr.sr_duration = IEEE80211_IOC_SCAN_FOREVER;
+	return set80211var(drv, IEEE80211_IOC_SCAN_REQ, &sr, sizeof(sr));
+}
+#endif
+
 static void
 bsd_wireless_event_receive(int sock, void *ctx, void *sock_ctx)
 {
-	char event_buf[2048]; /* max size of a single route(4) msg */
+	char event_buf[4096]; /* also accommodates complete SAE management frames */
 	struct bsd_driver_global *global = sock_ctx;
 	struct bsd_driver_data *drv;
 	struct if_announcemsghdr *ifan;
@@ -822,7 +891,11 @@ bsd_wireless_event_receive(int sock, void *ctx, void *sock_ctx)
 		return;
 	}
 
+	if (n < 4)
+		return;
 	rtm = (struct rt_msghdr *) event_buf;
+	if (rtm->rtm_msglen > n)
+		return;
 	if (rtm->rtm_version != RTM_VERSION) {
 		wpa_printf(MSG_DEBUG, "Invalid routing message version=%d",
 			   rtm->rtm_version);
@@ -831,11 +904,21 @@ bsd_wireless_event_receive(int sock, void *ctx, void *sock_ctx)
 	os_memset(&event, 0, sizeof(event));
 	switch (rtm->rtm_type) {
 	case RTM_IEEE80211:
+		if (rtm->rtm_msglen < sizeof(*ifan))
+			return;
 		ifan = (struct if_announcemsghdr *) rtm;
 		drv = bsd_get_drvindex(global, ifan->ifan_index);
 		if (drv == NULL)
 			return;
 		switch (ifan->ifan_what) {
+#ifdef IEEE80211_IOC_STA_SAE
+		case RTM_IEEE80211_STA_SAE:
+			bsd_sae_event(drv, &ifan[1], rtm->rtm_msglen - sizeof(*ifan));
+			break;
+		case RTM_IEEE80211_STA_SAE_RX:
+			bsd_sae_rx(drv, &ifan[1], rtm->rtm_msglen - sizeof(*ifan));
+			break;
+#endif
 		case RTM_IEEE80211_ASSOC:
 		case RTM_IEEE80211_REASSOC:
 			if (drv->is_ap)
@@ -850,6 +933,13 @@ bsd_wireless_event_receive(int sock, void *ctx, void *sock_ctx)
 		case RTM_IEEE80211_SCAN:
 			if (drv->is_ap)
 				break;
+#ifdef IEEE80211_IOC_STA_6GHZ
+			if (drv->sta6_scan_pending) {
+				drv->sta6_scan_pending = false;
+				if (bsd_scan_6ghz(drv) == 0)
+					break;
+			}
+#endif
 			wpa_supplicant_event(drv->ctx, EVENT_SCAN_RESULTS,
 					     NULL);
 			break;
@@ -1272,6 +1362,53 @@ wpa_driver_bsd_set_auth_alg(void *priv, int auth_alg)
 	return set80211param(priv, IEEE80211_IOC_AUTHMODE, authmode);
 }
 
+#ifdef IEEE80211_IOC_STA_SAE
+static int
+wpa_driver_bsd_send_mlme(void *priv, const u8 *data, size_t data_len,
+    int noack, unsigned int freq, const u16 *csa_offs, size_t csa_offs_len,
+    int no_encrypt, unsigned int wait, int link_id)
+{
+	struct bsd_driver_data *drv = priv;
+	struct ieee80211req_sae_frame *request;
+	size_t len;
+	int ret;
+
+	if (drv->sae_generation == 0 || data_len > IEEE80211_SAE_MAX_FRAME ||
+	    (freq != 0 && freq != drv->sae_freq) || csa_offs_len != 0)
+		return -1;
+	len = offsetof(struct ieee80211req_sae_frame, frame) + data_len;
+	request = os_zalloc(len);
+	if (request == NULL)
+		return -1;
+	request->generation = drv->sae_generation;
+	request->length = data_len;
+	os_memcpy(request->frame, data, data_len);
+	ret = set80211var(drv, IEEE80211_IOC_STA_SAE_TX, request, len);
+	os_free(request);
+	return ret;
+}
+
+static int
+wpa_driver_bsd_external_auth_status(void *priv, struct external_auth *params)
+{
+	struct bsd_driver_data *drv = priv;
+	struct ieee80211req_sae_status result;
+	int ret;
+
+	if (drv->sae_generation == 0 || params->bssid == NULL ||
+	    os_memcmp(params->bssid, drv->sae_bssid, ETH_ALEN) != 0)
+		return -1;
+	os_memset(&result, 0, sizeof(result));
+	result.generation = drv->sae_generation;
+	result.status = params->status;
+	os_memcpy(result.bssid, params->bssid, ETH_ALEN);
+	ret = set80211var(drv, IEEE80211_IOC_STA_SAE_STATUS, &result, sizeof(result));
+	if (ret == 0)
+		drv->sae_generation = 0;
+	return ret;
+}
+#endif
+
 static void
 handle_read(void *ctx, const u8 *src_addr, const u8 *buf, size_t len)
 {
@@ -1364,7 +1501,26 @@ wpa_driver_bsd_associate(void *priv, struct wpa_driver_associate_params *params)
 		ret = -1;
 	if (wpa_driver_bsd_set_auth_alg(drv, params->auth_alg) < 0)
 		ret = -1;
+#ifdef IEEE80211_IOC_STA_SAE
+	if ((drv->capa.flags & WPA_DRIVER_FLAGS_SAE) != 0) {
+		if (set80211param(drv, IEEE80211_IOC_STA_SAE,
+		    (params->auth_alg & WPA_AUTH_ALG_SAE) != 0) < 0)
+			return -1;
+	} else if ((params->auth_alg & WPA_AUTH_ALG_SAE) != 0)
+		return -1;
+#endif
 
+#if defined(IEEE80211_IOC_STA_SAE) && defined(IEEE80211_IOC_APPIE)
+	/* The RSN Extension is separate from the RSN/WPA override. Preserve
+	 * SAE H2E negotiation in association requests and clear stale data. */
+	if (params->mode == IEEE80211_MODE_INFRA) {
+		const u8 *rsnxe = get_ie(params->wpa_ie, params->wpa_ie_len, WLAN_EID_RSNX);
+
+		if (bsd_set80211(drv, IEEE80211_IOC_APPIE, IEEE80211_FC0_SUBTYPE_ASSOC_REQ,
+		    rsnxe, rsnxe != NULL ? rsnxe[1] + 2 : 0) < 0)
+			return -1;
+	}
+#endif
 	if (params->wpa_ie_len) {
 		rsn_ie = get_ie(params->wpa_ie, params->wpa_ie_len,
 		    WLAN_EID_RSN);
@@ -1382,7 +1538,8 @@ wpa_driver_bsd_associate(void *priv, struct wpa_driver_associate_params *params)
 					return -1;
 			}
 		}
-	}
+	} else if (wpa_driver_bsd_set_wpa_ie(drv, NULL, 0) < 0)
+		return -1;
 
 	/*
 	 * NB: interface must be marked UP for association
@@ -1449,17 +1606,45 @@ wpa_driver_bsd_scan(void *priv, struct wpa_driver_scan_params *params)
 			sr.sr_nssid = IEEE80211_IOC_SCAN_MAX_SSID;
 #endif
 
+		if (sr.sr_nssid > IEEE80211_IOC_SCAN_MAX_SSID)
+			sr.sr_nssid = IEEE80211_IOC_SCAN_MAX_SSID;
 		/* NB: check scan cache first */
 		sr.sr_flags |= IEEE80211_IOC_SCAN_CHECK;
 	}
 	for (i = 0; i < sr.sr_nssid; i++) {
+		if (params->ssids[i].ssid_len > sizeof(sr.sr_ssid[i].ssid))
+			return -1;
 		sr.sr_ssid[i].len = params->ssids[i].ssid_len;
 		os_memcpy(sr.sr_ssid[i].ssid, params->ssids[i].ssid,
 			  sr.sr_ssid[i].len);
 	}
 
+#ifdef IEEE80211_IOC_STA_6GHZ
+	drv->sta6_scan_pending = false;
+	if (get80211param(drv, IEEE80211_IOC_STA_6GHZ) == 1) {
+		bool scan6 = params->freqs == NULL;
+		bool other = params->freqs == NULL;
+
+		if (params->freqs != NULL) {
+			for (i = 0; params->freqs[i] != 0; i++) {
+				if (params->freqs[i] >= 5935 && params->freqs[i] <= 7115)
+					scan6 = true;
+				else
+					other = true;
+			}
+		}
+		if (scan6 && !other)
+			return bsd_scan_6ghz(drv);
+		drv->sta6_scan_pending = scan6;
+	}
+#endif
 	/* NB: net80211 delivers a scan complete event so no need to poll */
-	return set80211var(drv, IEEE80211_IOC_SCAN_REQ, &sr, sizeof(sr));
+	i = set80211var(drv, IEEE80211_IOC_SCAN_REQ, &sr, sizeof(sr));
+#ifdef IEEE80211_IOC_STA_6GHZ
+	if (i < 0)
+		drv->sta6_scan_pending = false;
+#endif
+	return i;
 #else /* IEEE80211_IOC_SCAN_MAX_SSID */
 	/* set desired ssid before scan */
 	if (bsd_set_ssid(drv, params->ssids[0].ssid,
@@ -1552,6 +1737,9 @@ wpa_driver_bsd_get_scan_results2(void *priv)
 	struct wpa_scan_results *res;
 	int len, rest;
 	uint8_t buf[24*1024], *pos;
+#ifdef IEEE80211_IOC_STA_6GHZ
+	bool scan6 = get80211param(priv, IEEE80211_IOC_STA_6GHZ) == 1;
+#endif
 
 	len = get80211var(priv, IEEE80211_IOC_SCAN_RESULTS, buf, 24*1024);
 	if (len < 0)
@@ -1565,11 +1753,25 @@ wpa_driver_bsd_get_scan_results2(void *priv)
 	rest = len;
 	while (rest >= sizeof(struct ieee80211req_scan_result)) {
 		sr = (struct ieee80211req_scan_result *)pos;
-#if defined(__FreeBSD__) && defined(IEEE80211_CHAN_6GHZ)
-		/* Native 6 GHz discovery is receive-only until PMF is supported. */
-		if (sr->isr_freq < 5935 || sr->isr_freq > 7115)
+		if (sr->isr_len < sizeof(*sr) || sr->isr_len > rest ||
+		    sr->isr_nrates > sizeof(sr->isr_rates) || sr->isr_ssid_len > 32)
+			break;
+#if defined(__DragonFly__) || defined(__FreeBSD__) || defined(__FreeBSD_kernel__)
+		if ((size_t)sr->isr_ssid_len + sr->isr_meshid_len + sr->isr_ie_len >
+		    sr->isr_len - sizeof(*sr))
+			break;
+#else
+		if ((size_t)sr->isr_ssid_len + sr->isr_ie_len > sr->isr_len - sizeof(*sr))
+			break;
 #endif
-		wpa_driver_bsd_add_scan_entry(res, sr);
+#if defined(__FreeBSD__) && defined(IEEE80211_CHAN_6GHZ)
+		if (sr->isr_freq < 5935 || sr->isr_freq > 7115
+#ifdef IEEE80211_IOC_STA_6GHZ
+		    || scan6
+#endif
+		    )
+#endif
+			wpa_driver_bsd_add_scan_entry(res, sr);
 		pos += sr->isr_len;
 		rest -= sr->isr_len;
 	}
@@ -1663,6 +1865,13 @@ static int wpa_driver_bsd_capa(struct bsd_driver_data *drv)
 	drv->capa.auth = WPA_DRIVER_AUTH_OPEN |
 		WPA_DRIVER_AUTH_SHARED |
 		WPA_DRIVER_AUTH_LEAP;
+#ifdef IEEE80211_IOC_STA_SAE
+	if (get80211param(drv, IEEE80211_IOC_STA_SAE) == 1) {
+		drv->capa.flags |= WPA_DRIVER_FLAGS_SAE;
+		drv->capa.key_mgmt |= WPA_DRIVER_CAPA_KEY_MGMT_SAE |
+		    WPA_DRIVER_CAPA_KEY_MGMT_802_1X_SHA256;
+	}
+#endif
 	return 0;
 }
 
@@ -1899,6 +2108,10 @@ const struct wpa_driver_ops wpa_driver_bsd_ops = {
 	.get_scan_results2	= wpa_driver_bsd_get_scan_results2,
 	.deauthenticate		= wpa_driver_bsd_deauthenticate,
 	.associate		= wpa_driver_bsd_associate,
+#ifdef IEEE80211_IOC_STA_SAE
+	.send_mlme		= wpa_driver_bsd_send_mlme,
+	.send_external_auth_status = wpa_driver_bsd_external_auth_status,
+#endif
 	.get_capa		= wpa_driver_bsd_get_capa,
 #endif /* HOSTAPD */
 	.set_freq		= bsd_set_freq,

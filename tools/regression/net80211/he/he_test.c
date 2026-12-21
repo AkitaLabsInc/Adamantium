@@ -10,6 +10,64 @@
 #include <string.h>
 #include <net80211/ieee80211.h>
 #include <net80211/ieee80211_he.h>
+#include <net80211/ieee80211_mlo.h>
+#include <net80211/ieee80211_s1g.h>
+
+static void
+test_multilink_s1g(void)
+{
+	struct net80211_mlo_basic ml;
+	struct net80211_s1g_beacon beacon;
+	struct net80211_s1g_capability cap;
+	uint8_t basic[] = {
+	    IEEE80211_ELEMID_EXTFIELD, 24, IEEE80211_ELEMID_EXT_MULTI_LINK,
+	    0x90, 0x01, 12, 2, 3, 4, 5, 6, 7, 1, 1, 0, 2, 0,
+	    0, 9, 0x32, 0, 7, 2, 9, 8, 7, 6, 5,
+	};
+	/* The common info is 12 octets, including its length. */
+	basic[1] = sizeof(basic) - 2;
+	assert(ieee80211_mlo_parse_basic(basic, sizeof(basic), &ml) == 0);
+	assert(ml.reporting_link == 1 && ml.links == 6 && ml.eml_cap == 1 &&
+	    ml.mld_cap == 2 && ml.profile[2].complete && ml.profile[2].has_addr);
+	for (size_t i = 0; i < sizeof(basic); i++)
+		assert(ieee80211_mlo_parse_basic(basic, i, &ml) != 0);
+	basic[19] = 0x31; /* Duplicate reporting link. */
+	assert(ieee80211_mlo_parse_basic(basic, sizeof(basic), &ml) != 0);
+	basic[19] = 0x32;
+	basic[21] = 8; /* STA info extends beyond the subelement. */
+	assert(ieee80211_mlo_parse_basic(basic, sizeof(basic), &ml) != 0);
+	basic[21] = 7;
+	uint8_t body[sizeof(basic) - 3 + 242] = {0};
+	uint8_t fragmented[3 + sizeof(body) + 2] = {0};
+	memcpy(body, basic + 3, sizeof(basic) - 3);
+	body[sizeof(basic) - 3] = 221; /* Vendor subelement spanning outer fragments. */
+	body[sizeof(basic) - 2] = 240;
+	fragmented[0] = IEEE80211_ELEMID_EXTFIELD;
+	fragmented[1] = 255;
+	fragmented[2] = IEEE80211_ELEMID_EXT_MULTI_LINK;
+	memcpy(fragmented + 3, body, 254);
+	fragmented[257] = IEEE80211_ELEMID_FRAGMENT;
+	fragmented[258] = sizeof(body) - 254;
+	memcpy(fragmented + 259, body + 254, sizeof(body) - 254);
+	assert(ieee80211_mlo_parse_basic(fragmented, sizeof(fragmented), &ml) == 0);
+	assert(ml.links == 6);
+	assert(ieee80211_mlo_parse_basic(fragmented, sizeof(fragmented) - 1, &ml) != 0);
+
+	uint8_t s1g[] = {
+	    IEEE80211_FC0_TYPE_EXT | IEEE80211_FC0_SUBTYPE_S1G_BEACON,
+	    7, 0, 0, 2, 1, 2, 3, 4, 5, 1, 2, 3, 4, 9,
+	    0, 0, 0, 0x12, 0x34, 0x56, 0x78, 0,
+	    IEEE80211_ELEMID_SIG_OP, 6, 0x27, 1, 11, 14, 0xff, 0xff,
+	    IEEE80211_ELEMID_SIG_CAPS, 15, 0x40, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	    0, 0, 0, 0, 0,
+	};
+	assert(ieee80211_parse_s1g_beacon(s1g, sizeof(s1g), &beacon));
+	assert(beacon.change_sequence == 9 && beacon.has_short_ssid &&
+	    beacon.short_ssid == 0x78563412 && beacon.ies == s1g + 23);
+	assert(ieee80211_parse_s1g_cap(beacon.capabilities, 17, &cap) && cap.max_width == 4);
+	assert(!ieee80211_parse_s1g_beacon(s1g, 22, &beacon));
+	assert(!ieee80211_parse_s1g_beacon(s1g, sizeof(s1g) - 1, &beacon));
+}
 
 int
 main(void)
@@ -23,6 +81,7 @@ main(void)
 	uint32_t seed = 1;
 	size_t size, n;
 
+	test_multilink_s1g();
 	memset(&cap, 0, sizeof(cap));
 	cap.has_he = true;
 	cap.he_cap_elem.phy_cap_info[0] = IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_160MHZ_IN_5G;
@@ -77,6 +136,36 @@ main(void)
 	op[15] = 2;
 	op[16] = 0;
 	assert(ieee80211_parse_he_6ghz_oper(op, op[1] + 2, &op6) == 0);
+	struct net80211_6ghz_channel ch6;
+	uint16_t he6_cap;
+	const uint8_t he6_ie[] = {IEEE80211_ELEMID_EXTFIELD, 3,
+	    IEEE80211_ELEMID_EXT_HE_6GHZ_BAND_CAPA, 0x18, 0x36};
+	assert(ieee80211_parse_he6cap(he6_ie, sizeof(he6_ie), &he6_cap) == 0);
+	assert(le16toh(he6_cap) == 0x3618);
+	for (size_t i = 0; i < sizeof(he6_ie); i++)
+		assert(ieee80211_parse_he6cap(he6_ie, i, &he6_cap) != 0);
+	assert(ieee80211_6ghz_channel(&op6, NULL, 160, &ch6) == 0);
+	assert(ch6.width == 20 && ch6.center_freq == 5935);
+	op6 = (struct net80211_he_6ghz_operation){
+	    .primary = 5, .center0 = 7, .center1 = 15, .control = 3 };
+	assert(ieee80211_6ghz_channel(&op6, NULL, 160, &ch6) == 0);
+	assert(ch6.width == 160 && ch6.center_freq == 6025);
+	assert(ieee80211_6ghz_channel(&op6, NULL, 80, &ch6) == 0);
+	assert(ch6.width == 80 && ch6.center_freq == 5985);
+	struct net80211_eht_operation wide6 = {
+	    .width = 4, .center0 = 15, .center1 = 31, .has_info = true,
+	    .punctured = 0xc0 };
+	assert(ieee80211_6ghz_channel(&op6, &wide6, 320, &ch6) == 0);
+	assert(ch6.width == 320 && ch6.center_freq == 6105 && ch6.punctured == 0xc0);
+	assert(ieee80211_6ghz_channel(&op6, &wide6, 80, &ch6) == 0);
+	assert(ch6.width == 80 && ch6.center_freq == 5985 && ch6.punctured == 0);
+	wide6.punctured = 3;
+	assert(ieee80211_6ghz_channel(&op6, &wide6, 320, &ch6) != 0);
+	wide6.punctured = 0;
+	wide6.center1 = 33;
+	assert(ieee80211_6ghz_channel(&op6, &wide6, 320, &ch6) != 0);
+	op6.control |= 1 << 3; /* No standard-power transmission without AFC. */
+	assert(ieee80211_6ghz_channel(&op6, NULL, 20, &ch6) != 0);
 	memset(op, 0, sizeof(op));
 	op[0] = IEEE80211_ELEMID_EXTFIELD;
 	op[1] = 1 + sizeof(operation);

@@ -163,6 +163,7 @@ ng_hci_unit_clean(ng_hci_unit_p unit, int reason)
 
 	NG_HCI_BUFF_SCO_TOTAL(unit->buffer, size);
 	NG_HCI_BUFF_SCO_FREE(unit->buffer, size);
+	memset(&unit->iso_state, 0, sizeof(unit->iso_state));
 
 	/* Clean up neighbors list */
 	ng_hci_flush_neighbor_cache(unit);

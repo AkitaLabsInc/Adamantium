@@ -28,6 +28,7 @@ SRCS=	bss.c \
 	robust_av.c \
 	rrm.c \
 	scan.c \
+	sme.c \
 	twt.c \
 	wmm_ac.c \
 	wnm_sta.c \

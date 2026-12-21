@@ -120,6 +120,7 @@
  */
 struct ieee80211vap;
 struct net80211_he_cap;
+struct net80211_6ghz_channel;
 struct net80211_eht_cap;
 typedef void (*ieee80211vap_attach)(struct ieee80211vap *);
 
@@ -177,6 +178,7 @@ struct ieee80211com {
 						/* set of mode capabilities */
 				/* driver/net80211 sw KEYMGMT capabilities */
 	uint32_t		ic_sw_keymgmtcaps;
+	bool			ic_sta_sae;	/* external SAE exchange supported */
 	uint8_t			ic_modecaps[IEEE80211_MODE_BYTES];
 	uint8_t			ic_promisc;	/* vap's needing promisc mode */
 	uint8_t			ic_allmulti;	/* vap's needing all multicast*/
@@ -425,7 +427,13 @@ struct ieee80211com {
 				    const struct ieee80211_channel *, uint16_t);
 		uint64_t	ic_ehtoper_spare;
 	};
-	uint64_t		ic_spare[4];
+	union {
+		int		(*ic_check_6ghz)(struct ieee80211vap *,
+				    const struct ieee80211_channel *,
+				    const struct net80211_6ghz_channel *, bool);
+		uint64_t	ic_chan6_spare;
+	};
+	uint64_t		ic_spare[3];
 };
 
 struct ieee80211_aclator;
@@ -451,6 +459,9 @@ struct ieee80211vap {
 
 	uint32_t		iv_flags;	/* state flags */
 	uint32_t		iv_flags_ext;	/* extended state flags */
+	bool			iv_sae_auth;	/* userspace SAE requested */
+	bool			iv_sae_pending;	/* authentication in progress */
+	uint32_t		iv_sae_generation;
 	uint32_t		iv_flags_ht;	/* HT state flags */
 	uint32_t		iv_flags_ven;	/* vendor state flags */
 	uint32_t		iv_ifflags;	/* ifnet flags */

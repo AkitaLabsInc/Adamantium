@@ -932,6 +932,9 @@ ieee80211_hdrlen(__le16 fc)
 {
 	unsigned int size;
 
+	/* Extension frames have a four-octet MAC header. */
+	if ((fc & htole16(IEEE80211_FC0_TYPE_MASK)) == htole16(IEEE80211_FC0_TYPE_EXT))
+		return (4);
 	if (ieee80211_is_ctl(fc)) {
 		switch (fc & htole16(IEEE80211_FC0_SUBTYPE_MASK)) {
 		case htole16(IEEE80211_FC0_SUBTYPE_CTS):

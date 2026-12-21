@@ -500,14 +500,23 @@ I/O and zero remaining suspended devices inside KVM. Physical firmware and
 driver recovery remain part of acceptance testing.
 
 `sudo desktopctl hibernate [--guests]` requests the hibernation sleep type
-configured in `kern.power.hibernate` through `zzz -H`. The available production
-power request uses firmware S4BIOS support. For the experimental software
-hibernate engine, Disk Manager and `gpart` recognize a dedicated
+configured in `kern.power.hibernate` through `zzz -H`. The kernel supports
+firmware S4BIOS and the opt-in EFI software S4 transaction on supported KVM
+guests. Disk Manager and `gpart` recognize a dedicated
 `freebsd-hibernate` GPT partition. `desktopctl hibernate-storage` reports the
-required capacity, current storage claim, partition UUID and polled writer
-availability. To register a suitable partition,
-pass its device name to `sudo desktopctl hibernate-storage`. The kernel checks
-the partition type, size and sector geometry and excludes conflicting writers.
+enablement flag, required capacity, current storage claim, partition UUID
+and polled writer availability.
+
+The validated software S4 configuration uses a Q35 KVM guest booted with EFI,
+a modern VirtIO PCI block device and the matching FreeBSD kernel and EFI loader.
+Enable the experimental path with `hw.hibernate.enable="1"` in the guest's
+loader configuration before booting. The guest must have no exposed DMA
+remapping tables or enabled Secure Boot. Use Disk Manager to prepare a
+dedicated partition of at least the reported capacity, then pass its device
+name to `sudo desktopctl hibernate-storage`. The kernel checks the partition
+type, size and sector geometry and excludes conflicting writers.
+Workstation Settings enables Hibernate after the configured software path
+has a claimed partition with a polled writer.
 `sudo desktopctl hibernate-storage off` releases the claim.
 For modern VirtIO PCI block storage with supported geometry and direct coherent
 DMA, the kernel registers an independent polled transport. Its queue, descriptors
@@ -559,12 +568,17 @@ and changed images. The restore
 path verifies the hardware signature, firmware memory map and CPU paging mode,
 loads free pages directly, stages overlapping boot-services pages, consumes
 the commit, and restores the saved memory and CPU continuation after exiting EFI
-boot services. A synthetic continuation has resumed in OVMF through both
-explicit and automatic resume. Full software hibernate still requires
-whole-system DMA/IOMMU and driver quiescence, kernel arming of the boot request
-after real RAM capture, authenticated images for Secure Boot and complete
-post-power-loss device recovery. The implemented polled transport is available
-for supported modern VirtIO block storage.
+boot services. A synthetic continuation has resumed in OVMF through both explicit and
+automatic resume. The kernel now prearms a unique EFI transaction token,
+freezes processes and filesystems, stops normal device I/O, fences PCI DMA,
+suspends secondary CPUs and captures the live kernel on a reserved writer
+stack. The loader discovers the dedicated storage device, verifies the
+transaction and stages overlapping firmware memory including low memory.
+After real poweroff it restores the original CPU continuation and resumes
+drivers. Three consecutive cold-restoration cycles preserved the live shell
+PID and memory and completed fresh disk I/O. Physical NVMe/SATA transports,
+IOMMU restoration, hardware-specific GPU/USB wake, Secure Boot authentication
+and encrypted image support remain under development.
 [FreeBSD hibernation project status](https://freebsdfoundation.github.io/proj-laptop/quarterly-updates/2026-Q3/).
 
 Disk Manager reads GEOM's XML topology without requiring administrator access.
@@ -712,9 +726,23 @@ RSN compatibility with 6 GHz requirements. The station protection path now
 verifies BIP-CMAC-128/256 integrity and replay counters, keeps separate IGTK
 slots, handles protected CCMP/GCMP unicast management frames, and responds
 to authenticated SA Query requests. Native PMF vectors and replay rejection
-passed. Complete SA Query initiation, WPA3 authentication, hardware-driver
-PMF interoperability, secure 6 GHz association, 320 MHz EHT, MLO and a native
-HaLow radio and association path require further engineering and radio validation.
+passed. The BSD supplicant backend now uses its native SAE exchange for WPA3
+authentication, preserves RSN Extension information, verifies selected AKM
+and cipher compatibility and requires hash-to-element and PMF on 6 GHz.
+The managed 6 GHz station path requires explicit HE enablement, an LPI AP,
+firmware self-managed regulatory permission for every constituent channel
+and matching HE 6 GHz capabilities. EHT 320 MHz is selected when the driver,
+AP and channel geometry all permit it. On capable interfaces, supplicant
+scans combine ordinary scans with passive 6 GHz discovery.
+
+Verbose wireless scans decode Basic Multi-Link common information, MLD
+addresses, reported links and EML capabilities, including fragmented elements.
+The HaLow driver compatibility layer validates advertised 1/2/4/8/16 MHz
+capabilities, fractional channel frequencies and S1G beacon metadata.
+The native protocol and channel-geometry regressions passed. Physical WPA3
+association and 320 MHz operation, BIP-GMAC and OWE, full MLO data-path and
+link scheduling, regional power policies and a native HaLow radio driver
+remain under development.
 [FreeBSD wireless status](https://www.freebsd.org/status/report-2026-07-2026-09/lkpi-wireless/),
 [experimental HE station work](https://lists.freebsd.org/archives/freebsd-wireless/2026-November/004526.html),
 [integrated HE source revision](https://github.com/denislemire/freebsd-src/tree/d9d1261fa59b697a5ef22600b4774c3b0698e839).
@@ -804,12 +832,50 @@ sudo btgatt -b -n ubt0hci 01:23:45:67:89:ab hid 30
 sudo btgatt -b -n ubt0hci 01:23:45:67:89:ab serve abcd
 ```
 
-Workstation Settings provides the LE pairing launcher. Pairing vectors, bond
-identity/permission checks, GATT transactions, multiple HID input reports and
-Core 7.0 HCI event processing passed native FreeBSD tests. Physical pairing and
-reconnect, privacy-address resolution, native HID input injection, general
-peripheral-side advertising/listening, LE Audio and Bluetooth 7.0 HDT/encryption
-data-path validation remain open.
+Workstation Settings provides LE pairing, bonded input and LE Audio launchers.
+`btgatt hid-input` creates a privileged virtual HID transport and delivers
+validated reports to native FreeBSD HID drivers and evdev input devices.
+Two independent reports reached separate native mouse collections in a
+FreeBSD guest and detached cleanly on exit.
+
+The connected LE Audio implementation provides native HCI isochronous
+framing, independent controller credits, CIS establishment events, directional
+data paths and Bluetooth USB bulk serialization support. It incorporates
+standard LC3 from [liblc3 v1.1.3](https://github.com/google/liblc3/releases/tag/v1.1.3)
+in the base build. `btgatt audio-info` displays PACS and ASE capabilities.
+`btgatt audio-session` negotiates codec and QoS configuration over a persistent
+encrypted GATT link, and `hccontrol` initializes ISO, allocates CIG/CIS
+handles and opens transparent data paths. `btiso` streams signed 16-bit
+little-endian PCM, pacing encoded SDUs to the controller and performing
+packet-loss concealment on receive.
+
+```sh
+sudo btgatt -b -n ubt0hci 01:23:45:67:89:ab hid-input
+sudo hccontrol -n ubt0hci le_iso_enable
+sudo btgatt -b -n ubt0hci 01:23:45:67:89:ab audio-info
+sudo btgatt -b -n ubt0hci 01:23:45:67:89:ab audio-session
+btiso selftest
+```
+
+Use the endpoint capabilities and the matching CIG/CIS configuration to select
+the LC3 sample rate, duration, frame size and audio context. After establishing
+the data path, a PipeWire PCM stream can be routed through `btiso`.
+
+```sh
+pw-cat --record --raw --target <monitor-source> --rate 48000 --channels 1 --latency 10ms - |
+    sudo btiso ubt0hci <cis-handle> tx 48000 10000 80
+sudo btiso ubt0hci <cis-handle> rx 48000 10000 80 |
+    pw-cat --playback --raw --rate 48000 --channels 1 --latency 10ms -
+```
+
+The examples assume a negotiated mono 48 kHz, 10 ms, 80-octet LC3 stream.
+Automatic WirePlumber device discovery and routing, broadcast audio, physical
+pairing and reconnect, privacy-address resolution, peripheral-side advertising
+and listening, and Bluetooth 7.0 HDT/encryption and USB ISO radio validation
+remain open. Native regressions passed the real FreeBSD HCI/Netgraph transport,
+PACS/ASCS framing, end-to-end native PCM-to-ISO-to-PCM transport with a lost
+SDU, and LC3 encoding, decoding and loss concealment at five sample rates and
+both standard durations.
 The classic HID daemon also accepts an empty initial configuration. The installer
 creates it when absent, and the native pairing utility can initialize it before
 writing the first device descriptor.

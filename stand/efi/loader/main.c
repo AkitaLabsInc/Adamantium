@@ -1548,6 +1548,9 @@ main(int argc, CHAR16 *argv[])
 	 * Scan the BLOCK IO MEDIA handles then
 	 * march through the device switch probing for things.
 	 */
+#ifdef __amd64__
+	hibernate_connect_storage();
+#endif
 	i = efipart_inithandles();
 	if (i != 0 && i != ENOENT) {
 		printf("efipart_inithandles failed with ERRNO %d, expect "
@@ -2022,6 +2025,29 @@ hibernate_firmware_ranges(const void *map, UINTN size, UINTN dsz,
 		}
 		if ((entry->Attribute & EFI_MEMORY_RUNTIME) != 0)
 			ranges[used].kind = HIBERNATE_MEMORY_RESERVED;
+		/* Firmware may describe the legacy low-memory region as free
+		 * while rejecting AllocateAddress at physical zero. Stage it
+		 * until after ExitBootServices, like firmware boot-service data. */
+		if (ranges[used].kind == HIBERNATE_MEMORY_FREE &&
+		    ranges[used].paddr < 0x100000) {
+			uint64_t length = 0x100000 - ranges[used].paddr;
+
+			if (length > ranges[used].length)
+				length = ranges[used].length;
+
+			if (length < ranges[used].length) {
+				if (used + 1 == *nranges)
+					return (EINVAL);
+				ranges[used + 1] = (struct hibernate_memory_range){
+				    .paddr = ranges[used].paddr + length,
+				    .length = ranges[used].length - length,
+				    .kind = HIBERNATE_MEMORY_FREE };
+				ranges[used].length = length;
+				ranges[used].kind = HIBERNATE_MEMORY_STAGING;
+				used++;
+			} else
+				ranges[used].kind = HIBERNATE_MEMORY_STAGING;
+		}
 		used++;
 	}
 	*nranges = used;

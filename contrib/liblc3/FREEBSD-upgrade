@@ -1,0 +1,7 @@
+Source: https://github.com/google/liblc3
+Release: v1.1.3
+Commit: 96a3af0beb5487aca3b98a4b992a539a1f6d80d1
+
+Imported the C codec sources, the two C API headers, and the upstream
+LICENSE and README. The btiso build uses standard LC3 with LC3plus and
+high-resolution extensions disabled. No upstream source changes are required.

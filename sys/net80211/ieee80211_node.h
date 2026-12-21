@@ -212,6 +212,7 @@ struct ieee80211_node {
 #define	IEEE80211_NODE_UAPSD	0x400000	/* U-APSD power save enabled */
 #define	IEEE80211_NODE_HE	0x800000	/* HE negotiated */
 #define	IEEE80211_NODE_EHT	0x1000000	/* EHT negotiated */
+#define	IEEE80211_NODE_SAE	0x2000000	/* external SAE required */
 	uint16_t		ni_associd;	/* association ID */
 	uint16_t		ni_vlan;	/* vlan tag */
 	uint16_t		ni_txpower;	/* current transmit power */

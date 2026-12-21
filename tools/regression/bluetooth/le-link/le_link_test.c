@@ -8,6 +8,8 @@
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/wait.h>
+#include <signal.h>
 #define L2CAP_SOCKET_CHECKED 1
 #include <bluetooth.h>
 #include <err.h>
@@ -15,6 +17,8 @@
 #include <netgraph.h>
 #include <netgraph/ng_message.h>
 #include <netgraph/bluetooth/include/ng_hci.h>
+#include <netgraph/bluetooth/include/ng_hci_iso.h>
+#include <poll.h>
 #include <netgraph/bluetooth/include/ng_l2cap.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -94,7 +98,270 @@ expect_command(uint16_t opcode, const void *params, size_t len)
 	CHECK(n == (int)(sizeof(header) + len) && strcmp(hook, "controller") == 0);
 	memcpy(&header, buf, sizeof(header));
 	CHECK(header.type == NG_HCI_CMD_PKT && le16toh(header.opcode) == opcode &&
-	    header.length == len && memcmp(buf + sizeof(header), params, len) == 0);
+	    header.length == len && (len == 0 || memcmp(buf + sizeof(header), params, len) == 0));
+}
+
+static void
+request_command(uint16_t opcode, const void *params, size_t len,
+    const void *reply, size_t reply_len)
+{
+	uint8_t buf[256];
+	ng_hci_cmd_pkt_t header = { .type = NG_HCI_CMD_PKT,
+	    .opcode = htole16(opcode), .length = len };
+
+	CHECK(sizeof(header) + len <= sizeof(buf));
+	memcpy(buf, &header, sizeof(header));
+	if (len != 0)
+		memcpy(buf + sizeof(header), params, len);
+	CHECK(send(hci, buf, sizeof(header) + len, 0) == (ssize_t)(sizeof(header) + len));
+	expect_command(opcode, params, len);
+	command_complete(opcode, reply, reply_len);
+}
+
+static struct ng_hci_iso_info
+iso_info(uint16_t handle)
+{
+	struct ng_hci_iso_info info;
+	struct ng_mesg *msg;
+	int token;
+
+	token = NgSendMsg(cs, path, NGM_HCI_COOKIE, NGM_HCI_NODE_GET_ISO_INFO,
+	    &handle, sizeof(handle));
+	CHECK(token >= 0);
+	CHECK(NgAllocRecvMsg(cs, &msg, NULL) >= 0);
+	CHECK(msg->header.token == (uint32_t)token && msg->header.arglen == sizeof(info));
+	memcpy(&info, msg->data, sizeof(info));
+	free(msg);
+	CHECK(info.handle == handle);
+	return (info);
+}
+
+static void
+expect_iso(const char *expected_hook, const uint8_t *expected, size_t len)
+{
+	uint8_t buf[256];
+	char hook[NG_HOOKSIZ];
+	int n = NgRecvData(ds, buf, sizeof(buf), hook);
+
+	CHECK(n == (int)len && strcmp(hook, expected_hook) == 0 &&
+	    memcmp(buf, expected, len) == 0);
+}
+
+static void
+iso_regression(void)
+{
+	struct ng_hci_iso_packet parsed;
+	struct ng_hci_iso_state state = {0};
+	struct ng_hci_iso_stream next;
+	struct ng_hci_iso_info info;
+	struct ngm_connect connect = { .ourhook = "audio", .peerhook = NG_HCI_HOOK_ISO };
+	ng_hci_read_bdaddr_rp address = { .bdaddr = {{9, 8, 7, 6, 5, 4}} };
+	ng_hci_le_read_buffer_size_rp_v2 buffers = {
+	    .hc_le_data_packet_length = htole16(64),
+	    .hc_total_num_le_data_packets = 4,
+	    .hc_iso_data_packet_length = htole16(16),
+	    .hc_total_num_iso_data_packets = 2 };
+	uint8_t cis[50] = {0, 0x60, 0};
+	uint8_t setup[13] = {0x60, 0, 0, 0, 3};
+	const uint8_t success[] = {0, 0x60, 0};
+	const uint8_t complete[] = {NG_HCI_ISO_DATA_PKT, 0x60, 0x20, 8, 0, 1, 0, 4, 0, 1, 2, 3, 4};
+	const uint8_t first[] = {NG_HCI_ISO_DATA_PKT, 0x60, 0, 6, 0, 2, 0, 4, 0, 1, 2};
+	const uint8_t last[] = {NG_HCI_ISO_DATA_PKT, 0x60, 0x30, 2, 0, 3, 4};
+	const uint8_t lost[] = {NG_HCI_ISO_DATA_PKT, 0x60, 0x20, 4, 0, 3, 0, 0, 0x80};
+	const uint8_t completed[] = {1, 0x60, 0, 2, 0};
+	struct pollfd pending = { .fd = ds, .events = POLLIN };
+
+	/* Validate fragmentation and isolated credit accounting before native I/O. */
+	CHECK(ng_hci_iso_buffers(&state, 16, 2) == 0);
+	CHECK(ng_hci_iso_cis_event(&state, NG_HCI_LEEV_CIS_ESTABLISHED_V3,
+	    cis, sizeof(cis) - 1) == EINVAL);
+	CHECK(ng_hci_iso_cis_event(&state, NG_HCI_LEEV_CIS_ESTABLISHED_V3,
+	    cis, sizeof(cis)) == 0);
+	CHECK(ng_hci_iso_set_path(&state, 0x60, NG_HCI_ISO_TX | NG_HCI_ISO_RX, true) == 0);
+	CHECK(ng_hci_iso_decode(first, sizeof(first), sizeof(first), true, &parsed) == 0);
+	CHECK(ng_hci_iso_tx_prepare(&state, &parsed, &next) == 0);
+	ng_hci_iso_tx_commit(&state, &next);
+	CHECK(next.remaining == 2 && state.free == 1);
+	CHECK(ng_hci_iso_decode(complete, sizeof(complete), sizeof(complete), true, &parsed) == 0);
+	CHECK(ng_hci_iso_tx_prepare(&state, &parsed, &next) == EPROTO);
+	CHECK(ng_hci_iso_decode(last, sizeof(last), sizeof(last), true, &parsed) == 0);
+	CHECK(ng_hci_iso_tx_prepare(&state, &parsed, &next) == 0);
+	ng_hci_iso_tx_commit(&state, &next);
+	CHECK(state.free == 0);
+	CHECK(ng_hci_iso_completed(&state, 0x60, 3) && state.free == 2);
+	CHECK(ng_hci_iso_decode(lost, sizeof(lost), sizeof(lost), true, &parsed) == EINVAL);
+	CHECK(ng_hci_iso_decode(lost, sizeof(lost), sizeof(lost), false, &parsed) == 0);
+	CHECK(parsed.status == 2 && parsed.sdu_length == 0);
+	CHECK(ng_hci_iso_decode(complete, 8, sizeof(complete), true, &parsed) == EMSGSIZE);
+
+	/* Initialize the real HCI node with a mock controller. */
+	strlcpy(connect.path, path, sizeof(connect.path));
+	CHECK(NgSendMsg(cs, ".", NGM_GENERIC_COOKIE, NGM_CONNECT, &connect, sizeof(connect)) >= 0);
+	request_command(NG_HCI_OPCODE(NG_HCI_OGF_INFO, NG_HCI_OCF_READ_BDADDR),
+	    NULL, 0, &address, sizeof(address));
+	CHECK(NgSendMsg(cs, path, NGM_HCI_COOKIE, NGM_HCI_NODE_INIT, NULL, 0) >= 0);
+	request_command(NG_HCI_OPCODE(NG_HCI_OGF_LE, NG_HCI_OCF_LE_READ_BUFFER_SIZE_V2),
+	    NULL, 0, &buffers, sizeof(buffers));
+	send_le(NG_HCI_LEEV_CIS_ESTABLISHED_V3, cis, sizeof(cis));
+	request_command(NG_HCI_OPCODE(NG_HCI_OGF_LE, NG_HCI_OCF_LE_SETUP_ISO_DATA_PATH),
+	    setup, sizeof(setup), success, sizeof(success));
+	setup[2] = 1;
+	request_command(NG_HCI_OPCODE(NG_HCI_OGF_LE, NG_HCI_OCF_LE_SETUP_ISO_DATA_PATH),
+	    setup, sizeof(setup), success, sizeof(success));
+	info = iso_info(0x60);
+	CHECK(info.paths == (NG_HCI_ISO_TX | NG_HCI_ISO_RX) && info.free == 2);
+	CHECK(NgSendData(ds, "audio", complete, sizeof(complete)) >= 0);
+	expect_iso("controller", complete, sizeof(complete));
+	CHECK(NgSendData(ds, "audio", first, sizeof(first)) >= 0);
+	expect_iso("controller", first, sizeof(first));
+	info = iso_info(0x60);
+	CHECK(info.free == 0 && info.pending == 2 && info.fragmented);
+	CHECK(NgSendData(ds, "audio", last, sizeof(last)) >= 0 || errno == EAGAIN);
+	CHECK(poll(&pending, 1, 50) == 0);
+	send_event(NG_HCI_EVENT_NUM_COMPL_PKTS, completed, sizeof(completed));
+	CHECK(iso_info(0x60).free == 2);
+	CHECK(NgSendData(ds, "audio", last, sizeof(last)) >= 0);
+	expect_iso("controller", last, sizeof(last));
+	CHECK(!iso_info(0x60).fragmented);
+	CHECK(NgSendData(ds, "controller", complete, sizeof(complete)) >= 0);
+	expect_iso("audio", complete, sizeof(complete));
+	CHECK(NgSendData(ds, "controller", lost, sizeof(lost)) >= 0);
+	expect_iso("audio", lost, sizeof(lost));
+	uint8_t remove[] = {0x60, 0, NG_HCI_ISO_TX | NG_HCI_ISO_RX};
+	request_command(NG_HCI_OPCODE(NG_HCI_OGF_LE, NG_HCI_OCF_LE_REMOVE_ISO_DATA_PATH),
+	    remove, sizeof(remove), success, sizeof(success));
+	CHECK(iso_info(0x60).paths == 0);
+	CHECK(NgSendData(ds, "audio", complete, sizeof(complete)) >= 0 || errno == ENOTCONN);
+	CHECK(poll(&pending, 1, 50) == 0);
+	ng_hci_discon_compl_ep disconnect = { .con_handle = htole16(0x60), .reason = 0x13 };
+	send_event(NG_HCI_EVENT_DISCON_COMPL, &disconnect, sizeof(disconnect));
+	cis[1] = 0x61;
+	send_le(NG_HCI_LEEV_CIS_ESTABLISHED_V3, cis, sizeof(cis));
+	CHECK(iso_info(0x61).free == 2);
+	puts("Native CIS ISO framing, independent credits, loss delivery and teardown passed");
+}
+
+static bool
+iso_hook_connected(void)
+{
+	struct ng_mesg *msg;
+	struct hooklist *list;
+	bool found = false;
+	int token;
+
+	token = NgSendMsg(cs, path, NGM_GENERIC_COOKIE, NGM_LISTHOOKS, NULL, 0);
+	CHECK(token >= 0 && NgAllocRecvMsg(cs, &msg, NULL) >= 0);
+	CHECK(msg->header.token == (uint32_t)token && msg->header.arglen >= sizeof(*list));
+	list = (void *)msg->data;
+	CHECK(list->nodeinfo.hooks <= (msg->header.arglen - sizeof(*list)) / sizeof(list->link[0]));
+	for (unsigned int i = 0; i < list->nodeinfo.hooks; i++)
+		if (strcmp(list->link[i].ourhook, NG_HCI_HOOK_ISO) == 0)
+			found = true;
+	free(msg);
+	return (found);
+}
+
+static void
+wait_iso_hook(bool connected)
+{
+	for (int i = 0; i < 100; i++) {
+		if (iso_hook_connected() == connected)
+			return;
+		usleep(10000);
+	}
+	errx(1, "ISO hook did not reach expected state");
+}
+
+static void
+codec_transport_regression(const char *program, const char *node)
+{
+	struct ngm_rmhook rm = { .ourhook = "audio" };
+	struct ng_hci_iso_packet parsed;
+	ng_hci_le_read_buffer_size_rp_v2 buffers = {
+	    .hc_le_data_packet_length = htole16(64),
+	    .hc_total_num_le_data_packets = 4,
+	    .hc_iso_data_packet_length = htole16(128),
+	    .hc_total_num_iso_data_packets = 4 };
+	uint8_t setup[13] = {0x61, 0, 0, 0, 3};
+	const uint8_t success[] = {0, 0x61, 0};
+	const uint8_t completed[] = {1, 0x61, 0, 1, 0};
+	const uint8_t lost[] = {NG_HCI_ISO_DATA_PKT, 0x61, 0x20, 4, 0, 1, 0, 0, 0x80};
+	uint8_t pcm[960], decoded[1920], packet[256];
+	char hook[NG_HOOKSIZ];
+	int pipes[2], status, n;
+	pid_t child;
+
+	CHECK(NgSendMsg(cs, ".", NGM_GENERIC_COOKIE, NGM_RMHOOK, &rm, sizeof(rm)) >= 0);
+	wait_iso_hook(false);
+	request_command(NG_HCI_OPCODE(NG_HCI_OGF_LE, NG_HCI_OCF_LE_READ_BUFFER_SIZE_V2),
+	    NULL, 0, &buffers, sizeof(buffers));
+	request_command(NG_HCI_OPCODE(NG_HCI_OGF_LE, NG_HCI_OCF_LE_SETUP_ISO_DATA_PATH),
+	    setup, sizeof(setup), success, sizeof(success));
+	setup[2] = 1;
+	request_command(NG_HCI_OPCODE(NG_HCI_OGF_LE, NG_HCI_OCF_LE_SETUP_ISO_DATA_PATH),
+	    setup, sizeof(setup), success, sizeof(success));
+	CHECK(iso_info(0x61).paths == (NG_HCI_ISO_TX | NG_HCI_ISO_RX));
+	CHECK(pipe(pipes) == 0);
+	child = fork();
+	CHECK(child >= 0);
+	if (child == 0) {
+		CHECK(dup2(pipes[0], STDIN_FILENO) == STDIN_FILENO);
+		close(pipes[0]);
+		close(pipes[1]);
+		close(cs);
+		close(ds);
+		close(hci);
+		execl(program, program, node, "0x61", "tx", "48000", "10000", "80", NULL);
+		_exit(127);
+	}
+	close(pipes[0]);
+	for (unsigned int i = 0; i < sizeof(pcm) / 2; i++)
+		le16enc(pcm + 2 * i, (i % 79) * 500 - 19500);
+	CHECK(write(pipes[1], pcm, sizeof(pcm)) == sizeof(pcm));
+	close(pipes[1]);
+	n = NgRecvData(ds, packet, sizeof(packet), hook);
+	CHECK(n == 89 && strcmp(hook, "controller") == 0);
+	CHECK(ng_hci_iso_decode(packet, n, n, true, &parsed) == 0 &&
+	    parsed.handle == 0x61 && parsed.sequence == 0 && parsed.sdu_length == 80);
+	send_event(NG_HCI_EVENT_NUM_COMPL_PKTS, completed, sizeof(completed));
+	CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	wait_iso_hook(false);
+
+	CHECK(pipe(pipes) == 0);
+	child = fork();
+	CHECK(child >= 0);
+	if (child == 0) {
+		CHECK(dup2(pipes[1], STDOUT_FILENO) == STDOUT_FILENO);
+		close(pipes[0]);
+		close(pipes[1]);
+		close(cs);
+		close(ds);
+		close(hci);
+		execl(program, program, node, "0x61", "rx", "48000", "10000", "80", NULL);
+		_exit(127);
+	}
+	close(pipes[1]);
+	wait_iso_hook(true);
+	CHECK(NgSendData(ds, "controller", packet, n) >= 0);
+	CHECK(NgSendData(ds, "controller", lost, sizeof(lost)) >= 0);
+	size_t received = 0;
+	while (received < sizeof(decoded)) {
+		struct pollfd pfd = { .fd = pipes[0], .events = POLLIN };
+
+		CHECK(poll(&pfd, 1, 3000) == 1);
+		n = read(pipes[0], decoded + received, sizeof(decoded) - received);
+		CHECK(n > 0);
+		received += n;
+	}
+	CHECK(kill(child, SIGTERM) == 0);
+	CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	close(pipes[0]);
+	wait_iso_hook(false);
+	uint8_t any = 0;
+	for (unsigned int i = 0; i < sizeof(decoded); i++)
+		any |= decoded[i];
+	CHECK(any != 0);
+	puts("Native PCM to LC3 to HCI ISO and back to PCM, including lost SDU, passed");
 }
 
 static struct ng_hci_le_link_info
@@ -140,7 +407,7 @@ l2cap_connections(void)
 }
 
 int
-main(void)
+main(int argc, char **argv)
 {
 	struct sockaddr_hci addr = { .hci_len = sizeof(addr), .hci_family = AF_BLUETOOTH };
 	struct ngm_connect raw = { .path = "btsock_hci_raw:", .ourhook = "raw" };
@@ -245,6 +512,11 @@ main(void)
 		usleep(10000);
 	}
 	CHECK(disconnected);
+	iso_regression();
+	if (argc == 2)
+		codec_transport_regression(argv[1], addr.hci_node);
+	else
+		CHECK(argc == 1);
 	close(hci);
 	CHECK(NgSendMsg(cs, path, NGM_GENERIC_COOKIE, NGM_SHUTDOWN, NULL, 0) >= 0);
 	close(ds);

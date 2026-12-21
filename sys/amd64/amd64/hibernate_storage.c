@@ -9,6 +9,7 @@
 #include <sys/conf.h>
 #include <sys/bus.h>
 #include <sys/endian.h>
+#include <sys/efi.h>
 #include <sys/kernel.h>
 #include <sys/malloc.h>
 #include <sys/priv.h>
@@ -18,9 +19,12 @@
 
 #include <geom/geom.h>
 #include <geom/geom_hibernate.h>
+#include <machine/cpufunc.h>
+#include <machine/md_var.h>
 #include <machine/hibernate_virtio.h>
 #include <machine/hibernate_dma.h>
 #include <machine/hibernate_image.h>
+#include <machine/hibernate_storage.h>
 #include <vm/vm.h>
 #include <vm/vm_param.h>
 #include <vm/vm_dumpset.h>
@@ -28,6 +32,14 @@
 #include <vm/vm_page.h>
 
 #include "device_if.h"
+#include "opt_efirt.h"
+#include "opt_pci.h"
+
+#if defined(DEV_PCI) && defined(EFIRT)
+#include <sys/rman.h>
+#include <dev/pci/pcireg.h>
+#include <dev/pci/pcivar.h>
+#endif
 
 struct hibernate_storage {
 	struct g_consumer *consumer;
@@ -39,10 +51,15 @@ struct hibernate_storage {
 };
 
 static struct hibernate_storage *storage;
+static struct hibernate_transaction *transaction;
 static struct sx storage_sx;
 SX_SYSINIT(hibernate_storage, &storage_sx, "hibernation storage");
 SYSCTL_NODE(_hw, OID_AUTO, hibernate, CTLFLAG_RD | CTLFLAG_MPSAFE, NULL,
     "Software hibernation");
+
+static int hibernate_enable;
+SYSCTL_INT(_hw_hibernate, OID_AUTO, enable, CTLFLAG_RDTUN,
+    &hibernate_enable, 0, "Enable the experimental EFI software S4 path at boot");
 
 static uint64_t
 storage_required_bytes(void)
@@ -108,6 +125,8 @@ storage_register(const char *name)
 	char type[32] = {0}, scheme[16] = {0};
 	int error, len;
 
+	if (transaction != NULL)
+		return (EBUSY);
 	g_topology_lock();
 	if (storage != NULL && strcmp(name, storage->consumer->provider->name) == 0) {
 		g_topology_unlock();
@@ -500,7 +519,7 @@ sysctl_hibernate_polled_test(SYSCTL_HANDLER_ARGS)
 	sx_xlock(&storage_sx);
 	g_topology_lock();
 	s = storage;
-	if (s == NULL || s->orphaned || s->polled_failed ||
+	if (transaction != NULL || s == NULL || s->orphaned || s->polled_failed ||
 	    s->disk.type != G_HIBERNATE_DISK_VIRTIO_PCI || s->disk.device == NULL) {
 		g_topology_unlock();
 		sx_xunlock(&storage_sx);
@@ -524,3 +543,338 @@ sysctl_hibernate_polled_test(SYSCTL_HANDLER_ARGS)
 SYSCTL_PROC(_hw_hibernate, OID_AUTO, polled_test, CTLTYPE_INT | CTLFLAG_RW |
     CTLFLAG_MPSAFE, NULL, 0, sysctl_hibernate_polled_test, "I",
     "Write 1 to test a reserved sector or 2 to write, verify and restore a synthetic image");
+
+bool
+hibernate_storage_supported(void)
+{
+#if defined(DEV_PCI) && defined(EFIRT)
+	/* The cold restoration path currently has a validated virtual chipset
+	 * and storage transport. IOMMU-backed and physical DMA are still under
+	 * development. The ACPI caller also checks the remapping tables. */
+	return (hibernate_enable != 0 && vm_guest == VM_GUEST_KVM && efi_boot);
+#else
+	return (false);
+#endif
+}
+
+#if defined(DEV_PCI) && defined(EFIRT)
+
+#define HIBERNATE_SPARE_BYTES (128 * 1024 * 1024)
+#define HIBERNATE_SCRATCH_BYTES (128 * 1024)
+#define HIBERNATE_STACK_BYTES (16 * PAGE_SIZE)
+#define HIBERNATE_EFI_ATTRIBUTES 7 /* NV | BOOTSERVICE | RUNTIME */
+
+static MALLOC_DEFINE(M_HIBERNATE, "hibernate", "Software hibernation transaction");
+
+static efi_guid_t hibernate_guid = { 0xcfee69ad, 0xa0de, 0x47a9,
+	{ 0x93, 0xa8, 0xf6, 0x31, 0x06, 0xf8, 0xae, 0x99 } };
+static efi_guid_t global_guid = { 0x8be4df61, 0x93ca, 0x11d2,
+	{ 0xaa, 0x0d, 0x00, 0xe0, 0x98, 0x03, 0x2b, 0x8c } };
+static uint16_t resume_name[] = u"HibernateResume";
+static uint16_t secure_name[] = u"SecureBoot";
+
+struct hibernate_transaction {
+	struct hibernate_storage *storage;
+	struct hibernate_image plan;
+	struct hibernate_image *image;
+	struct hibernate_virtio *writer;
+	uint64_t workspace_pa;
+	void *scratch;
+	void *stack;
+	device_t pci;
+	bool armed;
+	bool writer_active;
+	bool capture_attempted;
+};
+
+static int
+storage_arm(struct hibernate_transaction *tx)
+{
+	struct hibernate_resume_request request = {
+	    .version = HIBERNATE_RESUME_TRANSACTION_VERSION };
+	uint32_t attributes;
+	size_t size;
+	uint8_t secure;
+	int error;
+
+	error = efi_rt_ok();
+	if (error != 0)
+		return (error);
+	size = sizeof(secure);
+	error = efi_var_get(secure_name, &global_guid, &attributes, &size, &secure);
+	if (error != ENOENT && (error != 0 || size != sizeof(secure) || secure != 0))
+		return (EAUTH);
+	size = sizeof(request);
+	error = efi_var_get(resume_name, &hibernate_guid, &attributes, &size, &request);
+	if (error != ENOENT)
+		return (error == 0 || error == EOVERFLOW ? EBUSY : error);
+	memset(&request, 0, sizeof(request));
+	request.version = HIBERNATE_RESUME_TRANSACTION_VERSION;
+	memcpy(request.partition_id, tx->storage->partition_id, sizeof(request.partition_id));
+	arc4rand(request.transaction, sizeof(request.transaction), 0);
+	memcpy(tx->image->transaction, request.transaction, sizeof(request.transaction));
+	/* A request without a matching durable transaction commit is harmless. */
+	tx->armed = true;
+	return (efi_var_set(resume_name, &hibernate_guid, HIBERNATE_EFI_ATTRIBUTES,
+	    sizeof(request), &request));
+}
+
+static int
+storage_disarm(struct hibernate_transaction *tx)
+{
+	int error;
+
+	if (!tx->armed)
+		return (0);
+	error = efi_var_set(resume_name, &hibernate_guid, 0, 0, NULL);
+	if (error != 0 && error != ENOENT)
+		return (error);
+	tx->armed = false;
+	return (0);
+}
+
+static void __dead2
+storage_halt(const char *reason)
+{
+	printf("Hibernation: %s; system halted\n", reason);
+	intr_disable();
+	for (;;)
+		ia32_pause();
+}
+
+static int
+storage_reserve(struct hibernate_transaction *tx, uint64_t signature)
+{
+	size_t writer_size, image_size, need;
+	uint8_t *base;
+	int error;
+
+	error = hibernate_image_reserve(&tx->plan, HIBERNATE_SPARE_BYTES, signature);
+	if (error != 0)
+		return (error);
+	writer_size = hibernate_virtio_workspace_size();
+	image_size = round_page(sizeof(*tx->image));
+	need = writer_size + image_size + HIBERNATE_SCRATCH_BYTES + HIBERNATE_STACK_BYTES;
+	for (uint32_t i = 0; i < tx->plan.nchunks; i++) {
+		const struct hibernate_chunk_desc *chunk = &tx->plan.chunks[i];
+
+		if (chunk->page_count < atop(need))
+			continue;
+		tx->workspace_pa = chunk->phys_addr;
+		base = (void *)PHYS_TO_DMAP(tx->workspace_pa);
+		tx->image = (void *)(base + writer_size);
+		*tx->image = tx->plan;
+		tx->scratch = base + writer_size + image_size;
+		tx->stack = (uint8_t *)tx->scratch + HIBERNATE_SCRATCH_BYTES;
+		return (hibernate_virtio_prepare(&tx->writer, tx->workspace_pa,
+		    writer_size, &tx->storage->disk));
+	}
+	return (ENOMEM);
+}
+
+int
+hibernate_storage_begin(uint64_t signature)
+{
+	struct hibernate_transaction *tx;
+	struct hibernate_storage *s;
+	uint8_t *commit;
+	int error;
+
+	if (!hibernate_storage_supported())
+		return (EOPNOTSUPP);
+	sx_xlock(&storage_sx);
+	g_topology_lock();
+	s = storage;
+	if (transaction != NULL || s == NULL || s->orphaned || s->polled_failed ||
+	    s->disk.type != G_HIBERNATE_DISK_VIRTIO_PCI || s->disk.device == NULL) {
+		g_topology_unlock();
+		sx_xunlock(&storage_sx);
+		return (ENXIO);
+	}
+	s->probing = true;
+	g_topology_unlock();
+	tx = malloc(sizeof(*tx), M_HIBERNATE, M_WAITOK | M_ZERO);
+	tx->storage = s;
+	tx->pci = device_get_parent(s->disk.device);
+	transaction = tx;
+	/* Protect an existing image and any unrecognized data on the partition. */
+	commit = g_read_data(s->consumer, 0, s->disk.sector_size, &error);
+	if (commit != NULL) {
+		for (size_t i = 0; i < s->disk.sector_size; i++) {
+			if (commit[i] != 0) {
+				error = EBUSY;
+				break;
+			}
+		}
+		g_free(commit);
+	}
+	if (error == 0)
+		error = storage_reserve(tx, signature);
+	if (error == 0)
+		error = storage_arm(tx);
+	sx_xunlock(&storage_sx);
+	if (error != 0)
+		(void)hibernate_storage_finish(false);
+	return (error);
+}
+
+int
+hibernate_storage_prepare(void)
+{
+	struct hibernate_transaction *tx = transaction;
+	int error;
+
+	bus_topo_assert();
+	if (tx == NULL || tx->storage->orphaned)
+		return (ENXIO);
+	/* PCI suspend may have put the transport in D3. Keep its normal
+	 * driver suspended and restore only the registers needed for polled I/O. */
+	error = pci_set_powerstate(tx->pci, PCI_POWERSTATE_D0);
+	if (error == 0)
+		error = pci_enable_io(tx->pci, SYS_RES_MEMORY);
+	if (error == 0)
+		error = hibernate_pci_dma_enable(tx->pci);
+	if (error != 0)
+		return (error);
+	tx->writer_active = true;
+	error = hibernate_virtio_start(tx->writer);
+	if (error == 0)
+		error = hibernate_virtio_io(tx->writer)->flush(tx->writer);
+	return (error);
+}
+
+static int
+storage_stop_writer(struct hibernate_transaction *tx)
+{
+	int error;
+
+	error = hibernate_virtio_stop(tx->writer);
+	if (hibernate_pci_dma_fence(tx->pci) != 0)
+		storage_halt("polled DMA could not be fenced");
+	tx->writer_active = false;
+	if (error != 0)
+		tx->storage->polled_failed = true;
+	return (error);
+}
+
+int
+hibernate_storage_capture(struct susppcb *saved)
+{
+	struct hibernate_transaction *tx = transaction;
+	int error, stop_error;
+
+	if (tx == NULL || !tx->writer_active)
+		return (ENXIO);
+	tx->capture_attempted = true;
+	error = hibernate_image_capture_saved(hibernate_virtio_io(tx->writer),
+	    tx->image, saved, tx->scratch, HIBERNATE_SCRATCH_BYTES,
+	    tx->stack, HIBERNATE_STACK_BYTES);
+	stop_error = storage_stop_writer(tx);
+	return (error != 0 ? error : stop_error);
+}
+
+/* Revoke any partially or fully written commit after a failed poweroff. */
+static int
+storage_clear_commit(struct hibernate_transaction *tx)
+{
+	const struct hibernate_image_io *io;
+	int error, stop_error;
+
+	if (tx->storage->polled_failed || tx->storage->orphaned)
+		return (EIO);
+	error = hibernate_virtio_prepare(&tx->writer, tx->workspace_pa,
+	    hibernate_virtio_workspace_size(), &tx->storage->disk);
+	if (error == 0)
+		error = hibernate_storage_prepare();
+	if (error == 0) {
+		io = hibernate_virtio_io(tx->writer);
+		memset(tx->scratch, 0, io->block_size);
+		error = io->write(io->arg, 0, tx->scratch, io->block_size);
+		if (error == 0)
+			error = io->flush(io->arg);
+		if (error == 0)
+			error = io->read(io->arg, 0, tx->scratch, io->block_size);
+		if (error == 0) {
+			for (size_t i = 0; i < io->block_size; i++) {
+				if (((uint8_t *)tx->scratch)[i] != 0) {
+					error = EIO;
+					break;
+				}
+			}
+		}
+	}
+	if (tx->writer_active) {
+		stop_error = storage_stop_writer(tx);
+		if (error == 0)
+			error = stop_error;
+	}
+	return (error);
+}
+
+int
+hibernate_storage_finish(bool restored)
+{
+	struct hibernate_transaction *tx = transaction;
+	struct hibernate_storage *s;
+	int error = 0, clear_error = 0, disarm_error;
+
+	if (tx == NULL)
+		return (0);
+	s = tx->storage;
+	/* The restored spare pages contain EFI loader data. Only touch the
+	 * captured descriptor and journal on that path. */
+	if (!restored) {
+		if (tx->writer_active)
+			error = storage_stop_writer(tx);
+		if (tx->capture_attempted)
+			clear_error = storage_clear_commit(tx);
+		disarm_error = storage_disarm(tx);
+		if (disarm_error != 0 && clear_error != 0) {
+			/* Never thaw a system whose committed image may still be armed. */
+			storage_halt("resume request and image commit could not be revoked");
+		}
+		if (error == 0)
+			error = clear_error != 0 ? clear_error : disarm_error;
+	}
+	if (restored || !s->polled_failed)
+		hibernate_image_release(&tx->plan);
+	sx_xlock(&storage_sx);
+	g_topology_lock();
+	transaction = NULL;
+	s->probing = false;
+	if (s->orphaned) {
+		storage_destroy(s);
+		if (error == 0)
+			error = ENXIO;
+	}
+	g_topology_unlock();
+	sx_xunlock(&storage_sx);
+	free(tx, M_HIBERNATE);
+	return (error);
+}
+
+#else
+int
+hibernate_storage_begin(uint64_t signature __unused)
+{
+	return (EOPNOTSUPP);
+}
+
+int
+hibernate_storage_prepare(void)
+{
+	return (EOPNOTSUPP);
+}
+
+int
+hibernate_storage_capture(struct susppcb *saved __unused)
+{
+	return (EOPNOTSUPP);
+}
+
+int
+hibernate_storage_finish(bool restored __unused)
+{
+	return (0);
+}
+#endif

@@ -60,6 +60,7 @@
 #include "opt_hibernate_image.h"
 #ifdef HIBERNATE_IMAGE
 #include <machine/hibernate_dma.h>
+#include <machine/hibernate_storage.h>
 #endif
 #include <machine/clock.h>
 #include <machine/intr_machdep.h>
@@ -681,6 +682,23 @@ acpi_attach(device_t dev)
      */
     if (!sc->acpi_s4bios_supported)
 	sc->acpi_supported_stypes[POWER_STYPE_FW_HIBERNATE] = false;
+#if defined(__amd64__) && defined(HIBERNATE_IMAGE)
+    if (sc->acpi_supported_sstates[ACPI_STATE_S4] && hibernate_storage_supported()) {
+	ACPI_TABLE_HEADER *table;
+	ACPI_STATUS dmar, ivrs;
+
+	/* Direct physical VirtIO addresses and PCI fencing are supported
+	 * only until the IOMMU save/restore path is available. */
+	dmar = AcpiGetTable(ACPI_SIG_DMAR, 1, &table);
+	if (ACPI_SUCCESS(dmar))
+	    AcpiPutTable(table);
+	ivrs = AcpiGetTable(ACPI_SIG_IVRS, 1, &table);
+	if (ACPI_SUCCESS(ivrs))
+	    AcpiPutTable(table);
+	sc->acpi_supported_stypes[POWER_STYPE_SW_HIBERNATE] =
+	    dmar == AE_NOT_FOUND && ivrs == AE_NOT_FOUND;
+    }
+#endif
 
     /*
      * Dispatch the default sleep type to devices.  The lid switch is set
@@ -879,6 +897,7 @@ acpi_stype_to_sstate(const struct acpi_softc *const sc,
 	case POWER_STYPE_FW_SUSPEND:
 		return (ACPI_STATE_S3);
 	case POWER_STYPE_FW_HIBERNATE:
+	case POWER_STYPE_SW_HIBERNATE:
 		return (ACPI_STATE_S4);
 	case POWER_STYPE_POWEROFF:
 		return (ACPI_STATE_S5);
@@ -3759,7 +3778,8 @@ check_post_suspend_to_idle(device_t dev)
 /*
  * Enter the desired system sleep state.
  *
- * Currently we support S1-S5 and suspend-to-idle, but S4 is only S4BIOS.
+ * Support firmware sleep, suspend-to-idle and software S4 where a
+ * storage and cold restoration path is available.
  */
 static ACPI_STATUS
 acpi_EnterSleepState(struct acpi_softc *sc, enum power_stype stype)
@@ -3801,6 +3821,18 @@ acpi_EnterSleepState(struct acpi_softc *sc, enum power_stype stype)
     }
 
     EVENTHANDLER_INVOKE(power_suspend_early, stype);
+#if defined(__amd64__) && defined(HIBERNATE_IMAGE)
+    if (stype == POWER_STYPE_SW_HIBERNATE) {
+	if (acpi_susp_bounce) {
+	    error = EINVAL;
+	    goto freeze_failed;
+	}
+	error = hibernate_storage_begin(AcpiGbl_FACS == NULL ? 0 :
+	    AcpiGbl_FACS->HardwareSignature);
+	if (error != 0)
+	    goto freeze_failed;
+    }
+#endif
     error = stop_all_proc();
     if (error != 0)
 	goto freeze_failed;
@@ -3866,10 +3898,19 @@ acpi_EnterSleepState(struct acpi_softc *sc, enum power_stype stype)
 #if defined(__amd64__) && defined(HIBERNATE_IMAGE)
     /* Exercise the platform PCI fence only during an explicit suspend
      * rehearsal. All device drivers and filesystems are now quiesced. */
-    if (acpi_susp_bounce && hibernate_dma_test_enabled()) {
+    if (stype == POWER_STYPE_SW_HIBERNATE ||
+	(acpi_susp_bounce && hibernate_dma_test_enabled())) {
 	error = hibernate_dma_quiesce(&dma_guard);
 	if (error != 0) {
 	    device_printf(sc->acpi_dev, "hibernation DMA test failed: %d\n", error);
+	    status = AE_ERROR;
+	    goto backout;
+	}
+    }
+    if (stype == POWER_STYPE_SW_HIBERNATE) {
+	error = hibernate_storage_prepare();
+	if (error != 0) {
+	    device_printf(sc->acpi_dev, "hibernation writer preparation failed: %d\n", error);
 	    status = AE_ERROR;
 	    goto backout;
 	}
@@ -3883,6 +3924,7 @@ acpi_EnterSleepState(struct acpi_softc *sc, enum power_stype stype)
 	break;
     case POWER_STYPE_FW_SUSPEND:
     case POWER_STYPE_FW_HIBERNATE:
+    case POWER_STYPE_SW_HIBERNATE:
 	status = do_sleep(sc, &slp_state, intr, acpi_sstate);
 	break;
     case POWER_STYPE_SUSPEND_TO_IDLE:
@@ -3904,7 +3946,11 @@ acpi_EnterSleepState(struct acpi_softc *sc, enum power_stype stype)
 backout:
     slept = (slp_state & ACPI_SS_SLEPT) != 0;
 #if defined(__amd64__) && defined(HIBERNATE_IMAGE)
-    if (hibernate_dma_restore(dma_guard) != 0)
+    if (stype == POWER_STYPE_SW_HIBERNATE &&
+	hibernate_storage_finish(slept) != 0)
+	status = AE_ERROR;
+    if ((stype == POWER_STYPE_SW_HIBERNATE && slept ?
+	hibernate_dma_cold_resume(dma_guard) : hibernate_dma_restore(dma_guard)) != 0)
 	status = AE_ERROR;
 #endif
     if ((slp_state & ACPI_SS_GPE_SET) != 0) {
@@ -3978,6 +4024,9 @@ backout:
 
     EVENTHANDLER_INVOKE(power_resume, stype);
 
+    if (stype == POWER_STYPE_SW_HIBERNATE && slept && ACPI_SUCCESS(status))
+	device_printf(sc->acpi_dev, "Hibernation resume complete\n");
+
     if (ACPI_SUCCESS(status) && !acpi_susp_bounce) {
 	if (stype == POWER_STYPE_SUSPEND_TO_IDLE)
 	    check_post_suspend_to_idle(sc->acpi_dev);
@@ -3994,6 +4043,10 @@ backout:
     return_ACPI_STATUS (status);
 
 freeze_failed:
+#if defined(__amd64__) && defined(HIBERNATE_IMAGE)
+    if (stype == POWER_STYPE_SW_HIBERNATE)
+	(void)hibernate_storage_finish(false);
+#endif
     device_printf(sc->acpi_dev, "unable to quiesce for suspend: %d\n", error);
     ACPI_LOCK(acpi);
     sc->acpi_next_stype = POWER_STYPE_AWAKE;

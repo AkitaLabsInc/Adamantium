@@ -19,6 +19,9 @@
 
 struct ieee80211_pmf_rsn {
 	uint16_t caps;
+	uint16_t pmkid_count;
+	uint32_t akm_mask, pairwise_mask;
+	uint8_t group_cipher;
 	uint8_t group_management_cipher;
 	bool secure_6ghz;
 	bool secure_pairwise;
@@ -32,6 +35,8 @@ struct ieee80211_bip_key {
 
 /* Strict RSN IE parsing, including the optional group management cipher. */
 bool ieee80211_pmf_parse_rsn(const uint8_t *, size_t, struct ieee80211_pmf_rsn *);
+bool ieee80211_pmf_6ghz_match(const struct ieee80211_pmf_rsn *,
+    const struct ieee80211_pmf_rsn *);
 bool ieee80211_pmf_robust(const uint8_t *, size_t);
 /* Sign or verify a complete, unencrypted group-addressed robust frame. */
 bool ieee80211_bip_sign(const uint8_t *, size_t, uint16_t, uint64_t,

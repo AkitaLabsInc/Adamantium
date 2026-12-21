@@ -1,5 +1,5 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
-.Dd December 20, 2026
+.Dd December 21, 2026
 .Dt BTGATT 8
 .Os
 .Sh NAME
@@ -84,8 +84,15 @@
 .Op Fl rj
 .Op Fl t Ar seconds
 .Ar remote-address
-.Cm hid
+.Cm hid | hid-input
 .Op Ar seconds
+.Nm
+.Fl b
+.Fl n Ar node
+.Op Fl rj
+.Op Fl t Ar seconds
+.Ar remote-address
+.Cm audio-info | audio-session
 .Sh DESCRIPTION
 The
 .Nm
@@ -173,6 +180,49 @@ The output contains the service handle, Report ID and hexadecimal report data.
 Notifications are streamed until the optional duration expires or the command
 is interrupted, and changed subscription values are restored over the live link.
 The stream includes raw input reports and is intended for device diagnostics.
+.Pp
+The
+.Cm hid-input
+command connects the same bonded HID services to
+.Xr vhid 4 .
+It validates each Report Map and Report Reference, restores the Report ID
+prefix expected by the HID bus, and delivers input directly to native HID
+collection drivers and their input devices.
+It requires access to
+.Pa /dev/vhid
+and closes the virtual devices on disconnect or exit.
+The command does not print keystrokes or other input reports.
+.Pp
+The
+.Cm audio-info
+command reads Published Audio Capabilities and Audio Stream Endpoints over a
+bonded LE connection.
+The
+.Cm audio-session
+command keeps that connection encrypted while accepting one ASE Control Point
+operation at a time on standard input.
+The available command forms are:
+.Bd -literal -offset indent
+codec ASE frequency-code duration-code octets PHY
+qos ASE CIG CIS interval-us framing PHY SDU RTN latency-ms delay-us
+enable ASE audio-context-mask
+start ASE
+disable ASE
+stop ASE
+release ASE
+quit
+.Ed
+.Pp
+Codec frequency codes 1, 3, 5, 6 and 8 represent 8, 16, 24, 32 and 48 kHz.
+Duration codes 0 and 1 represent 7.5 and 10 ms.
+The commands configure one LC3 frame per SDU.
+The QoS configuration must agree with the CIG parameters used by
+.Xr hccontrol 8 .
+Source ASEs use the start and stop commands for the receiver-ready procedures.
+The session verifies correlated control-point notifications and releases
+the endpoints it configured on normal exit.
+.Xr btiso 8
+provides the corresponding LC3 PCM stream transport.
 .Sh EXAMPLES
 .Bd -literal -offset indent
 btgatt 01:23:45:67:89:ab services
@@ -182,8 +232,13 @@ btgatt -e 01:23:45:67:89:ab descriptors 0x0026 0x0028
 btgatt -e 01:23:45:67:89:ab subscribe 0x0025 0x0026 notify 60
 sudo btgatt -n ubt0hci 01:23:45:67:89:ab pair
 sudo btgatt -b -n ubt0hci 01:23:45:67:89:ab hid 30
+sudo btgatt -b -n ubt0hci 01:23:45:67:89:ab hid-input
+sudo btgatt -b -n ubt0hci 01:23:45:67:89:ab audio-info
+sudo btgatt -b -n ubt0hci 01:23:45:67:89:ab audio-session
 sudo btgatt -b -n ubt0hci 01:23:45:67:89:ab serve abcd
 .Ed
 .Sh SEE ALSO
 .Xr bluetooth 4 ,
+.Xr vhid 4 ,
+.Xr btiso 8 ,
 .Xr hccontrol 8

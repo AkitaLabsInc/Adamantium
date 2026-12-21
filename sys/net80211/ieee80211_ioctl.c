@@ -1284,6 +1284,14 @@ ieee80211_ioctl_get80211(struct ieee80211vap *vap, u_long cmd,
 	case IEEE80211_IOC_EHTCONF:
 		ireq->i_val = !!(vap->iv_flags_ext & IEEE80211_FEXT_EHT);
 		break;
+	case IEEE80211_IOC_STA_SAE:
+		ireq->i_val = vap->iv_opmode == IEEE80211_M_STA && ic->ic_sta_sae;
+		break;
+	case IEEE80211_IOC_STA_6GHZ:
+		ireq->i_val = vap->iv_opmode == IEEE80211_M_STA &&
+		    ic->ic_check_6ghz != NULL &&
+		    (vap->iv_flags_ext & IEEE80211_FEXT_HE) != 0;
+		break;
 	case IEEE80211_IOC_VHTCONF:
 		ireq->i_val = vap->iv_vht_flags & IEEE80211_FVHT_MASK;
 		break;
@@ -1768,8 +1776,10 @@ mlmelookup(void *arg, const struct ieee80211_scan_entry *se)
 	look->se.se_ies.data = 0;
 	look->se.se_ies.len = 0;
 	rv = ieee80211_ies_init(&look->se.se_ies, se->se_ies.data, se->se_ies.len);
-	if (rv != 0)	/* No error */
+	if (rv != 0) {	/* No error */
+		ieee80211_ies_expand(&look->se.se_ies);
 		look->found = true;
+	}
 }
 
 static int
@@ -2998,6 +3008,110 @@ ieee80211_ioctl_setdefault(struct ieee80211vap *vap, struct ieee80211req *ireq)
 }
 
 static int
+ieee80211_ioctl_sae_tx(struct ieee80211vap *vap, struct ieee80211req *ireq)
+{
+	struct ieee80211com *ic = vap->iv_ic;
+	struct ieee80211req_sae_frame *request;
+	struct ieee80211_bpf_params params = {0};
+	struct ieee80211_frame *wh;
+	struct ieee80211_node *ni;
+	struct mbuf *m;
+	uint8_t *body, *dst;
+	size_t len;
+	int error;
+
+	if (ireq->i_len < offsetof(struct ieee80211req_sae_frame, frame) + sizeof(*wh) + 6 ||
+	    ireq->i_len > offsetof(struct ieee80211req_sae_frame, frame) + IEEE80211_SAE_MAX_FRAME)
+		return (EINVAL);
+	request = IEEE80211_MALLOC(ireq->i_len, M_TEMP, IEEE80211_M_WAITOK);
+	error = copyin(ireq->i_data, request, ireq->i_len);
+	if (error != 0)
+		goto out;
+	if (request->length != ireq->i_len - offsetof(struct ieee80211req_sae_frame, frame)) {
+		error = EINVAL;
+		goto out;
+	}
+	wh = (void *)request->frame;
+	body = request->frame + sizeof(*wh);
+	len = request->length - sizeof(*wh);
+	if (wh->i_fc[0] != (IEEE80211_FC0_TYPE_MGT | IEEE80211_FC0_SUBTYPE_AUTH) ||
+	    wh->i_fc[1] != 0 || le16dec(body) != IEEE80211_AUTH_ALG_SAE ||
+	    (le16dec(body + 2) != 1 && le16dec(body + 2) != 2)) {
+		error = EINVAL;
+		goto out;
+	}
+	IEEE80211_LOCK(ic);
+	ni = vap->iv_bss;
+	if (!ic->ic_sta_sae || vap->iv_opmode != IEEE80211_M_STA ||
+	    vap->iv_state != IEEE80211_S_AUTH || !vap->iv_sae_pending ||
+	    request->generation != vap->iv_sae_generation ||
+	    !IEEE80211_ADDR_EQ(wh->i_addr1, ni->ni_bssid) ||
+	    !IEEE80211_ADDR_EQ(wh->i_addr2, vap->iv_myaddr) ||
+	    !IEEE80211_ADDR_EQ(wh->i_addr3, ni->ni_bssid)) {
+		error = EINVAL;
+		goto unlock;
+	}
+	/* SAE hash-to-element is mandatory for 6 GHz. */
+	if (IEEE80211_IS_CHAN_6GHZ(ni->ni_chan) && le16dec(body + 2) == 1 &&
+	    le16dec(body + 4) != 126 && le16dec(body + 4) != 127) {
+		error = EINVAL;
+		goto unlock;
+	}
+	if (roundup2(ic->ic_headroom + sizeof(*wh) + len, 4) > MCLBYTES) {
+		error = EMSGSIZE;
+		goto unlock;
+	}
+	m = ieee80211_getmgtframe(&dst, ic->ic_headroom + sizeof(*wh), len);
+	if (m == NULL) {
+		error = ENOMEM;
+		goto unlock;
+	}
+	memcpy(dst, body, len);
+	m->m_len = m->m_pkthdr.len = len;
+	params.ibp_pri = WME_AC_VO;
+	params.ibp_rate0 = ni->ni_txparms->mgmtrate;
+	params.ibp_try0 = ni->ni_txparms->maxretry;
+	params.ibp_power = ni->ni_txpower;
+	error = ieee80211_mgmt_output(ieee80211_ref_node(ni), m,
+	    IEEE80211_FC0_SUBTYPE_AUTH, &params);
+unlock:
+	IEEE80211_UNLOCK(ic);
+out:
+	IEEE80211_FREE(request, M_TEMP);
+	return (error);
+}
+
+static int
+ieee80211_ioctl_sae_status(struct ieee80211vap *vap, struct ieee80211req *ireq)
+{
+	struct ieee80211req_sae_status result;
+	struct ieee80211com *ic = vap->iv_ic;
+	int error;
+
+	if (ireq->i_len != sizeof(result))
+		return (EINVAL);
+	error = copyin(ireq->i_data, &result, sizeof(result));
+	if (error != 0)
+		return (error);
+	IEEE80211_LOCK(ic);
+	if (!ic->ic_sta_sae || vap->iv_opmode != IEEE80211_M_STA ||
+	    vap->iv_state != IEEE80211_S_AUTH || !vap->iv_sae_pending ||
+	    result.generation != vap->iv_sae_generation ||
+	    !IEEE80211_ADDR_EQ(result.bssid, vap->iv_bss->ni_bssid)) {
+		error = EINVAL;
+	} else {
+		vap->iv_sae_pending = false;
+		if (result.status == IEEE80211_STATUS_SUCCESS)
+			error = ieee80211_new_state_locked(vap, IEEE80211_S_ASSOC, 0);
+		else
+			error = ieee80211_new_state_locked(vap, IEEE80211_S_SCAN,
+			    IEEE80211_SCAN_FAIL_STATUS);
+	}
+	IEEE80211_UNLOCK(ic);
+	return (error);
+}
+
+static int
 ieee80211_ioctl_set80211(struct ieee80211vap *vap, u_long cmd, struct ieee80211req *ireq)
 {
 	struct ieee80211com *ic = vap->iv_ic;
@@ -3223,6 +3337,19 @@ skip:
 	case IEEE80211_IOC_MLME:
 		error = ieee80211_ioctl_setmlme(vap, ireq);
 		break;
+	case IEEE80211_IOC_STA_SAE:
+		if (ireq->i_val != 0 && ireq->i_val != 1)
+			return (EINVAL);
+		if (ireq->i_val != 0 && (vap->iv_opmode != IEEE80211_M_STA || !ic->ic_sta_sae))
+			return (EOPNOTSUPP);
+		IEEE80211_LOCK(ic);
+		vap->iv_sae_auth = ireq->i_val != 0;
+		IEEE80211_UNLOCK(ic);
+		break;
+	case IEEE80211_IOC_STA_SAE_TX:
+		return (ieee80211_ioctl_sae_tx(vap, ireq));
+	case IEEE80211_IOC_STA_SAE_STATUS:
+		return (ieee80211_ioctl_sae_status(vap, ireq));
 	case IEEE80211_IOC_COUNTERMEASURES:
 		if (ireq->i_val) {
 			if ((vap->iv_flags & IEEE80211_F_WPA) == 0)

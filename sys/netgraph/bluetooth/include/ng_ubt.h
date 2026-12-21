@@ -69,6 +69,7 @@ typedef struct {
 #define	NGM_UBT_NODE_QUEUE_CMD	1		/* commands */
 #define	NGM_UBT_NODE_QUEUE_ACL	2		/* ACL data */
 #define	NGM_UBT_NODE_QUEUE_SCO	3		/* SCO data */
+#define	NGM_UBT_NODE_QUEUE_ISO	4		/* LE ISO data */
 
 	int32_t		qlen;			/* queue length */
 } ng_ubt_node_qlen_ep;

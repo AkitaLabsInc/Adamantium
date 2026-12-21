@@ -653,6 +653,7 @@ process_hc_baseband_params(ng_hci_unit_p unit, u_int16_t ocf,
 
 		NG_HCI_BUFF_SCO_TOTAL(unit->buffer, size);
 		NG_HCI_BUFF_SCO_FREE(unit->buffer, size);
+		memset(&unit->iso_state, 0, sizeof(unit->iso_state));
 
 		unit->state &= ~NG_HCI_UNIT_INITED;
 		} break;
@@ -820,9 +821,48 @@ process_le_params(ng_hci_unit_p unit, u_int16_t ocf,
 	int	error = 0;
 
 	switch (ocf){
+	case NG_HCI_OCF_LE_READ_BUFFER_SIZE_V2: {
+		ng_hci_le_read_buffer_size_rp_v2 rp;
+
+		if (mrp->m_pkthdr.len != sizeof(rp)) {
+			error = EINVAL;
+			break;
+		}
+		m_copydata(mrp, 0, sizeof(rp), (void *)&rp);
+		error = ng_hci_iso_buffers(&unit->iso_state,
+		    le16toh(rp.hc_iso_data_packet_length), rp.hc_total_num_iso_data_packets);
+		break;
+	}
+	case NG_HCI_OCF_LE_SETUP_ISO_DATA_PATH:
+	case NG_HCI_OCF_LE_SETUP_ISO_DATA_PATH_V2:
+	case NG_HCI_OCF_LE_REMOVE_ISO_DATA_PATH: {
+		uint8_t cp[4], rp[3], directions;
+		bool setup = ocf != NG_HCI_OCF_LE_REMOVE_ISO_DATA_PATH;
+		uint16_t handle;
+
+		if (mcp->m_pkthdr.len < (setup ? 4 : 3) || mrp->m_pkthdr.len != sizeof(rp)) {
+			error = EINVAL;
+			break;
+		}
+		m_copydata(mcp, 0, setup ? 4 : 3, cp);
+		m_copydata(mrp, 0, sizeof(rp), rp);
+		handle = le16dec(cp);
+		if (handle > 0x0eff || handle != le16dec(rp + 1) || (setup && cp[2] > 1)) {
+			error = EINVAL;
+			break;
+		}
+		directions = setup ? 1 << cp[2] : cp[2];
+		/* Only Data_Path_ID zero carries audio through HCI. */
+		error = ng_hci_iso_set_path(&unit->iso_state, handle, directions,
+		    setup && cp[3] == 0);
+		break;
+	}
+	case NG_HCI_OCF_LE_SET_HOST_FEATURE:
+	case NG_HCI_OCF_LE_SET_CIG_PARAMETERS:
+	case NG_HCI_OCF_LE_REMOVE_CIG:
+	case NG_HCI_OCF_LE_REJECT_CIS_REQUEST:
 	case NG_HCI_OCF_LE_SET_EVENT_MASK:
 	case NG_HCI_OCF_LE_READ_BUFFER_SIZE:
-	case NG_HCI_OCF_LE_READ_BUFFER_SIZE_V2:
 	case NG_HCI_OCF_LE_READ_MAXIMUM_DATA_LENGTH:
 	case NG_HCI_OCF_LE_READ_MAXIMUM_DATA_LENGTH_V2:
 	case NG_HCI_OCF_LE_READ_SUGGESTED_DATA_LENGTH:
@@ -898,6 +938,8 @@ process_le_status(ng_hci_unit_p unit,ng_hci_command_status_ep *ep,
 	int	error = 0;
 
 	switch (NG_HCI_OCF(ep->opcode)){
+	case NG_HCI_OCF_LE_CREATE_CIS:
+	case NG_HCI_OCF_LE_ACCEPT_CIS_REQUEST:
 	case NG_HCI_OCF_LE_CREATE_CONNECTION:
 	case NG_HCI_OCF_LE_CONNECTION_UPDATE:
 	case NG_HCI_OCF_LE_SET_PHY:

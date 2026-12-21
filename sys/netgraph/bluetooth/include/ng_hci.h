@@ -62,6 +62,7 @@
 #define NG_HCI_HOOK_DRV				"drv" /* Driver <-> HCI */
 #define NG_HCI_HOOK_ACL				"acl" /* HCI <-> Upper */
 #define NG_HCI_HOOK_SCO				"sco" /* HCI <-> Upper */ 
+#define NG_HCI_HOOK_ISO				"iso" /* HCI <-> LE isochronous */
 #define NG_HCI_HOOK_RAW				"raw" /* HCI <-> Upper */ 
 
 /**************************************************************************
@@ -442,6 +443,15 @@ typedef struct {
 	u_int8_t	event;  /* event */
 	u_int8_t	length; /* parameter(s) length in bytes */
 } __attribute__ ((packed)) ng_hci_event_pkt_t;
+
+/* LE ISO packet header, including the HCI transport packet indicator. */
+#define NG_HCI_ISO_DATA_PKT		0x05
+#define NG_HCI_ISO_PKT_SIZE		0x3fff
+typedef struct {
+	u_int8_t	type;
+	u_int16_t	con_handle;
+	u_int16_t	length;
+} __attribute__ ((packed)) ng_hci_isodata_pkt_t;
 
 /* Bluetooth unit address */
 typedef struct {

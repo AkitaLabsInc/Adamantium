@@ -224,6 +224,17 @@ sta_swbmiss_start(struct ieee80211vap *vap)
  * IEEE80211_M_STA vap state machine handler.
  * This routine handles the main states in the 802.11 protocol.
  */
+static void
+sta_sae_timeout(void *arg)
+{
+	struct ieee80211vap *vap = arg;
+
+	IEEE80211_LOCK(vap->iv_ic);
+	if (vap->iv_state == IEEE80211_S_AUTH && vap->iv_sae_pending)
+		ieee80211_new_state_locked(vap, IEEE80211_S_SCAN, IEEE80211_SCAN_FAIL_TIMEOUT);
+	IEEE80211_UNLOCK(vap->iv_ic);
+}
+
 static int
 sta_newstate(struct ieee80211vap *vap, enum ieee80211_state nstate, int arg)
 {
@@ -242,6 +253,10 @@ sta_newstate(struct ieee80211vap *vap, enum ieee80211_state nstate, int arg)
 	if (ostate != IEEE80211_S_SCAN)
 		ieee80211_cancel_scan(vap);	/* background scan */
 	ni = vap->iv_bss;			/* NB: no reference held */
+	if (vap->iv_sae_pending) {
+		vap->iv_sae_pending = false;
+		ieee80211_notify_sae(vap, true);
+	}
 	if (vap->iv_flags_ext & IEEE80211_FEXT_SWBMISS)
 		callout_stop(&vap->iv_swbmiss);
 	switch (nstate) {
@@ -336,6 +351,16 @@ sta_newstate(struct ieee80211vap *vap, enum ieee80211_state nstate, int arg)
 		}
 		break;
 	case IEEE80211_S_AUTH:
+		if ((ni->ni_flags & IEEE80211_NODE_SAE) != 0) {
+			if (ostate == IEEE80211_S_RUN || ostate == IEEE80211_S_SLEEP)
+				ieee80211_sta_leave(ni);
+			if (++vap->iv_sae_generation == 0)
+				vap->iv_sae_generation++;
+			vap->iv_sae_pending = true;
+			ieee80211_notify_sae(vap, false);
+			callout_reset(&vap->iv_mgtsend, 15 * hz, sta_sae_timeout, vap);
+			break;
+		}
 		switch (ostate) {
 		case IEEE80211_S_INIT:
 		case IEEE80211_S_SCAN:
@@ -1027,7 +1052,8 @@ sta_auth_open(struct ieee80211_node *ni, struct ieee80211_frame *wh,
 {
 	struct ieee80211vap *vap = ni->ni_vap;
 
-	if (ni->ni_authmode == IEEE80211_AUTH_SHARED) {
+	if (ni->ni_authmode == IEEE80211_AUTH_SHARED ||
+	    (ni->ni_flags & IEEE80211_NODE_SAE) != 0) {
 		IEEE80211_DISCARD_MAC(vap, IEEE80211_MSG_AUTH,
 		    ni->ni_macaddr, "open auth",
 		    "bad sta auth mode %u", ni->ni_authmode);
@@ -1577,7 +1603,8 @@ sta_recv_mgmt(struct ieee80211_node *ni, struct mbuf *m0, int subtype,
 				ieee80211_new_state(vap, IEEE80211_S_SCAN, IEEE80211_SCAN_FAIL_STATUS);
 				return;
 			}
-			if (scan.htcap != NULL && scan.htinfo != NULL &&
+			if (!IEEE80211_IS_CHAN_6GHZ(ni->ni_chan) &&
+			    scan.htcap != NULL && scan.htinfo != NULL &&
 			    (vap->iv_flags_ht & IEEE80211_FHT_HT)) {
 				/* XXX state changes? */
 				ieee80211_ht_updateparams(ni,
@@ -1793,6 +1820,13 @@ sta_recv_mgmt(struct ieee80211_node *ni, struct mbuf *m0, int subtype,
 			}
 			return;
 		}
+		if ((ni->ni_flags & IEEE80211_NODE_SAE) != 0) {
+			if (algo == IEEE80211_AUTH_ALG_SAE && (seq == 1 || seq == 2))
+				ieee80211_notify_sae_rx(ni, m0);
+			else
+				vap->iv_stats.is_rx_bad_auth++;
+			break;
+		}
 		if (algo == IEEE80211_AUTH_ALG_SHARED)
 			sta_auth_shared(ni, wh, frm + 6, efrm, rssi, nf,
 			    seq, status);
@@ -1811,9 +1845,9 @@ sta_recv_mgmt(struct ieee80211_node *ni, struct mbuf *m0, int subtype,
 	case IEEE80211_FC0_SUBTYPE_REASSOC_RESP: {
 		uint16_t capinfo, associd;
 		uint16_t status;
-		const uint8_t *hecap, *heoper, *ehtcap, *ehtoper;
-		size_t hecap_len, heoper_len, ehtcap_len, ehtoper_len;
-		bool he_bad, eht_bad;
+		const uint8_t *hecap, *heoper, *he6cap, *ehtcap, *ehtoper;
+		size_t hecap_len, heoper_len, he6cap_len, ehtcap_len, ehtoper_len;
+		bool he_bad, eht_bad, band6;
 
 		if (vap->iv_state != IEEE80211_S_ASSOC) {
 			vap->iv_stats.is_rx_mgtdiscard++;
@@ -1855,8 +1889,9 @@ sta_recv_mgmt(struct ieee80211_node *ni, struct mbuf *m0, int subtype,
 
 		rates = xrates = wme = htcap = htinfo = NULL;
 		vhtcap = vhtopmode = NULL;
-		hecap = heoper = NULL;
-		hecap_len = heoper_len = 0;
+		hecap = heoper = he6cap = NULL;
+		hecap_len = heoper_len = he6cap_len = 0;
+		band6 = IEEE80211_IS_CHAN_6GHZ(ni->ni_chan);
 		he_bad = false;
 		ehtcap = ehtoper = NULL;
 		ehtcap_len = ehtoper_len = 0;
@@ -1908,6 +1943,10 @@ sta_recv_mgmt(struct ieee80211_node *ni, struct mbuf *m0, int subtype,
 					he_bad |= heoper != NULL;
 					heoper = frm;
 					heoper_len = frm[1] + 2;
+				} else if (frm[2] == IEEE80211_ELEMID_EXT_HE_6GHZ_BAND_CAPA) {
+					he_bad |= he6cap != NULL;
+					he6cap = frm;
+					he6cap_len = frm[1] + 2;
 				} else if (frm[2] == IEEE80211_ELEMID_EXT_EHT_CAPA) {
 					eht_bad |= ehtcap != NULL;
 					ehtcap = frm;
@@ -1928,6 +1967,8 @@ sta_recv_mgmt(struct ieee80211_node *ni, struct mbuf *m0, int subtype,
 			frm += frm[1] + 2;
 		}
 
+		if (band6 && rates == NULL)
+			rates = __DECONST(uint8_t *, ieee80211_6ghz_rates);
 		IEEE80211_VERIFY_ELEMENT(rates, IEEE80211_RATE_MAXSIZE, return);
 		if (xrates != NULL)
 			IEEE80211_VERIFY_ELEMENT(xrates,
@@ -1964,7 +2005,7 @@ sta_recv_mgmt(struct ieee80211_node *ni, struct mbuf *m0, int subtype,
 		 *     ap's send back HT ie's even when we don't indicate we
 		 *     are HT capable in our AssocReq.
 		 */
-		if (htcap != NULL && htinfo != NULL &&
+		if (!band6 && htcap != NULL && htinfo != NULL &&
 		    (vap->iv_flags_ht & IEEE80211_FHT_HT)) {
 			ieee80211_ht_node_init(ni);
 			ieee80211_ht_updateparams(ni, htcap, htinfo);
@@ -1997,7 +2038,7 @@ sta_recv_mgmt(struct ieee80211_node *ni, struct mbuf *m0, int subtype,
 
 		if ((he_bad && ieee80211_he_was_advertised(ni)) ||
 		    ieee80211_he_accept_response(ni, hecap,
-		    hecap_len, heoper, heoper_len) != 0 ||
+		    hecap_len, heoper, heoper_len, he6cap, he6cap_len) != 0 ||
 		    ieee80211_eht_accept_response(ni, hecap, hecap_len, ehtcap,
 		    ehtcap_len, ehtoper, ehtoper_len, eht_bad) != 0) {
 			ieee80211_he_node_cleanup(ni);

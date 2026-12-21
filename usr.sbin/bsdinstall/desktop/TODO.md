@@ -236,10 +236,17 @@ results required before declaring the workstation production-ready.
   on failure and original permission restoration before device resume.
   Validate three cycles across seven virtual PCI endpoints with disk I/O and
   zero pending devices.
-- [ ] Complete software S4 with additional physical storage transports,
-  remaining DMA sources and IOMMU quiescence/restoration, kernel arming of the EFI request
-  and authenticated images for Secure Boot. Validate real kernel capture,
-  poweroff, restored filesystem/device state and repeated physical wake.
+- [x] Kernel-armed software S4 transaction with a unique EFI resume token,
+  reserved memory and polled VirtIO writer, full process/filesystem/device
+  suspension, PCI DMA fencing, saved CPU context, actual poweroff and
+  cold EFI restoration. Restore low memory through staging after EFI boot
+  services exit, discover the dedicated storage device, and consume the
+  transaction exactly once. Pass three consecutive Q35 KVM poweroff/resume
+  cycles with the original shell PID, live memory and fresh disk I/O.
+- [ ] Extend software S4 to physical NVMe, SATA and other storage transports,
+  IOMMU and remaining DMA sources, full physical chipset and peripheral
+  restoration, authenticated/encrypted images and Secure Boot. Validate
+  repeated physical wake and interrupted-power recovery.
   Track the [EFI resume loader](https://github.com/OlCe2/freebsd-src/tree/for_kib-hiber).
 - [x] VM-aware host sleep and hibernate workflow with all-agent preflight,
   graceful shutdown, device recovery, registry guard, suspend-hook veto,
@@ -357,11 +364,28 @@ results required before declaring the workstation production-ready.
   state, protected CCMP/GCMP unicast frames, authenticated group management
   reception, repeated key-install protection and SA Query responses. Share
   the RSN security parser with verbose native wireless scan diagnostics.
-- [ ] Complete secure native 6 GHz association, EHT 320 MHz and MLO, WPA3
-  authentication, full PMF driver interoperability and SA Query initiation,
-  and HaLow MAC, association,
-  aggregation and native radio driver integration. Validate physical radio
-  operation and coexistence across supported devices and regulatory domains.
+- [x] Native external SAE authentication exchange from net80211 to the
+  supplicant with transaction-bound frame delivery, WPA3 suite matching,
+  required PMF and SAE hash-to-element checks on 6 GHz. Build the supplicant
+  with its real SME and preserve RSN Extension information.
+- [x] Secure managed LPI 6 GHz association admission, mandatory HE 6 GHz
+  capabilities, 20/40/80/160 MHz HE channel selection, 320 MHz EHT geometry
+  and LinuxKPI channel context/peer capability propagation. Combine regular
+  and passive 6 GHz scans for capable drivers. Require the actual firmware
+  regulatory permissions for all constituent channels.
+- [x] Basic Multi-Link discovery with validated common information, link IDs,
+  fragmented elements, per-STA profiles and MLD capability display. Validate
+  discovery metadata through native regressions.
+- [x] S1G capability and short-beacon parsing, extension-header compatibility,
+  driver-advertised channel-width admission and duplicate-safe channel
+  discovery. Validate fractional frequencies and channel restrictions.
+- [ ] Physical WPA3 H2E and enterprise association at 6 GHz, full PMF
+  interoperability including BIP-GMAC, SA Query initiation, OWE and regulatory
+  power policies beyond LPI. Validate 320 MHz EHT on physical Wi-Fi 7 hardware.
+- [ ] Complete MLO link scheduling, per-link keys and address mapping,
+  traffic-to-link negotiation and simultaneous-link driver state. Port and
+  validate a native HaLow radio driver with S1G association, MAC, aggregation,
+  firmware and regional regulatory support.
 - [x] GEOM partition management GUI with disk layout, free extents and
   authenticated GPT create/add/grow/delete/empty-table operations.
 - [x] Authenticated native UFS/FAT32 creation and UFS filesystem expansion
@@ -378,10 +402,25 @@ results required before declaring the workstation production-ready.
 - [x] Connected GATT diagnostic server, long reads, transactional writes,
   notifications and indications. Discover HID Report Maps/References, select
   report mode, subscribe to multiple input reports and restore subscriptions.
-- [ ] Complete physical LE pairing/bond reuse, peripheral advertising and
-  listening, native HID input injection, privacy and identity resolution,
-  Secure Simple Pairing, LE Audio, Bluetooth 7.0 HDT/encryption data paths,
-  audio codecs, DualSense full features and reliable reconnect on wake.
+- [x] Native bonded HID-over-GATT input injection through a privileged
+  virtual HID transport, validated report descriptors/IDs/lengths and
+  native hidbus/evdev collections with clean detach. Pass two independent
+  input report streams through actual FreeBSD evdev devices.
+- [x] Native connected LE isochronous HCI data path, CIS lifecycle events
+  through Core 7.0, independent controller credits, fragment validation,
+  TX/RX path setup/teardown and Bluetooth USB bulk serialization transport.
+  Exercise the real HCI/Netgraph nodes against a mock controller.
+- [x] Native unicast LE Audio PACS and ASCS control, LC3 codec and QoS
+  framing, correlated endpoint responses, CIG/CIS control commands and
+  a paced LC3 PCM bridge with bounded credits and loss concealment.
+  Integrate the upstream standard LC3 codec in the base build. Pass native
+  PCM-to-LC3-to-HCI-to-PCM transport, including a lost SDU, and exercise five
+  sample rates and both standard frame durations.
+- [ ] Complete physical LE pairing/bond reuse and HID input with real devices,
+  peripheral advertising and listening, privacy and identity resolution,
+  Secure Simple Pairing, automatic WirePlumber LE Audio policy and broadcast
+  audio, Bluetooth 7.0 HDT/encryption and ISO USB radio validation,
+  DualSense full features and reliable reconnect on wake.
 - [ ] Audio backend testing and improvements for USB audio, multiple channels,
   low-period real-time graphs, JACK, microphone, Bluetooth and screen capture.
 - [ ] Add additional filesystems, shrinking, partition-table backup/restore

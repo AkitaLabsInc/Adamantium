@@ -10,6 +10,7 @@
 #include <efi.h>
 #include <efilib.h>
 #include <Guid/GlobalVariable.h>
+#include <Protocol/PciIo.h>
 #include <limits.h>
 #include <part.h>
 #include <bootstrap.h>
@@ -420,9 +421,15 @@ static int
 reserve_range(uint64_t base, uint64_t length)
 {
 	EFI_PHYSICAL_ADDRESS addr = base;
+	EFI_STATUS status;
 
-	return (EFI_ERROR(BS->AllocatePages(AllocateAddress, EfiLoaderData,
-	    length / HPAGE, &addr)) ? ENOMEM : 0);
+	status = BS->AllocatePages(AllocateAddress, EfiLoaderData, length / HPAGE, &addr);
+	if (EFI_ERROR(status)) {
+		printf("Unable to reserve restore range %#jx+%#jx (EFI %#jx)\n",
+		    (uintmax_t)base, (uintmax_t)length, (uintmax_t)status);
+		return (ENOMEM);
+	}
+	return (0);
 }
 
 static int
@@ -509,6 +516,39 @@ hiber_secure_boot(void)
 	    (status == EFI_SUCCESS && (size != sizeof(secure) || secure != 0)));
 }
 
+/* A firmware boot option may have connected only the boot disk. Discover
+ * separate PCI storage controllers before the EFI block-device list is built. */
+void
+hibernate_connect_storage(void)
+{
+	EFI_GUID pci_guid = EFI_PCI_IO_PROTOCOL_GUID;
+	struct hibernate_resume_request request;
+	EFI_PCI_IO_PROTOCOL *pci;
+	EFI_HANDLE *handles = NULL;
+	UINTN count = 0;
+	size_t size = sizeof(request);
+	uint8_t class;
+	EFI_STATUS status;
+
+	status = efi_freebsd_getenv(HIBERNATE_RESUME_VARIABLE, &request, &size);
+	if (status != EFI_SUCCESS || size != sizeof(request) ||
+	    (request.version != HIBERNATE_RESUME_VERSION &&
+	    request.version != HIBERNATE_RESUME_TRANSACTION_VERSION) ||
+	    hiber_secure_boot())
+		return;
+	status = BS->LocateHandleBuffer(ByProtocol, &pci_guid, NULL, &count, &handles);
+	if (EFI_ERROR(status))
+		return;
+	for (UINTN i = 0; i < count; i++) {
+		if (EFI_ERROR(OpenProtocolByHandle(handles[i], &pci_guid, (void **)&pci)) ||
+		    EFI_ERROR(pci->Pci.Read(pci, EfiPciIoWidthUint8, 0x0b, 1, &class)) ||
+		    class != 0x01) /* Mass storage controller. */
+			continue;
+		(void)BS->ConnectController(handles[i], NULL, NULL, TRUE);
+	}
+	BS->FreePool(handles);
+}
+
 static bool
 hiber_location(int argc, char *argv[], unsigned int *unit, unsigned int *index)
 {
@@ -528,6 +568,25 @@ hiber_location(int argc, char *argv[], unsigned int *unit, unsigned int *index)
 	return (true);
 }
 
+static bool
+hiber_request_matches(const struct hibernate_resume_request *request,
+    const struct hibernate_disk *disk, const struct hibernate_image *image)
+{
+	static const uint8_t zero[32];
+	bool transactional;
+
+	transactional = memcmp(image->transaction, zero, sizeof(zero)) != 0;
+	if (request == NULL)
+		return (!transactional);
+	if (memcmp(request->partition_id, disk->partition_id, sizeof(disk->partition_id)) != 0)
+		return (false);
+	if (transactional)
+		return (request->version == HIBERNATE_RESUME_TRANSACTION_VERSION &&
+		    memcmp(request->transaction, image->transaction, sizeof(image->transaction)) == 0);
+	return (request->version == HIBERNATE_RESUME_VERSION &&
+	    memcmp(request->digest, image->digest, sizeof(image->digest)) == 0);
+}
+
 static int
 hiber_resume(unsigned int unit, unsigned int index, const struct hibernate_resume_request *request)
 {
@@ -542,11 +601,11 @@ hiber_resume(unsigned int unit, unsigned int index, const struct hibernate_resum
 	void (*entry)(struct hibernate_handoff *);
 	void *map = NULL, *scratch = NULL;
 	size_t nspans = HIBER_MAX_SPANS, nranges, reserved_spans = 0;
-	uint32_t reserved_chunks = 0;
 	uint64_t staged_bytes = 0;
 	UINTN key;
 	int error;
-	bool nx;
+	bool nx, reserved_work = false;
+	const char *phase = "storage";
 
 	/* An integrity digest alone does not authenticate a Secure Boot image. */
 	if (hiber_secure_boot()) {
@@ -558,6 +617,7 @@ hiber_resume(unsigned int unit, unsigned int index, const struct hibernate_resum
 		goto out;
 	io.size = disk.size;
 	io.block_size = disk.block;
+	phase = "loader allocation";
 	image = malloc(sizeof(*image));
 	scratch = malloc(HIBER_SCRATCH);
 	map = malloc(HIBER_MAP_SIZE);
@@ -567,12 +627,11 @@ hiber_resume(unsigned int unit, unsigned int index, const struct hibernate_resum
 		error = ENOMEM;
 		goto out;
 	}
+	phase = "image verification";
 	error = hibernate_image_verify(&io, image, scratch, HIBER_SCRATCH);
 	if (error != 0)
 		goto out;
-	if (request != NULL &&
-	    (memcmp(request->partition_id, disk.partition_id, sizeof(disk.partition_id)) != 0 ||
-	    memcmp(request->digest, image->digest, sizeof(image->digest)) != 0)) {
+	if (!hiber_request_matches(request, &disk, image)) {
 		error = EAUTH;
 		goto out;
 	}
@@ -583,6 +642,7 @@ hiber_resume(unsigned int unit, unsigned int index, const struct hibernate_resum
 	error = hiber_cpu_check(image, &work, &nx);
 	if (error != 0)
 		goto out;
+	phase = "restore planning";
 	error = get_map(map, ranges, &nranges, &key);
 	if (error != 0)
 		goto out;
@@ -590,26 +650,26 @@ hiber_resume(unsigned int unit, unsigned int index, const struct hibernate_resum
 	    &work.base, spans, &nspans);
 	if (error != 0)
 		goto out;
-	/* Protect every direct-load and spare range against later EFI allocations. */
-	for (; reserved_chunks < image->nchunks; reserved_chunks++) {
-		error = reserve_range(image->chunks[reserved_chunks].phys_addr,
-		    image->chunks[reserved_chunks].page_count * HPAGE);
-		if (error != 0)
-			goto out;
-	}
+	/* Reserve only the workspace and load destinations. Unused spare pages
+	 * remain available to firmware for memory-map and Block I/O work. */
+	phase = "restore reservation";
+	error = reserve_range(work.base, HIBER_WORKSPACE);
+	if (error != 0)
+		goto out;
+	reserved_work = true;
 	for (; reserved_spans < nspans; reserved_spans++) {
-		if (spans[reserved_spans].target != spans[reserved_spans].load_addr)
-			continue;
-		error = reserve_range(spans[reserved_spans].target, spans[reserved_spans].length);
+		error = reserve_range(spans[reserved_spans].load_addr, spans[reserved_spans].length);
 		if (error != 0)
 			goto out;
 	}
+	phase = "image loading";
 	error = hibernate_image_load(&io, image, spans, nspans, write_ram, NULL,
 	    scratch, HIBER_SCRATCH);
 	if (error != 0)
 		goto out;
 	work.next = work.base;
 	work.end = work.base + HIBER_WORKSPACE;
+	phase = "trampoline setup";
 	error = prepare_handoff(&work, image, spans, nspans, nx, &handoff, &entry);
 	if (error != 0)
 		goto out;
@@ -644,17 +704,16 @@ hiber_resume(unsigned int unit, unsigned int index, const struct hibernate_resum
 		__asm __volatile("cli; hlt");
 out:
 	for (size_t i = 0; i < reserved_spans; i++)
-		if (spans[i].target == spans[i].load_addr)
-			BS->FreePages(spans[i].target, spans[i].length / HPAGE);
-	for (uint32_t i = 0; i < reserved_chunks; i++)
-		BS->FreePages(image->chunks[i].phys_addr, image->chunks[i].page_count);
+		BS->FreePages(spans[i].load_addr, spans[i].length / HPAGE);
+	if (reserved_work)
+		BS->FreePages(work.base, HIBER_WORKSPACE / HPAGE);
 	free(spans);
 	free(ranges);
 	free(map);
 	free(scratch);
 	free(image);
 	free(disk.bounce);
-	printf("Hibernation resume failed before handoff (%d)\n", error);
+	printf("Hibernation resume failed before handoff (%d), %s\n", error, phase);
 	return (CMD_ERROR);
 }
 
@@ -712,6 +771,8 @@ command_hibernate_arm(int argc, char *argv[])
 		goto out;
 	}
 	error = hibernate_image_verify(&io, image, scratch, HIBER_SCRATCH);
+	if (error == 0 && !hiber_request_matches(NULL, &disk, image))
+		error = EAUTH;
 	if (error == 0 && hibernate_hardware_signature() != image->hardware_signature)
 		error = ENXIO;
 	if (error != 0)
@@ -757,7 +818,8 @@ hibernate_auto_resume(void)
 		return;
 	}
 	if (status != EFI_SUCCESS || size != sizeof(request) ||
-	    request.version != HIBERNATE_RESUME_VERSION || request.reserved != 0 ||
+	    (request.version != HIBERNATE_RESUME_VERSION &&
+	    request.version != HIBERNATE_RESUME_TRANSACTION_VERSION) || request.reserved != 0 ||
 	    memcmp(request.partition_id, zero, sizeof(zero)) == 0) {
 		printf("Invalid hibernation resume request\n");
 		return;

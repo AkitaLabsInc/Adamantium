@@ -773,6 +773,22 @@ struct ieee80211req {
 #define	IEEE80211_IOC_QUIET_COUNT	209	/* Quiet Count */
 
 #define	IEEE80211_IOC_IC_NAME		210	/* HW device name. */
+#define	IEEE80211_IOC_STA_SAE		211	/* external SAE capability/config */
+#define	IEEE80211_IOC_STA_SAE_TX		212	/* SAE authentication frame */
+#define	IEEE80211_IOC_STA_SAE_STATUS	213	/* external SAE result */
+#define	IEEE80211_IOC_STA_6GHZ		214	/* secure managed 6 GHz STA */
+
+#define IEEE80211_SAE_MAX_FRAME 2048
+struct ieee80211req_sae_frame {
+	uint32_t generation;
+	uint16_t length;
+	uint8_t frame[];
+};
+struct ieee80211req_sae_status {
+	uint32_t generation;
+	uint16_t status;
+	uint8_t bssid[IEEE80211_ADDR_LEN];
+};
 
 /*
  * Parameters for controlling a scan requested with

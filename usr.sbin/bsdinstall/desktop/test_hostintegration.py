@@ -130,6 +130,23 @@ hw.hibernate.polled_writer: 0
         self.assertFalse(result["power"]["hibernate"])
         self.assertEqual(result["power"]["polled_writer"], 0)
 
+    def test_software_hibernate_requires_polled_storage(self):
+        fixture = """kern.power.supported_stype: awake sw_hibernate
+kern.power.hibernate: sw_hibernate
+hw.hibernate.enable: 1
+hw.hibernate.required_bytes: 65536
+hw.hibernate.polled_writer: 0
+"""
+        with patch.object(state, "output", return_value=fixture):
+            self.assertFalse(state.host_values()["power"]["hibernate"])
+        ready = fixture.replace("polled_writer: 0", "polled_writer: 1")
+        ready += "hw.hibernate.storage: vtbd1p1\n"
+        with patch.object(state, "output", return_value=ready):
+            result = state.host_values()["power"]
+        self.assertTrue(result["hibernate"])
+        self.assertTrue(result["software_enabled"])
+
+
 
 class DesktopAuthorization(unittest.TestCase):
     def test_action_validation(self):

@@ -5,6 +5,7 @@
 #include <sys/wait.h>
 
 #include <assert.h>
+#include <dev/evdev/input.h>
 
 /* Exercise the production ATT parser over record-oriented local sockets. */
 #define main btgatt_main
@@ -70,7 +71,62 @@ peer(int fd)
 }
 
 static void
-hogp_peer(int fd, bool fail_second)
+test_native_reports(int fd)
+{
+	struct pollfd input[2];
+	struct input_event events[32];
+	char path[64], serial[80];
+	bool seen[2] = {false, false};
+	ssize_t bytes;
+	unsigned int count = 0;
+	int evfd;
+
+	for (int retry = 0; retry < 50 && count < nitems(input); retry++) {
+		for (unsigned int i = 0; i < 64 && count < nitems(input); i++) {
+			snprintf(path, sizeof(path), "/dev/input/event%u", i);
+			evfd = open(path, O_RDONLY | O_NONBLOCK);
+			if (evfd < 0)
+				continue;
+			if (ioctl(evfd, EVIOCGUNIQ(sizeof(serial)), serial) >= 0 &&
+			    strcmp(serial, "native-test-0001") == 0)
+				input[count++] = (struct pollfd){ .fd = evfd, .events = POLLIN };
+			else
+				close(evfd);
+		}
+		if (count != nitems(input)) {
+			for (unsigned int i = 0; i < count; i++)
+				close(input[i].fd);
+			count = 0;
+			usleep(100000);
+		}
+	}
+	assert(count == nitems(input));
+	/* Report IDs are carried in the GATT Report Reference, rather than
+	 * in the value. Both reports must reach the corresponding HID driver. */
+	reply(fd, (const uint8_t[]){0x1b, 5, 0, 0, 11, 3}, 6);
+	reply(fd, (const uint8_t[]){0x1b, 9, 0, 0, 22, 4}, 6);
+	for (int retry = 0; retry < 30 && !(seen[0] && seen[1]); retry++) {
+		assert(poll(input, nitems(input), 100) >= 0);
+		for (size_t i = 0; i < nitems(input); i++) {
+			if ((input[i].revents & POLLIN) == 0)
+				continue;
+			bytes = read(input[i].fd, events, sizeof(events));
+			assert(bytes > 0 && bytes % sizeof(events[0]) == 0);
+			for (size_t j = 0; j < (size_t)bytes / sizeof(events[0]); j++) {
+				if (events[j].type == EV_REL && events[j].code == REL_X) {
+					seen[0] |= events[j].value == 11;
+					seen[1] |= events[j].value == 22;
+				}
+			}
+		}
+	}
+	assert(seen[0] && seen[1]);
+	for (size_t i = 0; i < nitems(input); i++)
+		close(input[i].fd);
+}
+
+static void
+hogp_peer(int fd, bool fail_second, bool native)
 {
 	const uint8_t services[] = { 0x11, 6, 1, 0, 12, 0, 0x12, 0x18 };
 	const uint8_t chars[] = { 0x09, 7, 2, 0, 0x02, 3, 0, 0x4b, 0x2a,
@@ -85,8 +141,23 @@ hogp_peer(int fd, bool fail_second)
 	expect_packet(fd, (const uint8_t[]){0x08, 10, 0, 12, 0, 3, 0x28}, 7);
 	reply(fd, (const uint8_t[]){0x01, 0x08, 10, 0, ATT_NOT_FOUND}, 5);
 	expect_packet(fd, (const uint8_t[]){0x0a, 3, 0}, 3);
-	reply(fd, (const uint8_t[]){0x0b, 0x05, 1, 0x09, 2, 0xa1, 1,
-	    0x85, 1, 0x75, 8, 0x95, 2, 0x81, 2, 0x85, 2, 0x81, 2, 0xc0}, 20);
+	if (native) {
+		/* Two independently addressed standard HID mouse collections. */
+		uint8_t mouse[] = {0x05, 1, 0x09, 2, 0xa1, 1, 0x85, 1,
+		    0x09, 1, 0xa1, 0, 0x05, 9, 0x19, 1, 0x29, 3,
+		    0x15, 0, 0x25, 1, 0x75, 1, 0x95, 3, 0x81, 2,
+		    0x75, 5, 0x95, 1, 0x81, 3, 0x05, 1, 0x09, 0x30,
+		    0x09, 0x31, 0x15, 0x81, 0x25, 0x7f, 0x75, 8,
+		    0x95, 2, 0x81, 6, 0xc0, 0xc0};
+		uint8_t map[1 + 2 * sizeof(mouse)] = {0x0b};
+
+		memcpy(map + 1, mouse, sizeof(mouse));
+		mouse[7] = 2;
+		memcpy(map + 1 + sizeof(mouse), mouse, sizeof(mouse));
+		reply(fd, map, sizeof(map));
+	} else
+		reply(fd, (const uint8_t[]){0x0b, 0x05, 1, 0x09, 2, 0xa1, 1,
+		    0x85, 1, 0x75, 8, 0x95, 2, 0x81, 2, 0x85, 2, 0x81, 2, 0xc0}, 20);
 	expect_packet(fd, (const uint8_t[]){0x04, 6, 0, 7, 0}, 5);
 	reply(fd, (const uint8_t[]){0x05, 1, 6, 0, 8, 0x29, 7, 0, 2, 0x29}, 10);
 	expect_packet(fd, (const uint8_t[]){0x0a, 6, 0}, 3);
@@ -110,9 +181,13 @@ hogp_peer(int fd, bool fail_second)
 		reply(fd, (const uint8_t[]){0x13}, 1);
 		return;
 	}
-	reply(fd, (const uint8_t[]){0x1b, 5, 0, 0x21, 0x22}, 5);
-	reply(fd, (const uint8_t[]){0x23, 9, 0, 2, 0, 0x31, 0x32,
-	    6, 0, 1, 0, 0x44}, 12);
+	if (native)
+		test_native_reports(fd);
+	else {
+		reply(fd, (const uint8_t[]){0x1b, 5, 0, 0x21, 0x22}, 5);
+		reply(fd, (const uint8_t[]){0x23, 9, 0, 2, 0, 0x31, 0x32,
+		    6, 0, 1, 0, 0x44}, 12);
+	}
 	expect_packet(fd, (const uint8_t[]){0x12, 7, 0, 0, 0}, 5);
 	reply(fd, (const uint8_t[]){0x13}, 1);
 }
@@ -129,12 +204,12 @@ hogp_test(void)
 	assert(pid >= 0);
 	if (pid == 0) {
 		close(fd[0]);
-		hogp_peer(fd[1], false);
+		hogp_peer(fd[1], false, false);
 		_exit(0);
 	}
 	close(fd[1]);
 	session.fd = fd[0];
-	hogp_capture(&session, 1);
+	hogp_capture(&session, 1, NULL);
 	assert(session.reports == NULL && session.nreports == 0);
 	close(fd[0]);
 	assert(waitpid(pid, &status, 0) == pid);
@@ -146,15 +221,39 @@ hogp_test(void)
 	if (pid == 0) {
 		close(fd[0]);
 		session.fd = fd[1];
-		hogp_capture(&session, 1);
+		hogp_capture(&session, 1, NULL);
 		_exit(0);
 	}
 	close(fd[1]);
-	hogp_peer(fd[0], true);
+	hogp_peer(fd[0], true, false);
 	assert(waitpid(pid, &status, 0) == pid);
 	assert(WIFEXITED(status) && WEXITSTATUS(status) == 1);
 	close(fd[0]);
 	puts("HID-over-GATT report discovery, multiple input reports, CCCD restoration and partial failure passed");
+}
+
+static void
+hogp_native_test(void)
+{
+	struct att_session session = { .mtu = ATT_MTU_MAX, .timeout = 10 };
+	int fd[2], status;
+	pid_t pid;
+
+	assert(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, fd) == 0);
+	pid = fork();
+	assert(pid >= 0);
+	if (pid == 0) {
+		close(fd[0]);
+		hogp_peer(fd[1], false, true);
+		_exit(0);
+	}
+	close(fd[1]);
+	session.fd = fd[0];
+	hogp_capture(&session, 9, "native-test");
+	close(fd[0]);
+	assert(waitpid(pid, &status, 0) == pid);
+	assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	puts("Native HID-over-GATT reports reached two FreeBSD evdev devices");
 }
 
 static void
@@ -268,14 +367,86 @@ server_test(void)
 	puts("GATT server discovery, permissions, subscriptions and transactional writes passed");
 }
 
+static void
+audio_peer(int fd)
+{
+	const uint8_t codec[] = {0x12, 9, 0, 1, 1, 1, 1, 2, 6, 0, 0, 0, 0, 13,
+	    2, 1, 8, 2, 2, 1, 3, 4, 80, 0, 2, 5, 1};
+	expect_packet(fd, codec, sizeof(codec));
+	/* A notification can precede the acknowledged ATT write response. */
+	reply(fd, (const uint8_t[]){0x1b, 9, 0, 1, 1, 1, 0, 0}, 8);
+	reply(fd, (const uint8_t[]){0x13}, 1);
+	expect_packet(fd, (const uint8_t[]){0x12, 9, 0, 8, 1, 1}, 6);
+	reply(fd, (const uint8_t[]){0x13}, 1);
+	reply(fd, (const uint8_t[]){0x1b, 9, 0, 8, 1, 1, 0, 0}, 8);
+}
+
+static void
+test_audio(void)
+{
+	struct bap_lc3_capability caps;
+	struct audio_session audio = { .control = 9, .ases = {0, 1} };
+	struct att_session session = { .mtu = 64, .timeout = 3 };
+	uint8_t data[32];
+	int pair[2], status;
+	pid_t pid;
+	const uint8_t ltv[] = {3, 1, 0x80, 0, 2, 2, 3, 5, 4, 40, 0, 120, 0};
+	uint8_t pac[] = {1, 6, 0, 0, 0, 0, sizeof(ltv),
+	    3, 1, 0x80, 0, 2, 2, 3, 5, 4, 40, 0, 120, 0, 0};
+
+	assert(bap_lc3_capability(ltv, sizeof(ltv), &caps));
+	assert(caps.frequency_mask == 0x80 && caps.min_octets == 40 &&
+	    caps.max_octets == 120 && caps.channel_mask == 1);
+	assert(bap_parse_pacs(pac, sizeof(pac), NULL, NULL));
+	for (size_t i = 0; i < sizeof(pac); i++)
+		assert(!bap_parse_pacs(pac, i, NULL, NULL));
+	pac[12] = 1; /* Duplicate sampling frequency LTV type. */
+	assert(!bap_parse_pacs(pac, sizeof(pac), NULL, NULL));
+	assert(bap_config_qos(data, 1, 0, 0, 10000, 0, 2, 80, 2, 10, 30000) == 18);
+	assert(le16dec(data + 5) == 10000 && le16dec(data + 10) == 80 &&
+	    le16dec(data + 15) == 30000);
+	assert(bap_config_qos(data, 1, 0, 0, 10000, 0, 2, 4096, 2, 10, 30000) == 0);
+
+	assert(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, pair) == 0);
+	pid = fork();
+	assert(pid >= 0);
+	if (pid == 0) {
+		close(pair[0]);
+		audio_peer(pair[1]);
+		close(pair[1]);
+		_exit(0);
+	}
+	close(pair[1]);
+	session.fd = pair[0];
+	session.notification = audio_response;
+	session.notification_arg = &audio;
+	size_t len = bap_config_codec(data, 1, 8, 1, 80, 2);
+	assert(len == 24 && audio_control(&session, &audio, data, len) && audio.owned[1]);
+	uint8_t release[] = {8, 1, 1};
+	assert(audio_control(&session, &audio, release, sizeof(release)) && !audio.owned[1]);
+	close(pair[0]);
+	assert(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	puts("LE Audio PACS, LC3 codec/QoS framing and ASCS notification correlation passed");
+}
+
 int
-main(void)
+main(int argc, char **argv)
 {
 	struct att_session session = { .mtu = 23, .timeout = 2 };
 	uint8_t value[ATT_VALUE_MAX], oversized[24] = { 0x0b };
 	pid_t pid;
 	int fd[2], status;
 
+	if (argc == 2 && strcmp(argv[1], "--audio") == 0) {
+		test_audio();
+		return (0);
+	}
+	if (argc == 2 && strcmp(argv[1], "--native-input") == 0) {
+		alarm(35);
+		hogp_native_test();
+		return (0);
+	}
+	assert(argc == 1);
 	server_test();
 	alarm(20);
 	bond_test();

@@ -77,6 +77,10 @@ test_channels(void)
 	    .freq1_offset = 750, .s1g_primary_2mhz = true };
 	CHECK(cfg80211_chandef_valid(&cd));
 	CHECK(cfg80211_s1g_get_primary_sibling(&wiphy, &cd) == &channels[0]);
+	CHECK(!cfg80211_chandef_usable(&wiphy, &cd, 0));
+	band.s1g_cap.s1g = true;
+	CHECK(!cfg80211_chandef_usable(&wiphy, &cd, 0));
+	band.s1g_cap.cap[0] = 0x40; /* Supported channel widths up to 4 MHz. */
 	CHECK(cfg80211_chandef_usable(&wiphy, &cd, 0));
 	CHECK(linuxkpi_cfg80211_s1g_chandef(&wiphy, s1g, sizeof(s1g), 1, 0, &other));
 	CHECK(cfg80211_chandef_identical(&cd, &other));

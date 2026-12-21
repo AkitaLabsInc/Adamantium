@@ -3,7 +3,8 @@ SUBDIR = \
 	hidbus \
 	hidmap \
 	hidquirk \
-	hidraw
+	hidraw \
+	vhid
 
 SUBDIR += \
 	appleir \

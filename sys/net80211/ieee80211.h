@@ -1316,6 +1316,8 @@ struct ieee80211_he_mcs_nss_supp {
 /* XXX this should only be internal. */
 struct net80211_he_cap {
 	bool					has_he;
+	bool					has_he6;
+	uint16_t				he6_cap;	/* wire order */
 	struct ieee80211_he_cap_elem		he_cap_elem;
 	struct ieee80211_he_mcs_nss_supp	he_mcs_nss_supp;
 	uint8_t					ppe_thres[IEEE80211_HE_CAP_PPE_THRES_MAX];
@@ -1944,6 +1946,7 @@ struct ieee80211_csa_ie {
 
 #define	IEEE80211_AUTH_ALG_OPEN		0x0000
 #define	IEEE80211_AUTH_ALG_SHARED	0x0001
+#define	IEEE80211_AUTH_ALG_SAE		0x0003
 #define	IEEE80211_AUTH_ALG_LEAP		0x0080
 
 enum {

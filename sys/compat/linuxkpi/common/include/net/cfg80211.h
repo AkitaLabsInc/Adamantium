@@ -2177,10 +2177,11 @@ cfg80211_get_ies_channel_number(const uint8_t *ie, size_t len,
 		return (linuxkpi_cfg80211_he_6ghz_channel(ie, len));
 	case NL80211_BAND_S1GHZ: {
 		struct net80211_s1g_operation op;
+		struct net80211_s1g_beacon beacon = {0};
 
-		elem = cfg80211_find_elem(IEEE80211_ELEMID_SIG_OP, ie, len);
-		if (elem != NULL && ieee80211_parse_s1g_oper((const uint8_t *)elem,
-		    elem->datalen + 2, &op))
+		if (ie != NULL && ieee80211_parse_s1g_ies(ie, len, &beacon) &&
+		    beacon.operation != NULL &&
+		    ieee80211_parse_s1g_oper(beacon.operation, beacon.operation[1] + 2, &op))
 			return (op.primary_1mhz);
 		break;
 	}
@@ -2350,8 +2351,10 @@ static inline uint16_t
 ieee80211_get_he_6ghz_capa(const struct ieee80211_supported_band *sband,
     enum nl80211_iftype iftype)
 {
-	TODO();
-	return (0);
+	const struct ieee80211_sband_iftype_data *data;
+
+	data = sband != NULL ? ieee80211_get_sband_iftype_data(sband, iftype) : NULL;
+	return (data != NULL && data->he_cap.has_he ? data->he_6ghz_capa.capa : 0);
 }
 
 static __inline ssize_t

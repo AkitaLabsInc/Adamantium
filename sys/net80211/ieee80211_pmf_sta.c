@@ -63,6 +63,9 @@ ieee80211_pmf_associate(struct ieee80211_node *ni)
 		return (false);
 	}
 	IEEE80211_UNLOCK(ni->ni_ic);
+	if (IEEE80211_IS_CHAN_6GHZ(ni->ni_chan) &&
+	    !ieee80211_pmf_6ghz_match(&local, &peer))
+		return (false);
 	negotiated = (local.caps & peer.caps & RSN_CAP_MFP_CAPABLE) != 0;
 	if (((local.caps | peer.caps) & RSN_CAP_MFP_REQUIRED) != 0 && !negotiated)
 		return (false);

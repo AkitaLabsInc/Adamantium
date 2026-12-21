@@ -2710,7 +2710,7 @@ ieee80211_send_mgmt(struct ieee80211_node *ni, int type, int arg)
 	struct ieee80211_bpf_params params;
 	struct mbuf *m;
 	uint8_t *frm;
-	uint8_t he_ie[IEEE80211_HE_CAP_IE_MAX];
+	uint8_t he_ie[IEEE80211_HE_ASSOC_IE_MAX];
 	uint8_t eht_ie[IEEE80211_EHT_CAP_IE_MAX];
 	size_t he_len, eht_len;
 	uint16_t capinfo;
@@ -2832,10 +2832,12 @@ ieee80211_send_mgmt(struct ieee80211_node *ni, int type, int arg)
 		 */
 		he_len = 0;
 		eht_len = 0;
-		(void)ieee80211_he_prepare_request(ni, he_ie,
-		    sizeof(he_ie), &he_len);
+		ret = ieee80211_he_prepare_request(ni, he_ie, sizeof(he_ie), &he_len);
+		if (IEEE80211_IS_CHAN_6GHZ(ni->ni_chan) && ret != 0)
+			senderr(ret, is_tx_badstate);
 		if (he_len != 0)
 			(void)ieee80211_eht_prepare_request(ni, eht_ie, sizeof(eht_ie), &eht_len);
+		ret = 0;
 		m = ieee80211_getmgtframe(&frm,
 			 ic->ic_headroom + sizeof(struct ieee80211_frame),
 			 sizeof(uint16_t)

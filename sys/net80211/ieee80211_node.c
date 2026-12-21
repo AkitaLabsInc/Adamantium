@@ -807,7 +807,7 @@ ieee80211_sync_curchan(struct ieee80211com *ic)
 void
 ieee80211_setupcurchan(struct ieee80211com *ic, struct ieee80211_channel *c)
 {
-	if (ic->ic_htcaps & IEEE80211_HTC_HT) {
+	if (!IEEE80211_IS_CHAN_6GHZ(c) && (ic->ic_htcaps & IEEE80211_HTC_HT)) {
 		int flags = gethtadjustflags(ic);
 		/*
 		 * Check for channel promotion required to support the
@@ -825,7 +825,7 @@ ieee80211_setupcurchan(struct ieee80211com *ic, struct ieee80211_channel *c)
 	 * based on what HT has done; it may further promote the
 	 * channel to VHT80 or above.
 	 */
-	if (ic->ic_vht_cap.vht_cap_info != 0) {
+	if (!IEEE80211_IS_CHAN_6GHZ(c) && ic->ic_vht_cap.vht_cap_info != 0) {
 		int flags = getvhtadjustflags(ic);
 		if (flags > ieee80211_vhtchanflags(c))
 			c = ieee80211_vht_adjust_channel(ic, c, flags);
@@ -880,7 +880,9 @@ ieee80211_sta_join1(struct ieee80211_node *selbs)
 	/* XXX We'll not be in RUN anymore as iv_state got updated already? */
 	canreassoc = (obss != NULL &&
 		vap->iv_state == IEEE80211_S_RUN &&
-		IEEE80211_ADDR_EQ(obss->ni_macaddr, selbs->ni_macaddr));
+		IEEE80211_ADDR_EQ(obss->ni_macaddr, selbs->ni_macaddr) &&
+		(selbs->ni_flags & IEEE80211_NODE_SAE) == 0 &&
+		!IEEE80211_IS_CHAN_6GHZ(selbs->ni_chan));
 	if (obss != NULL) {
 		struct ieee80211_node_table *nt = obss->ni_table;
 
@@ -936,22 +938,80 @@ ieee80211_sta_join1(struct ieee80211_node *selbs)
 	return 1;
 }
 
+/* A unique, complete RSN Extension element advertising SAE hash-to-element. */
+static bool
+rsnxe_h2e(const uint8_t *ies, size_t len)
+{
+	bool present = false;
+
+	while (len >= 2) {
+		size_t size = (size_t)ies[1] + 2;
+
+		if (size > len)
+			return (false);
+		if (ies[0] == IEEE80211_ELEMID_RSN_EXT) {
+			if (present || size < 3 || (ies[2] & 15) + 3 != size ||
+			    (ies[2] & (1U << 5)) == 0)
+				return (false);
+			present = true;
+		}
+		ies += size;
+		len -= size;
+	}
+	return (present && len == 0);
+}
+
 int
 ieee80211_sta_join(struct ieee80211vap *vap, struct ieee80211_channel *chan,
 	const struct ieee80211_scan_entry *se)
 {
 	struct ieee80211com *ic = vap->iv_ic;
 	struct ieee80211_node *ni;
-	bool do_ht;
+	struct ieee80211_pmf_rsn local = {0}, peer = {0};
+	bool do_ht, sae = false, local_h2e = false;
+	bool band6 = IEEE80211_IS_CHAN_6GHZ(chan);
+	const uint8_t *rsn;
 
-	if (IEEE80211_IS_CHAN_6GHZ(chan))
+	if (band6 && ieee80211_he_6ghz_admit(vap, chan, &se->se_ies) != 0)
 		return (0);
+	if (vap->iv_opmode == IEEE80211_M_STA) {
+		IEEE80211_LOCK(ic);
+		rsn = vap->iv_rsn_ie;
+		if (rsn != NULL)
+			(void)ieee80211_pmf_parse_rsn(rsn, rsn[1] + 2, &local);
+		sae = vap->iv_sae_auth;
+		if (band6 && vap->iv_appie_assocreq != NULL)
+			local_h2e = rsnxe_h2e(vap->iv_appie_assocreq->ie_data,
+			    vap->iv_appie_assocreq->ie_len);
+		IEEE80211_UNLOCK(ic);
+		rsn = se->se_ies.rsn_ie;
+		if (rsn != NULL)
+			(void)ieee80211_pmf_parse_rsn(rsn, rsn[1] + 2, &peer);
+		if (band6 && (!ieee80211_pmf_6ghz_match(&local, &peer) ||
+		    (local.akm_mask != IEEE80211_KEYMGMT_RSN_SAE &&
+		    local.akm_mask != IEEE80211_KEYMGMT_RSN_802_1X_SHA256) ||
+		    (local.akm_mask == IEEE80211_KEYMGMT_RSN_SAE &&
+		    (!ic->ic_sta_sae || !local_h2e ||
+		    !rsnxe_h2e(se->se_ies.data, se->se_ies.len)))))
+			return (0);
+		if (sae || (local.akm_mask & IEEE80211_KEYMGMT_RSN_SAE) != 0) {
+			if (!ic->ic_sta_sae || local.akm_mask != IEEE80211_KEYMGMT_RSN_SAE ||
+			    rsn == NULL ||
+			    (peer.akm_mask & IEEE80211_KEYMGMT_RSN_SAE) == 0 ||
+			    (local.caps & peer.caps & RSN_CAP_MFP_CAPABLE) == 0 ||
+			    !local.secure_pairwise || (!sae && local.pmkid_count == 0) ||
+			    vap->iv_roaming != IEEE80211_ROAMING_MANUAL)
+				return (0);
+		}
+	}
 	ni = ieee80211_alloc_node(&ic->ic_sta, vap, se->se_macaddr,
 	    __func__, __LINE__);
 	if (ni == NULL) {
 		/* XXX msg */
 		return 0;
 	}
+	if (sae)
+		ni->ni_flags |= IEEE80211_NODE_SAE;
 
 	/*
 	 * Expand scan state into node's format.
@@ -1001,6 +1061,9 @@ ieee80211_sta_join(struct ieee80211vap *vap, struct ieee80211_channel *chan,
 		/* XXX parse BSSLOAD IE */
 		/* XXX parse TXPWRENV IE */
 		/* XXX parse APCHANREP IE */
+	} else if (band6 || sae) {
+		ieee80211_free_node(ni);
+		return (0);
 	}
 
 	vap->iv_dtim_period = se->se_dtimperiod;
@@ -1021,7 +1084,7 @@ ieee80211_sta_join(struct ieee80211vap *vap, struct ieee80211_channel *chan,
 	 * to setup the HT state is here.
 	 */
 	do_ht = false;
-	if (ni->ni_ies.htinfo_ie != NULL &&
+	if (!band6 && ni->ni_ies.htinfo_ie != NULL &&
 	    ni->ni_ies.htcap_ie != NULL &&
 	    vap->iv_flags_ht & IEEE80211_FHT_HT) {
 		ieee80211_ht_node_init(ni);

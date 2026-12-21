@@ -165,6 +165,25 @@ main(void)
 	disk->fail_at = 0;
 	source->chunks[0].phys_addr = source->segments[0].paddr;
 	assert(hibernate_image_write(&io, source, read_memory, NULL, scratch, sizeof(scratch)) == EINVAL);
+
+	/* Version 2 commits bind a prearmed transaction to exactly this image. */
+	source->chunks[0].phys_addr = 0x300000;
+	memset(source->transaction, 0x5a, sizeof(source->transaction));
+	assert(hibernate_image_write(&io, source, read_memory, NULL, scratch, sizeof(scratch)) == 0);
+	assert(hibernate_image_verify(&io, result, scratch, sizeof(scratch)) == 0);
+	assert(memcmp(result->transaction, source->transaction, sizeof(source->transaction)) == 0);
+	struct hibernate_image_commit commit;
+	memcpy(&commit, disk->data, sizeof(commit));
+	assert(commit.version == HIBERNATE_IMAGE_TRANSACTION_VERSION);
+	disk->data[offsetof(struct hibernate_image_commit, transaction)] ^= 1;
+	assert(hibernate_image_verify(&io, result, scratch, sizeof(scratch)) == EIO);
+	disk->data[offsetof(struct hibernate_image_commit, transaction)] ^= 1;
+	assert(hibernate_image_verify(&io, result, scratch, sizeof(scratch)) == 0);
+	result->transaction[0] ^= 1;
+	assert(hibernate_image_consume(&io, result, scratch, sizeof(scratch)) == EINVAL);
+	result->transaction[0] ^= 1;
+	assert(hibernate_image_consume(&io, result, scratch, sizeof(scratch)) == 0);
+	assert(hibernate_image_verify(&io, result, scratch, sizeof(scratch)) == EINVAL);
 	free(disk);
 	free(source);
 	free(result);

@@ -35,6 +35,8 @@
 #ifndef _NETGRAPH_HCI_VAR_H_
 #define _NETGRAPH_HCI_VAR_H_
 
+#include <netgraph/bluetooth/include/ng_hci_iso.h>
+
 /* MALLOC decalation */
 #ifdef NG_SEPARATE_MALLOC
 MALLOC_DECLARE(M_NETGRAPH_HCI);
@@ -148,6 +150,7 @@ typedef struct ng_hci_unit {
 #define NG_HCI_STAT_RESET(s)		bzero(&(s), sizeof((s)))
 
 	ng_hci_unit_buff_t		buffer;         /* buffer info */
+	struct ng_hci_iso_state		iso_state;      /* LE ISO streams and credits */
 
 	struct callout			cmd_timo;       /* command timeout */
 	ng_bt_mbufq_t			cmdq;           /* command queue */
@@ -156,6 +159,7 @@ typedef struct ng_hci_unit {
 	hook_p				drv;            /* driver hook */
 	hook_p				acl;            /* upstream hook */
 	hook_p				sco;            /* upstream hook */
+	hook_p				iso;            /* LE ISO packet hook */
 	hook_p				raw;            /* upstream hook */
 
 	LIST_HEAD(, ng_hci_unit_con)	con_list;       /* connections */

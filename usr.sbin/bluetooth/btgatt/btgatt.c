@@ -5,10 +5,14 @@
 #include <sys/param.h>
 #include <sys/socket.h>
 #include <sys/endian.h>
+#include <sys/ioctl.h>
+
+#include <dev/hid/vhid.h>
 
 #include <ctype.h>
 #include <err.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
 #include <signal.h>
@@ -24,6 +28,7 @@
 #include <bluetooth.h>
 #include "bond.h"
 #include "gatt_server.h"
+#include "bap.h"
 
 #define ATT_MTU_MIN 23
 #define ATT_MTU_MAX 517
@@ -49,6 +54,8 @@
 struct hogp_report {
 	uint16_t service, handle, cccd, previous;
 	uint8_t id;
+	int input_fd;
+	uint16_t input_size;
 };
 
 struct att_session {
@@ -59,6 +66,9 @@ struct att_session {
 	uint16_t subscribed_events;
 	const struct hogp_report *reports;
 	size_t nreports;
+	int input_error;
+	void (*notification)(void *, uint16_t, const uint8_t *, size_t);
+	void *notification_arg;
 };
 
 static volatile sig_atomic_t stop_requested;
@@ -68,7 +78,7 @@ usage(void)
 {
 	fprintf(stderr, "usage: btgatt [-e] [-r] [-a local-address] [-m mtu] [-t seconds] [-n node] [-b] [-j] "
 	    "remote-address services|characteristics [start end]|descriptors [start end]|"
-	    "read handle|write handle hex|subscribe handle cccd notify|indicate [seconds]|pair|forget|serve [hex]|hid [seconds]\n");
+	    "read handle|write handle hex|subscribe handle cccd notify|indicate [seconds]|pair|forget|serve [hex]|hid [seconds]|hid-input [seconds]|audio-info|audio-session\n");
 	exit(1);
 }
 
@@ -182,15 +192,42 @@ receive_pdu(struct att_session *s, uint8_t response[ATT_MTU_MAX],
 }
 
 static void
-emit_event(const struct att_session *s, uint16_t handle, bool indication,
+emit_event(struct att_session *s, uint16_t handle, bool indication,
     const uint8_t *value, size_t len)
 {
+	if (s->notification != NULL)
+		s->notification(s->notification_arg, handle, value, len);
 	if (s->reports != NULL) {
 		for (size_t i = 0; i < s->nreports; i++) {
 			const struct hogp_report *report = &s->reports[i];
 
 			if (report->handle != handle || indication)
 				continue;
+			if (report->input_fd >= 0) {
+				uint8_t packet[VHID_MAX_REPORT];
+				size_t prefix = report->id != 0;
+				ssize_t written;
+
+				if (len != report->input_size || len > sizeof(packet) - prefix) {
+					s->input_error = EMSGSIZE;
+					stop_requested = 1;
+					return;
+				}
+				if (prefix != 0)
+					packet[0] = report->id;
+				memcpy(packet + prefix, value, len);
+				do {
+					written = write(report->input_fd, packet, len + prefix);
+				} while (written < 0 && errno == EINTR && !stop_requested);
+				if (written < 0 && errno == EINTR && stop_requested)
+					return;
+				if (written < 0 || (size_t)written != len + prefix) {
+					s->input_error = written < 0 ? errno : EIO;
+					stop_requested = 1;
+					return;
+				}
+				break;
+			}
 			printf("hid-report 0x%04x %u ", report->service, report->id);
 			for (size_t j = 0; j < len; j++)
 				printf("%02x", value[j]);
@@ -630,13 +667,13 @@ struct hogp_services {
 	size_t count;
 };
 
-struct hogp_characteristic {
+struct gatt_characteristic {
 	uint16_t declaration, value, uuid;
 	uint8_t properties;
 };
 
-struct hogp_characteristics {
-	struct hogp_characteristic entries[HOGP_MAX_CHARACTERISTICS];
+struct gatt_characteristics {
+	struct gatt_characteristic entries[HOGP_MAX_CHARACTERISTICS];
 	size_t count;
 };
 
@@ -672,14 +709,14 @@ hogp_service(void *arg, uint16_t start, uint16_t end, uint8_t properties __unuse
 }
 
 static void
-hogp_characteristic(void *arg, uint16_t declaration, uint16_t value, uint8_t properties,
+collect_characteristic(void *arg, uint16_t declaration, uint16_t value, uint8_t properties,
     const uint8_t *uuid, size_t length)
 {
-	struct hogp_characteristics *chars = arg;
+	struct gatt_characteristics *chars = arg;
 
 	if (chars->count == nitems(chars->entries))
 		errx(1, "too many HID characteristics");
-	chars->entries[chars->count++] = (struct hogp_characteristic){
+	chars->entries[chars->count++] = (struct gatt_characteristic){
 	    declaration, value, uuid16(uuid, length), properties };
 }
 
@@ -705,7 +742,7 @@ hogp_descriptor(void *arg, uint16_t handle, const uint8_t *uuid, size_t length)
 }
 
 static void
-hogp_report_mode(struct att_session *s, const struct hogp_characteristic *ch)
+hogp_report_mode(struct att_session *s, const struct gatt_characteristic *ch)
 {
 	uint8_t value[ATT_VALUE_MAX], pdu[4] = { 0x52, 0, 0, 1 };
 
@@ -721,8 +758,29 @@ hogp_report_mode(struct att_session *s, const struct hogp_characteristic *ch)
 		errx(1, "HID device did not enter Report Protocol Mode");
 }
 
+static int
+hogp_open_input(const char *identity, uint16_t service, const uint8_t *map, size_t length)
+{
+	struct vhid_create create = {0};
+	int fd;
+
+	if (length > sizeof(create.descriptor))
+		errx(1, "HID Report Map exceeds the native input transport limit");
+	create.descriptor_length = length;
+	memcpy(create.descriptor, map, length);
+	snprintf(create.name, sizeof(create.name), "Bluetooth LE HID %s", identity);
+	snprintf(create.serial, sizeof(create.serial), "%s-%04x", identity, service);
+	fd = open("/dev/vhid", O_WRONLY | O_CLOEXEC);
+	if (fd < 0)
+		err(1, "open /dev/vhid");
+	if (ioctl(fd, VHID_CREATE, &create) != 0)
+		err(1, "create native HID input device");
+	return (fd);
+}
+
 static size_t
-hogp_discover(struct att_session *s, struct hogp_report reports[HOGP_MAX_REPORTS])
+hogp_discover(struct att_session *s, struct hogp_report reports[HOGP_MAX_REPORTS],
+    const char *input_identity)
 {
 	struct hogp_services services = {0};
 	uint8_t value[ATT_VALUE_MAX];
@@ -733,12 +791,14 @@ hogp_discover(struct att_session *s, struct hogp_report reports[HOGP_MAX_REPORTS
 		errx(1, "no HID-over-GATT service found");
 	for (size_t i = 0; i < services.count; i++) {
 		const struct hogp_service_range *range = &services.ranges[i];
-		struct hogp_characteristics chars = {0};
+		struct gatt_characteristics chars = {0};
 		uint16_t map = 0;
+		int input_fd = -1;
+		size_t first_report = count;
 
-		walk_declarations(s, false, range->start, range->end, hogp_characteristic, &chars);
+		walk_declarations(s, false, range->start, range->end, collect_characteristic, &chars);
 		for (size_t j = 0; j < chars.count; j++) {
-			const struct hogp_characteristic *ch = &chars.entries[j];
+			const struct gatt_characteristic *ch = &chars.entries[j];
 
 			if (ch->uuid == GATT_HID_REPORT_MAP) {
 				if (map != 0)
@@ -749,12 +809,16 @@ hogp_discover(struct att_session *s, struct hogp_report reports[HOGP_MAX_REPORTS
 		}
 		if (map == 0 || (length = read_attribute(s, map, value)) == 0)
 			errx(1, "missing HID Report Map");
-		printf("hid-report-map 0x%04x ", range->start);
-		for (size_t j = 0; j < length; j++)
-			printf("%02x", value[j]);
-		putchar('\n');
+		if (input_identity != NULL)
+			input_fd = hogp_open_input(input_identity, range->start, value, length);
+		else {
+			printf("hid-report-map 0x%04x ", range->start);
+			for (size_t j = 0; j < length; j++)
+				printf("%02x", value[j]);
+			putchar('\n');
+		}
 		for (size_t j = 0; j < chars.count; j++) {
-			const struct hogp_characteristic *ch = &chars.entries[j];
+			const struct gatt_characteristic *ch = &chars.entries[j];
 			struct hogp_descriptors desc = {0};
 			uint16_t end = j + 1 == chars.count ? range->end : chars.entries[j + 1].declaration - 1;
 
@@ -772,8 +836,31 @@ hogp_discover(struct att_session *s, struct hogp_report reports[HOGP_MAX_REPORTS
 			for (size_t k = 0; k < count; k++)
 				if (reports[k].service == range->start && reports[k].id == value[0])
 					errx(1, "duplicate HID input report identifier");
+			struct vhid_input_size input = { .report_id = value[0] };
+
+			if (input_fd >= 0 && ioctl(input_fd, VHID_GET_INPUT_SIZE, &input) != 0)
+				err(1, "HID Report Reference absent from Report Map");
 			reports[count++] = (struct hogp_report){ .service = range->start,
-			    .handle = ch->value, .cccd = desc.cccd, .id = value[0] };
+			    .handle = ch->value, .cccd = desc.cccd, .id = value[0],
+			    .input_fd = input_fd, .input_size = input.size };
+		}
+		if (input_fd >= 0) {
+			/* Every input report defined by the Report Map must have a
+			 * corresponding GATT Report characteristic. */
+			for (unsigned int id = 0; id <= UINT8_MAX; id++) {
+				struct vhid_input_size input = { .report_id = id };
+				bool found = false;
+
+				if (ioctl(input_fd, VHID_GET_INPUT_SIZE, &input) != 0) {
+					if (errno != ENOENT)
+						err(1, "query native HID input report");
+					continue;
+				}
+				for (size_t j = first_report; j < count; j++)
+					found |= reports[j].id == id;
+				if (!found)
+					errx(1, "missing GATT characteristic for HID input report %u", id);
+			}
 		}
 	}
 	fflush(stdout);
@@ -783,7 +870,7 @@ hogp_discover(struct att_session *s, struct hogp_report reports[HOGP_MAX_REPORTS
 }
 
 static void
-hogp_capture(struct att_session *s, unsigned int seconds)
+hogp_capture(struct att_session *s, unsigned int seconds, const char *input_identity)
 {
 	struct hogp_report reports[HOGP_MAX_REPORTS];
 	struct sigaction action = { .sa_handler = stop_subscription }, oldint, oldterm;
@@ -792,7 +879,7 @@ hogp_capture(struct att_session *s, unsigned int seconds)
 	size_t count, length, configured = 0;
 	int64_t deadline;
 
-	count = hogp_discover(s, reports);
+	count = hogp_discover(s, reports, input_identity);
 	for (size_t i = 0; i < count; i++)
 		reports[i].previous = read_cccd(s, reports[i].cccd);
 	stop_requested = 0;
@@ -801,6 +888,7 @@ hogp_capture(struct att_session *s, unsigned int seconds)
 		err(1, "install HID subscription signal handler");
 	s->reports = reports;
 	s->nreports = count;
+	s->input_error = 0;
 	while (configured < count && !stop_requested) {
 		struct hogp_report *report = &reports[configured];
 
@@ -834,10 +922,310 @@ hogp_capture(struct att_session *s, unsigned int seconds)
 	}
 	sigaction(SIGINT, &oldint, NULL);
 	sigaction(SIGTERM, &oldterm, NULL);
+	for (size_t i = 0; i < count; i++)
+		if (reports[i].input_fd >= 0 &&
+		    (i == 0 || reports[i].service != reports[i - 1].service))
+			close(reports[i].input_fd);
 	if (restore_status != 0)
 		errx(1, "HID subscription restoration failed (0x%02x)", restore_status);
 	if (status != 0)
 		errx(1, "HID subscription failed (0x%02x)", status);
+	if (s->input_error != 0)
+		errc(1, s->input_error, "HID input report");
+}
+
+struct audio_services {
+	uint16_t pacs_start, pacs_end, ascs_start, ascs_end;
+};
+
+struct audio_session {
+	uint16_t control, cccd;
+	uint8_t ases[256], owned[256];
+	uint8_t expected_opcode, expected_ase, result, reason;
+	bool waiting, done;
+};
+
+static void
+audio_service(void *arg, uint16_t start, uint16_t end, uint8_t properties __unused,
+    const uint8_t *uuid, size_t length)
+{
+	struct audio_services *services = arg;
+
+	switch (uuid16(uuid, length)) {
+	case BAP_PACS:
+		if (services->pacs_start != 0)
+			errx(1, "duplicate PACS");
+		services->pacs_start = start;
+		services->pacs_end = end;
+		break;
+	case BAP_ASCS:
+		if (services->ascs_start != 0)
+			errx(1, "duplicate ASCS");
+		services->ascs_start = start;
+		services->ascs_end = end;
+		break;
+	}
+}
+
+static void
+audio_pac(const void *arg, const uint8_t *codec, const struct bap_lc3_capability *cap)
+{
+	printf("%s codec=%#x", (const char *)arg, codec[0]);
+	if (cap != NULL)
+		printf(" LC3 frequencies=%#x durations=%#x channels=%#x octets=%u-%u frames=%u",
+		    cap->frequency_mask, cap->duration_mask, cap->channel_mask,
+		    cap->min_octets, cap->max_octets, cap->max_frames);
+	putchar('\n');
+}
+
+static void
+audio_discover(struct att_session *s, struct audio_session *audio)
+{
+	struct audio_services services = {0};
+	struct gatt_characteristics chars = {0};
+	uint8_t value[ATT_VALUE_MAX];
+	size_t length;
+
+	walk_declarations(s, true, 1, UINT16_MAX, audio_service, &services);
+	if (!services.pacs_start || !services.ascs_start)
+		errx(1, "LE Audio PACS and ASCS are required");
+	walk_declarations(s, false, services.pacs_start, services.pacs_end,
+	    collect_characteristic, &chars);
+	for (size_t i = 0; i < chars.count; i++) {
+		const struct gatt_characteristic *ch = &chars.entries[i];
+
+		if (ch->uuid != BAP_SINK_PAC && ch->uuid != BAP_SOURCE_PAC)
+			continue;
+		length = read_attribute(s, ch->value, value);
+		if (!bap_parse_pacs(value, length, NULL, NULL) ||
+		    !bap_parse_pacs(value, length, audio_pac,
+		    ch->uuid == BAP_SINK_PAC ? "sink" : "source"))
+			errx(1, "invalid Published Audio Capabilities record");
+	}
+	chars.count = 0;
+	walk_declarations(s, false, services.ascs_start, services.ascs_end,
+	    collect_characteristic, &chars);
+	for (size_t i = 0; i < chars.count; i++) {
+		const struct gatt_characteristic *ch = &chars.entries[i];
+
+		if (ch->uuid == BAP_CONTROL_POINT) {
+			struct hogp_descriptors descriptors = {0};
+			uint16_t last = i + 1 < chars.count ?
+			    chars.entries[i + 1].declaration - 1 : services.ascs_end;
+
+			if (audio->control != 0 || ch->value >= last ||
+			    (ch->properties & 0x18) != 0x18)
+				errx(1, "invalid ASE Control Point");
+			walk_descriptors(s, ch->value + 1, last, hogp_descriptor, &descriptors);
+			audio->control = ch->value;
+			audio->cccd = descriptors.cccd;
+		} else if (ch->uuid == BAP_SINK_ASE || ch->uuid == BAP_SOURCE_ASE) {
+			length = read_attribute(s, ch->value, value);
+			if (length < 2 || value[0] == 0 || value[1] > 6 ||
+			    audio->ases[value[0]] != 0)
+				errx(1, "invalid Audio Stream Endpoint");
+			audio->ases[value[0]] = ch->uuid == BAP_SINK_ASE ? 1 : 2;
+			printf("ASE %u %s state=%u handle=%#x\n", value[0],
+			    ch->uuid == BAP_SINK_ASE ? "sink" : "source", value[1], ch->value);
+		}
+	}
+	if (audio->control == 0 || audio->cccd == 0)
+		errx(1, "ASE Control Point notification is unavailable");
+}
+
+static void
+audio_response(void *arg, uint16_t handle, const uint8_t *data, size_t len)
+{
+	struct audio_session *audio = arg;
+
+	if (handle != audio->control || !audio->waiting)
+		return;
+	if (len < 5 || data[0] != audio->expected_opcode ||
+	    (data[1] != 1 && data[1] != 0xff) || len != 5 ||
+	    (data[1] == 1 && data[2] != audio->expected_ase)) {
+		audio->result = 0xff;
+	} else {
+		audio->result = data[3];
+		audio->reason = data[4];
+	}
+	audio->done = true;
+}
+
+static bool
+audio_control(struct att_session *s, struct audio_session *audio, uint8_t *pdu,
+    size_t len)
+{
+	uint8_t response[ATT_MTU_MAX], status;
+	int64_t deadline;
+	size_t n;
+
+	if (len < 3 || audio->ases[pdu[2]] == 0 || len > s->mtu - 3)
+		return (false);
+	audio->expected_opcode = pdu[0];
+	audio->expected_ase = pdu[2];
+	audio->done = false;
+	audio->waiting = true;
+	audio->result = audio->reason = 0xff;
+	status = write_attribute_status(s, audio->control, pdu, len);
+	deadline = now_ms() + s->timeout * 1000LL;
+	while (status == 0 && !audio->done) {
+		n = receive_pdu(s, response, deadline, true);
+		if (n == 0 || !handle_event(s, response, n, deadline))
+			break;
+	}
+	audio->waiting = false;
+	if (!audio->done || audio->result != 0 || status != 0) {
+		fprintf(stderr, "ASCS opcode %#x ASE %u ATT=%#x response=%#x reason=%#x\n",
+		    pdu[0], pdu[2], status, audio->result, audio->reason);
+		return (false);
+	}
+	if (pdu[0] == 1)
+		audio->owned[pdu[2]] = 1;
+	else if (pdu[0] == 8)
+		audio->owned[pdu[2]] = 0;
+	printf("ASCS opcode %#x ASE %u accepted\n", pdu[0], pdu[2]);
+	fflush(stdout);
+	return (true);
+}
+
+static bool
+audio_number(const char *arg, uint32_t limit, uint32_t *value)
+{
+	char *end;
+	unsigned long n;
+
+	errno = 0;
+	n = strtoul(arg, &end, 0);
+	if (arg[0] == '-' || end == arg || *end != '\0' || errno != 0 || n > limit)
+		return (false);
+	*value = n;
+	return (true);
+}
+
+static size_t
+audio_command(char *line, uint8_t *pdu)
+{
+	char *word, *save, *cmd;
+	uint32_t arg[10];
+	size_t n = 0;
+
+	cmd = strtok_r(line, " \t\r\n", &save);
+	if (cmd == NULL)
+		return (0);
+	while ((word = strtok_r(NULL, " \t\r\n", &save)) != NULL) {
+		if (n == nitems(arg) || !audio_number(word, 0xffffff, &arg[n]))
+			return (0);
+		n++;
+	}
+	if (n == 0 || arg[0] == 0 || arg[0] > UINT8_MAX)
+		return (0);
+	if (strcmp(cmd, "codec") == 0 && n == 5 && arg[1] <= 13 &&
+	    arg[2] <= 1 && arg[3] <= 400 && arg[4] <= 3)
+		return (bap_config_codec(pdu, arg[0], arg[1], arg[2], arg[3], arg[4]));
+	if (strcmp(cmd, "qos") == 0 && n == 10 && arg[1] <= 0xef && arg[2] <= 0xef &&
+	    arg[4] <= 1 && arg[5] <= 3 && arg[6] <= 0xfff && arg[7] <= 15 &&
+	    arg[8] <= 4000)
+		return (bap_config_qos(pdu, arg[0], arg[1], arg[2], arg[3],
+		    arg[4], arg[5], arg[6], arg[7], arg[8], arg[9]));
+	pdu[1] = 1;
+	pdu[2] = arg[0];
+	if (strcmp(cmd, "enable") == 0 && n == 2 && arg[1] <= UINT16_MAX) {
+		pdu[0] = 3;
+		pdu[3] = 4; /* Streaming Audio Context LTV. */
+		pdu[4] = 3;
+		pdu[5] = 2;
+		le16enc(pdu + 6, arg[1]);
+		return (8);
+	}
+	if (n != 1)
+		return (0);
+	if (strcmp(cmd, "start") == 0) pdu[0] = 4;
+	else if (strcmp(cmd, "disable") == 0) pdu[0] = 5;
+	else if (strcmp(cmd, "stop") == 0) pdu[0] = 6;
+	else if (strcmp(cmd, "release") == 0) pdu[0] = 8;
+	else return (0);
+	return (3);
+}
+
+static void
+audio_capture(struct att_session *s, bool interactive)
+{
+	struct audio_session audio = {0};
+	struct sigaction action = { .sa_handler = stop_subscription }, oldint, oldterm;
+	uint8_t value[2], pdu[32], response[ATT_MTU_MAX];
+	char line[256];
+	uint16_t previous;
+	bool failed = false;
+	size_t len;
+
+	audio_discover(s, &audio);
+	if (!interactive)
+		return;
+	previous = read_cccd(s, audio.cccd);
+	s->notification = audio_response;
+	s->notification_arg = &audio;
+	le16enc(value, previous | 1);
+	if (!(previous & 1) && write_attribute_status(s, audio.cccd, value, sizeof(value)) != 0)
+		errx(1, "Cannot subscribe to ASE Control Point");
+	stop_requested = 0;
+	sigemptyset(&action.sa_mask);
+	if (sigaction(SIGINT, &action, &oldint) != 0 || sigaction(SIGTERM, &action, &oldterm) != 0)
+		err(1, "Audio session signal handler");
+	setvbuf(stdin, NULL, _IONBF, 0);
+	puts("ASCS ready (codec, qos, enable, start, disable, stop, release, quit)");
+	fflush(stdout);
+	while (!stop_requested) {
+		struct pollfd pollfds[2] = {
+		    { .fd = STDIN_FILENO, .events = POLLIN },
+		    { .fd = s->fd, .events = POLLIN },
+		};
+		int n = poll(pollfds, nitems(pollfds), 100);
+
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n < 0)
+			err(1, "poll audio session");
+		if (pollfds[1].revents & POLLIN) {
+			int64_t deadline = now_ms() + s->timeout * 1000LL;
+
+			len = receive_pdu(s, response, deadline, true);
+			if (len != 0 && !handle_event(s, response, len, deadline))
+				errx(1, "unexpected ASCS event");
+		} else if (pollfds[1].revents & (POLLHUP | POLLERR))
+			break;
+		if (!(pollfds[0].revents & (POLLIN | POLLHUP)))
+			continue;
+		if (fgets(line, sizeof(line), stdin) == NULL || strcmp(line, "quit\n") == 0)
+			break;
+		if (strchr(line, '\n') == NULL && !feof(stdin)) {
+			fprintf(stderr, "ASCS command too long\n");
+			failed = true;
+			break;
+		}
+		len = audio_command(line, pdu);
+		if (len == 0 || !audio_control(s, &audio, pdu, len)) {
+			fprintf(stderr, "ASCS command failed\n");
+			failed = true;
+			break;
+		}
+	}
+	stop_requested = 0;
+	for (unsigned int i = 1; i <= UINT8_MAX; i++)
+		if (audio.owned[i]) {
+			uint8_t release[] = {8, 1, i};
+
+			if (!audio_control(s, &audio, release, sizeof(release)))
+				failed = true;
+		}
+	le16enc(value, previous);
+	if (!(previous & 1) && write_attribute_status(s, audio.cccd, value, sizeof(value)) != 0)
+		failed = true;
+	s->notification = NULL;
+	s->notification_arg = NULL;
+	sigaction(SIGINT, &oldint, NULL);
+	sigaction(SIGTERM, &oldterm, NULL);
+	if (failed)
+		errx(1, "Audio session failed");
 }
 
 static void
@@ -890,7 +1278,8 @@ main(int argc, char **argv)
 	unsigned int seconds = 0;
 	uint8_t value[ATT_VALUE_MAX];
 	size_t size = 0;
-	bool encrypted = false, services, chars, descriptors, rd, wr, sub, server, hid;
+	bool encrypted = false, services, chars, descriptors, rd, wr, sub, server, hid, hid_input;
+	bool audio_info, audio_session;
 	int ch, bond_fd = -1;
 	const char *node = NULL;
 	bool bond = false, just_works = false;
@@ -949,6 +1338,9 @@ main(int argc, char **argv)
 	sub = strcmp(argv[1], "subscribe") == 0;
 	server = strcmp(argv[1], "serve") == 0;
 	hid = strcmp(argv[1], "hid") == 0;
+	hid_input = strcmp(argv[1], "hid-input") == 0;
+	audio_info = strcmp(argv[1], "audio-info") == 0;
+	audio_session = strcmp(argv[1], "audio-session") == 0;
 	if ((chars || descriptors) && argc == 4) {
 		start = number(argv[2], 1, UINT16_MAX);
 		end = number(argv[3], start, UINT16_MAX);
@@ -972,11 +1364,14 @@ main(int argc, char **argv)
 			usage();
 		if (argc == 3)
 			size = parse_hex(argv[2], value);
-	} else if (hid && (argc == 2 || argc == 3)) {
+	} else if ((hid || hid_input) && (argc == 2 || argc == 3)) {
 		if (!bond)
 			usage();
 		if (argc == 3)
 			seconds = number(argv[2], 1, UINT16_MAX);
+	} else if (audio_info || audio_session) {
+		if (!bond || argc != 2)
+			usage();
 	} else if (!(services || chars || descriptors) || argc != 2)
 		usage();
 	if (bond) {
@@ -988,8 +1383,10 @@ main(int argc, char **argv)
 	connect_att(&session, &remote, source, encrypted, mtu, !server);
 	if (server)
 		serve(&session, value, size);
-	else if (hid)
-		hogp_capture(&session, seconds);
+	else if (hid || hid_input)
+		hogp_capture(&session, seconds, hid_input ? argv[0] : NULL);
+	else if (audio_info || audio_session)
+		audio_capture(&session, audio_session);
 	else if (services || chars)
 		discover(&session, services, start, end);
 	else if (descriptors)

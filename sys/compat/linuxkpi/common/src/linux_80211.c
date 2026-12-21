@@ -744,7 +744,7 @@ lkpi_sta_supp_rates(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 
 static void
 lkpi_sync_chanctx_cw_from_rx_bw(struct ieee80211_hw *hw,
-    struct ieee80211_vif *vif, struct ieee80211_sta *sta)
+    struct ieee80211_vif *vif, struct ieee80211_sta *sta, struct ieee80211_node *ni)
 {
 	struct lkpi_hw *lhw;
 	struct ieee80211_chanctx_conf *chanctx_conf;
@@ -757,6 +757,31 @@ lkpi_sync_chanctx_cw_from_rx_bw(struct ieee80211_hw *hw,
 	    lockdep_is_held(&hw->wiphy->mtx));
 	if (chanctx_conf == NULL)
 		return;
+
+	if (ni->ni_chan != NULL && ni->ni_chan != IEEE80211_CHAN_ANYC &&
+	    IEEE80211_IS_CHAN_6GHZ(ni->ni_chan)) {
+		struct ieee80211_he_state state;
+		struct cfg80211_chan_def def = chanctx_conf->def;
+
+		if (ieee80211_he_get_state(ni, &state) != 0)
+			return;
+		def.width = lkpi_rx_bw_to_cw(sta->deflink.bandwidth);
+		def.center_freq1 = state.eht_negotiated ? state.eht_center_freq :
+		    state.channel6.center_freq;
+		def.center_freq2 = 0;
+		def.punctured = state.eht_negotiated ? state.eht_punctured : 0;
+		changed = IEEE80211_CHANCTX_CHANGE_WIDTH | IEEE80211_CHANCTX_CHANGE_MIN_WIDTH;
+		if (def.punctured != chanctx_conf->def.punctured)
+			changed |= IEEE80211_CHANCTX_CHANGE_PUNCTURING;
+		if (def.width != chanctx_conf->def.width ||
+		    def.center_freq1 != chanctx_conf->def.center_freq1 ||
+		    def.punctured != chanctx_conf->def.punctured) {
+			chanctx_conf->def = chanctx_conf->min_def = def;
+			vif->bss_conf.chanreq.oper = def;
+			lkpi_80211_mo_change_chanctx(hw, chanctx_conf, changed);
+		}
+		return;
+	}
 
 	old_bw = lkpi_cw_to_rx_bw(chanctx_conf->def.width);
 	TRACE_RATES("old_bw %d sta->deflink.bandwidth %d hw->conf.chandef.width %d",
@@ -1060,6 +1085,7 @@ lkpi_sta_sync_he_from_ni(struct ieee80211_sta *sta,
 
 	memset(&sta->deflink.he_cap, 0, sizeof(sta->deflink.he_cap));
 	memset(&sta->deflink.eht_cap, 0, sizeof(sta->deflink.eht_cap));
+	sta->deflink.he_6ghz_capa.capa = 0;
 	if (ieee80211_he_get_state(ni, state) != 0)
 		return;
 	sta->deflink.he_cap.he_cap_elem = state->peer.he_cap_elem;
@@ -1067,7 +1093,30 @@ lkpi_sta_sync_he_from_ni(struct ieee80211_sta *sta,
 	memcpy(sta->deflink.he_cap.ppe_thres, state->peer.ppe_thres,
 	    sizeof(sta->deflink.he_cap.ppe_thres));
 	sta->deflink.he_cap.has_he = true;
-	if (IEEE80211_IS_CHAN_VHT160(ni->ni_chan))
+	if (IEEE80211_IS_CHAN_6GHZ(ni->ni_chan)) {
+		unsigned int width = state->eht_negotiated ? state->eht_width : state->channel6.width;
+
+		uint16_t cap6 = le16toh(state->peer.he6_cap);
+
+		sta->deflink.he_6ghz_capa.capa = state->peer.he6_cap;
+		switch ((cap6 & IEEE80211_HE_6GHZ_CAP_SM_PS) >> 9) {
+		case 0: sta->deflink.smps_mode = IEEE80211_SMPS_STATIC; break;
+		case 1: sta->deflink.smps_mode = IEEE80211_SMPS_DYNAMIC; break;
+		default: sta->deflink.smps_mode = IEEE80211_SMPS_OFF; break;
+		}
+		switch ((cap6 & IEEE80211_HE_6GHZ_CAP_MAX_MPDU_LEN) >> 6) {
+		case 2: sta->deflink.agg.max_amsdu_len = IEEE80211_MAX_MPDU_LEN_VHT_11454; break;
+		case 1: sta->deflink.agg.max_amsdu_len = IEEE80211_MAX_MPDU_LEN_VHT_7991; break;
+		default: sta->deflink.agg.max_amsdu_len = IEEE80211_MAX_MPDU_LEN_VHT_3895; break;
+		}
+		switch (width) {
+		case 320: sta->deflink.bandwidth = IEEE80211_STA_RX_BW_320; break;
+		case 160: sta->deflink.bandwidth = IEEE80211_STA_RX_BW_160; break;
+		case 80: sta->deflink.bandwidth = IEEE80211_STA_RX_BW_80; break;
+		case 40: sta->deflink.bandwidth = IEEE80211_STA_RX_BW_40; break;
+		default: sta->deflink.bandwidth = IEEE80211_STA_RX_BW_20; break;
+		}
+	} else if (IEEE80211_IS_CHAN_VHT160(ni->ni_chan))
 		sta->deflink.bandwidth = IEEE80211_STA_RX_BW_160;
 	else if (IEEE80211_IS_CHAN_VHT80(ni->ni_chan))
 		sta->deflink.bandwidth = IEEE80211_STA_RX_BW_80;
@@ -1127,6 +1176,15 @@ lkpi_sta_sync_from_ni(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	lkpi_sta_sync_vht_from_ni(hw, vif, sta, ni);
 #endif
 	lkpi_sta_sync_he_from_ni(sta, ni);
+	/* Set the actual 6 GHz width and center before applying puncturing. */
+	if (updchnctx && ni->ni_chan != NULL && ni->ni_chan != IEEE80211_CHAN_ANYC &&
+	    IEEE80211_IS_CHAN_6GHZ(ni->ni_chan)) {
+		uint16_t old_punctured = vif->bss_conf.chanreq.oper.punctured;
+
+		lkpi_sync_chanctx_cw_from_rx_bw(hw, vif, sta, ni);
+		if (old_punctured != vif->bss_conf.chanreq.oper.punctured)
+			bss_changed |= BSS_CHANGED_EHT_PUNCTURING;
+	}
 	if (updchnctx)
 		bss_changed |= lkpi_sync_he_bss(hw, vif, ni);
 
@@ -1137,8 +1195,9 @@ lkpi_sta_sync_from_ni(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	 * sta and chanctx.  Thus do not try to update the chanctx
 	 * when called from lkpi_lsta_alloc().
 	 */
-	if (updchnctx)
-		lkpi_sync_chanctx_cw_from_rx_bw(hw, vif, sta);
+	if (updchnctx && ni->ni_chan != NULL && ni->ni_chan != IEEE80211_CHAN_ANYC &&
+	    !IEEE80211_IS_CHAN_6GHZ(ni->ni_chan))
+		lkpi_sync_chanctx_cw_from_rx_bw(hw, vif, sta, ni);
 
 	bss_changed |= lkpi_sta_supp_rates(hw, vif, ni, &rc_changed);
 
@@ -2765,6 +2824,11 @@ lkpi_init_chandef(struct ieee80211com *ic __unused,
 	    (can_ht) ? NL80211_CHAN_HT20 : NL80211_CHAN_NO_HT);
 	chandef->center_freq1 = ieee80211_get_channel_center_freq1(c);
 	chandef->center_freq2 = ieee80211_get_channel_center_freq2(c);
+	if (IEEE80211_IS_CHAN_6GHZ(c)) {
+		chandef->width = NL80211_CHAN_WIDTH_20;
+		chandef->center_freq1 = c->ic_freq;
+		chandef->center_freq2 = 0;
+	}
 
 	IMPROVE("Check ht/vht_cap from band not just chan? See lkpi_sta_sync_from_ni...");
 #ifdef LKPI_80211_HT
@@ -3144,6 +3208,9 @@ lkpi_sta_scan_to_auth(struct ieee80211vap *vap, enum ieee80211_state nstate, int
 	can_ht = false;
 #endif
 	lkpi_init_chandef(vap->iv_ic, &chandef, chan, ni->ni_chan, can_ht);
+	/* The native admission path permits LPI networks exclusively. */
+	vif->bss_conf.power_type = chan->band == NL80211_BAND_6GHZ ?
+	    IEEE80211_REG_LPI_AP : IEEE80211_REG_UNSET_AP;
 	hw->conf.radar_enabled =
 	    ((chan->flags & IEEE80211_CHAN_RADAR) != 0) ? true : false;
 	hw->conf.chandef = chandef;
@@ -7363,7 +7430,8 @@ lkpi_ic_get_hecap(struct ieee80211vap *vap,
 	/* Native HE STA uses the matching band's firmware capabilities. */
 	memset(out, 0, sizeof(*out));
 	if (vap->iv_opmode != IEEE80211_M_STA ||
-	    (!IEEE80211_IS_CHAN_5GHZ(chan) && !IEEE80211_IS_CHAN_2GHZ(chan)))
+	    (!IEEE80211_IS_CHAN_5GHZ(chan) && !IEEE80211_IS_CHAN_2GHZ(chan) &&
+	    !IEEE80211_IS_CHAN_6GHZ(chan)))
 		return (ENOTSUP);
 	lhw = vap->iv_ic->ic_softc;
 	if (lhw == NULL)
@@ -7376,8 +7444,7 @@ lkpi_ic_get_hecap(struct ieee80211vap *vap,
 	lkpi_init_chandef(vap->iv_ic, &cd, driver_chan, chan, true);
 	if (!cfg80211_chandef_usable(hw->wiphy, &cd, IEEE80211_CHAN_NO_HE))
 		return (ENOTSUP);
-	band = hw->wiphy->bands[IEEE80211_IS_CHAN_2GHZ(chan) ?
-	    NL80211_BAND_2GHZ : NL80211_BAND_5GHZ];
+	band = hw->wiphy->bands[driver_chan->band];
 	if (band == NULL)
 		return (ENOTSUP);
 	cap = ieee80211_get_he_iftype_cap(band, NL80211_IFTYPE_STATION);
@@ -7385,6 +7452,10 @@ lkpi_ic_get_hecap(struct ieee80211vap *vap,
 		return (ENOTSUP);
 	out->he_cap_elem = cap->he_cap_elem;
 	out->he_mcs_nss_supp = cap->he_mcs_nss_supp;
+	if (driver_chan->band == NL80211_BAND_6GHZ) {
+		out->he6_cap = ieee80211_get_he_6ghz_capa(band, NL80211_IFTYPE_STATION);
+		out->has_he6 = true;
+	}
 	widths = out->he_cap_elem.phy_cap_info[0];
 	if (!(widths & IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_160MHZ_IN_5G)) {
 		out->he_mcs_nss_supp.rx_mcs_160 = 0xffff;
@@ -7416,7 +7487,8 @@ lkpi_ic_get_ehtcap(struct ieee80211vap *vap, const struct ieee80211_channel *cha
 
 	memset(out, 0, sizeof(*out));
 	if (lhw == NULL || vap->iv_opmode != IEEE80211_M_STA ||
-	    (!IEEE80211_IS_CHAN_2GHZ(chan) && !IEEE80211_IS_CHAN_5GHZ(chan)))
+	    (!IEEE80211_IS_CHAN_2GHZ(chan) && !IEEE80211_IS_CHAN_5GHZ(chan) &&
+	    !IEEE80211_IS_CHAN_6GHZ(chan)))
 		return (ENOTSUP);
 	driver_chan = lkpi_find_lkpi80211_chan(lhw, chan);
 	if (driver_chan == NULL || (driver_chan->flags & (IEEE80211_CHAN_DISABLED |
@@ -7424,6 +7496,8 @@ lkpi_ic_get_ehtcap(struct ieee80211vap *vap, const struct ieee80211_channel *cha
 		return (ENOTSUP);
 	hw = LHW_TO_HW(lhw);
 	band = hw->wiphy->bands[driver_chan->band];
+	if (band == NULL)
+		return (ENOTSUP);
 	he = ieee80211_get_he_iftype_cap(band, NL80211_IFTYPE_STATION);
 	eht = ieee80211_get_eht_iftype_cap(band, NL80211_IFTYPE_STATION);
 	if (he == NULL || eht == NULL)
@@ -7465,6 +7539,67 @@ lkpi_ic_check_ehtoper(struct ieee80211vap *vap, const struct ieee80211_channel *
 	cd.punctured = punctured;
 	return (cfg80211_chandef_usable(hw->wiphy, &cd,
 	    IEEE80211_CHAN_NO_HE | IEEE80211_CHAN_NO_EHT) ? 0 : ENOTSUP);
+}
+
+/*
+ * A managed LPI station may transmit only on a channel permitted by its
+ * firmware regulatory domain. Never infer permission from a beacon alone.
+ */
+static int
+lkpi_ic_check_6ghz(struct ieee80211vap *vap, const struct ieee80211_channel *chan,
+    const struct net80211_6ghz_channel *candidate, bool eht)
+{
+	struct lkpi_hw *lhw = vap->iv_ic->ic_softc;
+	struct linuxkpi_ieee80211_channel *driver_chan;
+	struct ieee80211_supported_band *band;
+	struct ieee80211_hw *hw;
+	struct cfg80211_chan_def cd = {0};
+	const struct ieee80211_sta_he_cap *he;
+	uint32_t prohibited = IEEE80211_CHAN_NO_HE | IEEE80211_CHAN_NO_IR;
+	uint8_t widths;
+
+	if (lhw == NULL || vap->iv_opmode != IEEE80211_M_STA ||
+	    candidate == NULL || candidate->power_type != 0)
+		return (ENOTSUP);
+	hw = LHW_TO_HW(lhw);
+	driver_chan = lkpi_find_lkpi80211_chan(lhw, chan);
+	band = hw->wiphy->bands[NL80211_BAND_6GHZ];
+	if (driver_chan == NULL || driver_chan->band != NL80211_BAND_6GHZ ||
+	    band == NULL || !(hw->wiphy->regulatory_flags & REGULATORY_WIPHY_SELF_MANAGED))
+		return (ENOTSUP);
+	he = ieee80211_get_he_iftype_cap(band, NL80211_IFTYPE_STATION);
+	if (he == NULL)
+		return (ENOTSUP);
+	widths = he->he_cap_elem.phy_cap_info[0];
+	if ((candidate->width >= 40 && !(widths &
+	    IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_40MHZ_80MHZ_IN_5G)) ||
+	    (candidate->width >= 160 && !(widths &
+	    IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_160MHZ_IN_5G)) ||
+	    (candidate->punctured != 0 &&
+	    (!eht || ieee80211_hw_check(hw, DISALLOW_PUNCTURING))))
+		return (ENOTSUP);
+	cd.chan = driver_chan;
+	cd.center_freq1 = candidate->center_freq;
+	cd.punctured = candidate->punctured;
+	switch (candidate->width) {
+	case 20: cd.width = NL80211_CHAN_WIDTH_20; break;
+	case 40: cd.width = NL80211_CHAN_WIDTH_40; break;
+	case 80: cd.width = NL80211_CHAN_WIDTH_80; break;
+	case 160: cd.width = NL80211_CHAN_WIDTH_160; break;
+	case 320:
+		if (!eht)
+			return (ENOTSUP);
+		cd.width = NL80211_CHAN_WIDTH_320;
+		break;
+	default:
+		return (EINVAL);
+	}
+	if (eht) {
+		if (ieee80211_get_eht_iftype_cap(band, NL80211_IFTYPE_STATION) == NULL)
+			return (ENOTSUP);
+		prohibited |= IEEE80211_CHAN_NO_EHT;
+	}
+	return (cfg80211_chandef_usable(hw->wiphy, &cd, prohibited) ? 0 : ENOTSUP);
 }
 
 static void
@@ -7621,11 +7756,8 @@ lkpi_ic_getradiocaps(struct ieee80211com *ic, int maxchan,
 		}
 	}
 
-	/*
-	 * Register 6 GHz discovery channels only when firmware can do a
-	 * passive scan.  Normal association stays on 2.4 and 5 GHz until
-	 * net80211 implements protected management frames and WPA3.
-	 */
+	/* Firmware offload provides passive 6 GHz discovery. Association
+	 * additionally requires the secure station and regulatory checks. */
 	if (*n != 0 && lhw->ops->hw_scan != NULL &&
 	    hw->wiphy->bands[NL80211_BAND_6GHZ] != NULL) {
 		const struct ieee80211_supported_band *supband;
@@ -8087,8 +8219,13 @@ linuxkpi_ieee80211_ifattach(struct ieee80211_hw *hw)
 	ic->ic_vap_delete = lkpi_ic_vap_delete;
 	ic->ic_getradiocaps = lkpi_ic_getradiocaps;
 	ic->ic_get_hecap = lkpi_ic_get_hecap;
+	ic->ic_sta_sae = true;
 	ic->ic_get_ehtcap = lkpi_ic_get_ehtcap;
 	ic->ic_check_ehtoper = lkpi_ic_check_ehtoper;
+	if (hw->wiphy->bands[NL80211_BAND_6GHZ] != NULL &&
+	    lhw->ops->hw_scan != NULL &&
+	    (hw->wiphy->regulatory_flags & REGULATORY_WIPHY_SELF_MANAGED))
+		ic->ic_check_6ghz = lkpi_ic_check_6ghz;
 	ic->ic_wme.wme_update = lkpi_ic_wme_update;
 
 	lhw->ic_scan_curchan = ic->ic_scan_curchan;
@@ -9785,6 +9922,8 @@ linuxkpi_cfg80211_chandef_usable(struct wiphy *wiphy, const struct cfg80211_chan
 	}
 	prohibited |= IEEE80211_CHAN_DISABLED;
 	if (s1g) {
+		if (!band->s1g_cap.s1g || width > ieee80211_s1g_max_width(band->s1g_cap.cap[0]))
+			return (false);
 		if (width >= 4) prohibited |= IEEE80211_CHAN_NO_4MHZ;
 		if (width >= 8) prohibited |= IEEE80211_CHAN_NO_8MHZ;
 		if (width >= 16) prohibited |= IEEE80211_CHAN_NO_16MHZ;

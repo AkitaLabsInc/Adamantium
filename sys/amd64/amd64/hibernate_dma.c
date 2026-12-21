@@ -168,6 +168,27 @@ hibernate_dma_restore(struct hibernate_dma_guard *guard)
 	free(guard, M_HIBERNATE_DMA);
 	return (error);
 }
+
+int
+hibernate_dma_cold_resume(struct hibernate_dma_guard *guard)
+{
+	int error = 0, result;
+
+	bus_topo_assert();
+	if (guard == NULL)
+		return (EINVAL);
+	for (size_t i = 0; i < guard->count; i++) {
+		result = hibernate_pci_dma_fence(guard->endpoints[i].dev);
+		if (result != 0 && error == 0)
+			error = result;
+	}
+	if (error == 0) {
+		dma_endpoints = guard->count;
+		dma_cycles++;
+	}
+	free(guard, M_HIBERNATE_DMA);
+	return (error);
+}
 #else
 bool
 hibernate_pci_dma_ready(device_t dev __unused)
@@ -198,5 +219,11 @@ int
 hibernate_dma_restore(struct hibernate_dma_guard *guard __unused)
 {
 	return (0);
+}
+
+int
+hibernate_dma_cold_resume(struct hibernate_dma_guard *guard __unused)
+{
+	return (EOPNOTSUPP);
 }
 #endif

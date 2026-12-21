@@ -195,6 +195,10 @@ class Workstation(QMainWindow):
                      self.button("Link information", self.link_info, admin=True))
         self.actions(bluetooth, self.button("Pair classic device", self.pair, "preferences-system-bluetooth"),
                      self.button("Pair LE device…", self.pair_le, "preferences-system-bluetooth", True))
+        self.actions(bluetooth,
+                     self.button("Connect LE input…", lambda: self.le_device("hid-input"), "input-keyboard", True),
+                     self.button("Inspect LE audio…", lambda: self.le_device("audio-info"), "audio-headphones", True),
+                     self.button("LE audio session…", lambda: self.le_device("audio-session"), "audio-card", True))
         self.ble_controls = self.admin_controls[start:]
 
     def audio_page(self, body):
@@ -409,28 +413,37 @@ class Workstation(QMainWindow):
         self.launch("konsole", "--hold", "-e", "/usr/local/bin/sudo", "/usr/sbin/bluetooth-config", "scan")
 
     def pair_le(self):
+        self.le_device("pair")
+
+    def le_device(self, operation):
         node = self.ble.currentText()
         if not node:
             return
-        address, ok = QInputDialog.getText(self, "Pair LE device", "Device address (from the LE scan)")
+        title = {"pair": "Pair LE device", "hid-input": "Connect bonded LE input",
+                 "audio-info": "Inspect bonded LE audio", "audio-session": "LE audio session"}[operation]
+        address, ok = QInputDialog.getText(self, title, "Device address (from the LE scan)")
         address = address.strip()
         if not ok:
             return
         if re.fullmatch(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", address) is None:
             self.statusBar().showMessage("Enter a Bluetooth device address")
             return
-        address_type, ok = QInputDialog.getItem(self, "Pair LE device", "Remote address type", ["Public", "Static random"], 0, False)
+        address_type, ok = QInputDialog.getItem(self, title, "Remote address type", ["Public", "Static random"], 0, False)
         if not ok:
             return
-        method, ok = QInputDialog.getItem(self, "Pairing security", "LE Secure Connections method", ["Numeric Comparison", "Just Works (unauthenticated)"], 0, False)
+        security = ["Numeric Comparison", "Just Works (unauthenticated)"] if operation == "pair" else [
+            "Authenticated bond", "Just Works bond (unauthenticated)"]
+        method, ok = QInputDialog.getItem(self, title, "LE Secure Connections", security, 0, False)
         if not ok:
             return
         args = ["-n", node, "-t", "90"]
+        if operation != "pair":
+            args.append("-b")
         if address_type == "Static random":
             args.append("-r")
         if method.startswith("Just Works"):
             args.append("-j")
-        self.launch("konsole", "--hold", "-e", "/usr/local/bin/sudo", "/usr/sbin/btgatt", *args, address, "pair")
+        self.launch("konsole", "--hold", "-e", "/usr/local/bin/sudo", "/usr/sbin/btgatt", *args, address, operation)
 
     def upgrade(self):
         self.launch("konsole", "--hold", "-e", "/usr/local/bin/sudo", CTL, "upgrade")

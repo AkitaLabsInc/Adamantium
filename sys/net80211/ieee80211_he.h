@@ -59,6 +59,15 @@ struct net80211_he_6ghz_operation {
 };
 int	ieee80211_parse_he_6ghz_oper(const uint8_t *, size_t,
 	    struct net80211_he_6ghz_operation *);
+int	ieee80211_parse_he6cap(const uint8_t *, size_t, uint16_t *);
+
+struct net80211_6ghz_channel {
+	uint16_t width, center_freq, punctured;
+	uint8_t power_type;
+};
+
+/* Mandatory OFDM rates used internally when a 6 GHz AP omits legacy rates. */
+extern const uint8_t ieee80211_6ghz_rates[10];
 
 #ifdef _KERNEL
 #include <sys/lock.h>
@@ -66,6 +75,7 @@ int	ieee80211_parse_he_6ghz_oper(const uint8_t *, size_t,
 #endif
 
 #define	IEEE80211_HE_CAP_IE_MAX	57
+#define	IEEE80211_HE_ASSOC_IE_MAX (IEEE80211_HE_CAP_IE_MAX + 5)
 #define	IEEE80211_EHT_CAP_IE_MAX	55
 #define	IEEE80211_EHT_PPE_MAX	32
 
@@ -99,6 +109,11 @@ int ieee80211_parse_ehtcap(const uint8_t *, size_t, uint8_t, bool,
 int ieee80211_parse_ehtoper(const uint8_t *, size_t, struct net80211_eht_operation *);
 int ieee80211_encode_ehtcap(const struct net80211_eht_cap *, uint8_t *, size_t, size_t *);
 
+/* Select the largest aligned, usable portion of a 6 GHz AP channel. */
+int	ieee80211_6ghz_channel(const struct net80211_he_6ghz_operation *,
+	    const struct net80211_eht_operation *, unsigned int,
+	    struct net80211_6ghz_channel *);
+
 struct ieee80211_he_state {
 	struct net80211_he_cap local;
 	struct net80211_he_cap peer;
@@ -106,6 +121,8 @@ struct ieee80211_he_state {
 	struct net80211_eht_cap eht_local, eht_peer;
 	uint16_t eht_punctured;
 	uint16_t eht_width;
+	uint16_t eht_center_freq;
+	struct net80211_6ghz_channel channel6;
 	bool eht_advertised, eht_negotiated;
 	uint16_t freq;
 	bool advertised;
@@ -119,6 +136,9 @@ struct ieee80211_he_state {
 struct ieee80211vap;
 struct ieee80211_channel;
 struct ieee80211_node;
+struct ieee80211_ies;
+int	ieee80211_he_6ghz_admit(struct ieee80211vap *,
+	    const struct ieee80211_channel *, const struct ieee80211_ies *);
 
 /* Hardware metadata only; a successful query does not enable HE operation. */
 int	ieee80211_get_hecap(struct ieee80211vap *,
@@ -136,7 +156,7 @@ void	ieee80211_he_node_cleanup(struct ieee80211_node *);
 int	ieee80211_he_prepare_request(struct ieee80211_node *, uint8_t *,
 	    size_t, size_t *);
 int	ieee80211_he_accept_response(struct ieee80211_node *,
-	    const uint8_t *, size_t, const uint8_t *, size_t);
+	    const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t);
 int	ieee80211_eht_prepare_request(struct ieee80211_node *, uint8_t *, size_t, size_t *);
 int	ieee80211_eht_accept_response(struct ieee80211_node *, const uint8_t *, size_t,
 	    const uint8_t *, size_t, const uint8_t *, size_t, bool);

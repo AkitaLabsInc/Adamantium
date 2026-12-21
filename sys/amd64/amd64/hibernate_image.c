@@ -131,6 +131,30 @@ struct image_stream {
 	SHA256_CTX sha;
 };
 
+static bool
+has_transaction(const uint8_t transaction[32])
+{
+	static const uint8_t zero[32];
+
+	return (memcmp(transaction, zero, sizeof(zero)) != 0);
+}
+
+static bool
+valid_commit_version(const struct hibernate_image_commit *commit)
+{
+	return (commit->version == HIBERNATE_IMAGE_VERSION ||
+	    (commit->version == HIBERNATE_IMAGE_TRANSACTION_VERSION &&
+	    has_transaction(commit->transaction)));
+}
+
+static void
+image_hash_init(SHA256_CTX *sha, const struct hibernate_image_commit *commit)
+{
+	SHA256_Init(sha);
+	if (commit->version == HIBERNATE_IMAGE_TRANSACTION_VERSION)
+		SHA256_Update(sha, commit->transaction, sizeof(commit->transaction));
+}
+
 static int
 stream_flush(struct image_stream *stream)
 {
@@ -252,7 +276,12 @@ hibernate_image_write(const struct hibernate_image_io *io, struct hibernate_imag
 		error = io->flush(io->arg);
 	if (error != 0)
 		return (error);
-	SHA256_Init(&stream.sha);
+	commit.version = HIBERNATE_IMAGE_VERSION;
+	if (has_transaction(image->transaction)) {
+		commit.version = HIBERNATE_IMAGE_TRANSACTION_VERSION;
+		memcpy(commit.transaction, image->transaction, sizeof(commit.transaction));
+	}
+	image_hash_init(&stream.sha, &commit);
 	error = write_headers(&stream, image);
 	if (error != 0)
 		return (error);
@@ -274,7 +303,6 @@ hibernate_image_write(const struct hibernate_image_io *io, struct hibernate_imag
 	if (error != 0)
 		return (error);
 	memcpy(commit.magic, HIBERNATE_IMAGE_MAGIC, sizeof(commit.magic));
-	commit.version = HIBERNATE_IMAGE_VERSION;
 	commit.block_size = io->block_size;
 	commit.image_length = image->image_length;
 	commit.hardware_signature = image->hardware_signature;
@@ -289,7 +317,8 @@ hibernate_image_write(const struct hibernate_image_io *io, struct hibernate_imag
 		memset(scratch, 0, io->block_size);
 		(void)io->write(io->arg, 0, scratch, io->block_size);
 		(void)io->flush(io->arg);
-	}
+	} else
+		memcpy(image->digest, commit.digest, sizeof(image->digest));
 	return (error);
 }
 
@@ -382,13 +411,13 @@ hibernate_image_verify(const struct hibernate_image_io *io, struct hibernate_ima
 	if (error != 0)
 		return (error);
 	if (memcmp(commit.magic, HIBERNATE_IMAGE_MAGIC, sizeof(commit.magic)) != 0 ||
-	    commit.version != HIBERNATE_IMAGE_VERSION || commit.block_size != io->block_size ||
+	    !valid_commit_version(&commit) || commit.block_size != io->block_size ||
 	    commit.image_length > io->size - HIBERNATE_IMAGE_OFFSET)
 		return (EINVAL);
 	error = hibernate_image_inspect(io, HIBERNATE_IMAGE_OFFSET, commit.image_length, image);
 	if (error != 0 || image->hardware_signature != commit.hardware_signature)
 		return (error != 0 ? error : EINVAL);
-	SHA256_Init(&sha);
+	image_hash_init(&sha, &commit);
 	for (uint64_t off = 0; off < commit.image_length;) {
 		size_t n = MIN(commit.image_length - off, scratch_size);
 		error = io->read(io->arg, HIBERNATE_IMAGE_OFFSET + off, scratch, n);
@@ -401,6 +430,8 @@ hibernate_image_verify(const struct hibernate_image_io *io, struct hibernate_ima
 	if (memcmp(digest, commit.digest, sizeof(digest)) != 0)
 		return (EIO);
 	memcpy(image->digest, digest, sizeof(digest));
+	if (commit.version == HIBERNATE_IMAGE_TRANSACTION_VERSION)
+		memcpy(image->transaction, commit.transaction, sizeof(image->transaction));
 	return (0);
 }
 
@@ -550,7 +581,11 @@ read_verified_commit(const struct hibernate_image_io *io,
 	if (error != 0)
 		return (error);
 	if (memcmp(commit->magic, HIBERNATE_IMAGE_MAGIC, sizeof(commit->magic)) != 0 ||
-	    commit->version != HIBERNATE_IMAGE_VERSION || commit->block_size != io->block_size ||
+	    !valid_commit_version(commit) || commit->block_size != io->block_size ||
+	    (commit->version == HIBERNATE_IMAGE_TRANSACTION_VERSION) !=
+	    has_transaction(image->transaction) ||
+	    (commit->version == HIBERNATE_IMAGE_TRANSACTION_VERSION &&
+	    memcmp(commit->transaction, image->transaction, sizeof(image->transaction)) != 0) ||
 	    commit->hardware_signature != image->hardware_signature ||
 	    commit->image_length != image->image_length ||
 	    memcmp(commit->digest, image->digest, sizeof(image->digest)) != 0 ||
@@ -626,7 +661,7 @@ hibernate_image_load(const struct hibernate_image_io *io,
 	}
 	if (s != nspans || offset != image->image_length)
 		return (EINVAL);
-	SHA256_Init(&sha);
+	image_hash_init(&sha, &commit);
 	for (offset = 0; offset < image->segments[0].offset; offset += n) {
 		n = MIN(image->segments[0].offset - offset, scratch_size);
 		error = io->read(io->arg, HIBERNATE_IMAGE_OFFSET + offset, scratch, n);

@@ -16,5 +16,7 @@ int hibernate_pci_dma_enable(device_t);
 bool hibernate_dma_test_enabled(void);
 int hibernate_dma_quiesce(struct hibernate_dma_guard **);
 int hibernate_dma_restore(struct hibernate_dma_guard *);
+/* Reapply the DMA fence after a cold boot, until PCI config restoration. */
+int hibernate_dma_cold_resume(struct hibernate_dma_guard *);
 
 #endif

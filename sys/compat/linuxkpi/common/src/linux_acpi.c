@@ -134,6 +134,11 @@ linux_handle_power_suspend_event(void *arg __unused, enum power_stype stype)
 		linux_acpi_target_sleep_state = ACPI_STATE_S3;
 		pm_suspend_target_state = PM_SUSPEND_MEM;
 		break;
+	case POWER_STYPE_FW_HIBERNATE:
+	case POWER_STYPE_SW_HIBERNATE:
+		linux_acpi_target_sleep_state = ACPI_STATE_S4;
+		pm_suspend_target_state = PM_SUSPEND_ON;
+		break;
 	default:
 		printf("%s: sleep type %d not yet supported\n",
 		    __func__, stype);

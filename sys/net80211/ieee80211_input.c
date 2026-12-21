@@ -523,7 +523,7 @@ int
 ieee80211_parse_beacon(struct ieee80211_node *ni, struct mbuf *m,
 	struct ieee80211_channel *rxchan, struct ieee80211_scanparams *scan)
 {
-	static uint8_t empty_rates[] = { IEEE80211_ELEMID_RATES, 0 };
+
 	struct ieee80211vap *vap = ni->ni_vap;
 	struct ieee80211com *ic = ni->ni_ic;
 	struct ieee80211_frame *wh;
@@ -709,7 +709,7 @@ ieee80211_parse_beacon(struct ieee80211_node *ni, struct mbuf *m,
 			return (scan->status = IEEE80211_BPARSE_CHAN_INVALID);
 		scan->chan = op.primary;
 		if (scan->rates == NULL)
-			scan->rates = empty_rates;
+			scan->rates = __DECONST(uint8_t *, ieee80211_6ghz_rates);
 	}
 	IEEE80211_VERIFY_ELEMENT(scan->rates, IEEE80211_RATE_MAXSIZE,
 	    scan->status |= IEEE80211_BPARSE_RATES_INVALID);

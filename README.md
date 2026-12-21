@@ -20,7 +20,7 @@ and input while the FreeBSD desktop remains available.
 | Shared memory | Private VirtIO GPU scanout and IVSHMEM regions, latest-frame publication with checked sequence counters, Linux ScreenCast capture and native-versus-guest round-trip measurement. Device regions and VirtIO GPU resource pools are included in host memory admission. |
 | Storage | ZFS snapshots and boot environments, read working-set learning and ARC warming, file-backed disk and firmware-variable locks, profile storage and network reservations |
 | Desktop | Current or LTS Plasma installer, SDDM login, Breeze Dark, sudo, PolicyKit Workstation Settings, integrated VM panel, PipeWire, WirePlumber, configurable audio buffers, Vulkan and GEOM Disk Manager |
-| Wireless and Bluetooth | HE/EHT station negotiation, passive 6 GHz discovery with RSN diagnostics, station protected management frames and BIP-CMAC integrity, HaLow channel validation, Bluetooth 7.0 feature-page, HDT and encryption-event tracking, LE Secure Connections pairing and saved bonds, native GATT client/server and HID report discovery |
+| Wireless and Bluetooth | HE/EHT station negotiation, secure managed 6 GHz admission and 320 MHz channel geometry, WPA3 SAE and protected management frames, MLO discovery and HaLow channel validation, Bluetooth 7.0 HCI tracking, bonded native HID input, connected ISO transport, LC3 audio and ASCS controls |
 | Power and recovery | Managed guest shutdown before host sleep, durable workspace journal, PCI readiness and device retry after wake, checked filesystem freeze, VirtIO block transport restoration, dedicated GPT hibernation storage, reserved-memory polled modern VirtIO writes with storage-device DMA fencing, durable SHA-256 image commits, one-shot EFI boot selection and a memory restore trampoline |
 | Performance validation | Reproducible frame-time, input latency, HID report timing, VR frame counts, shared-memory, fio and iperf3 comparisons with hardware inventories. Guest acceptance and repeated graceful, abrupt poweroff and VMM crash recovery tests for prepared profiles. |
 | Linux applications | LinuxBox with Linux ABI, Debian Linux jails, on-demand SSH/VM application launch and package-manager integration |
@@ -57,12 +57,15 @@ image digest and one-shot firmware request tests. Early Q35 PCI and ACPI
 timer restoration also passed ten consecutive real S3 transitions with disk
 I/O after wake. Nested guest CPU execution encountered the
 same KVM emulation failure on both the rebuilt and upstream FreeBSD kernels.
-Full Linux guest Venus execution, physical opaque memory export and GPU-only
-presentation, software hibernation poweroff with system-wide DMA/IOMMU and
-hardware restoration, WPA3 authentication and complete PMF interoperability,
-6 GHz/320 MHz EHT, MLO and HaLow association, native HID input injection, LE Audio,
-Bluetooth 7.0 data paths, and physical FreeBSD-host compatibility and latency
-validation remain open.
+Three real software-hibernation poweroff and cold EFI restoration cycles
+preserved live FreeBSD process state and disk I/O under KVM. Native BLE HID
+input reached two evdev collections. The native HCI ISO, PACS/ASCS,
+LC3 codec, secure RSN and 320 MHz channel geometry regressions passed.
+Physical FreeBSD-host hibernation and IOMMU restoration, secure 6 GHz/Wi-Fi 7
+radio interoperability, full MLO, a native HaLow radio driver, automatic LE
+Audio routing, Bluetooth 7.0 radio validation, complete Linux guest Venus
+execution and physical device compatibility and latency validation remain
+open.
 
 The current Plasma installation completed from the FreeBSD package repositories
 in a disposable FreeBSD KVM guest. The installer's Plasma 6.6 LTS/X11 option

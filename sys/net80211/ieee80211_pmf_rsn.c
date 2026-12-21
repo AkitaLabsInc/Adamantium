@@ -65,6 +65,8 @@ ieee80211_pmf_parse_rsn(const uint8_t *ie, size_t len,
 	if (remain < 4)
 		return (false);
 	secure = secure_cipher(p);
+	if (rsn_suite(p))
+		rsn.group_cipher = p[3];
 	p += 4;
 	remain -= 4;
 	for (unsigned int suite = 0; suite < 2; suite++) {
@@ -80,6 +82,12 @@ ieee80211_pmf_parse_rsn(const uint8_t *ie, size_t len,
 		bool valid = true;
 		while (count-- != 0) {
 			valid &= suite == 0 ? secure_cipher(p) : secure_akm(p);
+			if (rsn_suite(p) && p[3] > 0 && p[3] < 32) {
+				if (suite == 0)
+					rsn.pairwise_mask |= 1U << p[3];
+				else
+					rsn.akm_mask |= 1U << (p[3] - 1);
+			}
 			p += 4;
 			remain -= 4;
 		}
@@ -107,6 +115,7 @@ ieee80211_pmf_parse_rsn(const uint8_t *ie, size_t len,
 		remain -= 2;
 		if (count > remain / 16)
 			return (false);
+		rsn.pmkid_count = count;
 		p += count * 16;
 		remain -= count * 16;
 		if (remain != 0) {
@@ -128,4 +137,21 @@ ieee80211_pmf_parse_rsn(const uint8_t *ie, size_t len,
 legacy:
 	*result = rsn;
 	return (true);
+}
+
+/* A managed 6 GHz join selects one protected AKM and pairwise cipher.
+ * The peer must advertise those same suites and the supported BIP cipher. */
+bool
+ieee80211_pmf_6ghz_match(const struct ieee80211_pmf_rsn *local,
+    const struct ieee80211_pmf_rsn *peer)
+{
+	return (local->secure_6ghz && peer->secure_6ghz &&
+	    local->akm_mask != 0 && powerof2(local->akm_mask) &&
+	    local->pairwise_mask != 0 && powerof2(local->pairwise_mask) &&
+	    (local->akm_mask & peer->akm_mask) == local->akm_mask &&
+	    (local->pairwise_mask & peer->pairwise_mask) == local->pairwise_mask &&
+	    local->group_cipher == peer->group_cipher &&
+	    local->group_management_cipher == peer->group_management_cipher &&
+	    (local->group_management_cipher == RSN_CSE_BIP_CMAC_128 ||
+	    local->group_management_cipher == RSN_CSE_BIP_CMAC_256));
 }

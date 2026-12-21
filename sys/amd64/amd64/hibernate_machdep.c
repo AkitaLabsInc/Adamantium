@@ -155,9 +155,9 @@ read_physical(void *arg __unused, uint64_t addr, void *buf, size_t len)
 static bool
 capture_quiesced(void)
 {
-	/* The regular suspend path holds a critical section with interrupts off. */
-	if ((curthread->td_critnest == 0 && !SCHEDULER_STOPPED()) ||
-	    (read_rflags() & PSL_I) != 0)
+	/* The polled writer does not sleep. Interrupts and every other CPU
+	 * must be stopped before switching to its reserved stack. */
+	if (curcpu != 0 || (read_rflags() & PSL_I) != 0)
 		return (false);
 #ifdef SMP
 	cpuset_t running = all_cpus;
@@ -236,13 +236,12 @@ separate_buffers(const void *a, size_t a_size, const void *b, size_t b_size)
 	    (first + a_size <= second || second + b_size <= first));
 }
 
-int
-hibernate_image_capture_context(const struct hibernate_image_io *io,
+static int
+capture_context_check(const struct hibernate_image_io *io,
     struct hibernate_image *image, struct susppcb *saved, void *scratch,
     size_t scratch_size, void *stack, size_t stack_size)
 {
-	struct pcb *pcb;
-	int stack_marker = 0, error;
+	int stack_marker = 0;
 
 	if (curcpu != 0 || !capture_quiesced())
 		return (EBUSY);
@@ -266,6 +265,44 @@ hibernate_image_capture_context(const struct hibernate_image_io *io,
 	    !captured_buffer(image, saved->sp_fpususpend, cpu_max_ext_state_size) ||
 	    !captured_buffer(image, &stack_marker, sizeof(stack_marker)))
 		return (EINVAL);
+	return (0);
+}
+
+int
+hibernate_image_capture_saved(const struct hibernate_image_io *io,
+    struct hibernate_image *image, struct susppcb *saved, void *scratch,
+    size_t scratch_size, void *stack, size_t stack_size)
+{
+	struct pcb *pcb;
+	int error;
+
+	error = capture_context_check(io, image, saved, scratch, scratch_size,
+	    stack, stack_size);
+	if (error != 0)
+		return (error);
+	pcb = &saved->sp_pcb;
+	if (!captured_buffer(image, (void *)pcb->pcb_rsp, sizeof(uint64_t)))
+		return (EINVAL);
+	image->pcb = (struct hibernate_pcb){
+	    .cr0 = pcb->pcb_cr0, .cr3 = pcb->pcb_cr3, .cr4 = pcb->pcb_cr4,
+	    .rsp = pcb->pcb_rsp, .rip = (uintptr_t)hibernate_resume_entry,
+	    .r12 = (uintptr_t)pcb };
+	return (hibernate_capture_stack(io, image, scratch, scratch_size,
+	    (uint8_t *)stack + stack_size));
+}
+
+int
+hibernate_image_capture_context(const struct hibernate_image_io *io,
+    struct hibernate_image *image, struct susppcb *saved, void *scratch,
+    size_t scratch_size, void *stack, size_t stack_size)
+{
+	struct pcb *pcb;
+	int error;
+
+	error = capture_context_check(io, image, saved, scratch, scratch_size,
+	    stack, stack_size);
+	if (error != 0)
+		return (error);
 
 	/*
 	 * Save the continuation on the original kernel stack before switching
@@ -278,12 +315,8 @@ hibernate_image_capture_context(const struct hibernate_image_io *io,
 		return (EJUSTRETURN);
 	}
 	fpususpend(saved->sp_fpususpend);
-	image->pcb = (struct hibernate_pcb){
-	    .cr0 = pcb->pcb_cr0, .cr3 = pcb->pcb_cr3, .cr4 = pcb->pcb_cr4,
-	    .rsp = pcb->pcb_rsp, .rip = (uintptr_t)hibernate_resume_entry,
-	    .r12 = (uintptr_t)pcb };
-	error = hibernate_capture_stack(io, image, scratch, scratch_size,
-	    (uint8_t *)stack + stack_size);
+	error = hibernate_image_capture_saved(io, image, saved, scratch,
+	    scratch_size, stack, stack_size);
 	fpuresume(saved->sp_fpususpend);
 	return (error);
 }

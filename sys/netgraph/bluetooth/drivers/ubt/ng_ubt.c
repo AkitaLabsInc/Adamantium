@@ -129,6 +129,7 @@
 #include <netgraph/ng_parse.h>
 #include <netgraph/bluetooth/include/ng_bluetooth.h>
 #include <netgraph/bluetooth/include/ng_hci.h>
+#include <netgraph/bluetooth/include/ng_hci_iso.h>
 #include <netgraph/bluetooth/include/ng_ubt.h>
 #include <netgraph/bluetooth/drivers/ubt/ng_ubt_var.h>
 
@@ -152,9 +153,12 @@ static ng_rcvmsg_t	ng_ubt_rcvmsg;
 static ng_rcvdata_t	ng_ubt_rcvdata;
 
 static int ng_usb_isoc_enable = 1;
+static int ng_usb_bulk_serialization = 1;
 
 SYSCTL_INT(_net_bluetooth, OID_AUTO, usb_isoc_enable, CTLFLAG_RWTUN | CTLFLAG_MPSAFE,
     &ng_usb_isoc_enable, 0, "enable isochronous transfers");
+SYSCTL_INT(_net_bluetooth, OID_AUTO, usb_bulk_serialization, CTLFLAG_RWTUN,
+    &ng_usb_bulk_serialization, 0, "Use Bluetooth USB Bulk Serialization mode when supported");
 
 /* Queue length */
 static const struct ng_parse_struct_field	ng_ubt_node_qlen_type_fields[] =
@@ -660,6 +664,63 @@ ubt_probe(device_t dev)
  */
 
 static int
+ubt_try_serialization(struct ubt_softc *sc, struct usb_device *udev,
+    uint8_t iface_index[2])
+{
+	struct usb_interface *iface = usbd_get_iface(udev, iface_index[0]);
+	struct usb_interface_descriptor *id;
+	struct usb_endpoint_descriptor *ed;
+	struct usb_descriptor *desc = NULL;
+	struct usb_config config[2];
+	uint8_t number = iface->idesc->bInterfaceNumber;
+	bool candidate = false, in = false, out = false;
+
+	if (!ng_usb_bulk_serialization)
+		return (EOPNOTSUPP);
+	/* The standard mode uses alternate setting 1 of the HCI interface
+	 * with exactly one bulk endpoint in each direction. */
+	while ((desc = usb_desc_foreach(usbd_get_config_descriptor(udev), desc)) != NULL) {
+		if (desc->bDescriptorType == UDESC_INTERFACE && desc->bLength >= sizeof(*id)) {
+			if (candidate)
+				break;
+			id = (void *)desc;
+			candidate = id->bInterfaceNumber == number && id->bAlternateSetting == 1 &&
+			    id->bNumEndpoints == 2 && id->bInterfaceClass == iface->idesc->bInterfaceClass &&
+			    id->bInterfaceSubClass == iface->idesc->bInterfaceSubClass &&
+			    id->bInterfaceProtocol == iface->idesc->bInterfaceProtocol;
+		} else if (candidate && desc->bDescriptorType == UDESC_ENDPOINT &&
+		    desc->bLength >= sizeof(*ed)) {
+			ed = (void *)desc;
+			if (UE_GET_XFERTYPE(ed->bmAttributes) != UE_BULK)
+				return (EOPNOTSUPP);
+			if (UE_GET_DIR(ed->bEndpointAddress) == UE_DIR_IN)
+				in = true;
+			else
+				out = true;
+		}
+	}
+	if (!in || !out)
+		return (EOPNOTSUPP);
+	iface = usbd_get_iface(udev, iface_index[1]);
+	if (iface->idesc->bAlternateSetting != 0 &&
+	    usbd_set_alt_interface_index(udev, iface_index[1], 0) != 0)
+		return (EOPNOTSUPP);
+	if (usbd_set_alt_interface_index(udev, iface_index[0], 1) != 0)
+		return (EOPNOTSUPP);
+	memcpy(config, ubt_config, sizeof(config));
+	config[0].bufsize = config[1].bufsize = UBT_SERIAL_BUFFER_SIZE;
+	if (usbd_transfer_setup(udev, iface_index, sc->sc_xfer, config, nitems(config),
+	    sc, &sc->sc_if_mtx) != 0) {
+		usbd_transfer_unsetup(sc->sc_xfer, nitems(config));
+		return (usbd_set_alt_interface_index(udev, iface_index[0], 0) == 0 ?
+		    EOPNOTSUPP : ENXIO);
+	}
+	sc->sc_serialized = true;
+	device_printf(sc->sc_dev, "Bluetooth USB Bulk Serialization mode\n");
+	return (0);
+}
+
+static int
 ubt_attach(device_t dev)
 {
 	struct usb_attach_arg		*uaa = device_get_ivars(dev);
@@ -670,6 +731,7 @@ ubt_attach(device_t dev)
 	uint32_t			wMaxPacketSize;
 	uint8_t				alt_index, i, j;
 	uint8_t				iface_index[2];
+	int error;
 
 	device_set_usb_desc(dev);
 
@@ -722,9 +784,15 @@ ubt_attach(device_t dev)
 	NG_BT_MBUFQ_INIT(&sc->sc_cmdq, UBT_DEFAULT_QLEN);
 	NG_BT_MBUFQ_INIT(&sc->sc_aclq, UBT_DEFAULT_QLEN);
 	NG_BT_MBUFQ_INIT(&sc->sc_scoq, UBT_DEFAULT_QLEN);
+	NG_BT_MBUFQ_INIT(&sc->sc_isoq, UBT_DEFAULT_QLEN);
 
 	/* initialize glue task */
 	TASK_INIT(&sc->sc_task, 0, ubt_task, sc);
+	error = ubt_try_serialization(sc, uaa->device, iface_index);
+	if (error == 0)
+		goto claim;
+	if (error != EOPNOTSUPP)
+		goto detach;
 
 	/*
 	 * Configure Bluetooth USB device. Discover all required USB
@@ -799,6 +867,7 @@ ubt_attach(device_t dev)
 		goto detach;
 	}
 
+claim:
 	/* Claim second interface belonging to the Bluetooth part */
 	usbd_set_parent_iface(uaa->device, iface_index[1], uaa->info.bIfaceIndex);
 
@@ -839,6 +908,7 @@ ubt_detach(device_t dev)
 	NG_BT_MBUFQ_DESTROY(&sc->sc_cmdq);
 	NG_BT_MBUFQ_DESTROY(&sc->sc_aclq);
 	NG_BT_MBUFQ_DESTROY(&sc->sc_scoq);
+	NG_BT_MBUFQ_DESTROY(&sc->sc_isoq);
 	UBT_NG_UNLOCK(sc);
 
 	mtx_destroy(&sc->sc_if_mtx);
@@ -1088,6 +1158,59 @@ submit_next:
  */
 
 static void
+ubt_serial_read(struct ubt_softc *sc, struct usb_xfer *xfer, int actlen,
+    struct mbuf **result)
+{
+	struct usb_page_cache *pc;
+	struct mbuf *m, *part;
+	struct ng_hci_iso_packet iso;
+	uint8_t header[NG_HCI_ISO_MAX_HEADER];
+	size_t headlen, offset = 0, n;
+	bool valid = false;
+
+	*result = NULL;
+	if (actlen < 3 || actlen > (int)UBT_SERIAL_BUFFER_SIZE)
+		goto invalid;
+	pc = usbd_xfer_get_frame(xfer, 0);
+	headlen = MIN((size_t)actlen, sizeof(header));
+	usbd_copy_out(pc, 0, header, headlen);
+	switch (header[0]) {
+	case NG_HCI_EVENT_PKT:
+		valid = actlen == 3 + header[2];
+		break;
+	case NG_HCI_ACL_DATA_PKT:
+		valid = actlen >= 5 && actlen == 5 + le16dec(header + 3);
+		break;
+	case NG_HCI_SCO_DATA_PKT:
+		valid = actlen >= 4 && actlen == 4 + header[3];
+		break;
+	case NG_HCI_ISO_DATA_PKT:
+		valid = ng_hci_iso_decode(header, headlen, actlen, false, &iso) == 0;
+		break;
+	}
+	if (!valid)
+		goto invalid;
+	m = m_getm2(NULL, actlen, M_NOWAIT, MT_DATA, M_PKTHDR);
+	if (m == NULL)
+		goto invalid;
+	for (part = m; part != NULL && offset < actlen; part = part->m_next) {
+		n = MIN(M_TRAILINGSPACE(part), (size_t)actlen - offset);
+		usbd_copy_out(pc, offset, mtod(part, void *), n);
+		part->m_len = n;
+		offset += n;
+	}
+	if (offset != actlen) {
+		m_freem(m);
+		goto invalid;
+	}
+	m->m_pkthdr.len = actlen;
+	*result = m;
+	return;
+invalid:
+	UBT_STAT_IERROR(sc);
+}
+
+static void
 ubt_bulk_read_callback(struct usb_xfer *xfer, usb_error_t error)
 {
 	struct ubt_softc	*sc = usbd_xfer_softc(xfer);
@@ -1103,6 +1226,15 @@ ubt_bulk_read_callback(struct usb_xfer *xfer, usb_error_t error)
 
 	switch (USB_GET_STATE(xfer)) {
 	case USB_ST_TRANSFERRED:
+		if (sc->sc_serialized) {
+			ubt_serial_read(sc, xfer, actlen, &m);
+			if (m != NULL) {
+				UBT_STAT_PCKTS_RECV(sc);
+				UBT_STAT_BYTES_RECV(sc, m->m_pkthdr.len);
+				ubt_fwd_mbuf_up(sc, &m);
+			}
+			goto submit_next;
+		}
 		/* Allocate new mbuf */
 		MGETHDR(m, M_NOWAIT, MT_DATA);
 		if (m == NULL) {
@@ -1207,7 +1339,17 @@ ubt_bulk_write_callback(struct usb_xfer *xfer, usb_error_t error)
 send_next:
 		/* Get next mbuf, if any */
 		UBT_NG_LOCK(sc);
-		NG_BT_MBUFQ_DEQUEUE(&sc->sc_aclq, m);
+		m = NULL;
+		if (sc->sc_serialized) {
+			/* Prioritize command and time-sensitive audio traffic over ACL. */
+			NG_BT_MBUFQ_DEQUEUE(&sc->sc_cmdq, m);
+			if (m == NULL)
+				NG_BT_MBUFQ_DEQUEUE(&sc->sc_isoq, m);
+			if (m == NULL)
+				NG_BT_MBUFQ_DEQUEUE(&sc->sc_scoq, m);
+		}
+		if (m == NULL)
+			NG_BT_MBUFQ_DEQUEUE(&sc->sc_aclq, m);
 		UBT_NG_UNLOCK(sc);
 
 		if (m == NULL) {
@@ -1740,6 +1882,7 @@ ng_ubt_disconnect(hook_p hook)
 	NG_BT_MBUFQ_DRAIN(&sc->sc_cmdq);
 	NG_BT_MBUFQ_DRAIN(&sc->sc_aclq);
 	NG_BT_MBUFQ_DRAIN(&sc->sc_scoq);
+	NG_BT_MBUFQ_DRAIN(&sc->sc_isoq);
 
 	UBT_NG_UNLOCK(sc);
 
@@ -1777,7 +1920,9 @@ ng_ubt_rcvmsg(node_p node, item_p item, hook_p lasthook)
 				"Debug: %d\n" \
 				"CMD queue: [have:%d,max:%d]\n" \
 				"ACL queue: [have:%d,max:%d]\n" \
-				"SCO queue: [have:%d,max:%d]",
+				"SCO queue: [have:%d,max:%d]\n" \
+				"ISO queue: [have:%d,max:%d]\n" \
+				"USB Bulk Serialization: %s",
 				(sc->sc_hook != NULL) ? NG_UBT_HOOK : "",
 				sc->sc_task_flags,
 				sc->sc_debug,
@@ -1786,7 +1931,9 @@ ng_ubt_rcvmsg(node_p node, item_p item, hook_p lasthook)
 				sc->sc_aclq.len,
 				sc->sc_aclq.maxlen,
 				sc->sc_scoq.len,
-				sc->sc_scoq.maxlen);
+				sc->sc_scoq.maxlen,
+				sc->sc_isoq.len, sc->sc_isoq.maxlen,
+				sc->sc_serialized ? "enabled" : "disabled");
 			break;
 
 		default:
@@ -1838,6 +1985,9 @@ ng_ubt_rcvmsg(node_p node, item_p item, hook_p lasthook)
 			case NGM_UBT_NODE_QUEUE_SCO:
 				q = &sc->sc_scoq;
 				break;
+			case NGM_UBT_NODE_QUEUE_ISO:
+				q = &sc->sc_isoq;
+				break;
 
 			default:
 				error = EINVAL;
@@ -1867,6 +2017,9 @@ ng_ubt_rcvmsg(node_p node, item_p item, hook_p lasthook)
 
 			case NGM_UBT_NODE_QUEUE_SCO:
 				q = &sc->sc_scoq;
+				break;
+			case NGM_UBT_NODE_QUEUE_ISO:
+				q = &sc->sc_isoq;
 				break;
 
 			default:
@@ -1930,6 +2083,9 @@ ng_ubt_rcvdata(hook_p hook, item_p item)
 	struct ubt_softc	*sc = NG_NODE_PRIVATE(NG_HOOK_NODE(hook));
 	struct mbuf		*m;
 	struct ng_bt_mbufq	*q;
+	struct ng_hci_iso_packet iso;
+	uint8_t header[NG_HCI_ISO_MAX_HEADER];
+	size_t len;
 	int			action, error = 0;
 
 	if (hook != sc->sc_hook) {
@@ -1940,53 +2096,59 @@ ng_ubt_rcvdata(hook_p hook, item_p item)
 	/* Deatch mbuf and get HCI frame type */
 	NGI_GET_M(item, m);
 
-	/*
-	 * Minimal size of the HCI frame is 4 bytes: 1 byte frame type,
-	 * 2 bytes connection handle and at least 1 byte of length.
-	 * Panic on data frame that has size smaller than 4 bytes (it
-	 * should not happen)
-	 */
-
 	if (m->m_pkthdr.len < 4)
-		panic("HCI frame size is too small! pktlen=%d\n",
-			m->m_pkthdr.len);
+		goto invalid;
+	len = MIN((size_t)m->m_pkthdr.len, sizeof(header));
+	m_copydata(m, 0, len, header);
 
 	/* Process HCI frame */
-	switch (*mtod(m, uint8_t *)) {	/* XXX call m_pullup ? */
+	switch (header[0]) {
 	case NG_HCI_CMD_PKT:
-		if (m->m_pkthdr.len - 1 > (int)UBT_CTRL_BUFFER_SIZE)
-			panic("HCI command frame size is too big! " \
-				"buffer size=%zd, packet len=%d\n",
-				UBT_CTRL_BUFFER_SIZE, m->m_pkthdr.len);
+		if (m->m_pkthdr.len != 4 + header[3])
+			goto invalid;
 
 		q = &sc->sc_cmdq;
 		action = UBT_FLAG_T_START_CTRL;
 		break;
 
 	case NG_HCI_ACL_DATA_PKT:
-		if (m->m_pkthdr.len - 1 > UBT_BULK_WRITE_BUFFER_SIZE)
-			panic("ACL data frame size is too big! " \
-				"buffer size=%d, packet len=%d\n",
-				UBT_BULK_WRITE_BUFFER_SIZE, m->m_pkthdr.len);
+		if (len < 5 || m->m_pkthdr.len != 5 + le16dec(header + 3) ||
+		    (!sc->sc_serialized && m->m_pkthdr.len - 1 > UBT_BULK_WRITE_BUFFER_SIZE))
+			goto invalid;
 
 		q = &sc->sc_aclq;
 		action = UBT_FLAG_T_START_BULK;
 		break;
 
 	case NG_HCI_SCO_DATA_PKT:
+		if (m->m_pkthdr.len != 4 + header[3])
+			goto invalid;
 		q = &sc->sc_scoq;
 		action = 0;
+		break;
+	case NG_HCI_ISO_DATA_PKT:
+		if (!sc->sc_serialized) {
+			NG_FREE_M(m);
+			error = EOPNOTSUPP;
+			goto done;
+		}
+		if (ng_hci_iso_decode(header, len, m->m_pkthdr.len, true, &iso) != 0)
+			goto invalid;
+		q = &sc->sc_isoq;
+		action = UBT_FLAG_T_START_BULK;
 		break;
 
 	default:
 		UBT_ERR(sc, "Dropping unsupported HCI frame, type=0x%02x, " \
-			"pktlen=%d\n", *mtod(m, uint8_t *), m->m_pkthdr.len);
+			"pktlen=%d\n", header[0], m->m_pkthdr.len);
 
 		NG_FREE_M(m);
 		error = EINVAL;
 		goto done;
 		/* NOT REACHED */
 	}
+	if (sc->sc_serialized)
+		action = UBT_FLAG_T_START_BULK;
 
 	UBT_NG_LOCK(sc);
 	if (NG_BT_MBUFQ_FULL(q)) {
@@ -1994,16 +2156,23 @@ ng_ubt_rcvdata(hook_p hook, item_p item)
 		UBT_NG_UNLOCK(sc);
 		
 		UBT_ERR(sc, "Dropping HCI frame 0x%02x, len=%d. Queue full\n",
-			*mtod(m, uint8_t *), m->m_pkthdr.len);
+			header[0], m->m_pkthdr.len);
 
 		NG_FREE_M(m);
+		error = ENOBUFS;
 	} else {
-		/* Loose HCI packet type, enqueue mbuf and kick off task */
-		m_adj(m, sizeof(uint8_t));
+		/* The legacy endpoints carry only the HCI header and payload. */
+		if (!sc->sc_serialized)
+			m_adj(m, sizeof(uint8_t));
 		NG_BT_MBUFQ_ENQUEUE(q, m);
 		ubt_task_schedule(sc, action);
 		UBT_NG_UNLOCK(sc);
 	}
+	goto done;
+invalid:
+	UBT_STAT_OERROR(sc);
+	NG_FREE_M(m);
+	error = EINVAL;
 done:
 	NG_FREE_ITEM(item);
 

@@ -81,6 +81,7 @@ enum power_stype {
 	POWER_STYPE_SUSPEND_TO_IDLE,
 	POWER_STYPE_FW_HIBERNATE,
 	POWER_STYPE_POWEROFF,
+	POWER_STYPE_SW_HIBERNATE,
 	POWER_STYPE_UNKNOWN,
 	POWER_STYPE_COUNT = POWER_STYPE_UNKNOWN,
 };
@@ -95,6 +96,7 @@ static const char power_stype_names[POWER_STYPE_COUNT][POWER_STYPE_NAME_LEN] = {
 	[POWER_STYPE_SUSPEND_TO_IDLE]	= "suspend_to_idle",
 	[POWER_STYPE_FW_HIBERNATE]	= "fw_hibernate",
 	[POWER_STYPE_POWEROFF]		= "poweroff",
+	[POWER_STYPE_SW_HIBERNATE]	= "sw_hibernate",
 };
 
 extern enum power_stype	 power_standby_stype;

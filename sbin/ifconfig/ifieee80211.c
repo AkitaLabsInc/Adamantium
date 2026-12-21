@@ -78,6 +78,7 @@
 #include <net80211/ieee80211_mesh.h>
 #include <net80211/ieee80211_wps.h>
 #include <net80211/ieee80211_s1g.h>
+#include <net80211/ieee80211_mlo.h>
 #include "ieee80211_pmf.h"
 
 #include <assert.h>
@@ -3982,7 +3983,7 @@ iename(uint8_t elemid, const u_int8_t *vp)
 }
 
 static void
-printexties(if_ctx *ctx, const u_int8_t *vp, unsigned int maxcols)
+printexties(if_ctx *ctx, const u_int8_t *vp, size_t available, unsigned int maxcols)
 {
 	const int verbose = ctx->args->verbose;
 
@@ -4002,9 +4003,24 @@ printexties(if_ctx *ctx, const u_int8_t *vp, unsigned int maxcols)
 	case IEEE80211_ELEMID_EXT_EHT_OPER:
 		printehtoper(ctx, vp);
 		break;
+	case IEEE80211_ELEMID_EXT_MULTI_LINK: {
+		struct net80211_mlo_basic ml;
+
+		if (ieee80211_mlo_parse_basic(vp, available, &ml) == 0) {
+			printf(" MULTILINK/mld=%s", ether_ntoa((const struct ether_addr *)ml.mld_addr));
+			if (ml.reporting_link != 0xff)
+				printf(" link=%u", ml.reporting_link);
+			printf(" links=%#x", ml.links);
+			if (verbose)
+				printf(" eml=%#x mldcap=%#x", ml.eml_cap, ml.mld_cap);
+		} else if (verbose)
+			printie(ctx, ie_ext_name(vp[2]), vp, 2 + vp[1], maxcols);
+		else
+			printf("%s", ie_ext_name(vp[2]));
+		break;
+	}
 	case IEEE80211_ELEMID_EXT_HE_6GHZ_BAND_CAPA:
 	case IEEE80211_ELEMID_EXT_EHT_CAPA:
-	case IEEE80211_ELEMID_EXT_MULTI_LINK:
 		if (verbose)
 			printie(ctx, ie_ext_name(vp[2]), vp, 2 + vp[1], maxcols);
 		else
@@ -4101,7 +4117,7 @@ printies(if_ctx *ctx, const u_int8_t *vp, int ielen, unsigned int maxcols)
 			printrsnxe(ctx, " RSNXE", vp);
 			break;
 		case IEEE80211_ELEMID_EXTFIELD:
-			printexties(ctx, vp, maxcols);
+			printexties(ctx, vp, ielen, maxcols);
 			break;
 		case IEEE80211_ELEMID_SIG_OP: {
 			struct net80211_s1g_operation op;
@@ -4114,12 +4130,17 @@ printies(if_ctx *ctx, const u_int8_t *vp, int ielen, unsigned int maxcols)
 				printie(ctx, " S1GOPER", vp, 2 + vp[1], maxcols);
 			break;
 		}
-		case IEEE80211_ELEMID_SIG_CAPS:
-			if (verbose)
+		case IEEE80211_ELEMID_SIG_CAPS: {
+			struct net80211_s1g_capability cap;
+
+			if (ieee80211_parse_s1g_cap(vp, 2 + vp[1], &cap))
+				printf(" S1GCAP/%uMHz", cap.max_width);
+			else if (verbose)
 				printie(ctx, iename(vp[0], vp), vp, 2 + vp[1], maxcols);
 			else
 				printf("%s", iename(vp[0], vp));
 			break;
+		}
 		default:
 			if (verbose)
 				printie(ctx, iename(vp[0], vp), vp, 2+vp[1], maxcols);

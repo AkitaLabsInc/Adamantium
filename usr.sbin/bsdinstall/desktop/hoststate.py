@@ -18,7 +18,7 @@ SYSCTLS = (
     "vm.stats.vm.v_wire_count", "kstat.zfs.misc.arcstats.size",
     "kern.power.supported_stype", "kern.power.suspend", "kern.power.hibernate",
     "hw.hibernate.storage", "hw.hibernate.required_bytes", "hw.hibernate.storage_uuid",
-    "hw.hibernate.polled_writer", "hw.acpi.sleep_successes",
+    "hw.hibernate.enable", "hw.hibernate.polled_writer", "hw.acpi.sleep_successes",
     "hw.hibernate.dma_test_cycles", "hw.hibernate.dma_test_endpoints",
     "hw.acpi.sleep_failures", "hw.acpi.resume_pending",
     "hw.vmm.user_mem_mapping", "hw.vmm.remote_user_mem",
@@ -76,7 +76,12 @@ def host_values():
         },
         "power": {
             "suspend": suspend in supported and suspend not in ("awake", "poweroff", "unknown"),
-            "hibernate": hibernate in supported and "hibernate" in hibernate,
+            "hibernate": (hibernate in supported and "hibernate" in hibernate and
+                          (hibernate != "sw_hibernate" or
+                           bool(values.get("hw.hibernate.storage")) and
+                           integer(values, "hw.hibernate.polled_writer") == 1)),
+            "hibernate_type": hibernate,
+            "software_enabled": integer(values, "hw.hibernate.enable") == 1,
             "storage_supported": "hw.hibernate.required_bytes" in values,
             "storage": values.get("hw.hibernate.storage", ""),
             "storage_uuid": values.get("hw.hibernate.storage_uuid", ""),

@@ -664,6 +664,24 @@ struct ieee80211_radio_event {
 #define	RTM_IEEE80211_AUTH	114	/* station authenticate (ap mode) */
 #define	RTM_IEEE80211_COUNTRY	115	/* discovered country code (sta mode) */
 #define	RTM_IEEE80211_RADIO	116	/* RF kill switch state change */
+#define	RTM_IEEE80211_STA_SAE	117	/* external station SAE authentication */
+#define	RTM_IEEE80211_STA_SAE_RX	118	/* authentication frame for supplicant */
+
+struct ieee80211_sae_event {
+	uint32_t generation;
+	uint16_t freq;
+	uint8_t abort;
+	uint8_t ssid_len;
+	uint8_t bssid[6];
+	uint8_t ssid[32];
+};
+
+struct ieee80211_sae_rx_event {
+	uint32_t generation;
+	uint16_t freq;
+	uint16_t length;
+	uint8_t frame[];
+};
 
 /*
  * Structure prepended to raw packets sent through the bpf

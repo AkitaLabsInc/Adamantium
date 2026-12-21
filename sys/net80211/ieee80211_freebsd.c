@@ -1032,6 +1032,60 @@ ieee80211_notify_node_auth(struct ieee80211_node *ni)
 }
 
 void
+ieee80211_notify_sae(struct ieee80211vap *vap, bool abort)
+{
+	struct ieee80211_sae_event event = {0};
+	struct ieee80211_node *ni = vap->iv_bss;
+	struct ifnet *ifp = vap->iv_ifp;
+
+	IEEE80211_LOCK_ASSERT(vap->iv_ic);
+	event.generation = vap->iv_sae_generation;
+	event.freq = ni->ni_chan->ic_freq;
+	event.abort = abort;
+	event.ssid_len = ni->ni_esslen;
+	memcpy(event.ssid, ni->ni_essid, event.ssid_len);
+	IEEE80211_ADDR_COPY(event.bssid, ni->ni_bssid);
+	CURVNET_SET_QUIET(ifp->if_vnet);
+	rt_ieee80211msg(ifp, RTM_IEEE80211_STA_SAE, &event, sizeof(event));
+	CURVNET_RESTORE();
+}
+
+void
+ieee80211_notify_sae_rx(struct ieee80211_node *ni, struct mbuf *m)
+{
+	struct ieee80211vap *vap = ni->ni_vap;
+	struct ieee80211_sae_rx_event *event;
+	struct ieee80211_frame *wh = mtod(m, struct ieee80211_frame *);
+	struct ifnet *ifp = vap->iv_ifp;
+	size_t len = m->m_pkthdr.len;
+
+	if (len < sizeof(*wh) + 6 || len > IEEE80211_SAE_MAX_FRAME ||
+	    !IEEE80211_ADDR_EQ(wh->i_addr1, vap->iv_myaddr) ||
+	    !IEEE80211_ADDR_EQ(wh->i_addr2, ni->ni_bssid) ||
+	    !IEEE80211_ADDR_EQ(wh->i_addr3, ni->ni_bssid))
+		return;
+	event = malloc(sizeof(*event) + len, M_TEMP, M_NOWAIT | M_ZERO);
+	if (event == NULL)
+		return;
+	IEEE80211_LOCK(vap->iv_ic);
+	if (vap->iv_bss != ni || vap->iv_state != IEEE80211_S_AUTH ||
+	    !vap->iv_sae_pending) {
+		IEEE80211_UNLOCK(vap->iv_ic);
+		free(event, M_TEMP);
+		return;
+	}
+	event->generation = vap->iv_sae_generation;
+	event->freq = ni->ni_chan->ic_freq;
+	IEEE80211_UNLOCK(vap->iv_ic);
+	event->length = len;
+	m_copydata(m, 0, len, event->frame);
+	CURVNET_SET_QUIET(ifp->if_vnet);
+	rt_ieee80211msg(ifp, RTM_IEEE80211_STA_SAE_RX, event, sizeof(*event) + len);
+	CURVNET_RESTORE();
+	free(event, M_TEMP);
+}
+
+void
 ieee80211_notify_country(struct ieee80211vap *vap,
 	const uint8_t bssid[IEEE80211_ADDR_LEN], const uint8_t cc[2])
 {

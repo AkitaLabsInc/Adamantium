@@ -26,7 +26,7 @@ main(void)
 	};
 	uint8_t rsn[] = {48,26,1,0, 0,0x0f,0xac,4, 1,0,0,0x0f,0xac,4,
 	    1,0,0,0x0f,0xac,8, 0xc0,0,0,0, 0,0x0f,0xac,6};
-	struct ieee80211_pmf_rsn info;
+	struct ieee80211_pmf_rsn info, selected;
 	struct ieee80211_bip_key key;
 	uint8_t data[32], packet[128], changed[128];
 	size_t len, miclen;
@@ -60,6 +60,20 @@ main(void)
 	}
 	assert(ieee80211_pmf_parse_rsn(rsn, sizeof(rsn), &info));
 	assert(info.secure_6ghz && info.secure_pairwise && info.group_management_cipher == 6);
+	selected = info;
+	assert(ieee80211_pmf_6ghz_match(&selected, &info));
+	rsn[19] = 5; /* Different secure AKM. */
+	assert(ieee80211_pmf_parse_rsn(rsn, sizeof(rsn), &info) && info.secure_6ghz);
+	assert(!ieee80211_pmf_6ghz_match(&selected, &info));
+	rsn[19] = 8;
+	rsn[13] = 8; /* Different pairwise cipher. */
+	assert(ieee80211_pmf_parse_rsn(rsn, sizeof(rsn), &info) && info.secure_6ghz);
+	assert(!ieee80211_pmf_6ghz_match(&selected, &info));
+	rsn[13] = 4;
+	rsn[27] = 11; /* GMAC needs a separate native BIP implementation. */
+	assert(ieee80211_pmf_parse_rsn(rsn, sizeof(rsn), &info) && info.secure_6ghz);
+	assert(!ieee80211_pmf_6ghz_match(&info, &info));
+	rsn[27] = 6;
 	rsn[19] = 2; /* WPA2 PSK */
 	assert(ieee80211_pmf_parse_rsn(rsn, sizeof(rsn), &info) && !info.secure_6ghz);
 	rsn[19] = 8;

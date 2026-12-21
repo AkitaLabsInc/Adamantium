@@ -1829,6 +1829,7 @@ dev/hid/ietp.c			optional ietp
 dev/hid/ps4dshock.c		optional ps4dshock
 dev/hid/ps5dsense.c		optional ps5dsense
 dev/hid/u2f.c			optional u2f
+dev/hid/vhid.c			optional vhid
 dev/hid/xb360gp.c		optional xb360gp
 dev/hptiop/hptiop.c		optional hptiop scbus
 dev/hwpmc/hwpmc_logging.c	optional hwpmc

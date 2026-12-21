@@ -344,6 +344,10 @@ def request(mode, allow_guests):
     if (configured not in supported or configured in ("awake", "poweroff") or
             (mode == "hibernate" and "hibernate" not in configured)):
         raise SleepError(f"The kernel has no configured, supported {mode} sleep type")
+    if configured == "sw_hibernate" and (
+            not command("/sbin/sysctl", "-n", "hw.hibernate.storage") or
+            command("/sbin/sysctl", "-n", "hw.hibernate.polled_writer") != "1"):
+        raise SleepError("Software hibernation requires a claimed partition with a polled writer")
     command("/usr/sbin/service", "desktop_sleep", "enabled")
     command("/usr/sbin/service", "devd", "onestatus")
     with lock("sleep.operation", timeout=0):

@@ -60,6 +60,10 @@
 #include <dev/acpica/acpivar.h>
 
 #include "opt_pci.h"
+#include "opt_hibernate_image.h"
+#ifdef HIBERNATE_IMAGE
+#include <machine/hibernate_storage.h>
+#endif
 #ifdef DEV_PCI
 #include <machine/pci_cfgreg.h>
 #endif
@@ -232,11 +236,24 @@ acpi_sleep_machdep(struct acpi_softc *sc, int state)
 		WAKECODE_FIXUP(wakeup_gdt, uint16_t, pcb->pcb_gdt.rd_limit);
 		WAKECODE_FIXUP(wakeup_gdt + 2, uint64_t, pcb->pcb_gdt.rd_base);
 
-		/*
-		 * Call ACPICA to enter the desired sleep state.  Currently,
-		 * reaching this code with 'state' being ACPI_STATE_S4 implies
-		 * a S4BIOS request.
-		 */
+		/* The saved BSP/AP contexts also form the software S4 continuation. */
+#ifdef HIBERNATE_IMAGE
+		if (sc->acpi_stype == POWER_STYPE_SW_HIBERNATE) {
+			i = hibernate_storage_capture(susppcbs[0]);
+			if (i != 0) {
+				device_printf(sc->acpi_dev, "hibernation capture failed: %d\n", i);
+				return (0);
+			}
+			status = AcpiEnterSleepState(ACPI_STATE_S4);
+			/* A successful S4 powers off the machine. If the platform
+			 * returned, revoke the image through the ordinary backout path. */
+			if (ACPI_SUCCESS(status))
+				DELAY(1000000);
+			device_printf(sc->acpi_dev, "software S4 did not power off: %s\n",
+			    AcpiFormatException(status));
+			return (0);
+		}
+#endif
 		if (state == ACPI_STATE_S4)
 			status = AcpiEnterSleepStateS4bios();
 		else

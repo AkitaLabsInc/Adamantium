@@ -1,0 +1,63 @@
+.\" SPDX-License-Identifier: BSD-2-Clause
+.Dd December 21, 2026
+.Dt VHID 4
+.Os
+.Sh NAME
+.Nm vhid
+.Nd userspace-backed HID input transport
+.Sh SYNOPSIS
+To compile this driver into the kernel, place the following lines in the
+kernel configuration file:
+.Bd -ragged -offset indent
+.Cd device hid
+.Cd device hidbus
+.Cd device vhid
+.Ed
+.Pp
+Alternatively, load the driver module at boot:
+.Bd -literal -offset indent
+vhid_load="YES"
+.Ed
+.Sh DESCRIPTION
+The
+.Nm
+driver exposes a privileged userspace input transport for the native
+.Xr hidbus 4 .
+Each open file description of
+.Pa /dev/vhid
+can create one device using the
+.Dv VHID_CREATE
+ioctl defined in
+.In dev/hid/vhid.h .
+The descriptor is validated before attaching the HID bus and collection
+drivers.
+The caller may query the expected input payload size for each report ID
+using
+.Dv VHID_GET_INPUT_SIZE .
+.Pp
+Each call to
+.Xr write 2
+supplies one complete input report with the exact length specified by the
+descriptor.
+For a numbered report the first byte is its report ID.
+The report is delivered through the normal HID interrupt callback.
+Closing the file removes the virtual device.
+.Pp
+The device node is restricted to root and creation requires the driver
+privilege.
+The transport is intended for trusted input brokers such as the bonded
+HID-over-GATT client in
+.Xr btgatt 8 .
+Output and feature-report exchanges, and polling during kernel debugging,
+are currently unsupported.
+.Sh FILES
+.Bl -tag -width /dev/vhid -compact
+.It Pa /dev/vhid
+Virtual HID device creation and input endpoint.
+.El
+.Sh SEE ALSO
+.Xr hidbus 4 ,
+.Xr hkbd 4 ,
+.Xr hms 4 ,
+.Xr hgame 4 ,
+.Xr btgatt 8
