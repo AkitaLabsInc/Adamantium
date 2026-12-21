@@ -24,8 +24,10 @@ DESKTOP=	desktop/setup.sh \
 		desktop/session.sh \
 		desktop/linuxbox.py \
 		desktop/linuxbox-create.sh \
+		desktop/linuxbox-net.sh \
 		desktop/disks.py \
 		desktop/vmcenter.py \
+		desktop/monitor.py \
 		desktop/rfbclient.py \
 		desktop/sharedframe.py \
 		desktop/vmagent.py \

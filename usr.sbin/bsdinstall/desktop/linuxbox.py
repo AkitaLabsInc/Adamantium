@@ -3,6 +3,7 @@
 """Run Linux applications through the host ABI, named jails, or SSH guests."""
 
 import argparse
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -30,6 +31,25 @@ def valid_name(value):
     if not isinstance(value, str) or not NAME.fullmatch(value):
         raise ValueError(f"Invalid name {value!r}")
     return value
+
+
+def network_options(vnet=False, bridge=None, address=None, gateway=None):
+    if bridge is None and address is None and gateway is None:
+        return ["-", "-", "-"] if vnet else []
+    if not re.fullmatch(r"bridge[0-9]+", bridge or "") or not address:
+        raise ValueError("Provide a bridge and a static IPv4 address with prefix")
+    local = ipaddress.IPv4Interface(address)
+    subnet = local.network
+    if not 1 <= subnet.prefixlen <= 30:
+        raise ValueError("Use a prefix from 1 to 30")
+    router = ipaddress.IPv4Address(gateway) if gateway else None
+    for ip in (local.ip, router):
+        if ip is not None and (ip not in subnet or ip in (subnet.network_address, subnet.broadcast_address)
+                               or ip.is_loopback or ip.is_multicast or ip.is_reserved or ip.packed[0] == 0):
+            raise ValueError("Use unicast addresses on the same subnet")
+    if router == local.ip:
+        raise ValueError("The gateway must differ from the jail address")
+    return [bridge, str(local), str(router) if router else "-"]
 
 
 def profile_path(name):
@@ -111,7 +131,12 @@ def ensure_jail(profile):
     result = subprocess.run(probe,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if result.returncode != 0:
-        subprocess.run(privileged(["/usr/sbin/service", "jail", "onestart", name]))
+        if (Path("/etc/jail.conf.d") / (name + ".conf")).is_file():
+            start = ["/usr/local/sbin/desktopctl", "jail", "start", name]
+        else:
+            # Legacy profiles can refer to a section in /etc/jail.conf.
+            start = ["/usr/sbin/service", "jail", "onestart", name]
+        subprocess.run(privileged(start), check=True)
         subprocess.run(probe, stdout=subprocess.DEVNULL, check=True)
 
 
@@ -298,6 +323,10 @@ def main():
     create = commands.add_parser("create", help="bootstrap a Debian Linux jail")
     create.add_argument("name")
     create.add_argument("--suite", default="stable")
+    create.add_argument("--vnet", action="store_true", help="private network stack, loopback only by default")
+    create.add_argument("--bridge", help="attach VNET to an existing bridgeN")
+    create.add_argument("--address", help="static jail IPv4 address/prefix")
+    create.add_argument("--gateway", help="optional gateway on the same subnet")
     for action in ("run", "install"):
         sub = commands.add_parser(action)
         sub.add_argument("profile")
@@ -319,12 +348,13 @@ def main():
                                 ("backend", "target", "user", "manager", "display", "xauthority", "start_profile", "start_guest")})
     elif args.action == "create":
         valid_name(args.name)
-        if "." in args.name or args.name.isdigit():
+        if len(args.name) > 63 or "." in args.name or args.name.isdigit():
             raise ValueError("A new jail name may contain letters, digits, underscores or hyphens and must contain a non-digit")
         if args.name == "native" or profile_path(args.name).exists():
             raise ValueError("Profile already exists")
         user = pwd.getpwuid(os.getuid())
-        subprocess.run(privileged([CREATE, args.name, user.pw_name, str(user.pw_uid), args.suite]), check=True)
+        net = network_options(args.vnet, args.bridge, args.address, args.gateway)
+        subprocess.run(privileged([CREATE, args.name, user.pw_name, str(user.pw_uid), args.suite, *net]), check=True)
         profile = {"backend": "jail", "target": args.name, "user": user.pw_name,
                    "manager": "apt", "display": "none"}
         save_profile(args.name, profile)

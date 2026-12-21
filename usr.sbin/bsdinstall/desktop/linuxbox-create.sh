@@ -13,17 +13,28 @@ fail()
 	exit 1
 }
 [ "$(id -u)" -eq 0 ] && [ "$(uname -s)" = FreeBSD ] || fail 'requires root on FreeBSD'
-[ "$#" -eq 4 ] || fail 'usage: linuxbox-create name user uid debian-suite'
+[ "$#" -eq 4 ] || [ "$#" -eq 7 ] ||
+    fail 'usage: linuxbox-create name user uid debian-suite [bridge address gateway]'
 name=$1
 user=$2
 uid=$3
 suite=$4
-case "$name" in ''|[-.]*|*[!a-zA-Z0-9_-]*) fail 'invalid jail name' ;; esac
+case "$name" in ''|[-_]*|*[!a-zA-Z0-9_-]*) fail 'invalid jail name' ;; esac
+[ "${#name}" -le 63 ] || fail 'jail name too long'
 case "$name" in *[!0-9]*) ;; *) fail 'jail name must contain a non-digit' ;; esac
 case "$user" in ''|[-.]*|root|*[!a-zA-Z0-9_-]*) fail 'invalid guest user' ;; esac
 case "$uid" in ''|0|0*|*[!0-9]*) fail 'invalid guest uid' ;; esac
 case "$suite" in ''|[-.]*|*[!a-zA-Z0-9_-]*) fail 'invalid Debian suite' ;; esac
 [ "$uid" -ge 1000 ] && [ "$uid" -lt 65534 ] || fail 'guest uid must be a normal user id'
+network='ip4 = inherit;
+    ip6 = disable;'
+if [ "$#" -eq 7 ]; then
+	net=/usr/local/libexec/freebsd-desktop/linuxbox-net
+	"$net" check "$name" "$5" "$6" "$7"
+	network="vnet;
+    exec.created = \"$net up $name $5 $6 $7\";
+    exec.release = \"$net down $name\";"
+fi
 base=/var/db/linuxbox/jails
 root="$base/$name"
 conf="/etc/jail.conf.d/$name.conf"
@@ -31,7 +42,8 @@ install -d -m 0755 "$base" /etc/jail.conf.d
 # Serialize creation of the same jail, including the final config publication.
 exec 9> "$base/$name.lock"
 lockf -t 0 9 || fail 'another creation is in progress'
-[ ! -e "$root" ] && [ ! -e "$conf" ] || fail 'jail or userland already exists'
+[ ! -e "$root" ] && [ ! -L "$root" ] && [ ! -e "$conf" ] && [ ! -L "$conf" ] ||
+    fail 'jail or userland already exists'
 if jls -j "$name" jid >/dev/null 2>&1; then
 	fail 'jail already running'
 fi
@@ -56,8 +68,7 @@ $name {
     path = "$root";
     host.hostname = "$name";
     persist;
-    ip4 = inherit;
-    ip6 = disable;
+    $network
     devfs_ruleset = 4;
     mount += "devfs $root/dev devfs rw,ruleset=4 0 0";
     mount += "fdescfs $root/dev/fd fdescfs rw,linrdlnk 0 0";

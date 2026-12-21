@@ -22,7 +22,7 @@ results required before declaring the workstation production-ready.
   management frames, BLE bond reuse and private-address resolution, actual
   evdev HID delivery, connected HCI ISO and LC3 PCM exchange, configured CIG
   tracking, versioned native scan timing and a simulated multi-function
-  LinuxKPI SDIO card. Pass 53 desktop Python regressions on CachyOS, including
+  LinuxKPI SDIO card. Pass 59 desktop Python regressions on CachyOS, including
   Wi-Fi credential handling, LE Audio routes and the acceptance report evaluator.
 - [x] Publish playback and capture LE Audio nodes in real PipeWire and
   WirePlumber, select them automatically and exchange nonzero PCM with
@@ -179,8 +179,8 @@ results required before declaring the workstation production-ready.
   automatic firmware-to-GPU display switching, fullscreen and skipped-frame
   statistics.
 - [ ] Windows shared-memory capture, GPU DMA/shared rendering, shared input
-  and audio, HDR, coordinated checkpoints, IVSHMEM interrupts and monitor
-  input switching. Validate real Linux capture and presentation latency.
+  and audio, HDR, coordinated checkpoints and IVSHMEM interrupts. Validate
+  Linux capture latency and physical DDC/CI switching on both connectors.
 - [x] Open-loop shared-memory latency probe with missed requests and
   p50/p95/p99/p99.9/max scheduled latency and actual round-trip distributions.
   Portable vmbench records and compares frame-time, input-latency,
@@ -498,8 +498,11 @@ results required before declaring the workstation production-ready.
   fit approved RAM, handle the aperture boundary and invalidate cached
   windows on error. Pass native simulated two-function transport and
   firmware-load regressions.
+- [x] Initiate bounded station SA Queries for unexpected unprotected class 2
+  and class 3 disconnects. Test retry deadlines, late responses, suppression
+  and local send failure in the native FreeBSD PMF regression.
 - [ ] Physical WPA3 H2E and enterprise association at 6 GHz, full PMF
-  interoperability including BIP-GMAC, SA Query initiation, OWE and regulatory
+  interoperability including BIP-GMAC and SA Queries, OWE and regulatory
   power policies beyond LPI. Validate 320 MHz EHT on physical Wi-Fi 7 hardware.
 - [ ] Complete MLO association, per-link keys and address mapping, channel
   contexts, traffic-to-link negotiation and actual scheduled link transitions
@@ -562,24 +565,31 @@ results required before declaring the workstation production-ready.
   duplex PCM/ISO fragmentation and cleanup, and desktop duplex negotiation
   and bond rediscovery regressions. Exchange concurrent stereo playback and
   microphone PCM through the real PipeWire/WirePlumber graph in isolation.
+- [x] Load a bonded peer's identity into the LE controller resolving list
+  and remove managed entries from btgatt and Workstation Settings. Test HCI
+  command bytes, capacity errors, activation rollback and removal with a mock.
 - [ ] Complete physical LE pairing/bond reuse and HID input with real devices,
-  peripheral advertising and listening, controller resolving-list integration
-  and physical rediscovery/reconnect, Secure Simple Pairing, physical
+  peripheral advertising and listening, controller address resolution and
+  physical rediscovery/reconnect, Secure Simple Pairing, physical
   stereo/duplex and broadcast audio, physical WirePlumber LE Audio routing with a supported
   peripheral, Bluetooth 7.0 HDT/encryption and ISO USB radio validation,
   DualSense full features and reliable reconnect on wake.
 - [ ] Audio backend testing and improvements for USB audio, multiple channels,
   low-period real-time graphs, JACK, microphone, Bluetooth and screen capture.
-- [ ] Add additional filesystems, shrinking, partition-table backup/restore
-  and partition movement to Disk Manager using native filesystem tools and GEOM.
+- [x] Back up supported GPT layouts and restore to idle disks with matching
+  geometry and no partition table. Exercise the generated gpart input on a
+  FreeBSD memory disk and reject existing tables.
+- [ ] Add additional filesystems, shrinking and partition movement to Disk
+  Manager using native filesystem tools and GEOM.
 - [x] Native dark VM Center with profile inventory, authenticated launch,
   preflight, logs, device recovery, guest-agent shutdown/reboot, local
   viewer, fullscreen and input release, automatic console reconnect,
   GPU streaming settings, jail inventory and live CPU/memory/ARC metrics.
 - [x] One-click Gaming VM launcher selects the gaming profile and requests
   start when its guest is stopped.
-- [ ] Add monitor-input control and standalone jail provisioning/management
-  to the graphical workspace workflow.
+- [x] Add monitor input control with EDID checks and DDC/CI readback in VM
+  Center. Provision Debian jails through LinuxBox and manage standalone
+  jail start/stop with JID and workspace reservation checks.
 
 ## Linux application integration
 
@@ -588,8 +598,11 @@ results required before declaring the workstation production-ready.
   archive transfer, CLI launch and application menu shortcuts.
 - [x] On-demand startup of configured bhyve profiles or named vm-bhyve
   guests and SSH readiness checks.
-- [ ] Provision/configure Fedora and CachyOS VMs, Debian VNET jails and
-  application-specific Linux userlands with storage and network isolation.
+- [x] Configure loopback-only and bridged VNET for LinuxBox jails. Exercise
+  routing, persistent peer MACs, restart and epair cleanup in a FreeBSD VM.
+- [ ] Exercise Debian bootstrap and package installation through VNET.
+  Provision Fedora and CachyOS VMs and application-specific Linux userlands
+  with storage and network isolation.
 - [x] Root-restricted QEMU guest-agent management channel for lifecycle,
   operating system, vCPU and network address discovery. CachyOS setup includes
   the guest agent and available Sunshine package.

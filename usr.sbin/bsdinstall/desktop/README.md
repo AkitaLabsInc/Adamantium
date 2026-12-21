@@ -451,6 +451,26 @@ integrated remote input and audio.
 [IVSHMEM setup and capture instructions](../../../share/examples/bhyve/README.profile).
 [IVSHMEM specification](https://www.qemu.org/docs/master/specs/ivshmem-spec.html).
 
+### Switching a physical monitor
+
+For a monitor with DDC/CI enabled, identify the FreeBSD I²C bus connected to
+the host GPU. Run `sudo desktopctl monitor identify iic2` on that display bus
+to read the SHA-256 fingerprint of its EDID base block. Create a root-owned
+`/etc/bhyve/monitors/cachyos.json` using the VM name, its actual 64-digit
+fingerprint and the display's numeric VCP 0x60 input codes. For example,
+
+```json
+{"bus":"iic2","edid":"replace-with-the-display-fingerprint","host":15,"guest":17}
+```
+
+Keep the file and parent directories writable only by root. Check the active
+input with `sudo desktopctl monitor cachyos status`. VM Center shows **Host
+input** and **Guest input** for configured guests. The guest button requires
+a running VM. The helper verifies the display identity and checks the input
+after switching. Some monitors disable the inactive connector's control bus.
+Keep the monitor buttons accessible until you verify switching back using
+`sudo desktopctl monitor cachyos host`.
+
 ## LinuxBox
 
 LinuxBox offers a common application launch and package installation command
@@ -468,10 +488,9 @@ linuxbox run debian htop
 
 The generated jail resides under `/var/db/linuxbox/jails`, uses the
 administrator-controlled configuration in `/etc/jail.conf.d`, restricted devfs,
-Linux proc/sys filesystems, and inherited IPv4 host networking. Applications
-inside it share the FreeBSD kernel. Applications run with the Linux userland's
-account and supplementary groups. For guests needing their own network stack,
-create a VNET jail or a bhyve VM. The creator leaves interrupted bootstrap
+Linux proc/sys filesystems, and inherited IPv4 by default on the command line.
+Applications share the FreeBSD kernel and run with the Linux userland's
+account and supplementary groups. The creator leaves interrupted bootstrap
 staging directories available for inspection. The registered profile can retry
 starting the jail after a failed initial launch.
 
@@ -512,6 +531,27 @@ It can install FreeBSD ports packages supplying additional Linux libraries.
 linuxbox run native /path/to/linux/executable
 linuxbox list
 ```
+
+### Private networking and standalone jails
+
+VM Center's **New jail** defaults to a private network stack with loopback
+only. To give a jail network access, select an existing bridge, an unused
+static address with prefix and an optional on-link gateway. The host must
+already have the necessary routing and DNS service for the jail. A bridged
+jail is reachable on that network subject to the network's firewall rules.
+
+```sh
+linuxbox create isolated --vnet
+linuxbox create dev --vnet --bridge bridge0 --address 192.0.2.2/24 --gateway 192.0.2.1
+```
+
+The host creates an epair on startup and removes its own tagged interface
+on release. The jail retains its MAC address across restarts. VM Center
+lists running jails and standalone configurations in `/etc/jail.conf.d`.
+Only standalone entries have Start and Stop controls. A changed jail ID,
+a VM reservation or a pending sleep transition blocks the operation.
+Run `sh tools/regression/bsdinstall/linuxbox_vnet.sh` as root on a disposable
+FreeBSD system with 192.0.2.0/24 unused to exercise network setup and release.
 
 ## Power, networking and disks
 
@@ -660,8 +700,16 @@ filesystem using native FreeBSD tools. Changes
 require a password-authenticated sudo operation and explicit confirmation of
 the selected disk. The privileged process revalidates the disk identity and
 layout after authentication. Active providers, corrupt tables and pending
-GEOM edits are excluded from modification. Other filesystem formats, shrinking
-and partition movement remain in the project checklist.
+GEOM edits are excluded from modification.
+
+**Back up GPT** saves a JSON layout with partition indexes, types, sector
+ranges, simple labels and supported boot attributes. **Restore GPT** shows
+the proposed layout under Details and runs `gpart restore -l` only on a disk
+without a partition table and with matching capacity and sector size. Raw
+data can still be lost. Back up files and boot code separately. Restoring
+creates new UUIDs, so check boot, mount and hibernation references. Labels
+with spaces and custom type GUIDs are unsupported. Other filesystem formats,
+shrinking and partition movement remain in the project checklist.
 
 ## High-performance guests and resource placement
 
@@ -841,8 +889,11 @@ reports management frame protection (PMF), the group-management cipher and
 RSN compatibility with 6 GHz requirements. The station protection path now
 verifies BIP-CMAC-128/256 and BIP-GMAC-128/256 integrity and replay counters, keeps separate IGTK
 slots, handles protected CCMP/GCMP unicast management frames, and responds
-to authenticated SA Query requests. Native PMF vectors and replay rejection
-passed. The BSD supplicant backend now uses its native SAE exchange for WPA3
+to authenticated SA Query requests. An authorized station initiates a
+protected SA Query on an unexpected unprotected unicast disconnect with
+reason 6 or 7 from its AP. Retries share a deadline and any matching protected
+reply ends the query. Native PMF vectors, replay rejection and SA Query
+state tests passed. The BSD supplicant backend uses its native SAE exchange for WPA3
 authentication, preserves RSN Extension information, verifies selected AKM
 and cipher compatibility and requires hash-to-element for SAE and PMF on
 6 GHz. OWE is built into the native supplicant. The BSD backend passes its
@@ -985,6 +1036,8 @@ and restore changed subscriptions on normal exit.
 
 ```sh
 sudo btgatt -n ubt0hci 01:23:45:67:89:ab pair
+sudo btgatt -b -n ubt0hci 01:23:45:67:89:ab controller-add
+sudo btgatt -b -n ubt0hci 01:23:45:67:89:ab controller-remove
 sudo btgatt -b -n ubt0hci 01:23:45:67:89:ab services
 sudo btgatt -b -n ubt0hci 01:23:45:67:89:ab hid 30
 sudo btgatt -b -n ubt0hci 01:23:45:67:89:ab serve abcd
@@ -1062,9 +1115,16 @@ sudo btiso ubt0hci <cis-handle> rx 48000 10000 80 |
 ```
 
 The manual examples assume a negotiated mono 48 kHz, 10 ms, 80-octet LC3 stream.
+
+Workstation Settings and `btgatt controller-add` can load a saved peer identity
+key into the adapter's resolving list and enable controller address resolution.
+Stop scanning and advertising first. Use `controller-remove` to remove that
+entry while retaining the bond. After a controller reset, remove the stale
+registration and add the peer again. These commands leave other entries intact.
+
 Physical bonded-device discovery and reconnect, stereo/duplex interoperability
-with actual headsets, broadcast audio, physical pairing, controller resolving-list
-integration, peripheral-side advertising and listening, and Bluetooth 7.0
+with actual headsets, broadcast audio, physical pairing, hardware address
+resolution, peripheral-side advertising and listening, and Bluetooth 7.0
 HDT/encryption and USB ISO radio validation remain open. Native regressions
 passed the real FreeBSD HCI/Netgraph transport,
 PACS/ASCS framing, end-to-end native PCM-to-ISO-to-PCM transport with a lost

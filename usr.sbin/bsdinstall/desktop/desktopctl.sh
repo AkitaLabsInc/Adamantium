@@ -19,7 +19,7 @@ root_required()
 
 usage()
 {
-	fail 'usage: desktopctl status|status-json|devices|radios|wifi status|wifi nearby interface|wifi saved interface|wifi join interface|wifi connect interface|wifi forget interface|wifi capabilities interface|wifi scan interface|wifi scan6 interface|wifi reconnect interface|wifi recover interface|ble-status node|ble-link node handle|ble-scan node [auto|legacy|extended|coded [interval window [duplicates]]]|vm-cache|audio|audio-stats|audio-latency [auto|frames]|graphics|updates|upgrade|sleep [--guests]|hibernate [--guests]|hibernate-storage [provider|off]|hibernate-test sector|image|sleep-status|sleep-recover|wake-report|wake-recover|vm profile|vm-start profile|vm-check profile|vm-log profile|vm-recover vm-name|vm-agent vm-name action'
+	fail 'usage: desktopctl monitor identify iicN|monitor VM status,host,guest|jail start name|jail stop name jid|status|status-json|devices|radios|wifi status|wifi nearby interface|wifi saved interface|wifi join interface|wifi connect interface|wifi forget interface|wifi capabilities interface|wifi scan interface|wifi scan6 interface|wifi reconnect interface|wifi recover interface|ble-status node|ble-link node handle|ble-scan node [auto|legacy|extended|coded [interval window [duplicates]]]|vm-cache|audio|audio-stats|audio-latency [auto|frames]|graphics|updates|upgrade|sleep [--guests]|hibernate [--guests]|hibernate-storage [provider|off]|hibernate-test sector|image|sleep-status|sleep-recover|wake-report|wake-recover|vm profile|vm-start profile|vm-check profile|vm-log profile|vm-recover vm-name|vm-agent vm-name action'
 }
 
 known_wlan()
@@ -298,6 +298,48 @@ wake-report)
 	fi
 	if [ -r "$log/before.devices" ] && [ -r "$log/after.devices" ]; then
 		diff -u "$log/before.devices" "$log/after.devices" || :
+	fi
+	;;
+monitor)
+	root_required
+	[ "$#" -eq 3 ] || usage
+	exec /usr/local/libexec/freebsd-desktop/monitor "$2" "$3"
+	;;
+jail)
+	root_required
+	case "${2:-}" in
+	start) [ "$#" -eq 3 ] || usage ;;
+	stop) [ "$#" -eq 4 ] || usage ;;
+	*) usage ;;
+	esac
+	case "$3" in ''|[-.]*|*[!a-zA-Z0-9_.-]*) fail 'invalid jail name' ;; esac
+	case "$3" in *[!0-9]*) ;; *) fail 'expected a named jail' ;; esac
+	[ -f "/etc/jail.conf.d/$3.conf" ] || fail 'expected a standalone jail configuration'
+	# Share the profile registry lock with vmprofile. Do not undo a
+	# reservation during startup, suspend or PCI recovery.
+	registry=/var/run/bhyve-profile
+	mkdir -p "$registry"
+	exec 9> "$registry/lock"
+	lockf -t 10 9 || fail 'profile registry is busy'
+	[ ! -e "$registry/sleep.guard" ] || fail 'host sleep in progress'
+	set +f
+	for file in "$registry/active/jails" "$registry"/guests/*/active/jails; do
+		[ -f "$file" ] || continue
+		if grep -Fxq "$3" "$file"; then
+			fail 'a VM workspace has reserved this jail'
+		fi
+	done
+	set -f
+	if [ "$2" = start ]; then
+		service jail onestart "$3" 9>&-
+		jls -j "$3" jid
+	else
+		case "$4" in ''|0|*[!0-9]*) fail 'expected a jail ID' ;; esac
+		[ "$(jls -j "$3" jid)" = "$4" ] || fail 'the selected jail changed'
+		service jail onestop "$3" 9>&-
+		if jls -j "$3" jid >/dev/null 2>&1; then
+			fail 'jail is still running'
+		fi
 	fi
 	;;
 vm-agent|vm-recover)

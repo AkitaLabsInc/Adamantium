@@ -341,6 +341,7 @@ class ViewerTests(unittest.TestCase):
                         "auto", "auto", False, True, "fullscreen")
 
     def test_inventory_and_selection(self):
+        from unittest.mock import patch
         from vmcenter import QApplication, Guest, VMCenter, discover_guests, apply_theme
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -365,6 +366,29 @@ class ViewerTests(unittest.TestCase):
             window.refresh()
             self.assertEqual(window.selected, "profile/gaming")
             self.assertFalse(window.start_button.isEnabled())
+            (profiles / "monitors").mkdir()
+            (profiles / "monitors/cachyos.json").touch()
+            (root / "deb.conf").touch()
+            with patch("vmcenter.JAIL_ROOT", root), patch("vmcenter.PROFILE_ROOT", profiles), \
+                    patch.object(window, "jail_stats") as stats, \
+                    patch.object(window, "start_operation") as start:
+                window.refresh()
+                self.assertTrue(window.guest_input.isEnabled())
+                window.guest_input.click()
+                self.assertEqual(start.call_args.args[-1][-3:], ["monitor", "cachyos", "guest"])
+                stats.readAllStandardOutput.return_value = b'jid=3 name="external"\n'
+                window.jails_finished(0, None)
+                window.jail_list.setCurrentRow(1)
+                self.assertFalse(window.toggle_jail.isEnabled())
+                window.jail_list.setCurrentRow(0)
+                window.toggle_jail.click()
+                self.assertEqual(start.call_args.args[-1][-3:], ["jail", "start", "deb"])
+                stats.readAllStandardOutput.return_value = b'jid=7 name="deb"\n'
+                window.jails_finished(0, None)
+                self.assertEqual(window.jail_selection(), ("deb", "7", True))
+                self.assertEqual(window.toggle_jail.text(), "Stop")
+                window.jails_finished(1, None)
+                self.assertFalse(window.toggle_jail.isEnabled())
             window.close()
 
 

@@ -16,6 +16,7 @@ import xml.etree.ElementTree as ET
 SYSCTL = "/sbin/sysctl"
 GPART = "/sbin/gpart"
 MIB = 1024 * 1024
+MAX_LAYOUT = 65536
 PART_TYPES = ("efi", "freebsd-zfs", "freebsd-ufs", "freebsd-swap", "freebsd-hibernate",
               "linux-data", "linux-swap", "ms-basic-data")
 FILESYSTEMS = {"freebsd-ufs": "UFS", "efi": "FAT32", "ms-basic-data": "FAT32"}
@@ -31,6 +32,7 @@ class Partition:
     label: str
     uuid: str
     busy: bool
+    attributes: tuple = ()
 
 
 @dataclass
@@ -48,6 +50,7 @@ class Disk:
     state: str = "OK"
     modified: bool = False
     parts: list[Partition] = field(default_factory=list)
+    entries: int = 0
 
     @property
     def editable(self):
@@ -109,6 +112,7 @@ def parse_disks(xml):
         if table is None:
             continue
         disk.scheme = text(table, "config/scheme")
+        disk.entries = int(text(table, "config/entries") or 0)
         disk.first = int(text(table, "config/first") or 0)
         disk.last = int(text(table, "config/last") or 0)
         disk.state = text(table, "config/state") or "unknown"
@@ -121,8 +125,9 @@ def parse_disks(xml):
                                         int(text(provider, "config/start")),
                                         int(text(provider, "config/end")),
                                         text(provider, "config/type"),
-                                        text(provider, "config/label"),
-                                        text(provider, "config/rawuuid"), occupied(provider)))
+                                        provider.findtext("config/label") or "",
+                                        text(provider, "config/rawuuid"), occupied(provider),
+                                        tuple(a.text for a in provider.findall("config/attrib"))))
         disk.parts.sort(key=lambda part: part.start)
     return sorted(disks, key=lambda disk: disk.name)
 
@@ -132,11 +137,72 @@ def read_disks():
     return parse_disks(xml)
 
 
+def backup_layout(disk):
+    """Export the same GPT fields that gpart restore can reproduce."""
+    if disk.scheme != "GPT" or disk.modified or disk.state != "OK":
+        raise ValueError("A healthy, committed GPT is required")
+    layout = {"format": "FreeBSD-GPT-1", "sector": disk.sector, "bytes": disk.size,
+              "entries": disk.entries, "partitions": [
+                  [p.index, p.type, p.start, p.end - p.start + 1, p.label, list(p.attributes)]
+                  for p in disk.parts]}
+    restore_input(disk, layout)
+    return layout
+
+
+def restore_input(disk, layout):
+    """Build gpart stdin from validated values. Never pass through file contents."""
+    if (not isinstance(layout, dict) or layout.get("format") != "FreeBSD-GPT-1"
+            or len(json.dumps(layout)) + 1 > MAX_LAYOUT):
+        raise ValueError("Invalid or oversized GPT backup")
+    if (type(layout.get("sector")) is not int or layout["sector"] != disk.sector
+            or type(layout.get("bytes")) is not int or layout["bytes"] != disk.size):
+        raise ValueError("The destination capacity and sector size must match the original disk")
+    entries, parts = layout.get("entries"), layout.get("partitions")
+    if (type(entries) is not int or not 128 <= entries <= 4096
+            or not isinstance(parts, list) or not 1 <= len(parts) <= entries):
+        raise ValueError("Expected a nonempty GPT with 128 to 4096 entry slots")
+    # Reserve the protective MBR, two headers and two arrays of 128-byte entries.
+    sectors = (entries * 128 + disk.sector - 1) // disk.sector
+    first = 2 + sectors
+    limit = disk.size // disk.sector - 1 - sectors
+    indexes = set()
+    lines = [f"GPT {entries}"]
+    for row in parts:
+        if not isinstance(row, list) or len(row) != 6:
+            raise ValueError("Invalid GPT backup row")
+        index, kind, start, count, label, attrs = row
+        if (any(type(n) is not int for n in (index, start, count))
+                or not 1 <= index <= entries or index in indexes
+                or start < first or count <= 0 or start + count > limit):
+            raise ValueError("Invalid index, overlap, unordered partitions or out-of-range extent")
+        if (not isinstance(kind, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,47}", kind)
+                or not isinstance(label, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{0,36}", label)):
+            raise ValueError("Unsupported GPT type or label. Use simple labels without spaces.")
+        if (not isinstance(attrs, list) or len(attrs) > 3
+                or any(a not in ("bootme", "bootonce", "bootfailed") for a in attrs)
+                or len(attrs) != len(set(attrs)) or ("bootonce" in attrs and "bootme" not in attrs)):
+            raise ValueError("Unsupported GPT boot attributes")
+        first = start + count
+        indexes.add(index)
+        fields = [str(index), kind, str(start), str(count)]
+        if label:
+            fields.append(label)
+        if attrs:
+            fields.append("[" + ",".join(attrs) + "]")
+        lines.append(" ".join(fields))
+    return "\n".join(lines) + "\n"
+
+
 def operation_command(disk, operation):
     """Validate an operation against current geometry and return native tool argv."""
     if not disk.editable:
         raise ValueError("The disk is active, has pending changes, or needs partition-table recovery")
     op = operation["op"]
+    if op == "restore":
+        if disk.scheme or disk.parts:
+            raise ValueError("Restore requires a disk without a partition table")
+        restore_input(disk, operation["layout"])
+        return [GPART, "restore", "-l", disk.name]
     if op == "init":
         if disk.scheme:
             raise ValueError("The disk already has a partition table")
@@ -197,7 +263,12 @@ def apply_operation(payload):
     disk = next((disk for disk in read_disks() if disk.name == request["disk"]), None)
     if disk is None or disk.signature() != request["signature"]:
         raise ValueError("Disk geometry or identity changed. Refresh and review the operation again.")
-    subprocess.run(operation_command(disk, request["operation"]), check=True)
+    operation = request["operation"]
+    command = operation_command(disk, operation)
+    if operation["op"] == "restore":
+        subprocess.run(command, input=restore_input(disk, operation["layout"]), text=True, check=True)
+    else:
+        subprocess.run(command, check=True)
 
 
 def human_size(size):
@@ -208,12 +279,12 @@ def human_size(size):
 
 
 def gui():
-    from PyQt6.QtCore import QProcess, QProcessEnvironment, QRectF, Qt
+    from PyQt6.QtCore import QIODevice, QProcess, QProcessEnvironment, QRectF, QSaveFile, Qt
     from PyQt6.QtGui import QColor, QPainter, QPalette
     from PyQt6.QtWidgets import (QApplication, QComboBox, QHBoxLayout, QInputDialog,
                                  QLabel, QMainWindow, QMessageBox, QPushButton,
                                  QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
-                                 QAbstractItemView, QHeaderView)
+                                 QAbstractItemView, QFileDialog, QHeaderView)
 
     colors = {"efi": "#6799e8", "freebsd-zfs": "#4da9b5", "freebsd-ufs": "#769bd1",
               "freebsd-swap": "#e0a864", "freebsd-hibernate": "#a7a2df",
@@ -264,6 +335,12 @@ def gui():
             self.selector = QComboBox()
             self.selector.currentIndexChanged.connect(self.select_disk)
             selector.addWidget(self.selector, 1)
+            self.backup_button = QPushButton("Back up GPT…")
+            self.backup_button.clicked.connect(self.backup)
+            selector.addWidget(self.backup_button)
+            self.restore_button = QPushButton("Restore GPT…")
+            self.restore_button.clicked.connect(self.restore)
+            selector.addWidget(self.restore_button)
             self.refresh_button = QPushButton("Refresh")
             self.refresh_button.clicked.connect(self.refresh)
             selector.addWidget(self.refresh_button)
@@ -363,6 +440,9 @@ def gui():
             gpt = editable and disk.scheme == "GPT"
             part = row[2] if row else None
             self.init_button.setEnabled(bool(editable and not disk.scheme))
+            self.restore_button.setEnabled(bool(editable and not disk.scheme))
+            self.backup_button.setEnabled(bool(disk and disk.scheme == "GPT" and disk.parts
+                                               and not self.process and disk.state == "OK" and not disk.modified))
             self.add_button.setEnabled(bool(gpt and row and part is None))
             self.delete_button.setEnabled(bool(gpt and part))
             self.grow_button.setEnabled(bool(gpt and part))
@@ -379,6 +459,39 @@ def gui():
                 self.status.setText("This partition scheme is available for inspection.")
             else:
                 self.status.setText("Select a partition or free region to manage its geometry.")
+
+        def backup(self):
+            try:
+                data = (json.dumps(backup_layout(self.disk)) + "\n").encode()
+                path, _ = QFileDialog.getSaveFileName(self, "Back up partition layout only",
+                                                      self.disk.name + ".gpt.json", "GPT layout (*.json)")
+                if not path:
+                    return
+                target = QSaveFile(path)
+                if (not target.open(QIODevice.OpenModeFlag.WriteOnly)
+                        or target.write(data) != len(data) or not target.commit()):
+                    raise OSError(target.errorString())
+                self.status.setText("Layout saved. Back up files, boot code and UUIDs separately.")
+            except (OSError, ValueError) as error:
+                QMessageBox.warning(self, "Cannot save GPT layout", str(error))
+
+        def restore(self):
+            path, _ = QFileDialog.getOpenFileName(self, "Restore partition layout", "", "GPT layout (*.json)")
+            if not path:
+                return
+            try:
+                with open(path, "rb") as source:
+                    raw = source.read(MAX_LAYOUT + 1)
+                if len(raw) > MAX_LAYOUT:
+                    raise ValueError("Oversized GPT backup")
+                layout = json.loads(raw)
+                preview = restore_input(self.disk, layout)
+            except (OSError, ValueError, RecursionError) as error:
+                QMessageBox.warning(self, "Cannot load GPT layout", str(error))
+                return
+            self.execute({"op": "restore", "layout": layout},
+                         f"Restore {len(layout['partitions'])} partitions? Existing raw data may be lost. "
+                         "This creates new UUIDs and restores no files or boot code.", preview)
 
         def add(self):
             first, last, _ = self.selected_row()
@@ -429,17 +542,20 @@ def gui():
             self.execute({"op": "growfs", "index": part.index},
                          f"Expand the UFS filesystem on {part.name} to the full partition size.")
 
-        def execute(self, operation, description):
+        def execute(self, operation, description, details=None):
             try:
                 args = operation_command(self.disk, operation)
             except (ValueError, KeyError) as error:
                 QMessageBox.warning(self, "Invalid operation", str(error))
                 return
-            result = QMessageBox.question(self, "Confirm partition change", f"{description}\n\n"
-                                          f"Disk: {self.disk.name} ({human_size(self.disk.size)})\n"
-                                          f"Operation: {shlex.join(args)}\n\nApply this change?",
-                                          QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                                          QMessageBox.StandardButton.No)
+            dialog = QMessageBox(QMessageBox.Icon.Warning, "Confirm partition change", description,
+                                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, self)
+            dialog.setInformativeText(f"Disk: {self.disk.name} ({human_size(self.disk.size)})\n"
+                                      f"Operation: {shlex.join(args)}\n\nApply this change?")
+            if details:
+                dialog.setDetailedText(details)
+            dialog.setDefaultButton(QMessageBox.StandardButton.No)
+            result = dialog.exec()
             if result != QMessageBox.StandardButton.Yes:
                 return
             payload = json.dumps({"disk": self.disk.name, "signature": self.disk.signature(), "operation": operation})

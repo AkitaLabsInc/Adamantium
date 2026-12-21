@@ -24,14 +24,16 @@ from vmagent import valid_name, VIEW_ROOT, VMM_ROOT
 from PyQt6.QtCore import QEvent, QProcess, QProcessEnvironment, QRectF, Qt, QTimer
 from PyQt6.QtGui import QColor, QIcon, QImage, QKeySequence, QPainter, QPalette, QShortcut
 from PyQt6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QFormLayout, QFrame, QHBoxLayout,
+    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
-    QPushButton, QScrollArea, QSpinBox, QSplitter, QTabWidget,
+    QMessageBox, QPushButton, QScrollArea, QSpinBox, QSplitter, QTabWidget,
     QPlainTextEdit, QVBoxLayout, QWidget,
 )
 
 
 PROFILE_ROOT = Path("/etc/bhyve")
+JAIL_ROOT = Path("/etc/jail.conf.d")
+LINUXBOX = "/usr/local/bin/linuxbox"
 DESKTOPCTL = "/usr/local/sbin/desktopctl"
 SUDO = "/usr/local/bin/sudo"
 MOONLIGHT = "/usr/local/bin/moonlight-qt"
@@ -509,11 +511,17 @@ class VMCenter(QMainWindow):
         self.guest_list.currentItemChanged.connect(self.select_guest)
         nav.addWidget(self.guest_list, 4)
         nav.addSpacing(8)
-        nav.addWidget(label("Running jails", "section"))
+        nav.addWidget(label("Jails", "section"))
         self.jail_list = QListWidget()
-        self.jail_list.setSelectionMode(QListWidget.SelectionMode.NoSelection)
         self.jail_list.addItem("Loading…")
-        nav.addWidget(self.jail_list, 1)
+        nav.addWidget(self.jail_list, 2)
+        jail_actions = QHBoxLayout()
+        self.new_jail = button("New jail…", self.create_jail, "list-add")
+        self.toggle_jail = button("Start", self.change_jail, "system-run")
+        jail_actions.addWidget(self.new_jail)
+        jail_actions.addWidget(self.toggle_jail)
+        nav.addLayout(jail_actions)
+        self.jail_list.currentItemChanged.connect(self.jail_controls)
         self.sidebar.setMinimumWidth(220)
         splitter.addWidget(self.sidebar)
 
@@ -681,6 +689,10 @@ class VMCenter(QMainWindow):
         row = QHBoxLayout()
         self.info_button = button("Guest information", lambda: self.action("info"), "document-properties")
         row.addWidget(self.info_button)
+        self.host_input = button("Host input", lambda: self.action("monitor-host"), "video-display")
+        self.guest_input = button("Guest input", lambda: self.action("monitor-guest"), "video-display")
+        row.addWidget(self.host_input)
+        row.addWidget(self.guest_input)
         row.addStretch()
         layout.addLayout(row)
         self.output = QPlainTextEdit()
@@ -807,6 +819,13 @@ class VMCenter(QMainWindow):
     def update_controls(self):
         guest = self.current_guest()
         idle = self.admin_action is None
+        self.jail_controls()
+        self.new_jail.setEnabled(idle and os.access(LINUXBOX, os.X_OK))
+        monitor = bool(guest and (PROFILE_ROOT / "monitors" / (guest.vm + ".json")).is_file())
+        self.host_input.setVisible(monitor)
+        self.guest_input.setVisible(monitor)
+        self.host_input.setEnabled(idle and monitor)
+        self.guest_input.setEnabled(idle and monitor and guest.present)
         present = bool(guest and guest.present)
         profile = bool(guest and guest.profile)
         managed = bool(guest and guest.managed)
@@ -1073,11 +1092,18 @@ class VMCenter(QMainWindow):
             return
         if action in ("info", "shutdown", "reboot"):
             args = ["vm-agent", guest.vm, action]
+        elif action in ("monitor-host", "monitor-guest"):
+            args = ["monitor", guest.vm, action.removeprefix("monitor-")]
         elif action == "vm-recover":
             args = [action, guest.vm]
         elif guest.profile:
             args = [action, guest.profile]
         else:
+            return
+        self.start_operation(action, guest, SUDO, ["-A", "--", DESKTOPCTL, *args])
+
+    def start_operation(self, action, guest, program, args):
+        if self.admin_action is not None:
             return
         env = QProcessEnvironment.systemEnvironment()
         if not env.contains("SUDO_ASKPASS"):
@@ -1086,8 +1112,9 @@ class VMCenter(QMainWindow):
         self.admin_output.clear()
         self.admin_action = action
         self.admin_guest = guest
-        self.activity.setText(f"{guest.vm} · requesting {action.removeprefix('vm-')}…")
-        self.admin.start(SUDO, ["-A", "--", DESKTOPCTL, *args])
+        title = guest.vm if guest else "Jails"
+        self.activity.setText(f"{title} · requesting {action.removeprefix('vm-')}…")
+        self.admin.start(program, args)
         self.update_controls()
 
     def read_admin_output(self):
@@ -1106,10 +1133,15 @@ class VMCenter(QMainWindow):
         self.read_admin_output()
         action, guest = self.admin_action, self.admin_guest
         self.admin_action = self.admin_guest = None
-        if guest is None:
-            return
         output = self.admin_output.decode("utf-8", "replace").strip()
         success = code == 0 and status == QProcess.ExitStatus.NormalExit
+        if guest is None:
+            self.activity.setText("Jail operation completed" if success else "Jail operation failed")
+            self.output.setPlainText(output)
+            self.tabs.setCurrentIndex(2)
+            self.update_controls()
+            self.refresh_metrics()
+            return
         if not success:
             self.activity.setText(f"{guest.vm} · operation failed")
             if self.selected == guest.key:
@@ -1215,20 +1247,92 @@ class VMCenter(QMainWindow):
         except (ValueError, KeyError):
             self.metrics.setText("FreeBSD host")
 
+    def jail_selection(self):
+        item = self.jail_list.currentItem()
+        return item.data(Qt.ItemDataRole.UserRole) if item else None
+
+    def jail_controls(self):
+        jail = self.jail_selection()
+        self.toggle_jail.setText("Stop" if jail and jail[1] else "Start")
+        self.toggle_jail.setEnabled(bool(jail and jail[2] and self.admin_action is None))
+
+    def change_jail(self):
+        jail = self.jail_selection()
+        if not jail or not jail[2] or self.admin_action is not None:
+            return
+        name, jid, _ = jail
+        if jid and QMessageBox.question(
+                self, "Stop jail", f"Stop {name} and its processes?",
+                defaultButton=QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        args = ["stop", name, jid] if jid else ["start", name]
+        self.start_operation("jail-" + args[0], None, SUDO, ["-A", "--", DESKTOPCTL, "jail", *args])
+
+    def create_jail(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("New Debian jail")
+        form = QFormLayout(dialog)
+        name, bridge, address, gateway = (QLineEdit() for _ in range(4))
+        name.setPlaceholderText("debian-dev")
+        bridge.setPlaceholderText("bridge0")
+        address.setPlaceholderText("192.0.2.2/24")
+        gateway.setPlaceholderText("Optional")
+        mode = QComboBox()
+        mode.addItems(["Private loopback only", "Private stack on a bridge", "Inherit host IPv4"])
+        form.addRow("Name", name)
+        form.addRow("Networking", mode)
+        for title, field in (("Existing bridge", bridge), ("IPv4 / prefix", address), ("Gateway", gateway)):
+            form.addRow(title, field)
+            field.setEnabled(False)
+            mode.currentIndexChanged.connect(lambda index, widget=field: widget.setEnabled(index == 1))
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        args = ["create", name.text().strip()]
+        if mode.currentIndex() != 2:
+            args.append("--vnet")
+        if mode.currentIndex() == 1:
+            args += ["--bridge", bridge.text().strip(), "--address", address.text().strip()]
+            if gateway.text().strip():
+                args += ["--gateway", gateway.text().strip()]
+        # LinuxBox creates the per-user profile and invokes sudo only for
+        # the host-side bootstrap. Never run the profile writer as root.
+        self.start_operation("jail-create", None, LINUXBOX, args)
+
     def jails_finished(self, code, status):
+        previous = self.jail_selection()
         self.jail_list.clear()
+        data = bytes(self.jail_stats.readAllStandardOutput()).decode(errors="replace")
         if code != 0:
             self.jail_list.addItem("Jail status unavailable")
             return
-        for line in bytes(self.jail_stats.readAllStandardOutput()).decode(errors="replace").splitlines():
+        running = {}
+        for line in data.splitlines():
             try:
                 values = dict(field.split("=", 1) for field in shlex.split(line) if "=" in field)
-                if "name" in values:
-                    self.jail_list.addItem(f"{values['name']}  ·  JID {values.get('jid', '?')}")
+                if valid_name(values.get("name", "")) and values.get("jid", "").isdigit():
+                    running[values["name"]] = values["jid"]
             except ValueError:
                 continue
+        try:
+            configured = {path.stem for path in JAIL_ROOT.glob("*.conf")
+                          if valid_name(path.stem) and not path.stem.isdigit() and path.is_file()}
+        except OSError:
+            configured = set()
+        for name in sorted(configured | running.keys()):
+            jid = running.get(name)
+            state = f"JID {jid}" if jid else "Stopped"
+            item = QListWidgetItem(f"{name}  ·  {state}")
+            item.setData(Qt.ItemDataRole.UserRole, (name, jid, name in configured))
+            self.jail_list.addItem(item)
+            if previous and previous[0] == name:
+                self.jail_list.setCurrentItem(item)
         if not self.jail_list.count():
-            self.jail_list.addItem("No running jails")
+            self.jail_list.addItem("No jails")
+        self.jail_controls()
 
     def closeEvent(self, event):
         # A launch / recovery command may be finishing device transactions.
