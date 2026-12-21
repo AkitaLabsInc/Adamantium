@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "guests": {
+    "cachyos": {
+      "profile": "gaming-test",
+      "report": "cachyos/guest.json",
+      "ssh": "cachyos-test",
+      "guest_command": "python3 ~/vmaccept.py guest --os cachyos --environment bhyve --gpu nvidia --gpu-frames 120 --pci 10de:2488 --usb 054c:0ce6 --peer 192.168.50.1 --output -",
+      "shutdown_command": "sudo -n poweroff",
+      "gpu": "nvidia",
+      "gpu_frames": 120,
+      "pci": ["10de:2488"],
+      "usb": ["054c:0ce6"],
+      "cycles": {
+        "shutdown": {"minimum": 34, "report": "cachyos/shutdown/results.json"},
+        "poweroff": {"minimum": 33, "report": "cachyos/poweroff/results.json"},
+        "vmm-crash": {"minimum": 33, "report": "cachyos/vmm-crash/results.json"}
+      }
+    },
+    "fedora": {
+      "profile": "fedora-test",
+      "report": "fedora/guest.json",
+      "ssh": "fedora-test",
+      "guest_command": "python3 ~/vmaccept.py guest --os fedora --environment bhyve --peer 192.168.50.1 --output -",
+      "shutdown_command": "sudo -n poweroff",
+      "cycles": {"shutdown": {"minimum": 1, "report": "fedora/shutdown/results.json"}}
+    },
+    "debian": {
+      "profile": "debian-test",
+      "report": "debian/guest.json",
+      "ssh": "debian-test",
+      "guest_command": "python3 ~/vmaccept.py guest --os debian --environment bhyve --peer 192.168.50.1 --output -",
+      "shutdown_command": "sudo -n poweroff",
+      "cycles": {"shutdown": {"minimum": 1, "report": "debian/shutdown/results.json"}}
+    },
+    "windows": {
+      "profile": "windows-test",
+      "report": "windows/guest.json",
+      "ssh": "windows-test",
+      "guest_command": "python C:\\Users\\vmtest\\vmaccept.py guest --os windows --environment bhyve --peer 192.168.50.1 --output -",
+      "shutdown_command": "shutdown.exe /s /t 0",
+      "cycles": {"shutdown": {"minimum": 1, "report": "windows/shutdown/results.json"}}
+    },
+    "openbsd": {
+      "profile": "openbsd-test",
+      "report": "openbsd/guest.json",
+      "ssh": "openbsd-test",
+      "guest_command": "python3 ~/vmaccept.py guest --os openbsd --environment bhyve --peer 192.168.50.1 --output -",
+      "shutdown_command": "doas -n halt -p",
+      "cycles": {"shutdown": {"minimum": 1, "report": "openbsd/shutdown/results.json"}}
+    }
+  },
+  "required_measurements": ["frame_ms", "latency_us", "hid", "shared_probe", "vr"],
+  "performance": [
+    {
+      "name": "gaming",
+      "native": "performance/gaming-native.json",
+      "guest": "performance/gaming-guest.json",
+      "same_gpu": true,
+      "required": ["frame_ms", "latency_us", "hid", "shared_probe"],
+      "limits": {
+        "frame_ms.p99": {"max_ratio": 1.1},
+        "latency_us.p99": {"max_ratio": 1.1},
+        "hid.report_interval_us.p99": {"max_ratio": 1.1},
+        "hid.sync_dropped": {"max": 0},
+        "shared_probe.roundtrip.p99_us": {"max": 100},
+        "shared_probe.missed": {"max": 0}
+      }
+    },
+    {
+      "name": "vr",
+      "native": "performance/vr-native.json",
+      "guest": "performance/vr-guest.json",
+      "same_gpu": true,
+      "required": ["vr"],
+      "limits": {"vr.dropped_pct": {"max": 1}, "vr.reprojected_pct": {"max": 5}}
+    }
+  ]
+}

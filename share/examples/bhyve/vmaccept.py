@@ -5,6 +5,7 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -16,9 +17,11 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 
 
 OS_NAMES = ("cachyos", "fedora", "debian", "windows", "openbsd")
+RECOVERY_MODES = ("shutdown", "poweroff", "vmm-crash")
 PROFILE_ROOT = Path("/etc/bhyve")
 RUNTIME = Path("/var/run/bhyve-profile")
 VMM = Path("/dev/vmm")
@@ -29,6 +32,10 @@ DEVICE_ID = re.compile(r"[0-9a-fA-F]{4}:[0-9a-fA-F]{4}\Z")
 
 
 class AcceptanceError(Exception):
+    pass
+
+
+class EvidencePending(AcceptanceError):
     pass
 
 
@@ -82,6 +89,55 @@ def guest_os():
     return system.lower()
 
 
+def environment(inventory, system):
+    """Use reported hypervisor identity rather than the requested capture label."""
+    result = inventory.get("virtualization", {})
+    output = result.get("output", "").strip().lower()
+    if system == "Windows":
+        try:
+            info = json.loads(result.get("output", ""))
+        except (ValueError, TypeError):
+            return "unknown"
+        if not isinstance(info, dict):
+            return "unknown"
+        output = f"{info.get('Manufacturer', '')} {info.get('Model', '')}".lower()
+        if "bhyve" in output:
+            return "bhyve"
+        if "qemu" in output or "kvm" in output:
+            return "kvm"
+        if info.get("HypervisorPresent") is False:
+            return "bare-metal"
+        return "unknown"
+    if result.get("status") == 0 or (system == "Linux" and result.get("status") == 1):
+        if output == "none":
+            return "bare-metal"
+        if "bhyve" in output:
+            return "bhyve"
+        if "qemu" in output or "kvm" in output:
+            return "kvm"
+        if output:
+            return output if system in ("FreeBSD", "Linux") else "unknown"
+    cpu = inventory.get("cpu", {}).get("output", "").lower()
+    if re.search(r"hypervisor vendor:\s*bhyve", cpu):
+        return "bhyve"
+    if re.search(r"hypervisor vendor:\s*(?:kvm|qemu)", cpu):
+        return "kvm"
+    return "unknown"
+
+
+def vulkan_device(output, gpu):
+    matches = []
+    sections = re.split(r"(?m)^\s*GPU(\d+):\s*$", output)
+    for index, section in zip(sections[1::2], sections[2::2]):
+        if gpu == "nvidia" and re.search(r"deviceName\s*=.*NVIDIA", section, re.I):
+            matches.append(int(index))
+        elif gpu == "venus" and re.search(r"(?:driverID\s*=\s*DRIVER_ID_MESA_VENUS\b|driverName\s*=\s*venus\b)", section, re.I):
+            matches.append(int(index))
+    if len(matches) != 1:
+        raise AcceptanceError("GPU workload requires an unambiguous selected Vulkan device")
+    return matches[0]
+
+
 def disk_check(directory):
     # A new temporary file tests the actual filesystem selected by the guest.
     data = os.urandom(1024 * 1024)
@@ -102,20 +158,25 @@ def guest_check(args):
     if system == "Linux":
         commands.update(pci=["lspci", "-nnk"], usb=["lsusb"], usb_tree=["lsusb", "-t"],
                         cpu=["lscpu"], disks=["lsblk"], interfaces=["ip", "-brief", "address"],
-                        gl=["glxinfo", "-B"])
+                        gl=["glxinfo", "-B"], virtualization=["systemd-detect-virt", "--vm"])
     elif system == "OpenBSD":
         commands.update(pci=["pcidump", "-v"], usb=["usbdevs", "-v"],
                         interfaces=["ifconfig", "-a"], cpu=["sysctl", "hw"],
-                        gl=["glxinfo", "-B"])
+                        gl=["glxinfo", "-B"], virtualization=["sysctl", "-n", "hw.vendor", "hw.product"])
     elif system == "Windows":
         powershell = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]
         commands.update(pci=powershell + ["Get-PnpDevice -PresentOnly | Where-Object InstanceId -Like 'PCI*' | Select-Object Status,InstanceId,FriendlyName | ConvertTo-Json"],
                         usb=powershell + ["Get-PnpDevice -PresentOnly | Where-Object InstanceId -Like 'USB*' | Select-Object Status,InstanceId,FriendlyName | ConvertTo-Json"],
                         interfaces=powershell + ["Get-NetAdapter | Select-Object Name,Status,LinkSpeed | ConvertTo-Json"],
-                        cpu=powershell + ["Get-CimInstance Win32_Processor | Select-Object Name,NumberOfCores,NumberOfLogicalProcessors | ConvertTo-Json"])
+                        cpu=powershell + ["Get-CimInstance Win32_Processor | Select-Object Name,NumberOfCores,NumberOfLogicalProcessors | ConvertTo-Json"],
+                        virtualization=powershell + ["Get-CimInstance Win32_ComputerSystem | Select-Object Manufacturer,Model,HypervisorPresent | ConvertTo-Json"])
     results = probe(commands)
     actual = guest_os()
+    actual_environment = environment(results, system)
     checks = {"operating_system": actual == args.os, "cpu": bool(os.cpu_count())}
+    expected_environment = getattr(args, "environment", None)
+    if expected_environment:
+        checks["environment"] = actual_environment == expected_environment
     try:
         checks["disk_read_write"] = disk_check(args.scratch)
     except OSError as exc:
@@ -152,6 +213,17 @@ def guest_check(args):
         checks["venus_vulkan"] = (vulkan.get("status") == 0 and bool(re.search(
             r"(?:driverID\s*=\s*DRIVER_ID_MESA_VENUS\b|driverName\s*=\s*venus\b)",
             vulkan.get("output", ""), re.I)))
+    frames = getattr(args, "gpu_frames", None)
+    if frames:
+        if args.gpu not in ("nvidia", "venus"):
+            raise AcceptanceError("A Vulkan frame test requires --gpu nvidia or venus")
+        try:
+            index = vulkan_device(results["vulkan"].get("output", ""), args.gpu)
+            results["gpu_workload"] = probe({"gpu_workload": ["vkcube", "--c", str(frames),
+                                                    "--gpu_number", str(index), "--suppress_popups"]})["gpu_workload"]
+        except AcceptanceError as exc:
+            results["gpu_workload"] = {"status": None, "error": str(exc)}
+        checks["gpu_workload"] = results["gpu_workload"]["status"] == 0
     if args.peer:
         if args.peer.startswith("-"):
             raise AcceptanceError("Invalid network peer")
@@ -159,7 +231,9 @@ def guest_check(args):
         results["peer"] = probe({"peer": ping + [args.peer]})["peer"]
         checks["network_peer"] = results["peer"]["status"] == 0
     report = {"version": 1, "kind": "guest", "os": actual, "expected_os": args.os,
-              "timestamp": time.time(), "platform": platform.platform(),
+              "timestamp": time.time(), "platform": platform.platform(), "environment": actual_environment,
+              "requirements": {"pci": args.pci, "usb": args.usb, "gpu": args.gpu,
+                               "peer": args.peer, "gpu_frames": frames},
               "checks": checks, "passed": all(checks.values()), "inventory": results}
     save_report(args.output, report)
     return report["passed"]
@@ -335,7 +409,7 @@ def finish_failed_cycle(proc, vm, args, cycle):
 
 def run_cycles(args):
     if platform.system() != "FreeBSD" or os.geteuid() != 0:
-        raise AcceptanceError("Host recovery tests require root on bare-metal FreeBSD")
+        raise AcceptanceError("Host recovery tests require root on FreeBSD")
     if args.mode != "shutdown" and not args.allow_crash:
         raise AcceptanceError("Use --allow-crash on a disposable test guest for abrupt termination")
     if args.ssh and (not args.guest_command or (args.mode == "shutdown" and not args.shutdown_command)):
@@ -351,7 +425,9 @@ def run_cycles(args):
             raise AcceptanceError("A selected PCI function is not ready")
     report = {"version": 1, "kind": "host", "profile": args.profile, "vm": vm,
               "expected_os": args.os, "mode": args.mode, "requested_cycles": args.count,
-              "host": platform.platform(), "baseline": baseline, "cycles": [], "passed": False}
+              "host": platform.platform(), "host_environment": environment(
+                  probe({"virtualization": ["sysctl", "-n", "kern.vm_guest"]}), "FreeBSD"),
+              "baseline": baseline, "cycles": [], "passed": False}
     output = args.output / "results.json"
     save_report(output, report)
     for number in range(1, args.count + 1):
@@ -389,6 +465,251 @@ def run_cycles(args):
     return True
 
 
+def load_evidence(base, location):
+    if not location:
+        raise EvidencePending("Evidence path has not been configured")
+    path = base / location
+    with path.open(encoding="utf-8") as file:
+        report = json.load(file)
+    if not isinstance(report, dict) or report.get("version") != 1:
+        raise AcceptanceError(f"Unsupported evidence format in {path}")
+    return report
+
+
+def guest_evidence(report, expected_os, requirement):
+    if report.get("kind") != "guest" or report.get("os") != expected_os:
+        raise AcceptanceError("Guest report has the wrong operating system")
+    checks = report.get("checks", {})
+    if report.get("passed") is not True or not all(value is True for value in checks.values()):
+        raise AcceptanceError("Guest checks failed")
+    if report.get("environment") != "bhyve":
+        raise EvidencePending("A booted bhyve guest report is required")
+    required = {"operating_system", "cpu", "disk_read_write", "network_peer"}
+    for kind in ("pci", "usb"):
+        required.update(f"{kind}_{device_id(value)}" for value in requirement.get(kind, []))
+    gpu = requirement.get("gpu")
+    if gpu == "nvidia":
+        required.update(("nvidia_driver", "nvidia_vulkan"))
+    elif gpu == "virgl":
+        required.add("virgl_renderer")
+    elif gpu == "venus":
+        required.add("venus_vulkan")
+    elif gpu is not None:
+        raise AcceptanceError("Invalid expected GPU renderer")
+    frames = requirement.get("gpu_frames", 0)
+    if frames:
+        required.add("gpu_workload")
+        if (report.get("requirements", {}).get("gpu_frames") or 0) < frames:
+            raise EvidencePending("The Vulkan render workload needs more completed frames")
+    missing = sorted(key for key in required if checks.get(key) is not True)
+    if missing:
+        raise EvidencePending("Missing guest checks: " + ", ".join(missing))
+    return {"checks": sorted(required), "environment": report["environment"]}
+
+
+def recovery_evidence(report, expected_os, profile, mode, minimum, requirement=None):
+    if (report.get("kind") != "host" or report.get("profile") != profile or
+            report.get("expected_os") != expected_os or report.get("mode") != mode):
+        raise AcceptanceError("Recovery evidence refers to a different profile, OS or mode")
+    if report.get("host_environment") != "bare-metal":
+        raise EvidencePending("Physical FreeBSD host recovery evidence is required")
+    cycles = report.get("cycles", [])
+    if report.get("passed") is not True or any(cycle.get("passed") is not True for cycle in cycles):
+        raise AcceptanceError("A recovery cycle failed")
+    if (type(minimum) is not int or minimum < 1 or len(cycles) < minimum or
+            len(cycles) != report.get("requested_cycles")):
+        raise EvidencePending(f"Completed {len(cycles)} of {minimum} required recovery cycles")
+    baseline = report["baseline"]
+    requirement = requirement or {}
+    # A device test must recheck the guest after every reset. A guest-agent
+    # readiness response alone cannot establish that a driver recovered.
+    verify_devices = any(requirement.get(key) for key in ("pci", "usb", "gpu", "gpu_frames"))
+    if requirement.get("gpu") == "nvidia" and not any(
+            device["id"].lower().endswith("10de") for device in baseline.values()):
+        raise EvidencePending("No NVIDIA PCI function in the recovery profile")
+    for index, cycle in enumerate(cycles, 1):
+        if cycle.get("number") != index or not cycle.get("guest") or set(cycle["restored"]) != set(baseline):
+            raise AcceptanceError("Incomplete recovery cycle evidence")
+        if verify_devices or cycle["guest"].get("kind") == "guest":
+            if cycle["guest"].get("kind") != "guest":
+                raise EvidencePending("Full guest device checks are required after every reset")
+            guest_evidence(cycle["guest"], expected_os, requirement)
+        confirm_restored(baseline, cycle["restored"])
+        for bdf, device in baseline.items():
+            assigned = cycle["assigned"].get(bdf, {})
+            if (assigned.get("id") != device["id"] or assigned.get("driver") != "ppt" or
+                    assigned.get("vm") != report.get("vm")):
+                raise AcceptanceError("Missing exclusive PCI device assignment")
+    return {"cycles": len(cycles), "mode": mode, "host_environment": report["host_environment"]}
+
+
+def measurement(report, key):
+    values = report["measurements"]
+    if key in ("vr.dropped_pct", "vr.reprojected_pct"):
+        vr = values["vr"]
+        return 100 * vr[key.split(".")[1].removesuffix("_pct")] / vr["frames"]
+    for part in key.split("."):
+        values = values[part]
+    return float(values)
+
+
+def performance_evidence(native, guest, requirement):
+    if (native.get("target") != "native" or guest.get("target") != "guest" or
+            native.get("workload") != guest.get("workload") or
+            native.get("settings") != guest.get("settings")):
+        raise AcceptanceError("Native and guest workload/settings differ")
+    for report, expected in ((native, "bare-metal"), (guest, "bhyve")):
+        inventory = report.get("inventory", {})
+        if environment(inventory, inventory.get("system")) != expected:
+            raise EvidencePending(f"A verified {expected} performance capture is required")
+    a, b = native["measurements"], guest["measurements"]
+    required = set(requirement.get("required", []))
+    if not required or not required <= a.keys() & b.keys():
+        raise EvidencePending("Matching required workload measurements are missing")
+    if requirement.get("same_gpu"):
+        uuids = [set(re.findall(r"GPU-[0-9a-f-]+", report["inventory"].get("gpu", {}).get("output", ""), re.I))
+                 for report in (native, guest)]
+        if not uuids[0] or not uuids[1]:
+            raise EvidencePending("NVIDIA GPU UUID evidence is missing")
+        if not uuids[0] & uuids[1]:
+            raise AcceptanceError("The native and guest captures use different GPUs")
+    if "shared_probe" in required:
+        for field in ("rate_hz", "scheduled"):
+            if a["shared_probe"].get(field) != b["shared_probe"].get(field):
+                raise AcceptanceError("Shared-memory probe rates or durations differ")
+    if "hid" in required:
+        if not a["hid"].get("device_id") or not b["hid"].get("device_id"):
+            raise EvidencePending("Evdev hardware identities are required")
+        if (a["hid"]["device_id"] != b["hid"]["device_id"] or
+                a["hid"]["duration_seconds"] != b["hid"]["duration_seconds"]):
+            raise AcceptanceError("HID device identity or sample duration differs")
+    if "vr" in required:
+        for metric in (a["vr"], b["vr"]):
+            if not metric.get("source") or not metric.get("hmd_serial") or not metric.get("refresh_hz"):
+                raise EvidencePending("VR compositor and headset identity evidence is missing")
+            if (type(metric.get("frames")) is not int or metric["frames"] <= 0 or
+                    any(type(metric.get(key)) is not int or not 0 <= metric[key] <= metric["frames"]
+                        for key in ("dropped", "reprojected"))):
+                raise AcceptanceError("Invalid VR compositor counts")
+        if (a["vr"]["hmd_serial"], a["vr"]["refresh_hz"]) != (b["vr"]["hmd_serial"], b["vr"]["refresh_hz"]):
+            raise AcceptanceError("The VR headset or refresh rate differs between captures")
+    limits = requirement.get("limits", {})
+    if not limits or any(not any(key.startswith(metric + ".") for key in limits) for metric in required):
+        raise EvidencePending("Acceptance limits need to be specified for each required measurement")
+    evaluated = {}
+    for key, constraints in limits.items():
+        if not constraints or set(constraints) - {"max", "min", "max_ratio", "min_ratio"}:
+            raise AcceptanceError(f"Invalid performance limit for {key}")
+        baseline, actual = measurement(native, key), measurement(guest, key)
+        if (not all(math.isfinite(value) and value >= 0 for value in (baseline, actual)) or
+                any(type(value) not in (int, float) or not math.isfinite(value) or value < 0
+                    for value in constraints.values())):
+            raise AcceptanceError(f"Invalid performance value for {key}")
+        ratio = actual / baseline if baseline else None
+        passed = (("max" not in constraints or actual <= constraints["max"]) and
+                  ("min" not in constraints or actual >= constraints["min"]) and
+                  ("max_ratio" not in constraints or actual <= baseline * constraints["max_ratio"]) and
+                  ("min_ratio" not in constraints or actual >= baseline * constraints["min_ratio"]))
+        evaluated[key] = {"native": baseline, "guest": actual, "ratio": ratio,
+                          "limits": constraints, "passed": passed}
+    return {"passed": all(item["passed"] for item in evaluated.values()),
+            "measurements": sorted(required), "limits": evaluated}
+
+
+def matrix(args):
+    manifest = load_evidence(args.manifest.parent, args.manifest.name)
+    base = args.manifest.parent
+    guests = manifest.get("guests", {})
+    report = {"version": 1, "kind": "matrix", "timestamp": time.time(), "guests": {}, "performance": {}}
+    if args.run:
+        report["execution_errors"] = execute_matrix(guests, base, args.allow_crash)
+
+    def evaluate(function):
+        try:
+            result = function()
+            return {"status": "passed" if result.get("passed", True) else "failed", **result}
+        except (EvidencePending, FileNotFoundError) as exc:
+            return {"status": "pending", "reason": str(exc)}
+        except (AcceptanceError, OSError, ValueError, KeyError, TypeError, ZeroDivisionError,
+                argparse.ArgumentTypeError) as exc:
+            return {"status": "failed", "reason": str(exc)}
+
+    for expected_os in OS_NAMES:
+        config = guests.get(expected_os, {})
+        guest = evaluate(lambda: guest_evidence(load_evidence(base, config.get("report")), expected_os, config))
+        recovery = {}
+        modes = tuple(dict.fromkeys((RECOVERY_MODES if expected_os == "cachyos" else ("shutdown",)) +
+                                    tuple(config.get("cycles", {}))))
+        for mode in modes:
+            cycle = config.get("cycles", {}).get(mode, {})
+            recovery[mode] = evaluate(lambda: recovery_evidence(
+                load_evidence(base, cycle.get("report")), expected_os, config.get("profile"), mode,
+                cycle.get("minimum", 1), config))
+        report["guests"][expected_os] = {"guest": guest, "recovery": recovery}
+
+    covered = set()
+    for item in manifest.get("performance", []):
+        name = item["name"]
+        if name in report["performance"]:
+            raise AcceptanceError(f"Duplicate performance comparison {name}")
+        result = evaluate(lambda: performance_evidence(load_evidence(base, item.get("native")),
+                                                        load_evidence(base, item.get("guest")), item))
+        report["performance"][name] = result
+        if result["status"] == "passed":
+            covered.update(result["measurements"])
+    required = set(manifest.get("required_measurements", ("frame_ms", "latency_us", "vr")))
+    report["pending_measurements"] = sorted(required - covered)
+    report["passed"] = (not report.get("execution_errors") and
+                        not report["pending_measurements"] and bool(required) and
+                        all(item["guest"]["status"] == "passed" and
+                            all(cycle["status"] == "passed" for cycle in item["recovery"].values())
+                            for item in report["guests"].values()) and
+                        all(item["status"] == "passed" for item in report["performance"].values()))
+    save_report(args.output, report)
+    return report["passed"]
+
+
+def execute_matrix(guests, base, allow_crash):
+    if platform.system() != "FreeBSD" or os.geteuid() != 0:
+        raise AcceptanceError("Executing the matrix requires root on an installed FreeBSD host")
+    errors = {}
+    for expected_os in OS_NAMES:
+        config = guests.get(expected_os, {})
+        for mode, cycle in config.get("cycles", {}).items():
+            name = f"{expected_os}/{mode}"
+            try:
+                if mode not in RECOVERY_MODES or not cycle.get("report"):
+                    raise AcceptanceError("Invalid recovery mode or missing report path")
+                output = base / cycle["report"]
+                if output.exists():
+                    continue
+                if mode != "shutdown" and not allow_crash:
+                    raise EvidencePending("Pass --allow-crash to exercise abrupt termination on disposable guests")
+                if any(config.get(key) for key in ("pci", "usb", "gpu", "gpu_frames")) and not config.get("ssh"):
+                    raise EvidencePending("Device recovery requires an SSH guest acceptance command")
+                if output.name != "results.json":
+                    raise AcceptanceError("The cycle report path must end in results.json")
+                minimum = positive(str(cycle.get("minimum", 1)))
+                options = SimpleNamespace(profile=valid_name(config["profile"]), os=expected_os,
+                                          mode=mode, count=minimum, timeout=positive(str(config.get("timeout", 180))),
+                                          allow_crash=allow_crash, ssh=config.get("ssh"),
+                                          guest_command=config.get("guest_command"),
+                                          shutdown_command=config.get("shutdown_command"), output=output.parent)
+                run_cycles(options)
+                # SSH acceptance returns the full device inventory on every
+                # cycle. Reuse it as the initial guest evidence when needed.
+                if config.get("report") and not (base / config["report"]).exists():
+                    result = load_evidence(base, cycle["report"])["cycles"][-1]["guest"]
+                    if result.get("kind") == "guest":
+                        target = base / config["report"]
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        save_report(target, result)
+            except (AcceptanceError, OSError, ValueError, KeyError, TypeError,
+                    subprocess.SubprocessError, argparse.ArgumentTypeError) as exc:
+                errors[name] = str(exc)
+    return errors
+
+
 def positive(value):
     number = int(value)
     if number <= 0 or number > 10000:
@@ -405,6 +726,8 @@ def main():
     guest.add_argument("--pci", type=device_id, action="append", default=[])
     guest.add_argument("--usb", type=device_id, action="append", default=[])
     guest.add_argument("--gpu", choices=("nvidia", "virgl", "venus"))
+    guest.add_argument("--gpu-frames", type=positive, help="render this many vkcube frames in the selected guest desktop")
+    guest.add_argument("--environment", choices=("bare-metal", "bhyve", "kvm"))
     guest.add_argument("--peer")
     guest.add_argument("--scratch", type=Path, default=Path(tempfile.gettempdir()))
     cycles = sub.add_parser("cycles")
@@ -418,9 +741,15 @@ def main():
     cycles.add_argument("--guest-command", help="guest vmaccept command returning JSON on stdout")
     cycles.add_argument("--shutdown-command", help="guest SSH command for graceful shutdown")
     cycles.add_argument("--output", type=Path, required=True, help="new directory for results and logs")
+    matrix_parser = sub.add_parser("matrix", help="evaluate the complete physical guest and latency acceptance matrix")
+    matrix_parser.add_argument("--manifest", type=Path, required=True)
+    matrix_parser.add_argument("--output", type=Path, required=True, help="use - for JSON on stdout")
+    matrix_parser.add_argument("--run", action="store_true", help="execute configured missing host recovery cases")
+    matrix_parser.add_argument("--allow-crash", action="store_true")
     args = parser.parse_args()
     try:
-        return 0 if (guest_check(args) if args.action == "guest" else run_cycles(args)) else 1
+        action = {"guest": guest_check, "cycles": run_cycles, "matrix": matrix}[args.action]
+        return 0 if action(args) else 1
     except (AcceptanceError, OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt) as exc:
         print(f"vmaccept: {exc or type(exc).__name__}", file=sys.stderr)
         return 1

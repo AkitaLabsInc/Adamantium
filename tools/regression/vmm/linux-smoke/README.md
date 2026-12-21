@@ -1,0 +1,42 @@
+# Linux kernel boot smoke test
+
+Build a disposable EFI boot image on a Linux workstation with an installed
+kernel. This requires a static C toolchain, systemd-boot EFI binary, kmod,
+cpio, mtools, dosfstools and util-linux. Compressed kernel modules require
+their corresponding decompressor.
+
+```sh
+sh make-image.sh /tmp/bhyve-linux-test
+```
+
+Copy `linux-boot.raw` to a FreeBSD test host with the VMM loaded and the
+`edk2-bhyve` firmware package installed. Use a dedicated temporary directory,
+VM name and unbridged TAP interface for the test.
+
+```sh
+work=$(mktemp -d -t bhyve-linux-smoke)
+vm=linux-smoke-$$
+cp linux-boot.raw "$work/boot.raw"
+truncate -s 4m "$work/scratch.raw"
+tap=$(ifconfig tap create)
+ifconfig "$tap" inet 192.0.2.1/24 up
+bhyve -c 2 -m 768M -AHP -s 0,hostbridge -s 1,lpc \
+    -s 2,virtio-blk,"$work/boot.raw" \
+    -s 3,virtio-blk,"$work/scratch.raw" \
+    -s 4,virtio-net,"$tap" -l com1,stdio \
+    -l bootrom,/usr/local/share/edk2-bhyve/BHYVE_UEFI.fd "$vm"
+bhyvectl --vm="$vm" --destroy
+ifconfig "$tap" destroy
+```
+
+Successful output includes the Linux kernel release, the bhyve hypervisor
+identity, two online CPUs, memory and disk integrity, VirtIO network ICMP
+exchange and `BHYVE_LINUX_SMOKE_PASS`. The VM powers off with bhyve exit status
+1. The initramfs only writes its dedicated 4 MiB scratch disk.
+
+For a nested KVM test of FreeBSD on Intel, retain VPID and INVVPID and disable
+the outer VMX APIC virtualization features if KVM cannot emulate nested entry.
+The local successful QEMU configuration used
+`-cpu host,vmx-apicv-vid=off,vmx-apicv-register=off,vmx-apicv-x2apic=off,vmx-posted-intr=off`.
+The full release acceptance matrix also requires installed guest OS reports,
+physical GPU and device recovery, VR and measured native/guest latency.

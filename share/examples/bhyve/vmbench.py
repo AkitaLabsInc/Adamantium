@@ -4,6 +4,7 @@
 
 import argparse
 import csv
+import ctypes
 import json
 import math
 import os
@@ -58,15 +59,17 @@ def read_json(path):
 
 
 def inventory():
-    machine = {"platform": platform.platform(), "processor": platform.processor()}
+    machine = {"platform": platform.platform(), "system": platform.system(),
+               "processor": platform.processor()}
     if Path("/etc/os-release").is_file():
         machine["os_release"] = Path("/etc/os-release").read_text()
     for name, args in (
         ("cpu", ["lscpu"]), ("pci", ["lspci", "-nnk"]),
-        ("usb", ["lsusb", "-t"]), ("gpu", ["nvidia-smi", "-L"]),
+        ("usb", ["lsusb", "-t"]), ("usb_ids", ["lsusb"]), ("gpu", ["nvidia-smi", "-L"]),
         ("driver", ["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"]),
         ("vulkan", ["vulkaninfo", "--summary"]),
         ("freebsd", ["freebsd-version", "-kru"]), ("freebsd_pci", ["pciconf", "-l"]),
+        ("virtualization", ["systemd-detect-virt", "--vm"]),
     ):
         if not shutil.which(args[0]):
             continue
@@ -77,7 +80,80 @@ def inventory():
                              "error": result.stderr}
         except (OSError, subprocess.TimeoutExpired) as exc:
             machine[name] = {"error": str(exc)}
+    if platform.system() in ("FreeBSD", "OpenBSD"):
+        try:
+            command = ["sysctl", "-n", "kern.vm_guest"] if platform.system() == "FreeBSD" else ["sysctl", "-n", "hw.vendor", "hw.product"]
+            result = subprocess.run(command, text=True, capture_output=True, timeout=5, check=False)
+            machine["virtualization"] = {"status": result.returncode, "output": result.stdout,
+                                         "error": result.stderr}
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            machine["virtualization"] = {"error": str(exc)}
+    elif platform.system() == "Windows":
+        try:
+            result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                                     "Get-CimInstance Win32_ComputerSystem | Select-Object Manufacturer,Model,HypervisorPresent | ConvertTo-Json"],
+                                    text=True, capture_output=True, timeout=10, check=False)
+            machine["virtualization"] = {"status": result.returncode, "output": result.stdout,
+                                         "error": result.stderr}
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            machine["virtualization"] = {"error": str(exc)}
     return machine
+
+
+def vr_delta(before, after):
+    """OpenVR counters belong to the scene application, not a polling sample."""
+    if not before.m_nPid or before.m_nPid != after.m_nPid:
+        raise ValueError("VR scene application changed during measurement")
+    presented, dropped, reprojected = (
+        getattr(after, field) - getattr(before, field) for field in
+        ("m_nNumFramePresents", "m_nNumDroppedFrames", "m_nNumReprojectedFrames"))
+    if presented <= 0 or dropped < 0 or reprojected < 0 or reprojected > presented:
+        raise ValueError("VR compositor counters reset or no frames were presented")
+    return {"frames": presented + dropped, "presented": presented, "dropped": dropped,
+            "reprojected": reprojected, "scene_pid": before.m_nPid}
+
+
+def vr_capture(args):
+    if not 0 < args.seconds <= 3600 or not math.isfinite(args.seconds):
+        raise ValueError("VR measurement duration must be between zero and 3600 seconds")
+    try:
+        import openvr
+    except ImportError as exc:
+        raise ValueError("The OpenVR Python binding is required inside the active SteamVR session") from exc
+    try:
+        system = openvr.init(openvr.VRApplication_Background)
+        try:
+            headset = openvr.k_unTrackedDeviceIndex_Hmd
+            if not system.isTrackedDeviceConnected(headset):
+                raise ValueError("No active VR headset")
+            model = system.getStringTrackedDeviceProperty(headset, openvr.Prop_ModelNumber_String)
+            serial = system.getStringTrackedDeviceProperty(headset, openvr.Prop_SerialNumber_String)
+            if isinstance(model, bytes):
+                model = model.decode("utf-8", errors="replace")
+            if isinstance(serial, bytes):
+                serial = serial.decode("utf-8", errors="replace")
+            refresh = system.getFloatTrackedDeviceProperty(headset, openvr.Prop_DisplayFrequency_Float)
+            if not model or not serial or not math.isfinite(refresh) or refresh <= 0:
+                raise ValueError("VR headset identity or refresh rate is unavailable")
+            compositor = openvr.VRCompositor()
+            size = ctypes.sizeof(openvr.Compositor_CumulativeStats)
+            before = compositor.getCumulativeStats(size)
+            if before.m_nPid != compositor.getCurrentSceneFocusProcess():
+                raise ValueError("Start the target VR application before measuring")
+            start = time.monotonic()
+            time.sleep(args.seconds)
+            after = compositor.getCumulativeStats(size)
+            if after.m_nPid != compositor.getCurrentSceneFocusProcess():
+                raise ValueError("The VR application lost scene focus during measurement")
+            result = vr_delta(before, after)
+            result.update(version=1, kind="vr", source="openvr-cumulative", hmd_model=model,
+                          hmd_serial=serial, refresh_hz=refresh, elapsed_seconds=time.monotonic() - start,
+                          timestamp=time.time())
+            args.output.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
+        finally:
+            openvr.shutdown()
+    except Exception as exc:
+        raise ValueError(f"OpenVR capture failed: {exc}") from exc
 
 
 def record(args):
@@ -220,6 +296,11 @@ def hid_timing(args):
     deadline = time.monotonic() + args.seconds
     fd = os.open(args.device, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
     try:
+        import fcntl
+        # EVIOCGID has the same 8-byte payload on both supported evdev ABIs.
+        ioc_read = 0x40000000 if platform.system() == "FreeBSD" else 0x80000000
+        identity = struct.unpack("@HHHH", fcntl.ioctl(fd, ioc_read | (8 << 16) | 0x4502, bytes(8)))
+        device_id = dict(zip(("bus", "vendor", "product", "version"), identity))
         while (remaining := deadline - time.monotonic()) > 0:
             readable, _, _ = select.select([fd], [], [], remaining)
             if not readable:
@@ -250,7 +331,7 @@ def hid_timing(args):
                 reports += 1
     finally:
         os.close(fd)
-    result = {"version": 1, "kind": "evdev", "device": str(args.device),
+    result = {"version": 1, "kind": "evdev", "device": str(args.device), "device_id": device_id,
               "duration_seconds": args.seconds, "reports": reports, "sync_dropped": dropped,
               "report_interval_us": distribution(intervals),
               "arrival_interval_us": distribution(arrivals)}
@@ -278,6 +359,9 @@ def main():
     hid.add_argument("device", type=Path)
     hid.add_argument("--seconds", type=float, default=30)
     hid.add_argument("--output", type=Path, required=True)
+    vr = sub.add_parser("vr", help="capture active OpenVR compositor counters")
+    vr.add_argument("--seconds", type=float, default=30)
+    vr.add_argument("--output", type=Path, required=True)
     diff = sub.add_parser("compare")
     diff.add_argument("native", type=Path)
     diff.add_argument("guest", type=Path)
@@ -287,6 +371,8 @@ def main():
             record(args)
         elif args.action == "hid":
             hid_timing(args)
+        elif args.action == "vr":
+            vr_capture(args)
         else:
             compare(args)
     except (OSError, ValueError, KeyError, TypeError) as exc:
