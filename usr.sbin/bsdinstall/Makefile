@@ -34,6 +34,7 @@ DESKTOP=	desktop/setup.sh \
 		desktop/hostsettings.py \
 		desktop/desktop-admin.py \
 		desktop/plasma-login.py \
+		desktop/plasma-select.sh \
 		desktop/plasma-panel.js \
 		desktop/consolekit-power.sh \
 		desktop/org.freebsd.desktop.policy \

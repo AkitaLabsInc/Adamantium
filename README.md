@@ -65,9 +65,12 @@ Bluetooth 7.0 data paths, and physical FreeBSD-host compatibility and latency
 validation remain open.
 
 The current Plasma installation completed from the FreeBSD package repositories
-in a disposable FreeBSD KVM guest. The installed Qt manager and Workstation
-Settings passed native session-bus tests, and the Plasma widget's live API passed
-on CachyOS. The companion VM manager has also passed native FreeBSD integration
+in a disposable FreeBSD KVM guest. The installer's Plasma 6.6 LTS/X11 option
+was exercised on the no-DRM virtual workstation, and an authenticated SDDM login
+successfully reached the Plasma desktop with the VM panel widget and tray.
+The installed Qt manager and Workstation Settings passed native session-bus
+tests, and the Plasma widget's live API passed on CachyOS. The companion VM
+manager has also passed native FreeBSD integration
 under KVM, including shared host reservations, actual kernel RAM reclamation,
 USB driver detach/verify/restore on a QEMU-emulated tablet, independent xHCI
 controllers, IVSHMEM initialization and local console/agent access modes.

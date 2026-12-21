@@ -29,7 +29,7 @@
 .\" ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 .\" POSSIBILITY OF SUCH DAMAGE.
 .\"
-.Dd May 12, 2026
+.Dd December 20, 2026
 .Dt BSDINSTALL 8
 .Os
 .Sh NAME
@@ -438,7 +438,10 @@ or
 .Cm x11
 as the initial desktop session.
 Automatic selection prefers an available Wayland session.
-Select the Plasma LTS packages for an explicit X11 session.
+New installations without a configured DRM driver select Plasma LTS and X11
+when the packages are available.
+An explicit X11 selection uses the Plasma LTS packages.
+Explicit session selection updates the remembered SDDM session.
 .It Ev BSDINSTALL_SKIP_FIRMWARE
 If not empty, the
 .Cm auto

@@ -4,6 +4,9 @@ PACKAGE=	bluetooth
 PROG=		bthidd
 MAN=		bthidd.8
 #		bthidd.conf.5
+CONFS=		bthidd.conf
+CONFSDIR=	/etc/bluetooth
+CONFSMODE_bthidd.conf=	600
 SRCS=		bthidd.c btuinput.c client.c hid.c kbd.c lexer.l parser.y \
 		server.c session.c
 

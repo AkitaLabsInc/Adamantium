@@ -36,17 +36,21 @@ only the appropriate membership using `pw groupmod`. Plasma, SDDM, the
 Breeze Dark default, Xwayland, PipeWire, WirePlumber, the OSS audio backend,
 Vulkan tools, Wi-Fi manager, VM Center, Moonlight on amd64, the Rocky Linux userland and the included desktop
 utilities are installed through pkg. Current Plasma is selected automatically
-with aarch64 LTS fallback when the corresponding packages are available. An
-existing LTS installation is detected. SDDM is enabled for the next boot with
-Breeze and a valid installed session, preferring Wayland. The login remains
-password-authenticated. You can explicitly select Plasma LTS and X11.
+for hosts with an available or configured DRM driver. New installations using
+firmware or generic VGA graphics without DRM select Plasma LTS and X11 when
+the matching packages are available. Existing Plasma installations are detected.
+An existing current Plasma installation without DRM can select LTS explicitly.
+SDDM is enabled for the next boot with Breeze and a valid installed session.
+An explicit session selection updates SDDM's remembered session while keeping
+the remembered user. The login remains password-authenticated.
 
 ```sh
 BSDINSTALL_PLASMA_FLAVOR=lts BSDINSTALL_PLASMA_SESSION=x11 bsdinstall desktop --installed
 ```
 
 Use `BSDINSTALL_PLASMA_FLAVOR=latest` for the current packages, or
-`BSDINSTALL_PLASMA_SESSION=wayland` to require a Wayland session.
+`BSDINSTALL_PLASMA_SESSION=wayland` to require a Wayland session. SDDM needs
+a DRM device at login to offer the current Plasma Wayland session.
 
 The companion [vm-bhyve](https://github.com/sh4un-dot-com/vm-bhyve) manager
 provides guest provisioning, a Plasma application, performance plans and
@@ -59,8 +63,8 @@ The installer builds and installs the manager, provisions its Python/Qt and
 authorization dependencies, and initializes a dedicated ZFS dataset or
 directory for new installations. Its existing configuration is reused. The
 installer also provides a one-time Plasma shell update script which adds the
-**Virtual Machines** widget beside the primary panel's system tray when it
-is installed. The widget and the manager tray receive live guest and workspace
+**Virtual Machines** widget to the primary panel containing the system tray
+when the widget is installed. The widget and the manager tray receive live guest and workspace
 updates from the same session D-Bus service. They invoke the manager's
 validated guest and workspace actions through its PolicyKit path. Existing
 widgets are detected and Plasma records execution of the update script.
@@ -806,6 +810,9 @@ Core 7.0 HCI event processing passed native FreeBSD tests. Physical pairing and
 reconnect, privacy-address resolution, native HID input injection, general
 peripheral-side advertising/listening, LE Audio and Bluetooth 7.0 HDT/encryption
 data-path validation remain open.
+The classic HID daemon also accepts an empty initial configuration. The installer
+creates it when absent, and the native pairing utility can initialize it before
+writing the first device descriptor.
 [Bluetooth Core 7.0](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core_v7.0/out/en/index-en.html).
 
 The included radio gateway profile binds dedicated PCI or USB hardware to a

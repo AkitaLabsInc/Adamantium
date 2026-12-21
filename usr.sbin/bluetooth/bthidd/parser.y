@@ -101,7 +101,7 @@ static	LIST_HEAD(, hid_device)	 hid_devices;
 
 %%
 
-config:		line
+config:		/* An unpaired workstation has no configured HID devices. */
 		| config line
 		;
 
@@ -293,9 +293,14 @@ read_config_file(void)
 	}
 
 	clean_config();
-	if (yyparse() < 0) {
+	if (yyparse() != 0) {
 		SYSLOG(LOGERR, "Could not parse config file '%s'" EOL,
 				config_file);
+		if (hid_device != NULL) {
+			free_hid_device(hid_device);
+			hid_device = NULL;
+		}
+		clean_config();
 		e = -1;
 	} else
 		e = 0;

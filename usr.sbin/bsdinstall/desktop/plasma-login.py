@@ -2,9 +2,13 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Select a real installed Plasma session for a new SDDM login."""
 
+import configparser
+import io
 import os
 from pathlib import Path
 import pwd
+import secrets
+import stat
 import sys
 
 
@@ -28,9 +32,47 @@ def session_path(root, requested="auto"):
     raise ValueError(f"No installed Plasma {requested} session is available")
 
 
-def seed(home, uid, gid, session):
-    # SDDM owns this directory. Never follow a state-file symlink or overwrite
-    # a remembered session, including on an upgrade or an installer retry.
+def replace_session(directory, uid, gid, session):
+    fd = os.open("state.conf", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    with os.fdopen(fd, "r", encoding="utf-8") as file:
+        info = os.fstat(file.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, uid) or info.st_mode & 0o022:
+            raise ValueError("SDDM state file has unexpected ownership or permissions")
+        content = file.read(65537)
+    if len(content) > 65536:
+        raise ValueError("SDDM state file is too large")
+    state = configparser.ConfigParser(interpolation=None)
+    state.optionxform = str
+    state.read_string(content)
+    if not state.has_section("Last"):
+        state.add_section("Last")
+    if state.get("Last", "Session", fallback="") == session:
+        return False
+    state.set("Last", "Session", session)
+    data = io.StringIO()
+    state.write(data, space_around_delimiters=False)
+    temporary = f".state-{secrets.token_hex(12)}"
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                 0o600, dir_fd=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            os.fchown(file.fileno(), uid, gid)
+            file.write(data.getvalue())
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary, "state.conf", src_dir_fd=directory, dst_dir_fd=directory)
+        os.fsync(directory)
+    finally:
+        try:
+            os.unlink(temporary, dir_fd=directory)
+        except FileNotFoundError:
+            pass
+    return True
+
+
+def seed(home, uid, gid, session, replace=False):
+    # SDDM owns this directory. Automatic session selection preserves its
+    # remembered state; an explicit selection updates the session field.
     # Some package versions create the service home only on first login.
     # Create the canonical service directory if it is absent.
     if not os.path.lexists(home):
@@ -45,7 +87,7 @@ def seed(home, uid, gid, session):
             fd = os.open("state.conf", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                          0o600, dir_fd=directory)
         except FileExistsError:
-            return False
+            return replace_session(directory, uid, gid, session) if replace else False
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as file:
                 os.fchown(file.fileno(), uid, gid)
@@ -55,6 +97,7 @@ def seed(home, uid, gid, session):
         except Exception:
             os.unlink("state.conf", dir_fd=directory)
             raise
+        os.fsync(directory)
         return True
     finally:
         os.close(directory)
@@ -66,9 +109,9 @@ def main():
     try:
         session = session_path("/", sys.argv[1])
         user = pwd.getpwnam("sddm")
-        seed(user.pw_dir, user.pw_uid, user.pw_gid, session)
+        seed(user.pw_dir, user.pw_uid, user.pw_gid, session, replace=sys.argv[1] != "auto")
         print(f"Plasma login session: {session}")
-    except (OSError, ValueError, KeyError) as error:
+    except (OSError, ValueError, KeyError, configparser.Error) as error:
         print(str(error), file=sys.stderr)
         return 1
     return 0

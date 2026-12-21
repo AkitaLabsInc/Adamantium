@@ -313,7 +313,11 @@ if ! /usr/sbin/service bthidd enabled; then
 fi
 
 # Check configured descriptors, including devices that have not connected yet.
-bthidd_config=$(realpath "$(/usr/sbin/sysrc -n bthidd_config)") || exit 1
+bthidd_config=$(/usr/sbin/sysrc -n bthidd_config) || exit 1
+if [ ! -e "$bthidd_config" ] && [ ! -L "$bthidd_config" ]; then
+	(umask 077; set -C; : > "$bthidd_config") || exerr 'Could not initialize HID configuration'
+fi
+bthidd_config=$(realpath "$bthidd_config") || exit 1
 if /usr/sbin/bthidcontrol -c "$bthidd_config" -a "$bdaddress" dump >/dev/null 2>&1; then
 	printf "Notice: Device %s already known to bthidd.\n" "${bdaddress}"
 else

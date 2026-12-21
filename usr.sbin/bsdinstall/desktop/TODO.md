@@ -262,6 +262,10 @@ results required before declaring the workstation production-ready.
   command, explicit Wayland/X11 selection and SDDM initial session detection.
   Bootstrap Linux kernel support and the shared-library cache before package
   installation and sudo validation. Complete a native FreeBSD package install.
+- [x] Detect intended DRM support before package selection, select Plasma
+  LTS/X11 for a new installation on generic VGA hardware, and securely update
+  an explicitly selected SDDM session while preserving the remembered user.
+  Exercise the package selection and session-state regression cases.
 - [x] Plasma panel and tray guest actions, a per-login D-Bus workspace service,
   single-instance activation, guest and workspace launch shortcuts, live status
   notifications and PowerDevil suspend inhibitor with service-restart recovery.
@@ -368,6 +372,9 @@ results required before declaring the workstation production-ready.
   comparison, explicit Just Works, per-controller/per-peer bond persistence,
   controller encryption and ATT reuse, HCI encryption change v1/v2/v3 and
   compatible raw event filters.
+- [x] Seed a valid empty classic Bluetooth HID configuration, allow the native
+  pairing utility to initialize it, reject malformed configurations, and verify
+  native `bthidd` startup before pairing any devices.
 - [x] Connected GATT diagnostic server, long reads, transactional writes,
   notifications and indications. Discover HID Report Maps/References, select
   report mode, subscribe to multiple input reports and restore subscriptions.
@@ -526,7 +533,10 @@ results required before declaring the workstation production-ready.
   and exercise the installed GUI manager and Workstation Settings in a native
   Qt session. Verify selected SDDM session, installed KDE authorization policy
   and power hook configuration.
-  Pass all 39 desktop Python regressions and the companion shell/UI and D-Bus
+  Install Plasma 6.6 LTS and X11 on the generic VGA KVM workstation and verify
+  the selected SDDM session, authenticated Plasma desktop login, default dark
+  panel, VM widget and tray, and classic Bluetooth daemon startup.
+  Pass all 40 desktop Python regressions and the companion shell/UI and D-Bus
   tests on CachyOS, including the Plasma QML module's live API and the panel
   seeding script.
 - [ ] Run L2 guest CPU/mapped Vulkan access and full CachyOS guest graphics.

@@ -4,6 +4,7 @@
 import importlib.util
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -24,6 +25,43 @@ state = load("hoststate", "hoststate.py")
 
 
 class PlasmaLogin(unittest.TestCase):
+    def test_package_selection(self):
+        script = '''
+            fail() { printf '%s\n' "$*" >&2; exit 1; }
+            in_target() {
+                case "$*" in
+                    '/usr/sbin/pkg info -e plasma6-plasma') [ "$CURRENT" = yes ];;
+                    '/usr/sbin/pkg info -e plasma6lts-plasma') [ "$LTS" = yes ];;
+                    '/usr/sbin/pkg search -q -S name -e plasma6lts-plasma') [ "$AVAILABLE" = yes ];;
+                    *) return 1;;
+                esac
+            }
+            . "$1"
+            shift
+            select_plasma "$@"
+        '''
+        cases = [
+            (("auto", "auto", "yes", "amd64"), "no", "no", "yes", "plasma6 auto"),
+            (("auto", "auto", "no", "amd64"), "no", "no", "yes", "plasma6lts x11"),
+            (("auto", "auto", "no", "amd64"), "no", "no", "no", None),
+            (("auto", "auto", "no", "amd64"), "yes", "no", "yes", None),
+            (("auto", "x11", "yes", "amd64"), "yes", "no", "yes", "plasma6lts x11"),
+            (("latest", "x11", "yes", "amd64"), "no", "no", "yes", None),
+            (("auto", "auto", "no", "amd64"), "no", "yes", "yes", "plasma6lts x11"),
+            (("auto", "auto", "yes", "aarch64"), "no", "no", "yes", "plasma6lts auto"),
+            (("latest", "wayland", "no", "amd64"), "no", "no", "no", "plasma6 wayland"),
+        ]
+        for args, current, lts, available, expected in cases:
+            with self.subTest(args=args, current=current, lts=lts):
+                result = subprocess.run(["sh", "-c", script, "select-test", str(ROOT / "plasma-select.sh"), *args],
+                                        env={**os.environ, "CURRENT": current, "LTS": lts, "AVAILABLE": available},
+                                        capture_output=True, text=True, check=False)
+                if expected is None:
+                    self.assertNotEqual(result.returncode, 0)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(), expected)
+
     def test_installed_sessions_and_state(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -45,11 +83,21 @@ class PlasmaLogin(unittest.TestCase):
             self.assertEqual(content, f"[Last]\nSession={selected}\n")
             self.assertFalse(login.seed(home, os.getuid(), os.getgid(), login.session_path(root)))
             self.assertEqual((home / "state.conf").read_text(), content)
+            state_file = home / "state.conf"
+            state_file.write_text(f"[Last]\nUser=workstation\nSession={selected}\n[Other]\nFlag=true\n")
+            wayland = login.session_path(root)
+            self.assertTrue(login.seed(home, os.getuid(), os.getgid(), wayland, replace=True))
+            self.assertIn(f"Session={wayland}", state_file.read_text())
+            self.assertIn("User=workstation", state_file.read_text())
+            self.assertIn("Flag=true", state_file.read_text())
+            self.assertFalse(login.seed(home, os.getuid(), os.getgid(), wayland, replace=True))
             (home / "state.conf").unlink()
             outside = root / "outside"
             outside.write_text("unchanged")
             (home / "state.conf").symlink_to(outside)
             self.assertFalse(login.seed(home, os.getuid(), os.getgid(), selected))
+            with self.assertRaises(OSError):
+                login.seed(home, os.getuid(), os.getgid(), selected, replace=True)
             self.assertEqual(outside.read_text(), "unchanged")
             (root / "usr/local/bin/startplasma-wayland").unlink()
             self.assertEqual(login.session_path(root), selected)

@@ -31,6 +31,28 @@ session=${BSDINSTALL_PLASMA_SESSION:-auto}
 case "$flavor" in auto|latest|lts) ;; *) fail 'invalid Plasma release choice' ;; esac
 case "$session" in auto|wayland|x11) ;; *) fail 'invalid Plasma session choice' ;; esac
 
+# Resolve the intended graphics backend before choosing Plasma. Current SDDM
+# only presents Wayland sessions when a DRM device is available at login.
+if [ "$graphics" = auto ]; then
+	graphics=$(pciconf -l 2>/dev/null | awk '
+	    /class=0x03/ && /vendor=0x10de/ { nvidia = 1 }
+	    /class=0x03/ && /vendor=0x8086/ { intel = 1 }
+	    /class=0x03/ && /vendor=0x1002/ { amd = 1 }
+	    END { if (intel) print "intel"; if (amd) print "amd";
+	          if (nvidia) print "nvidia"; }')
+	graphics=${graphics:-none}
+fi
+drm_expected=yes
+if [ "$graphics" = none ]; then
+	drm_expected=no
+	for node in /dev/dri/card*; do
+		if [ -c "$node" ]; then
+			drm_expected=yes
+			break
+		fi
+	done
+fi
+
 in_target()
 {
 	chroot "${target:-/}" "$@"
@@ -81,18 +103,10 @@ install_sudo
 # Select the current packages from the configured ports repositories.  The
 # default repository on CURRENT already tracks Latest.
 arch=$(in_target /usr/bin/uname -m)
-plasma=plasma6
-if [ "$flavor" = lts ] || { [ "$flavor" = auto ] &&
-    in_target /usr/sbin/pkg info -e plasma6lts-plasma >/dev/null 2>&1; }; then
-	plasma=plasma6lts
-elif [ "$flavor" = auto ] && [ "$arch" = aarch64 ] &&
-    ! in_target /usr/sbin/pkg info -e plasma6-plasma >/dev/null 2>&1 &&
-    in_target /usr/sbin/pkg search -q -e plasma6lts-plasma >/dev/null 2>&1; then
-	plasma=plasma6lts
-fi
-if [ "$session" = x11 ] && [ "$plasma" != plasma6lts ]; then
-	fail 'choose Plasma LTS for an X11 login session'
-fi
+. "$assets/plasma-select.sh"
+selection=$(select_plasma "$flavor" "$session" "$drm_expected" "$arch")
+plasma=${selection%% *}
+session=${selection#* }
 set -- "$plasma-plasma" konsole dolphin sddm xorg xwayland dbus "$plasma-ksshaskpass" \
     pipewire wireplumber pulseaudio wifimgr vulkan-loader vulkan-tools mesa-dri python3 \
     debootstrap xauth consolekit2 polkit "$plasma-polkit-kde-agent-1" "$plasma-xdg-desktop-portal-kde"
@@ -187,14 +201,6 @@ esac
 
 # Driver packages use the normal ports/kmods ABI selection. An administrator
 # may select an older supported driver manually on older hardware.
-if [ "$graphics" = auto ]; then
-	graphics=$(pciconf -l 2>/dev/null | awk '
-	    /class=0x03/ && /vendor=0x10de/ { nvidia = 1 }
-	    /class=0x03/ && /vendor=0x8086/ { intel = 1 }
-	    /class=0x03/ && /vendor=0x1002/ { amd = 1 }
-	    END { if (intel) print "intel"; if (amd) print "amd";
-	          if (nvidia) print "nvidia"; }')
-fi
 for driver in $graphics; do
 	case "$driver" in
 	nvidia)
@@ -300,6 +306,11 @@ if [ -r "$target/usr/share/examples/bhyve/vmaccept.py" ]; then
 	install -m 0555 "$target/usr/share/examples/bhyve/vmaccept.py" "$localbase/bin/vmaccept"
 fi
 
+# The base HID daemon can start before any Bluetooth input devices are paired.
+if [ ! -e "$target/etc/bluetooth/bthidd.conf" ] && [ ! -L "$target/etc/bluetooth/bthidd.conf" ]; then
+	install -d -m 0755 "$target/etc/bluetooth"
+	(umask 077; set -C; : > "$target/etc/bluetooth/bthidd.conf")
+fi
 in_target /usr/sbin/sysrc dbus_enable=YES linux_enable=YES \
     hcsecd_enable=YES sdpd_enable=YES bthidd_enable=YES desktop_sleep_enable=YES
 # On bare metal, set up login only after all required packages and tools exist.
