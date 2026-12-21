@@ -1,0 +1,20 @@
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+#ifndef _BTGATT_BOND_H_
+#define _BTGATT_BOND_H_
+
+#include <stdbool.h>
+
+enum bond_operation {
+	BOND_PAIR,
+	BOND_CONNECT,
+	BOND_FORGET
+};
+
+/* Returns an SMP socket keeping the encrypted ACL connection alive.
+ * BOND_FORGET returns zero without connecting. Errors are reported via errno. */
+int btgatt_bond(const char *, const struct sockaddr_l2cap *, const bdaddr_t *,
+    enum bond_operation, bool, unsigned int);
+
+#endif

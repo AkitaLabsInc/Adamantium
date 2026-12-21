@@ -141,4 +141,32 @@ ng_hci_le_conn_params_valid(const ng_hci_le_remote_conn_param_ep *ep)
 	return (min >= 6 && min <= max && max <= 3200 && latency <= 499 &&
 	    timeout >= 10 && timeout <= 3200 && timeout * 8 > 2 * (latency + 1) * max);
 }
+
+/* LE encryption change v1/v2/v3 share the status, handle and mode prefix.
+ * The v2 key-size field is defined for BR/EDR and ignored on LE. */
+static inline int
+ng_hci_le_encryption_update(struct ng_hci_le_link_info *link, uint8_t code,
+    const uint8_t *data, size_t len)
+{
+	size_t expected;
+
+	switch (code) {
+	case NG_HCI_EVENT_ENCRYPTION_CHANGE: expected = 4; break;
+	case NG_HCI_EVENT_ENCRYPTION_CHANGE_V2: expected = 5; break;
+	case NG_HCI_EVENT_ENCRYPTION_CHANGE_V3: expected = 8; break;
+	default: return (EOPNOTSUPP);
+	}
+	if (len != expected || data[3] > 1 || le16dec(data + 1) > 0x0eff)
+		return (EINVAL);
+	if (data[0] != 0)
+		return (EIO);
+	link->encryption_mode = data[3];
+	link->encryption_event_version = expected == 8 ? 3 : expected == 5 ? 2 : 1;
+	link->mic_length = expected == 8 && data[3] != 0 ? data[5] : 0;
+	link->key_schedule_enabled = expected == 8 && data[3] != 0 ? data[6] : 0;
+	link->key_schedule_debug = expected == 8 && data[3] != 0 ? data[7] : 0;
+	link->valid |= NG_HCI_LE_LINK_ENCRYPTION;
+	return (0);
+}
+
 #endif

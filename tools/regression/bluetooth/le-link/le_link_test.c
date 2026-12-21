@@ -41,8 +41,8 @@ make_peer(const char *source, const char *type, const char *ours, const char *pe
 	CHECK(NgSendMsg(cs, source, NGM_GENERIC_COOKIE, NGM_MKPEER, &mp, sizeof(mp)) >= 0);
 }
 
-static void
-send_event(uint8_t event, const void *data, size_t len)
+static int
+inject_event(uint8_t event, const void *data, size_t len)
 {
 	uint8_t buf[sizeof(ng_hci_event_pkt_t) + NG_HCI_EVENT_PKT_SIZE];
 	ng_hci_event_pkt_t header = { .type = NG_HCI_EVENT_PKT, .event = event,
@@ -51,7 +51,13 @@ send_event(uint8_t event, const void *data, size_t len)
 	CHECK(len <= NG_HCI_EVENT_PKT_SIZE);
 	memcpy(buf, &header, sizeof(header));
 	memcpy(buf + sizeof(header), data, len);
-	CHECK(NgSendData(ds, "controller", buf, sizeof(header) + len) >= 0);
+	return (NgSendData(ds, "controller", buf, sizeof(header) + len));
+}
+
+static void
+send_event(uint8_t event, const void *data, size_t len)
+{
+	CHECK(inject_event(event, data, len) >= 0);
 }
 
 static void
@@ -173,6 +179,7 @@ main(void)
 	CHECK(NgSendMsg(cs, path, NGM_GENERIC_COOKIE, NGM_CONNECT, &raw, sizeof(raw)) >= 0);
 	hci = socket(PF_BLUETOOTH, SOCK_RAW, BLUETOOTH_PROTO_HCI);
 	CHECK(hci >= 0);
+	CHECK(setsockopt(hci, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0);
 	CHECK(bind(hci, (struct sockaddr *)&addr, sizeof(addr)) == 0);
 	CHECK(connect(hci, (struct sockaddr *)&addr, sizeof(addr)) == 0);
 
@@ -183,6 +190,33 @@ main(void)
 	for (int i = 0; i < 100 && l2cap_connections() == 0; i++)
 		usleep(10000);
 	CHECK(l2cap_connections() == 1);
+
+	struct ng_btsocket_hci_raw_filter filter = {0}, observed = {0};
+	socklen_t filter_len;
+	size_t old_len = offsetof(struct ng_btsocket_hci_raw_filter, event_mask) +
+	    NG_HCI_EVENT_MASK_SIZE;
+	bit_set(filter.packet_mask, NG_HCI_EVENT_PKT - 1);
+	bit_set(filter.event_mask, NG_HCI_EVENT_ENCRYPTION_CHANGE - 1);
+	CHECK(setsockopt(hci, SOL_HCI_RAW, SO_HCI_RAW_FILTER, &filter, old_len) == 0);
+	filter_len = sizeof(observed);
+	CHECK(getsockopt(hci, SOL_HCI_RAW, SO_HCI_RAW_FILTER, &observed, &filter_len) == 0);
+	CHECK(filter_len == sizeof(observed) && !bit_test(observed.event_mask, 0x5a - 1));
+	bit_set(filter.event_mask, NG_HCI_EVENT_ENCRYPTION_CHANGE_V3 - 1);
+	CHECK(setsockopt(hci, SOL_HCI_RAW, SO_HCI_RAW_FILTER, &filter, sizeof(filter)) == 0);
+	const uint8_t unknown[] = {0, 0x99, 0, 1, 16, 8, 1, 0};
+	const uint8_t encryption[] = {0, 0x42, 0, 1, 16, 8, 1, 0};
+	CHECK(inject_event(NG_HCI_EVENT_ENCRYPTION_CHANGE_V3, unknown, sizeof(unknown)) >= 0 ||
+	    errno == ENOENT);
+	send_event(NG_HCI_EVENT_ENCRYPTION_CHANGE_V3, encryption, sizeof(encryption));
+	info = get_link(0x42, NG_HCI_LE_LINK_ENCRYPTION);
+	CHECK(info.encryption_mode == 1 && info.encryption_event_version == 3 &&
+	    info.mic_length == 8 && info.key_schedule_enabled == 1);
+	uint8_t event[16];
+	ssize_t event_len = recv(hci, event, sizeof(event), 0);
+	CHECK(event_len == 11 && event[1] == NG_HCI_EVENT_ENCRYPTION_CHANGE_V3);
+	info.connection_handle = 0x42;
+	CHECK(ioctl(hci, SIOC_HCI_RAW_NODE_GET_LE_LINK_INFO_V1, &info) == 0);
+	CHECK((info.valid & NG_HCI_LE_LINK_ENCRYPTION) == 0);
 
 	send_le(NG_HCI_LEEV_PHY_UPDATE_COMPLETE, &phy, sizeof(phy));
 	send_le(NG_HCI_LEEV_DATA_LENGTH_CHANGE_V2, &limits, sizeof(limits));

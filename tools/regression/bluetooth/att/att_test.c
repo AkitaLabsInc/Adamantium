@@ -11,6 +11,7 @@
 int btgatt_main(int, char **);
 #include "btgatt.c"
 #undef main
+#include "bond.c"
 
 static void
 expect_packet(int fd, const uint8_t *expected, size_t size)
@@ -69,6 +70,135 @@ peer(int fd)
 }
 
 static void
+hogp_peer(int fd, bool fail_second)
+{
+	const uint8_t services[] = { 0x11, 6, 1, 0, 12, 0, 0x12, 0x18 };
+	const uint8_t chars[] = { 0x09, 7, 2, 0, 0x02, 3, 0, 0x4b, 0x2a,
+	    4, 0, 0x12, 5, 0, 0x4d, 0x2a, 8, 0, 0x12, 9, 0, 0x4d, 0x2a };
+
+	expect_packet(fd, (const uint8_t[]){0x10, 1, 0, 0xff, 0xff, 0, 0x28}, 7);
+	reply(fd, services, sizeof(services));
+	expect_packet(fd, (const uint8_t[]){0x10, 13, 0, 0xff, 0xff, 0, 0x28}, 7);
+	reply(fd, (const uint8_t[]){0x01, 0x10, 13, 0, ATT_NOT_FOUND}, 5);
+	expect_packet(fd, (const uint8_t[]){0x08, 1, 0, 12, 0, 3, 0x28}, 7);
+	reply(fd, chars, sizeof(chars));
+	expect_packet(fd, (const uint8_t[]){0x08, 10, 0, 12, 0, 3, 0x28}, 7);
+	reply(fd, (const uint8_t[]){0x01, 0x08, 10, 0, ATT_NOT_FOUND}, 5);
+	expect_packet(fd, (const uint8_t[]){0x0a, 3, 0}, 3);
+	reply(fd, (const uint8_t[]){0x0b, 0x05, 1, 0x09, 2, 0xa1, 1,
+	    0x85, 1, 0x75, 8, 0x95, 2, 0x81, 2, 0x85, 2, 0x81, 2, 0xc0}, 20);
+	expect_packet(fd, (const uint8_t[]){0x04, 6, 0, 7, 0}, 5);
+	reply(fd, (const uint8_t[]){0x05, 1, 6, 0, 8, 0x29, 7, 0, 2, 0x29}, 10);
+	expect_packet(fd, (const uint8_t[]){0x0a, 6, 0}, 3);
+	reply(fd, (const uint8_t[]){0x0b, 1, 1}, 3);
+	expect_packet(fd, (const uint8_t[]){0x04, 10, 0, 12, 0}, 5);
+	reply(fd, (const uint8_t[]){0x05, 1, 10, 0, 8, 0x29, 11, 0, 2, 0x29}, 10);
+	expect_packet(fd, (const uint8_t[]){0x04, 12, 0, 12, 0}, 5);
+	reply(fd, (const uint8_t[]){0x01, 0x04, 12, 0, ATT_NOT_FOUND}, 5);
+	expect_packet(fd, (const uint8_t[]){0x0a, 10, 0}, 3);
+	reply(fd, (const uint8_t[]){0x0b, 2, 1}, 3);
+	expect_packet(fd, (const uint8_t[]){0x08, 7, 0, 7, 0, 2, 0x29}, 7);
+	reply(fd, (const uint8_t[]){0x09, 4, 7, 0, 0, 0}, 6);
+	expect_packet(fd, (const uint8_t[]){0x08, 11, 0, 11, 0, 2, 0x29}, 7);
+	reply(fd, (const uint8_t[]){0x09, 4, 11, 0, fail_second ? 0 : 1, 0}, 6);
+	expect_packet(fd, (const uint8_t[]){0x12, 7, 0, 1, 0}, 5);
+	reply(fd, (const uint8_t[]){0x13}, 1);
+	if (fail_second) {
+		expect_packet(fd, (const uint8_t[]){0x12, 11, 0, 1, 0}, 5);
+		reply(fd, (const uint8_t[]){0x01, 0x12, 11, 0, 3}, 5);
+		expect_packet(fd, (const uint8_t[]){0x12, 7, 0, 0, 0}, 5);
+		reply(fd, (const uint8_t[]){0x13}, 1);
+		return;
+	}
+	reply(fd, (const uint8_t[]){0x1b, 5, 0, 0x21, 0x22}, 5);
+	reply(fd, (const uint8_t[]){0x23, 9, 0, 2, 0, 0x31, 0x32,
+	    6, 0, 1, 0, 0x44}, 12);
+	expect_packet(fd, (const uint8_t[]){0x12, 7, 0, 0, 0}, 5);
+	reply(fd, (const uint8_t[]){0x13}, 1);
+}
+
+static void
+hogp_test(void)
+{
+	struct att_session session = { .mtu = 23, .timeout = 2 };
+	int fd[2], status;
+	pid_t pid;
+
+	assert(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, fd) == 0);
+	pid = fork();
+	assert(pid >= 0);
+	if (pid == 0) {
+		close(fd[0]);
+		hogp_peer(fd[1], false);
+		_exit(0);
+	}
+	close(fd[1]);
+	session.fd = fd[0];
+	hogp_capture(&session, 1);
+	assert(session.reports == NULL && session.nreports == 0);
+	close(fd[0]);
+	assert(waitpid(pid, &status, 0) == pid);
+	assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	fflush(stdout);
+	assert(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, fd) == 0);
+	pid = fork();
+	assert(pid >= 0);
+	if (pid == 0) {
+		close(fd[0]);
+		session.fd = fd[1];
+		hogp_capture(&session, 1);
+		_exit(0);
+	}
+	close(fd[1]);
+	hogp_peer(fd[0], true);
+	assert(waitpid(pid, &status, 0) == pid);
+	assert(WIFEXITED(status) && WEXITSTATUS(status) == 1);
+	close(fd[0]);
+	puts("HID-over-GATT report discovery, multiple input reports, CCCD restoration and partial failure passed");
+}
+
+static void
+bond_test(void)
+{
+	char path[] = "/tmp/btgatt-bond-test.XXXXXX";
+	struct bond_record source = { .magic = "FBLESC1", .local = {0, 1, 2, 3, 4, 5, 6},
+	    .remote = {1, 0xca, 2, 3, 4, 5, 6}, .authenticated = 1, .ltk = {0x12, 0x34} };
+	struct bond_record result, replacement = source;
+	int dir;
+
+	if (geteuid() != 0)
+		return;
+	assert(mkdtemp(path) != NULL);
+	dir = open(path, O_DIRECTORY | O_RDONLY | O_CLOEXEC);
+	assert(dir >= 0);
+	assert(save_bond(dir, "peer", &source) == 0);
+	result = source;
+	memset(result.ltk, 0, sizeof(result.ltk));
+	assert(load_bond(dir, "peer", &result, false) == 0);
+	assert(memcmp(&source, &result, sizeof(source)) == 0);
+	replacement.ltk[0] = 0x99;
+	assert(save_bond(dir, "peer", &replacement) != 0 && errno == EEXIST);
+	assert(load_bond(dir, "peer", &result, false) == 0 && result.ltk[0] == 0x12);
+	result.remote[6] ^= 1;
+	assert(load_bond(dir, "peer", &result, false) != 0 && errno == EACCES);
+	assert(fchmodat(dir, "peer", 0644, 0) == 0);
+	result = source;
+	assert(load_bond(dir, "peer", &result, false) != 0 && errno == EPERM);
+	assert(fchmodat(dir, "peer", 0600, 0) == 0);
+	assert(symlinkat("peer", dir, "symlink") == 0);
+	assert(load_bond(dir, "symlink", &result, false) != 0);
+	replacement.authenticated = 0;
+	assert(save_bond(dir, "just-works", &replacement) == 0);
+	assert(load_bond(dir, "just-works", &result, false) != 0 && errno == EACCES);
+	assert(load_bond(dir, "just-works", &result, true) == 0 && result.authenticated == 0);
+	assert(unlinkat(dir, "peer", 0) == 0 && unlinkat(dir, "symlink", 0) == 0 &&
+	    unlinkat(dir, "just-works", 0) == 0);
+	close(dir);
+	assert(rmdir(path) == 0);
+	puts("LE bond persistence, identity, permissions and authenticated reuse passed");
+}
+
+static void
 malformed_response(const uint8_t *packet, size_t length)
 {
 	struct att_session session = { .mtu = 23, .timeout = 2 };
@@ -92,6 +222,52 @@ malformed_response(const uint8_t *packet, size_t length)
 	close(fd[0]);
 }
 
+static void
+server_test(void)
+{
+	struct gatt_server server;
+	uint8_t out[GATT_SERVER_MTU_MAX];
+	size_t n;
+
+	gatt_server_init(&server, 128, (const uint8_t *)"hello", 5);
+	assert(gatt_server_request(&server, (const uint8_t[]){2,64,0}, 3, out) == 3);
+	assert(out[0] == 3 && le16dec(out + 1) == 128 && server.mtu == 64);
+	n = gatt_server_request(&server, (const uint8_t[]){0x10,1,0,7,0,0,0x28}, 7, out);
+	assert(n == 8 && out[0] == 0x11 && out[1] == 6 &&
+	    le16dec(out + 2) == 1 && le16dec(out + 4) == 3);
+	n = gatt_server_request(&server, (const uint8_t[]){0x10,4,0,7,0,0,0x28}, 7, out);
+	assert(n == 22 && out[1] == 20 && le16dec(out + 4) == 7);
+	n = gatt_server_request(&server, (const uint8_t[]){4,6,0,7,0}, 5, out);
+	assert(n == 20 && out[1] == 2 && le16dec(out + 2) == 6);
+	n = gatt_server_request(&server, (const uint8_t[]){4,7,0,7,0}, 5, out);
+	assert(n == 6 && out[1] == 1 && le16dec(out + 4) == 0x2902);
+	n = gatt_server_request(&server, (const uint8_t[]){0x0a,6,0}, 3, out);
+	assert(n == 6 && out[0] == 0x0b && memcmp(out + 1, "hello", 5) == 0);
+	n = gatt_server_request(&server, (const uint8_t[]){0x12,7,0,2,0}, 5, out);
+	assert(n == 1 && out[0] == 0x13);
+	n = gatt_server_request(&server, (const uint8_t[]){0x12,6,0,1,2}, 5, out);
+	assert(n == 1 && gatt_server_event(&server, out) == 5 && out[0] == 0x1d);
+	assert(gatt_server_request(&server, (const uint8_t[]){0x52,6,0,3}, 4, out) == 0);
+	assert(gatt_server_event(&server, out) == 0);
+	assert(gatt_server_request(&server, (const uint8_t[]){0x1e}, 1, out) == 0);
+	assert(gatt_server_event(&server, out) == 4 && out[3] == 3);
+	assert(gatt_server_request(&server, (const uint8_t[]){0x16,6,0,0,0,4,5}, 7, out) == 7);
+	assert(gatt_server_request(&server, (const uint8_t[]){0x16,6,0,2,0,6,7}, 7, out) == 7);
+	assert(server.value_len == 1 && server.value[0] == 3);
+	assert(gatt_server_request(&server, (const uint8_t[]){0x18,0}, 2, out) == 1);
+	assert(server.value_len == 1 && server.value[0] == 3);
+	assert(gatt_server_request(&server, (const uint8_t[]){0x16,6,0,0,0,4,5}, 7, out) == 7);
+	assert(gatt_server_request(&server, (const uint8_t[]){0x16,6,0,2,0,6,7}, 7, out) == 7);
+	assert(gatt_server_request(&server, (const uint8_t[]){0x18,1}, 2, out) == 1);
+	assert(server.value_len == 4 && memcmp(server.value, (const uint8_t[]){4,5,6,7}, 4) == 0);
+	assert(gatt_server_request(&server, (const uint8_t[]){0x0c,6,0,8,0}, 5, out) == 5 && out[4] == 7);
+	assert(gatt_server_request(&server, (const uint8_t[]){0x12,3,0,1}, 4, out) == 5 && out[4] == 3);
+	assert(gatt_server_request(&server, (const uint8_t[]){0x12,7,0,4,0}, 5, out) == 5 && out[4] == 0x0d);
+	gatt_server_init(&server, 64, NULL, 0);
+	assert(server.subscription == 0 && !server.indication_pending && !server.preparing);
+	puts("GATT server discovery, permissions, subscriptions and transactional writes passed");
+}
+
 int
 main(void)
 {
@@ -100,7 +276,10 @@ main(void)
 	pid_t pid;
 	int fd[2], status;
 
+	server_test();
 	alarm(20);
+	bond_test();
+	hogp_test();
 	assert(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, fd) == 0);
 	pid = fork();
 	assert(pid >= 0);

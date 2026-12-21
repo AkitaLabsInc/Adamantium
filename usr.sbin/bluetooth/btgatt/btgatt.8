@@ -7,14 +7,16 @@
 .Nd Bluetooth LE Generic Attribute Profile client
 .Sh SYNOPSIS
 .Nm
-.Op Fl er
+.Op Fl berj
+.Op Fl n Ar node
 .Op Fl a Ar local-address
 .Op Fl m Ar mtu
 .Op Fl t Ar seconds
 .Ar remote-address
 .Cm services
 .Nm
-.Op Fl er
+.Op Fl berj
+.Op Fl n Ar node
 .Op Fl a Ar local-address
 .Op Fl m Ar mtu
 .Op Fl t Ar seconds
@@ -22,21 +24,24 @@
 .Cm characteristics
 .Op Ar start-handle end-handle
 .Nm
-.Op Fl er
+.Op Fl berj
+.Op Fl n Ar node
 .Op Fl a Ar local-address
 .Op Fl m Ar mtu
 .Op Fl t Ar seconds
 .Ar remote-address
 .Cm read Ar handle
 .Nm
-.Op Fl er
+.Op Fl berj
+.Op Fl n Ar node
 .Op Fl a Ar local-address
 .Op Fl m Ar mtu
 .Op Fl t Ar seconds
 .Ar remote-address
 .Cm write Ar handle hex-value
 .Nm
-.Op Fl er
+.Op Fl berj
+.Op Fl n Ar node
 .Op Fl a Ar local-address
 .Op Fl m Ar mtu
 .Op Fl t Ar seconds
@@ -44,13 +49,42 @@
 .Cm descriptors
 .Op Ar start-handle end-handle
 .Nm
-.Op Fl er
+.Op Fl berj
+.Op Fl n Ar node
 .Op Fl a Ar local-address
 .Op Fl m Ar mtu
 .Op Fl t Ar seconds
 .Ar remote-address
 .Cm subscribe Ar value-handle cccd-handle
 .Cm notify Ns | Ns Cm indicate
+.Op Ar seconds
+.Nm
+.Fl n Ar node
+.Op Fl rj
+.Op Fl t Ar seconds
+.Ar remote-address
+.Cm pair
+.Nm
+.Fl n Ar node
+.Op Fl r
+.Ar remote-address
+.Cm forget
+.Nm
+.Op Fl berj
+.Op Fl n Ar node
+.Op Fl a Ar local-address
+.Op Fl m Ar mtu
+.Op Fl t Ar seconds
+.Ar remote-address
+.Cm serve
+.Op Ar hex-value
+.Nm
+.Fl b
+.Fl n Ar node
+.Op Fl rj
+.Op Fl t Ar seconds
+.Ar remote-address
+.Cm hid
 .Op Ar seconds
 .Sh DESCRIPTION
 The
@@ -61,11 +95,25 @@ It discovers primary services, characteristics and attribute UUIDs, reads
 attributes including long values, writes acknowledged requests, and receives
 characteristic notifications and indications.
 .Bl -tag -width "Fl a Ar local-address"
+.It Fl b
+Load a saved LE Secure Connections bond, encrypt the link and require
+encryption for ATT.
+Requires
+.Fl n .
 .It Fl e
 Require an encrypted link before performing ATT operations.
+.It Fl j
+Explicitly permit unauthenticated LE Secure Connections Just Works pairing
+or reuse of such a bond.
+By default, pairing requires Numeric Comparison and bond reuse requires an
+authenticated bond.
+.It Fl n Ar node
+Select the native HCI controller by node name, for example
+.Pa ubt0hci .
 .It Fl r
 The remote device uses a random LE address.
 The default is a public LE address.
+Persistent bonds require a public or static random address.
 .It Fl a Ar local-address
 Select a local Bluetooth adapter by its address.
 .It Fl m Ar mtu
@@ -98,6 +146,33 @@ After a timed subscription or SIGINT or SIGTERM, the original configuration
 is restored over the live connection.
 If the link fails during a subscription, a bonded peripheral can retain
 the changed configuration until the next successful write.
+.Pp
+The
+.Cm pair
+command performs LE Secure Connections pairing on the SMP fixed channel,
+then enables controller encryption and saves the bond in
+.Pa /var/db/bluetooth/le-bonds .
+Numeric Comparison displays a six-digit value for confirmation on both devices.
+Pairing and bond management require administrative privileges.
+The
+.Cm forget
+command removes the selected local bond.
+.Pp
+The
+.Cm serve
+command exposes a diagnostic GATT database on an established encrypted ATT
+connection, including a writable value with notification and indication support.
+It supports long reads and queued writes; the peer acts as the GATT client.
+.Pp
+The
+.Cm hid
+command requires a saved LE bond.
+It discovers HID services, reads their Report Maps and Report References,
+selects Report Protocol Mode when necessary, and subscribes to input reports.
+The output contains the service handle, Report ID and hexadecimal report data.
+Notifications are streamed until the optional duration expires or the command
+is interrupted, and changed subscription values are restored over the live link.
+The stream includes raw input reports and is intended for device diagnostics.
 .Sh EXAMPLES
 .Bd -literal -offset indent
 btgatt 01:23:45:67:89:ab services
@@ -105,6 +180,9 @@ btgatt -r 01:23:45:67:89:ab characteristics 0x0001 0x00ff
 btgatt -e 01:23:45:67:89:ab read 0x0025
 btgatt -e 01:23:45:67:89:ab descriptors 0x0026 0x0028
 btgatt -e 01:23:45:67:89:ab subscribe 0x0025 0x0026 notify 60
+sudo btgatt -n ubt0hci 01:23:45:67:89:ab pair
+sudo btgatt -b -n ubt0hci 01:23:45:67:89:ab hid 30
+sudo btgatt -b -n ubt0hci 01:23:45:67:89:ab serve abcd
 .Ed
 .Sh SEE ALSO
 .Xr bluetooth 4 ,

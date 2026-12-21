@@ -1949,6 +1949,7 @@ typedef struct {
 #define NG_HCI_LE_LINK_HDT		0x0008
 #define NG_HCI_LE_LINK_FEATURES		0x0010
 #define NG_HCI_LE_LINK_EXT_FEATURES	0x0020
+#define NG_HCI_LE_LINK_ENCRYPTION	0x0040
 struct ng_hci_le_data_limits {
 	uint16_t tx_octets, tx_time, rx_octets, rx_time;
 };
@@ -1960,6 +1961,8 @@ struct ng_hci_le_link_info {
 	uint16_t error;
 	struct ng_hci_le_data_limits gfsk, hdt;
 	uint8_t features[NG_HCI_LE_ALL_FEATURES_SIZE];
+	uint8_t encryption_mode, encryption_event_version, mic_length;
+	uint8_t key_schedule_enabled, key_schedule_debug;
 };
 typedef struct {
 	uint8_t status;
@@ -2086,6 +2089,18 @@ typedef struct {
 	u_int16_t	con_handle;        /* Connection handle */
 	u_int8_t	encryption_enable; /* 0x00 - disable */
 } __attribute__ ((packed)) ng_hci_encryption_change_ep;
+#define NG_HCI_EVENT_ENCRYPTION_CHANGE_V2	0x59
+#define NG_HCI_EVENT_ENCRYPTION_CHANGE_V3	0x5a
+typedef struct {
+	ng_hci_encryption_change_ep v1;
+	uint8_t key_size;
+} __attribute__((packed)) ng_hci_encryption_change_v2_ep;
+typedef struct {
+	ng_hci_encryption_change_v2_ep v2;
+	uint8_t mic_length;
+	uint8_t key_schedule_enabled;
+	uint8_t key_schedule_debug;
+} __attribute__((packed)) ng_hci_encryption_change_v3_ep;
 
 #define NG_HCI_EVENT_CHANGE_CON_LINK_KEY_COMPL	0x09
 typedef struct {

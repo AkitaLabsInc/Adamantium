@@ -1114,6 +1114,13 @@ le_link_info(int s, int argc, char *argv[])
 	if (ioctl(s, SIOC_HCI_RAW_NODE_GET_LE_LINK_INFO, &info) != 0)
 		return (ERROR);
 	printf("Connection %u\n", info.connection_handle);
+	if ((info.valid & NG_HCI_LE_LINK_ENCRYPTION) != 0) {
+		printf("Encryption: %s (HCI event v%u)\n",
+		    info.encryption_mode == 0 ? "off" : "AES-CCM", info.encryption_event_version);
+		if (info.encryption_mode != 0 && info.encryption_event_version == 3)
+			printf("MIC length: %u; key schedule: %u; debug: %u\n",
+			    info.mic_length, info.key_schedule_enabled, info.key_schedule_debug);
+	}
 	if ((info.valid & NG_HCI_LE_LINK_PARAMS) != 0)
 		printf("Interval %.2f ms; latency %u events; timeout %u ms\n",
 		    info.interval * 1.25, info.latency, info.supervision_timeout * 10);

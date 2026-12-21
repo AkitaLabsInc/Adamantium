@@ -37,6 +37,7 @@
 #define L2CAP_SOCKET_CHECKED
 #include <bluetooth.h>
 #include <inttypes.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -341,6 +342,7 @@ bt_devfilter(int s, struct bt_devfilter const *new, struct bt_devfilter *old)
 	}
 
 	if (old != NULL) {
+		memset(&f, 0, sizeof(f));
 		len = sizeof(f);
 		if (getsockopt(s, SOL_HCI_RAW, SO_HCI_RAW_FILTER, &f, &len) < 0)
 			return (-1);
@@ -349,19 +351,25 @@ bt_devfilter(int s, struct bt_devfilter const *new, struct bt_devfilter *old)
 		memcpy(old->packet_mask, &f.packet_mask,
 			MIN(sizeof(old->packet_mask), sizeof(f.packet_mask)));
 		memcpy(old->event_mask, &f.event_mask,
-			MIN(sizeof(old->event_mask), sizeof(f.packet_mask)));
+			MIN(sizeof(old->event_mask), sizeof(f.event_mask)));
 	}
 
 	if (new != NULL) {
 		memset(&f, 0, sizeof(f));
 		memcpy(&f.packet_mask, new->packet_mask,
-			MIN(sizeof(f.packet_mask), sizeof(new->event_mask)));
+			MIN(sizeof(f.packet_mask), sizeof(new->packet_mask)));
 		memcpy(&f.event_mask, new->event_mask,
 			MIN(sizeof(f.event_mask), sizeof(new->event_mask)));
 
 		len = sizeof(f);
-		if (setsockopt(s, SOL_HCI_RAW, SO_HCI_RAW_FILTER, &f, len) < 0)
-			return (-1);
+		if (setsockopt(s, SOL_HCI_RAW, SO_HCI_RAW_FILTER, &f, len) < 0) {
+			/* Older kernels use the original 64-event filter ABI. */
+			if (errno != EINVAL ||
+			    setsockopt(s, SOL_HCI_RAW, SO_HCI_RAW_FILTER, &f,
+			    offsetof(struct ng_btsocket_hci_raw_filter, event_mask) +
+			    NG_HCI_EVENT_MASK_SIZE) < 0)
+				return (-1);
+		}
 	}
 
 	return (0);
@@ -370,37 +378,42 @@ bt_devfilter(int s, struct bt_devfilter const *new, struct bt_devfilter *old)
 void
 bt_devfilter_pkt_set(struct bt_devfilter *filter, uint8_t type)
 {
-	bit_set(filter->packet_mask, type - 1);
+	if (type != 0 && type <= sizeof(filter->packet_mask) * 8)
+		bit_set(filter->packet_mask, type - 1);
 }
 
 void
 bt_devfilter_pkt_clr(struct bt_devfilter *filter, uint8_t type)
 {
-	bit_clear(filter->packet_mask, type - 1);
+	if (type != 0 && type <= sizeof(filter->packet_mask) * 8)
+		bit_clear(filter->packet_mask, type - 1);
 }
 
 int
 bt_devfilter_pkt_tst(struct bt_devfilter const *filter, uint8_t type)
 {
-	return (bit_test(filter->packet_mask, type - 1));
+	return (type != 0 && type <= sizeof(filter->packet_mask) * 8 &&
+	    bit_test(filter->packet_mask, type - 1));
 }
 
 void
 bt_devfilter_evt_set(struct bt_devfilter *filter, uint8_t event)
 {
-	bit_set(filter->event_mask, event - 1);
+	if (event != 0)
+		bit_set(filter->event_mask, event - 1);
 }
 
 void
 bt_devfilter_evt_clr(struct bt_devfilter *filter, uint8_t event)
 {
-	bit_clear(filter->event_mask, event - 1);
+	if (event != 0)
+		bit_clear(filter->event_mask, event - 1);
 }
 
 int
 bt_devfilter_evt_tst(struct bt_devfilter const *filter, uint8_t event)
 {
-	return (bit_test(filter->event_mask, event - 1));
+	return (event != 0 && bit_test(filter->event_mask, event - 1));
 }
 
 int

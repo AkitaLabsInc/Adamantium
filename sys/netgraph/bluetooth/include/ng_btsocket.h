@@ -57,6 +57,7 @@ struct sockaddr_hci {
 /* Raw HCI socket options */
 #define SOL_HCI_RAW		0x0802	/* socket options level */
 
+#define NG_HCI_RAW_EVENT_MASK_SIZE 32 /* all 8-bit HCI event codes */
 #define SO_HCI_RAW_FILTER	1	/* get/set filter on socket */
 #define SO_HCI_RAW_DIRECTION	2	/* turn on/off direction info */
 #define SCM_HCI_RAW_DIRECTION	SO_HCI_RAW_DIRECTION /* cmsg_type  */
@@ -70,7 +71,7 @@ struct sockaddr_hci {
 
 struct ng_btsocket_hci_raw_filter {
 	bitstr_t	bit_decl(packet_mask, 32);
-	bitstr_t	bit_decl(event_mask, (NG_HCI_EVENT_MASK_SIZE * 8));
+	bitstr_t	bit_decl(event_mask, (NG_HCI_RAW_EVENT_MASK_SIZE * 8));
 };
 
 /*
@@ -159,6 +160,9 @@ struct ng_btsocket_hci_raw_con_list {
 		struct ng_btsocket_hci_raw_con_list)
 #define SIOC_HCI_RAW_NODE_GET_LE_LINK_INFO \
 	_IOWR('b', NGM_HCI_NODE_GET_LE_LINK_INFO, struct ng_hci_le_link_info)
+#define SIOC_HCI_RAW_NODE_GET_LE_LINK_INFO_V1 \
+	_IOC(IOC_INOUT, 'b', NGM_HCI_NODE_GET_LE_LINK_INFO, \
+	    offsetof(struct ng_hci_le_link_info, encryption_mode))
 
 /* Get/Set link policy settings mask */
 struct ng_btsocket_hci_raw_node_link_policy_mask {

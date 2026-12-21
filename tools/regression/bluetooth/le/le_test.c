@@ -115,6 +115,17 @@ main(void)
 	assert(le_read_all_remote_features(0, 2, (char *[]){"0x123", "11"}) == USAGE);
 	assert(sizeof(features) == 253);
 	struct ng_hci_le_link_info link = { .connection_handle = 0x123 };
+	const uint8_t enc[] = {0,0x23,1,1,16,8,1,0};
+	assert(ng_hci_le_encryption_update(&link, NG_HCI_EVENT_ENCRYPTION_CHANGE_V3,
+	    enc, sizeof(enc)) == 0);
+	assert(link.encryption_mode == 1 && link.encryption_event_version == 3 &&
+	    link.mic_length == 8 && link.key_schedule_enabled == 1 &&
+	    link.key_schedule_debug == 0);
+	assert(ng_hci_le_encryption_update(&link, NG_HCI_EVENT_ENCRYPTION_CHANGE_V3,
+	    enc, sizeof(enc) - 1) == EINVAL);
+	assert(ng_hci_le_encryption_update(&link, NG_HCI_EVENT_ENCRYPTION_CHANGE_V2,
+	    enc, 5) == 0 && link.encryption_event_version == 2 && link.mic_length == 0);
+
 	ng_hci_le_data_length_change_ep_v2 length = {
 	    .v1 = { .connection_handle = htole16(0x123),
 	    .max_tx_octets = htole16(251), .max_rx_octets = htole16(200),

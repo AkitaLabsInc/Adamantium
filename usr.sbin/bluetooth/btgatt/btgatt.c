@@ -22,6 +22,8 @@
 
 #define L2CAP_SOCKET_CHECKED
 #include <bluetooth.h>
+#include "bond.h"
+#include "gatt_server.h"
 
 #define ATT_MTU_MIN 23
 #define ATT_MTU_MAX 517
@@ -35,13 +37,28 @@
 #define ATT_CONFIRM 0x1e
 #define ATT_MULT_NOTIFY 0x23
 #define GATT_CCCD 0x2902
+#define GATT_HID_SERVICE 0x1812
+#define GATT_HID_REPORT_MAP 0x2a4b
+#define GATT_HID_REPORT 0x2a4d
+#define GATT_HID_PROTOCOL_MODE 0x2a4e
+#define GATT_REPORT_REFERENCE 0x2908
+#define HOGP_MAX_SERVICES 8
+#define HOGP_MAX_CHARACTERISTICS 128
+#define HOGP_MAX_REPORTS 64
+
+struct hogp_report {
+	uint16_t service, handle, cccd, previous;
+	uint8_t id;
+};
 
 struct att_session {
 	int fd;
-	uint16_t mtu;
+	uint16_t mtu, local_mtu;
 	unsigned int timeout;
 	uint16_t subscribed_handle;
 	uint16_t subscribed_events;
+	const struct hogp_report *reports;
+	size_t nreports;
 };
 
 static volatile sig_atomic_t stop_requested;
@@ -49,9 +66,9 @@ static volatile sig_atomic_t stop_requested;
 static void
 usage(void)
 {
-	fprintf(stderr, "usage: btgatt [-e] [-r] [-a local-address] [-m mtu] [-t seconds] "
+	fprintf(stderr, "usage: btgatt [-e] [-r] [-a local-address] [-m mtu] [-t seconds] [-n node] [-b] [-j] "
 	    "remote-address services|characteristics [start end]|descriptors [start end]|"
-	    "read handle|write handle hex|subscribe handle cccd notify|indicate [seconds]\n");
+	    "read handle|write handle hex|subscribe handle cccd notify|indicate [seconds]|pair|forget|serve [hex]|hid [seconds]\n");
 	exit(1);
 }
 
@@ -168,6 +185,21 @@ static void
 emit_event(const struct att_session *s, uint16_t handle, bool indication,
     const uint8_t *value, size_t len)
 {
+	if (s->reports != NULL) {
+		for (size_t i = 0; i < s->nreports; i++) {
+			const struct hogp_report *report = &s->reports[i];
+
+			if (report->handle != handle || indication)
+				continue;
+			printf("hid-report 0x%04x %u ", report->service, report->id);
+			for (size_t j = 0; j < len; j++)
+				printf("%02x", value[j]);
+			putchar('\n');
+			fflush(stdout);
+			break;
+		}
+		return;
+	}
 	if (s->subscribed_handle != handle ||
 	    (s->subscribed_events & (indication ? 2 : 1)) == 0)
 		return;
@@ -248,7 +280,7 @@ request(struct att_session *s, const uint8_t *pdu, size_t size, uint8_t opcode,
 
 static void
 connect_att(struct att_session *s, const struct sockaddr_l2cap *remote, const bdaddr_t *local,
-    bool encrypted, uint16_t mtu)
+    bool encrypted, uint16_t mtu, bool negotiate)
 {
 	struct sockaddr_l2cap src = { .l2cap_len = sizeof(src), .l2cap_family = AF_BLUETOOTH };
 	uint16_t encrypt = encrypted, l2_mtu;
@@ -291,7 +323,8 @@ connect_att(struct att_session *s, const struct sockaddr_l2cap *remote, const bd
 	if (mtu < ATT_MTU_MIN)
 		errx(1, "L2CAP MTU is too small for ATT");
 	s->mtu = ATT_MTU_MIN;
-	if (mtu > ATT_MTU_MIN) {
+	s->local_mtu = mtu;
+	if (negotiate && mtu > ATT_MTU_MIN) {
 		le16enc(pdu + 1, mtu);
 		uint8_t status = request(s, pdu, sizeof(pdu), 0x03, response, &length);
 		if (status == 0) {
@@ -314,8 +347,12 @@ print_uuid(const uint8_t *uuid, size_t length)
 	putchar('\n');
 }
 
+typedef void gatt_declaration_handler(void *, uint16_t, uint16_t, uint8_t,
+    const uint8_t *, size_t);
+
 static void
-discover(struct att_session *s, bool services, uint16_t start, uint16_t end)
+walk_declarations(struct att_session *s, bool services, uint16_t start, uint16_t end,
+    gatt_declaration_handler *handler, void *arg)
 {
 	uint8_t pdu[7], response[ATT_MTU_MAX], status, entry_size;
 	size_t length;
@@ -347,15 +384,13 @@ discover(struct att_session *s, bool services, uint16_t start, uint16_t end)
 				last = le16dec(response + off + 2);
 				if (last < handle || last > end)
 					errx(1, "invalid GATT service range");
-				printf("0x%04x-0x%04x ", handle, last);
-				print_uuid(response + off + 4, entry_size - 4);
+				handler(arg, handle, last, 0, response + off + 4, entry_size - 4);
 			} else {
 				uint16_t value = le16dec(response + off + 3);
 				if (value <= handle || value > end)
 					errx(1, "invalid characteristic value handle");
 				last = value;
-				printf("0x%04x value=0x%04x properties=0x%02x ", handle, value, response[off + 2]);
-				print_uuid(response + off + 5, entry_size - 5);
+				handler(arg, handle, value, response[off + 2], response + off + 5, entry_size - 5);
 			}
 		}
 		if (last == end)
@@ -365,7 +400,27 @@ discover(struct att_session *s, bool services, uint16_t start, uint16_t end)
 }
 
 static void
-discover_descriptors(struct att_session *s, uint16_t start, uint16_t end)
+print_declaration(void *arg, uint16_t handle, uint16_t value, uint8_t properties,
+    const uint8_t *uuid, size_t length)
+{
+	if (*(const bool *)arg)
+		printf("0x%04x-0x%04x ", handle, value);
+	else
+		printf("0x%04x value=0x%04x properties=0x%02x ", handle, value, properties);
+	print_uuid(uuid, length);
+}
+
+static void
+discover(struct att_session *s, bool services, uint16_t start, uint16_t end)
+{
+	walk_declarations(s, services, start, end, print_declaration, &services);
+}
+
+typedef void gatt_descriptor_handler(void *, uint16_t, const uint8_t *, size_t);
+
+static void
+walk_descriptors(struct att_session *s, uint16_t start, uint16_t end,
+    gatt_descriptor_handler *handler, void *arg)
 {
 	uint8_t pdu[5] = { 0x04 }, response[ATT_MTU_MAX], status;
 	size_t length, entry_size;
@@ -389,8 +444,7 @@ discover_descriptors(struct att_session *s, uint16_t start, uint16_t end)
 			handle = le16dec(response + off);
 			if (handle <= last || handle > end)
 				errx(1, "invalid descriptor handle");
-			printf("0x%04x ", handle);
-			print_uuid(response + off + 2, entry_size - 2);
+			handler(arg, handle, response + off + 2, entry_size - 2);
 			last = handle;
 		}
 		if (last == end)
@@ -400,9 +454,22 @@ discover_descriptors(struct att_session *s, uint16_t start, uint16_t end)
 }
 
 static void
-read_value(struct att_session *s, uint16_t handle)
+print_descriptor(void *arg __unused, uint16_t handle, const uint8_t *uuid, size_t length)
 {
-	uint8_t pdu[5], response[ATT_MTU_MAX], value[ATT_VALUE_MAX], status;
+	printf("0x%04x ", handle);
+	print_uuid(uuid, length);
+}
+
+static void
+discover_descriptors(struct att_session *s, uint16_t start, uint16_t end)
+{
+	walk_descriptors(s, start, end, print_descriptor, NULL);
+}
+
+static size_t
+read_attribute(struct att_session *s, uint16_t handle, uint8_t value[ATT_VALUE_MAX])
+{
+	uint8_t pdu[5], response[ATT_MTU_MAX], status;
 	size_t size = 3, length, offset = 0;
 
 	pdu[0] = 0x0a;
@@ -413,17 +480,26 @@ read_value(struct att_session *s, uint16_t handle)
 			break;
 		if (status != 0)
 			errx(1, "GATT read failed (0x%02x)", status);
-		if (length - 1 > sizeof(value) - offset)
+		if (length - 1 > ATT_VALUE_MAX - offset)
 			errx(1, "GATT value exceeds ATT maximum length");
 		memcpy(value + offset, response + 1, length - 1);
 		offset += length - 1;
-		if (length < s->mtu || offset == sizeof(value))
+		if (length < s->mtu || offset == ATT_VALUE_MAX)
 			break;
 		pdu[0] = 0x0c;
 		le16enc(pdu + 3, offset);
 		size = 5;
 	}
-	for (size_t i = 0; i < offset; i++)
+	return (offset);
+}
+
+static void
+read_value(struct att_session *s, uint16_t handle)
+{
+	uint8_t value[ATT_VALUE_MAX];
+	size_t length = read_attribute(s, handle, value);
+
+	for (size_t i = 0; i < length; i++)
 		printf("%02x", value[i]);
 	putchar('\n');
 }
@@ -446,8 +522,8 @@ parse_hex(const char *hex, uint8_t *buf)
 	return (n / 2);
 }
 
-static void
-write_attribute(struct att_session *s, uint16_t handle, const uint8_t *value,
+static uint8_t
+write_attribute_status(struct att_session *s, uint16_t handle, const uint8_t *value,
     size_t size)
 {
 	uint8_t pdu[ATT_MTU_MAX] = { 0x12 }, response[ATT_MTU_MAX], status;
@@ -458,7 +534,17 @@ write_attribute(struct att_session *s, uint16_t handle, const uint8_t *value,
 	le16enc(pdu + 1, handle);
 	memcpy(pdu + 3, value, size);
 	status = request(s, pdu, size + 3, 0x13, response, &length);
-	if (status != 0 || length != 1)
+	if (status == 0 && length != 1)
+		errx(1, "invalid GATT write response");
+	return (status);
+}
+
+static void
+write_attribute(struct att_session *s, uint16_t handle, const uint8_t *value, size_t size)
+{
+	uint8_t status = write_attribute_status(s, handle, value, size);
+
+	if (status != 0)
 		errx(1, "GATT write failed (0x%02x)", status);
 }
 
@@ -535,6 +621,264 @@ subscribe(struct att_session *s, uint16_t handle, uint16_t cccd,
 	sigaction(SIGTERM, &oldterm, NULL);
 }
 
+struct hogp_service_range {
+	uint16_t start, end;
+};
+
+struct hogp_services {
+	struct hogp_service_range ranges[HOGP_MAX_SERVICES];
+	size_t count;
+};
+
+struct hogp_characteristic {
+	uint16_t declaration, value, uuid;
+	uint8_t properties;
+};
+
+struct hogp_characteristics {
+	struct hogp_characteristic entries[HOGP_MAX_CHARACTERISTICS];
+	size_t count;
+};
+
+struct hogp_descriptors {
+	uint16_t reference, cccd;
+};
+
+static uint16_t
+uuid16(const uint8_t *uuid, size_t length)
+{
+	static const uint8_t base[] = { 0xfb, 0x34, 0x9b, 0x5f, 0x80, 0, 0, 0x80,
+	    0, 0x10, 0, 0 };
+
+	if (length == 2)
+		return (le16dec(uuid));
+	if (length == 16 && memcmp(uuid, base, sizeof(base)) == 0 &&
+	    uuid[14] == 0 && uuid[15] == 0)
+		return (le16dec(uuid + 12));
+	return (0);
+}
+
+static void
+hogp_service(void *arg, uint16_t start, uint16_t end, uint8_t properties __unused,
+    const uint8_t *uuid, size_t length)
+{
+	struct hogp_services *services = arg;
+
+	if (uuid16(uuid, length) != GATT_HID_SERVICE)
+		return;
+	if (services->count == nitems(services->ranges))
+		errx(1, "too many HID services");
+	services->ranges[services->count++] = (struct hogp_service_range){ start, end };
+}
+
+static void
+hogp_characteristic(void *arg, uint16_t declaration, uint16_t value, uint8_t properties,
+    const uint8_t *uuid, size_t length)
+{
+	struct hogp_characteristics *chars = arg;
+
+	if (chars->count == nitems(chars->entries))
+		errx(1, "too many HID characteristics");
+	chars->entries[chars->count++] = (struct hogp_characteristic){
+	    declaration, value, uuid16(uuid, length), properties };
+}
+
+static void
+hogp_descriptor(void *arg, uint16_t handle, const uint8_t *uuid, size_t length)
+{
+	struct hogp_descriptors *desc = arg;
+	uint16_t *slot;
+
+	switch (uuid16(uuid, length)) {
+	case GATT_REPORT_REFERENCE:
+		slot = &desc->reference;
+		break;
+	case GATT_CCCD:
+		slot = &desc->cccd;
+		break;
+	default:
+		return;
+	}
+	if (*slot != 0)
+		errx(1, "duplicate HID report descriptor");
+	*slot = handle;
+}
+
+static void
+hogp_report_mode(struct att_session *s, const struct hogp_characteristic *ch)
+{
+	uint8_t value[ATT_VALUE_MAX], pdu[4] = { 0x52, 0, 0, 1 };
+
+	if (read_attribute(s, ch->value, value) != 1 || value[0] > 1)
+		errx(1, "invalid HID Protocol Mode");
+	if (value[0] == 1)
+		return;
+	if ((ch->properties & 0x04) == 0)
+		errx(1, "HID Protocol Mode is not writable");
+	le16enc(pdu + 1, ch->value);
+	send_pdu(s, pdu, sizeof(pdu), now_ms() + s->timeout * 1000);
+	if (read_attribute(s, ch->value, value) != 1 || value[0] != 1)
+		errx(1, "HID device did not enter Report Protocol Mode");
+}
+
+static size_t
+hogp_discover(struct att_session *s, struct hogp_report reports[HOGP_MAX_REPORTS])
+{
+	struct hogp_services services = {0};
+	uint8_t value[ATT_VALUE_MAX];
+	size_t count = 0, length;
+
+	walk_declarations(s, true, 1, UINT16_MAX, hogp_service, &services);
+	if (services.count == 0)
+		errx(1, "no HID-over-GATT service found");
+	for (size_t i = 0; i < services.count; i++) {
+		const struct hogp_service_range *range = &services.ranges[i];
+		struct hogp_characteristics chars = {0};
+		uint16_t map = 0;
+
+		walk_declarations(s, false, range->start, range->end, hogp_characteristic, &chars);
+		for (size_t j = 0; j < chars.count; j++) {
+			const struct hogp_characteristic *ch = &chars.entries[j];
+
+			if (ch->uuid == GATT_HID_REPORT_MAP) {
+				if (map != 0)
+					errx(1, "duplicate HID Report Map");
+				map = ch->value;
+			} else if (ch->uuid == GATT_HID_PROTOCOL_MODE)
+				hogp_report_mode(s, ch);
+		}
+		if (map == 0 || (length = read_attribute(s, map, value)) == 0)
+			errx(1, "missing HID Report Map");
+		printf("hid-report-map 0x%04x ", range->start);
+		for (size_t j = 0; j < length; j++)
+			printf("%02x", value[j]);
+		putchar('\n');
+		for (size_t j = 0; j < chars.count; j++) {
+			const struct hogp_characteristic *ch = &chars.entries[j];
+			struct hogp_descriptors desc = {0};
+			uint16_t end = j + 1 == chars.count ? range->end : chars.entries[j + 1].declaration - 1;
+
+			if (ch->uuid != GATT_HID_REPORT)
+				continue;
+			if (ch->value < end)
+				walk_descriptors(s, ch->value + 1, end, hogp_descriptor, &desc);
+			if (desc.reference == 0 || read_attribute(s, desc.reference, value) != 2 ||
+			    value[1] < 1 || value[1] > 3)
+				errx(1, "invalid HID Report Reference");
+			if (value[1] != 1)
+				continue;
+			if (desc.cccd == 0 || (ch->properties & 0x10) == 0 || count == HOGP_MAX_REPORTS)
+				errx(1, "invalid HID input report configuration");
+			for (size_t k = 0; k < count; k++)
+				if (reports[k].service == range->start && reports[k].id == value[0])
+					errx(1, "duplicate HID input report identifier");
+			reports[count++] = (struct hogp_report){ .service = range->start,
+			    .handle = ch->value, .cccd = desc.cccd, .id = value[0] };
+		}
+	}
+	fflush(stdout);
+	if (count == 0)
+		errx(1, "no HID input reports found");
+	return (count);
+}
+
+static void
+hogp_capture(struct att_session *s, unsigned int seconds)
+{
+	struct hogp_report reports[HOGP_MAX_REPORTS];
+	struct sigaction action = { .sa_handler = stop_subscription }, oldint, oldterm;
+	uint8_t response[ATT_MTU_MAX], value[2];
+	uint8_t status = 0, restore_status = 0;
+	size_t count, length, configured = 0;
+	int64_t deadline;
+
+	count = hogp_discover(s, reports);
+	for (size_t i = 0; i < count; i++)
+		reports[i].previous = read_cccd(s, reports[i].cccd);
+	stop_requested = 0;
+	sigemptyset(&action.sa_mask);
+	if (sigaction(SIGINT, &action, &oldint) != 0 || sigaction(SIGTERM, &action, &oldterm) != 0)
+		err(1, "install HID subscription signal handler");
+	s->reports = reports;
+	s->nreports = count;
+	while (configured < count && !stop_requested) {
+		struct hogp_report *report = &reports[configured];
+
+		if ((report->previous & 1) == 0) {
+			le16enc(value, report->previous | 1);
+			status = write_attribute_status(s, report->cccd, value, sizeof(value));
+			if (status != 0)
+				break;
+		}
+		configured++;
+	}
+	deadline = seconds == 0 ? INT64_MAX : now_ms() + seconds * 1000LL;
+	while (status == 0 && !stop_requested) {
+		length = receive_pdu(s, response, deadline, true);
+		if (length == 0)
+			break;
+		if (!handle_event(s, response, length, now_ms() + s->timeout * 1000))
+			errx(1, "unexpected HID ATT event 0x%02x", response[0]);
+	}
+	s->reports = NULL;
+	s->nreports = 0;
+	for (size_t i = 0; i < configured; i++) {
+		if ((reports[i].previous & 1) == 0) {
+			uint8_t result;
+
+			le16enc(value, reports[i].previous);
+			result = write_attribute_status(s, reports[i].cccd, value, sizeof(value));
+			if (result != 0)
+				restore_status = result;
+		}
+	}
+	sigaction(SIGINT, &oldint, NULL);
+	sigaction(SIGTERM, &oldterm, NULL);
+	if (restore_status != 0)
+		errx(1, "HID subscription restoration failed (0x%02x)", restore_status);
+	if (status != 0)
+		errx(1, "HID subscription failed (0x%02x)", status);
+}
+
+static void
+serve(struct att_session *session, const uint8_t *value, size_t length)
+{
+	struct gatt_server server;
+	struct sigaction action = { .sa_handler = stop_subscription }, oldint, oldterm;
+	uint8_t packet[ATT_MTU_MAX], response[ATT_MTU_MAX];
+	size_t received, n;
+	int64_t indication_deadline = 0;
+
+	gatt_server_init(&server, session->local_mtu, value, length);
+	stop_requested = 0;
+	sigemptyset(&action.sa_mask);
+	if (sigaction(SIGINT, &action, &oldint) != 0 ||
+	    sigaction(SIGTERM, &action, &oldterm) != 0)
+		err(1, "install server signal handler");
+	printf("GATT service f87cb001-32ac-499b-9643-6103a47631b1, value handle 0x0006\n");
+	fflush(stdout);
+	while (!stop_requested) {
+		int64_t deadline = now_ms() + 1000;
+		if (server.indication_pending && now_ms() >= indication_deadline)
+			errx(1, "GATT indication confirmation timed out");
+		received = receive_pdu(session, packet, deadline, true);
+		if (received == 0)
+			continue;
+		n = gatt_server_request(&server, packet, received, response);
+		session->mtu = server.mtu;
+		if (n != 0)
+			send_pdu(session, response, n, now_ms() + session->timeout * 1000);
+		n = gatt_server_event(&server, response);
+		if (n != 0) {
+			send_pdu(session, response, n, now_ms() + session->timeout * 1000);
+			if (response[0] == ATT_INDICATE)
+				indication_deadline = now_ms() + 30000;
+		}
+	}
+	sigaction(SIGINT, &oldint, NULL);
+	sigaction(SIGTERM, &oldterm, NULL);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -546,13 +890,18 @@ main(int argc, char **argv)
 	unsigned int seconds = 0;
 	uint8_t value[ATT_VALUE_MAX];
 	size_t size = 0;
-	bool encrypted = false, services, chars, descriptors, rd, wr, sub;
-	int ch;
+	bool encrypted = false, services, chars, descriptors, rd, wr, sub, server, hid;
+	int ch, bond_fd = -1;
+	const char *node = NULL;
+	bool bond = false, just_works = false;
 
-	while ((ch = getopt(argc, argv, "era:m:t:")) != -1) {
+	while ((ch = getopt(argc, argv, "era:m:t:n:bj")) != -1) {
 		switch (ch) {
 		case 'e': encrypted = true; break;
 		case 'r': remote.l2cap_bdaddr_type = BDADDR_LE_RANDOM; break;
+		case 'n': node = optarg; break;
+		case 'b': bond = true; break;
+		case 'j': just_works = true; break;
 		case 'a':
 			if (!bt_aton(optarg, &local))
 				usage();
@@ -567,12 +916,39 @@ main(int argc, char **argv)
 	argv += optind;
 	if (argc < 2 || !bt_aton(argv[0], &remote.l2cap_bdaddr))
 		usage();
+	if (argc == 2 && (strcmp(argv[1], "pair") == 0 || strcmp(argv[1], "forget") == 0)) {
+		bool pair = strcmp(argv[1], "pair") == 0;
+		if (node == NULL || bond || encrypted || (just_works && !pair))
+			usage();
+		bond_fd = btgatt_bond(node, &remote, source, pair ? BOND_PAIR : BOND_FORGET,
+		    just_works, session.timeout);
+		if (bond_fd < 0)
+			err(1, "%s LE bond", pair ? "create" : "forget");
+		if (pair) {
+			close(bond_fd);
+			printf("LE Secure Connections bond saved (%s)\n",
+			    just_works ? "Just Works" : "authenticated");
+		}
+		return (0);
+	}
+	if ((bond && node == NULL) || (just_works && !bond))
+		usage();
+	if (node != NULL) {
+		bdaddr_t adapter;
+		if (!bt_devaddr(node, &adapter) ||
+		    (source != NULL && bacmp(source, &adapter) != 0))
+			errx(1, "Invalid or mismatched Bluetooth controller");
+		local = adapter;
+		source = &local;
+	}
 	services = strcmp(argv[1], "services") == 0;
 	chars = strcmp(argv[1], "characteristics") == 0;
 	descriptors = strcmp(argv[1], "descriptors") == 0;
 	rd = strcmp(argv[1], "read") == 0;
 	wr = strcmp(argv[1], "write") == 0;
 	sub = strcmp(argv[1], "subscribe") == 0;
+	server = strcmp(argv[1], "serve") == 0;
+	hid = strcmp(argv[1], "hid") == 0;
 	if ((chars || descriptors) && argc == 4) {
 		start = number(argv[2], 1, UINT16_MAX);
 		end = number(argv[3], start, UINT16_MAX);
@@ -591,10 +967,30 @@ main(int argc, char **argv)
 			usage();
 		if (argc == 6)
 			seconds = number(argv[5], 1, UINT16_MAX);
+	} else if (server && (argc == 2 || argc == 3)) {
+		if (!encrypted && !bond)
+			usage();
+		if (argc == 3)
+			size = parse_hex(argv[2], value);
+	} else if (hid && (argc == 2 || argc == 3)) {
+		if (!bond)
+			usage();
+		if (argc == 3)
+			seconds = number(argv[2], 1, UINT16_MAX);
 	} else if (!(services || chars || descriptors) || argc != 2)
 		usage();
-	connect_att(&session, &remote, source, encrypted, mtu);
-	if (services || chars)
+	if (bond) {
+		bond_fd = btgatt_bond(node, &remote, source, BOND_CONNECT, just_works, session.timeout);
+		if (bond_fd < 0)
+			err(1, "encrypt connection with saved LE bond");
+		encrypted = true;
+	}
+	connect_att(&session, &remote, source, encrypted, mtu, !server);
+	if (server)
+		serve(&session, value, size);
+	else if (hid)
+		hogp_capture(&session, seconds);
+	else if (services || chars)
 		discover(&session, services, start, end);
 	else if (descriptors)
 		discover_descriptors(&session, start, end);
@@ -605,5 +1001,7 @@ main(int argc, char **argv)
 	else
 		write_value(&session, start, value, size);
 	close(session.fd);
+	if (bond_fd >= 0)
+		close(bond_fd);
 	return (0);
 }

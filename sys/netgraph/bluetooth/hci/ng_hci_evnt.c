@@ -64,7 +64,7 @@ static int inquiry_result             (ng_hci_unit_p, struct mbuf *);
 static int con_compl                  (ng_hci_unit_p, struct mbuf *);
 static int con_req                    (ng_hci_unit_p, struct mbuf *);
 static int discon_compl               (ng_hci_unit_p, struct mbuf *);
-static int encryption_change          (ng_hci_unit_p, struct mbuf *);
+static int encryption_change          (ng_hci_unit_p, struct mbuf *, uint8_t);
 static int read_remote_features_compl (ng_hci_unit_p, struct mbuf *);
 static int qos_setup_compl            (ng_hci_unit_p, struct mbuf *);
 static int hardware_error             (ng_hci_unit_p, struct mbuf *);
@@ -152,7 +152,9 @@ ng_hci_process_event(ng_hci_unit_p unit, struct mbuf *event)
 		break;
 
 	case NG_HCI_EVENT_ENCRYPTION_CHANGE:
-		error = encryption_change(unit, event);
+	case NG_HCI_EVENT_ENCRYPTION_CHANGE_V2:
+	case NG_HCI_EVENT_ENCRYPTION_CHANGE_V3:
+		error = encryption_change(unit, event, hdr->event);
 		break;
 
 	case NG_HCI_EVENT_READ_REMOTE_FEATURES_COMPL:
@@ -1015,50 +1017,45 @@ discon_compl(ng_hci_unit_p unit, struct mbuf *event)
 
 /* Encryption change event */
 static int
-encryption_change(ng_hci_unit_p unit, struct mbuf *event)
+encryption_change(ng_hci_unit_p unit, struct mbuf *event, uint8_t code)
 {
-	ng_hci_encryption_change_ep	*ep = NULL;
-	ng_hci_unit_con_p		 con = NULL;
-	int				 error = 0;
-	u_int16_t	h;
+	ng_hci_encryption_change_v3_ep data = {0};
+	ng_hci_unit_con_p con;
+	size_t length;
+	uint16_t handle;
+	bool le;
+	int error = 0;
 
-	NG_HCI_M_PULLUP(event, sizeof(*ep));
-	if (event == NULL)
-		return (ENOBUFS);
-
-	ep = mtod(event, ng_hci_encryption_change_ep *);
-	h = NG_HCI_CON_HANDLE(le16toh(ep->con_handle));
-	con = ng_hci_con_by_handle(unit, h);
-
-	if (ep->status == 0) {
-		if (con == NULL) {
-			NG_HCI_ALERT(
-"%s: %s - invalid connection handle=%d\n",
-				__func__, NG_NODE_NAME(unit->node), h);
-			error = ENOENT;
-		} else if (con->link_type == NG_HCI_LINK_SCO) {
-			NG_HCI_ALERT(
-"%s: %s - invalid link type=%d\n",
-				__func__, NG_NODE_NAME(unit->node), 
-				con->link_type);
-			error = EINVAL;
-		} else if (ep->encryption_enable)
-			/* XXX is that true? */
-			con->encryption_mode = NG_HCI_ENCRYPTION_MODE_P2P;
-		else
-			con->encryption_mode = NG_HCI_ENCRYPTION_MODE_NONE;
-	} else
-		NG_HCI_ERR(
-"%s: %s - failed to change encryption mode, status=%d\n",
-			__func__, NG_NODE_NAME(unit->node), ep->status);
-
-	/*Anyway, propagete encryption status to upper layer*/
-	ng_hci_lp_enc_change(con, con->encryption_mode);
-
+	length = code == NG_HCI_EVENT_ENCRYPTION_CHANGE_V3 ? sizeof(data) :
+	    code == NG_HCI_EVENT_ENCRYPTION_CHANGE_V2 ? sizeof(data.v2) : sizeof(data.v2.v1);
+	if (event->m_pkthdr.len != length) {
+		NG_FREE_M(event);
+		return (EMSGSIZE);
+	}
+	m_copydata(event, 0, length, (caddr_t)&data);
 	NG_FREE_M(event);
-
-	return (error);
-} /* encryption_change */
+	handle = le16toh(data.v2.v1.con_handle);
+	if (handle > 0x0eff)
+		return (EINVAL);
+	con = ng_hci_con_by_handle(unit, handle);
+	if (con == NULL || con->link_type == NG_HCI_LINK_SCO)
+		return (ENOENT);
+	le = con->link_type == NG_HCI_LINK_LE_PUBLIC || con->link_type == NG_HCI_LINK_LE_RANDOM;
+	if (data.v2.v1.status == 0) {
+		if (data.v2.v1.encryption_enable > (le ? 1 : 2))
+			return (EINVAL);
+		con->encryption_mode = data.v2.v1.encryption_enable != 0 ?
+		    NG_HCI_ENCRYPTION_MODE_P2P : NG_HCI_ENCRYPTION_MODE_NONE;
+		if (le && (error = ng_hci_le_encryption_update(&con->le_info, code,
+		    (const uint8_t *)&data, length)) != 0)
+			return (error);
+	} else {
+		NG_HCI_ERR("%s: %s - encryption change failed, status=%d\n",
+		    __func__, NG_NODE_NAME(unit->node), data.v2.v1.status);
+	}
+	ng_hci_lp_enc_change(con, con->encryption_mode);
+	return (0);
+}
 
 /* Read remote feature complete event */
 static int

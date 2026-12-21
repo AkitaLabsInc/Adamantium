@@ -693,8 +693,12 @@ ng_btsocket_hci_raw_filter(ng_btsocket_hci_raw_pcb_p pcb, struct mbuf *m, int d)
 	switch ((type = *mtod(m, u_int8_t *))) {
 	case NG_HCI_CMD_PKT:
 		if (!(pcb->flags & NG_BTSOCKET_HCI_RAW_PRIVILEGED)) {
+			if (m->m_len < sizeof(ng_hci_cmd_pkt_t))
+				return (EINVAL);
 			opcode = le16toh(mtod(m, ng_hci_cmd_pkt_t *)->opcode);
-		
+			if (NG_HCI_OGF(opcode) == 0 || NG_HCI_OCF(opcode) == 0)
+				return (EINVAL);
+
 			if (!bit_test(
 ng_btsocket_hci_raw_sec_filter->commands[NG_HCI_OGF(opcode) - 1],
 NG_HCI_OCF(opcode) - 1))
@@ -714,10 +718,12 @@ NG_HCI_OCF(opcode) - 1))
 		break;
 
 	case NG_HCI_EVENT_PKT:
-		if (!d)
+		if (!d || m->m_len < sizeof(ng_hci_event_pkt_t))
 			return (EINVAL);
 
 		event = mtod(m, ng_hci_event_pkt_t *)->event - 1;
+		if (event < 0)
+			return (EINVAL);
 
 		if (!(pcb->flags & NG_BTSOCKET_HCI_RAW_PRIVILEGED))
 			if (!bit_test(ng_btsocket_hci_raw_sec_filter->events, event))
@@ -1297,18 +1303,24 @@ ng_btsocket_hci_raw_control(struct socket *so, u_long cmd, void *data,
 		return (error);
 		} /* NOTREACHED */
 
+	case SIOC_HCI_RAW_NODE_GET_LE_LINK_INFO_V1:
 	case SIOC_HCI_RAW_NODE_GET_LE_LINK_INFO: {
-		struct ng_hci_le_link_info *info = (void *)data;
-		uint16_t handle = info->connection_handle;
+		struct ng_hci_le_link_info info;
+		uint16_t handle;
 
+		memcpy(&handle, data, sizeof(handle));
 		if (handle > 0x0eff) {
 			error = EINVAL;
 			break;
 		}
 		error = ng_btsocket_hci_raw_exchange_ngmsg(pcb, path,
-		    NGM_HCI_NODE_GET_LE_LINK_INFO, &handle, sizeof(handle), info, sizeof(*info));
-		if (error == 0)
-			error = info->error;
+		    NGM_HCI_NODE_GET_LE_LINK_INFO, &handle, sizeof(handle), &info, sizeof(info));
+		if (error == 0) {
+			error = info.error;
+			if (cmd == SIOC_HCI_RAW_NODE_GET_LE_LINK_INFO_V1)
+				info.valid &= ~NG_HCI_LE_LINK_ENCRYPTION;
+			memcpy(data, &info, IOCPARM_LEN(cmd));
+		}
 		} break;
 
 	case SIOC_HCI_RAW_NODE_GET_LINK_POLICY_MASK: {
@@ -1503,8 +1515,15 @@ ng_btsocket_hci_raw_ctloutput(struct socket *so, struct sockopt *sopt)
 	case SOPT_SET:
 		switch (sopt->sopt_name) {
 		case SO_HCI_RAW_FILTER:
+			/* Preserve the original 64-event socket-option ABI. */
+			memset(&filter, 0, sizeof(filter));
+			if (sopt->sopt_valsize != offsetof(struct ng_btsocket_hci_raw_filter, event_mask) +
+			    NG_HCI_EVENT_MASK_SIZE && sopt->sopt_valsize != sizeof(filter)) {
+				error = EINVAL;
+				break;
+			}
 			error = sooptcopyin(sopt, &filter, sizeof(filter),
-						sizeof(filter));
+			    offsetof(struct ng_btsocket_hci_raw_filter, event_mask) + NG_HCI_EVENT_MASK_SIZE);
 			if (error == 0)
 				bcopy(&filter, &pcb->filter,
 						sizeof(pcb->filter));
