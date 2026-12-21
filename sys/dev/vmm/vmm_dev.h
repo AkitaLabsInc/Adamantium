@@ -89,4 +89,15 @@ struct vmmctl_vm_destroy {
 #define	VMMCTL_VM_CREATE	_IOWR('V', 0, struct vmmctl_vm_create)
 #define	VMMCTL_VM_DESTROY	_IOWR('V', 1, struct vmmctl_vm_destroy)
 
+/* Discard guest-owned, unused RAM without changing its address space. */
+#define	VM_MEM_RECLAIM_MAX	(16 * 1024 * 1024)
+struct vm_mem_reclaim {
+	uint64_t gpa;
+	uint64_t len;
+	uint64_t discarded;
+	uint64_t resident;
+};
+
+#define	VM_RECLAIM_MEM	_IOWR('v', 118, struct vm_mem_reclaim)
+
 #endif /* _DEV_VMM_DEV_H_ */

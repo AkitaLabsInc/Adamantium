@@ -108,6 +108,7 @@ static const struct config_option config_options[] = {
 	{ "pci.B.S.F.fps", CONFIG_OPTION_INTEGER },
 	{ "pci.B.S.F.sharename", CONFIG_OPTION_STRING },
 	{ "pci.B.S.F.port.N.name", CONFIG_OPTION_STRING },
+	{ "pci.B.S.F.port.N.mode", CONFIG_OPTION_STRING },
 
 	{ "pci.B.S.F.ctl_ringsz", CONFIG_OPTION_INTEGER },
 	{ "pci.B.S.F.evt_ringsz", CONFIG_OPTION_INTEGER },

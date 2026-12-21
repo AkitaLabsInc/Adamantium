@@ -317,6 +317,17 @@ class ViewerTests(unittest.TestCase):
                     window.close()
                     self.assertTrue(firmware.stopped)
 
+                    if source == "gpu":
+                        manager_guest = Guest("vm/cachyos", "cachyos", None,
+                                              {**guest.settings, "manager": "vm-bhyve"},
+                                              (), (), True, "running", True,
+                                              Path("/tmp/console.sock"))
+                        viewer = Window(discovery=lambda: [manager_guest, guest], view_vm="cachyos")
+                        self.assertTrue(viewer.sidebar.isHidden())
+                        self.assertTrue(viewer.lifecycle.isHidden())
+                        self.assertIsNotNone(viewer.session)
+                        viewer.close()
+
     def test_stream_arguments(self):
         from vmcenter import stream_args
         args = stream_args("192.168.50.10", "Desktop", "3840x2160", 120, 100,

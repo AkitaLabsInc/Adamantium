@@ -118,6 +118,10 @@ int	vm_map_user_mem(struct vmctx *ctx, vm_paddr_t gpa, void *addr,
 	    size_t len);
 int	vm_unmap_user_mem(struct vmctx *ctx, vm_paddr_t gpa, size_t len);
 
+/* Discard unused, unwired guest RAM. Counts are returned in bytes. */
+int	vm_reclaim_memory(struct vmctx *ctx, vm_paddr_t gpa, size_t len,
+	    size_t *discarded, size_t *resident);
+
 int	vm_create(const char *name);
 struct vmctx *vm_open(const char *name);
 #define	VMMAPI_OPEN_CREATE	0x01	/* create if the VM does not exist */

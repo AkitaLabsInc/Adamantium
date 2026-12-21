@@ -88,6 +88,7 @@
 #include "mevent.h"
 #include "pci_emul.h"
 #include "pci_ivshmem.h"
+#include "pci_virtio_balloon.h"
 #include "pci_virtio_gpu.h"
 #include "pci_virtio_console.h"
 #ifdef __amd64__
@@ -273,8 +274,8 @@ out:
 void
 bhyve_cfg_warn(const char *old, const char *new)
 {
-	if (get_config_value(old) != NULL &&
-	    get_config_value(new) == NULL) {
+	if (get_config_value(new) == NULL &&
+	    get_config_value(old) != NULL) {
 		warnx("'%s' is deprecated, use '%s' instead", old, new);
 		set_config_value(new, get_config_value(old));
 	}
@@ -984,6 +985,7 @@ main(int argc, char *argv[])
 	struct vcpu *bsp;
 	struct vmctx *ctx;
 	size_t memsize, shared_size;
+	bool balloon __unused;
 	const char *value, *vmname;
 #ifdef BHYVE_SNAPSHOT
 	struct restore_state rstate;
@@ -1048,9 +1050,10 @@ main(int argc, char *argv[])
 
 	calc_mem_affinity(memsize);
 	shared_size = pci_ivshmem_configure() + pci_virtio_gpu_configure();
+	balloon = pci_virtio_balloon_configure(memsize);
 #ifdef BHYVE_SNAPSHOT
-	if (restore_file != NULL && shared_size != 0)
-		errx(EX_USAGE, "ivshmem and virtio-gpu cannot be restored from a VM checkpoint");
+	if (restore_file != NULL && (shared_size != 0 || balloon))
+		errx(EX_USAGE, "ivshmem, virtio-gpu and virtio-balloon cannot be restored from a VM checkpoint");
 #endif
 	if (get_config_bool_default("config.dump", false)) {
 		(void)check_host_memory(false, shared_size);

@@ -85,6 +85,111 @@ vm_memseg_sysmem(struct vm *vm, int ident)
 	return (mem->mem_segs[ident].sysmem);
 }
 
+static struct vm_mem_map *
+vm_reclaim_mapping(struct vm_mem *mem, vm_paddr_t gpa)
+{
+	struct vm_mem_map *map;
+	int i;
+
+	for (i = 0; i < VM_MAX_MEMMAPS; i++) {
+		map = &mem->mem_maps[i];
+		if (sysmem_mapping(mem, i) && gpa >= map->gpa &&
+		    gpa - map->gpa < map->len)
+			return (map);
+	}
+	return (NULL);
+}
+
+/*
+ * Reclaim only pages the guest has reported unused. Busy or temporarily wired
+ * pages are skipped, including pages held by an emulated device for I/O.
+ * Removing all managed mappings before freeing the page prevents a stale
+ * guest or userspace translation from accessing subsequently allocated RAM.
+ */
+static void
+vm_reclaim_object(vm_object_t object, vm_pindex_t start, vm_pindex_t end,
+    struct vm_mem_reclaim *reclaim)
+{
+	vm_page_t page;
+	vm_pindex_t index, run;
+
+	VM_OBJECT_WLOCK(object);
+	if (object->backing_object != NULL ||
+	    (object->flags & (OBJ_DEAD | OBJ_UNMANAGED | OBJ_FICTITIOUS)) != 0) {
+		VM_OBJECT_WUNLOCK(object);
+		return;
+	}
+	run = start;
+	for (index = start; index < end; index++) {
+		page = vm_page_lookup(object, index);
+		if (page != NULL) {
+			if (!vm_page_tryxbusy(page))
+				goto skip;
+			if (!vm_page_try_remove_all(page)) {
+				vm_page_xunbusy(page);
+				goto skip;
+			}
+			vm_page_free(page);
+			reclaim->resident += PAGE_SIZE;
+		}
+		reclaim->discarded += PAGE_SIZE;
+		continue;
+skip:
+		if (index > run)
+			vm_pager_freespace(object, run, index - run);
+		run = index + 1;
+	}
+	if (end > run)
+		vm_pager_freespace(object, run, end - run);
+	VM_OBJECT_WUNLOCK(object);
+}
+
+int
+vm_reclaim_mem(struct vm *vm, struct vm_mem_reclaim *reclaim)
+{
+	struct vm_mem *mem;
+	struct vm_mem_map *map;
+	vm_paddr_t gpa, end;
+	vm_pindex_t first;
+	size_t len;
+	int i;
+
+	vm_assert_memseg_locked(vm);
+	mem = vm_mem(vm);
+	reclaim->discarded = 0;
+	reclaim->resident = 0;
+	if (reclaim->len == 0 || reclaim->len > VM_MEM_RECLAIM_MAX ||
+	    ((reclaim->gpa | reclaim->len) & PAGE_MASK) != 0 ||
+	    reclaim->gpa > UINT64_MAX - reclaim->len)
+		return (EINVAL);
+#ifdef __amd64__
+	/* PPT assignment and removal take the exclusive memory-map lock. */
+	if (vm->iommu != NULL)
+		return (EBUSY);
+#endif
+	for (i = 0; i < VM_MAX_MEMMAPS; i++) {
+		map = &mem->mem_maps[i];
+		if (sysmem_mapping(mem, i) && (map->flags & VM_MEMMAP_F_WIRED) != 0)
+			return (EBUSY);
+	}
+	end = reclaim->gpa + reclaim->len;
+	/* Validate the complete range before discarding any backing pages. */
+	for (gpa = reclaim->gpa; gpa < end; gpa += len) {
+		map = vm_reclaim_mapping(mem, gpa);
+		if (map == NULL)
+			return (EINVAL);
+		len = MIN(end - gpa, map->len - (gpa - map->gpa));
+	}
+	for (gpa = reclaim->gpa; gpa < end; gpa += len) {
+		map = vm_reclaim_mapping(mem, gpa);
+		len = MIN(end - gpa, map->len - (gpa - map->gpa));
+		first = OFF_TO_IDX(map->segoff + (gpa - map->gpa));
+		vm_reclaim_object(mem->mem_segs[map->segid].object, first,
+		    first + atop(len), reclaim);
+	}
+	return (0);
+}
+
 void
 vm_mem_cleanup(struct vm *vm)
 {

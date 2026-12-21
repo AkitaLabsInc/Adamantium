@@ -2,7 +2,7 @@
 Type=Application
 Name=Gaming VM
 Comment=Start and view the configured gaming guest
-Exec=/usr/local/bin/vmcenter --start gaming
+Exec=/usr/local/bin/vmcenter --gaming
 Icon=applications-games
 Categories=Game;
 Terminal=false

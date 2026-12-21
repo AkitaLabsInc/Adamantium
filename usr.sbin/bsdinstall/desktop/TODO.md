@@ -32,6 +32,10 @@ results required before declaring the workstation production-ready.
   adaptive scan rate, TCP_NODELAY, reconnect-safe state and input release.
 - [x] Monitor-managed UNIX console sockets with explicit access mode and
   identity-safe removal on exit and reboot.
+- [x] Advertise the running kernel's shared memory-mapping ABI and actual
+  bhyve device schema to the companion vm-bhyve manager. Configure native
+  VirtIO GPU, VirGL, Venus, firmware and IVSHMEM capture displays, wheel-only
+  local console access, and a root-only QEMU guest-agent port.
 - [x] Plain IVSHMEM PCI memory BAR and private host device-memory mapping,
   memory admission, reset clearing and BAR relocation handling.
 - [x] Expose the GPU's allocated Resizable BAR size through a read-only
@@ -58,6 +62,12 @@ results required before declaring the workstation production-ready.
   monotonic xHCI frame clock, explicit frame lead/late detection, ordered
   packet completions, cancellation, event-ring backpressure and event
   interrupt suppression for block-event-interrupt TDs.
+- [x] vm-bhyve guest configuration for independently assigned USB devices
+  and exclusive evdev input. Share plug-generation and original-interface
+  recovery journals with vmprofile, preserve the claim across guest reboots,
+  and verify the stored physical device generation before reusing it.
+  Independent emulated xHCI PCI functions allow separate tablet and host USB
+  controllers, with checked allocation and synchronized port publication.
 - [ ] Extend physical USB coverage to bulk streams, precise physical/virtual
   microframe synchronization, physical reset and identity-safe automatic
   reattachment. Validate VR and advanced controller features on real hardware.
@@ -107,6 +117,9 @@ results required before declaring the workstation production-ready.
 - [ ] End-to-end GPU, USB and interrupt latency measurement against native
   execution. Measure frame pacing (median, p95 and p99), input-to-present
   latency, PCIe throughput and VR missed frames during sustained load.
+- [ ] Exercise the vm-bhyve native viewer, USB/evdev selectors, Venus and
+  memory reporting with fully booted CachyOS, Fedora and Debian guests,
+  including multiple xHCI controllers and hotplug/recovery under load.
 
 ## CPU, memory, storage and resource management
 
@@ -134,13 +147,23 @@ results required before declaring the workstation production-ready.
 - [x] Account for IVSHMEM and VirtIO GPU scanout, resource and image memory in
   host admission and ARC warming budgets. Cache warming takes a shared lock
   on regular disks.
+- [x] Cooperative vm-bhyve and vmprofile host registry for VM identities,
+  PCI/USB devices, canonical file and network resources, CPU affinity and
+  sleep transactions. Apply modern VirtIO options, memory admission and
+  optional cache warming through the manager's normal guest launch path.
 - [ ] Host resource broker coordinating multiple VMs, jails and desktop
   workloads. Track admission/reservations for concurrent starts, per-domain
   memory pressure, CPU ownership/topology, and I/O prioritization.
 - [ ] NUMA-local memory placement for automatically pinned guests, huge-page
   coverage in guest CPU mappings and AMD-Vi large-page mappings.
-- [ ] VirtIO ballooning / memory reclaim for compatible non-DMA guests.
-  Negotiate page reporting and protect every active passthrough DMA mapping.
+- [x] Modern VirtIO balloon with a configurable inflation size, free-page
+  reporting, bounded asynchronous request processing, and a kernel RAM
+  reclaim ioctl. Skip busy and temporarily wired pages, exclude device
+  mappings and reject wired or active PCI DMA guests. Offer automatic
+  free-page reporting for compatible unwired vm-bhyve Linux templates.
+- [ ] Add live balloon target adjustments and resident/reclaimed-memory
+  metrics to the host resource broker. Measure Linux guest page reporting,
+  memory pressure and OOM behavior under concurrent workloads.
 - [ ] Compare ZFS ARC pressure, guest cache behavior, zvol and image I/O,
   discard, crash consistency, queue depth, and host responsiveness under
   multi-VM workloads. Determine defaults from benchmark results.
@@ -175,6 +198,9 @@ results required before declaring the workstation production-ready.
 - [x] Durable sleep journal with boot identity and explicit cold-boot guest
   recovery, bounded PCI configuration readiness before wake restoration,
   suspended-device counters and parent-first identity-matched wake retries.
+- [x] Mixed-manager workspace shutdown and restart through the shared registry,
+  including vm-bhyve profile transition veto, all-agent preflight, persistent
+  guest configuration identity, and cold-boot recovery support.
 - [ ] Validate complete workspace restoration across actual repeated S3,
   S0ix and future S4OS cycles and failed firmware transitions.
 
@@ -183,6 +209,9 @@ results required before declaring the workstation production-ready.
 - [x] Default desktop profile in interactive amd64/aarch64 installation with
   sudo, wheel policy, GPU driver selection, Plasma and SDDM.
 - [x] Dark Plasma defaults and user-session theme initialization.
+- [x] Bundle, build and install the adjacent vm-bhyve source checkout through
+  the desktop installer, initialize its datastore, and launch the companion
+  Plasma workspace manager and display-only native viewer from the desktop.
 - [x] PipeWire session initialization with WirePlumber, native OSS backend,
   PulseAudio compatibility and desktop portal packages.
 - [x] Per-runtime audio startup lock, supervised session audio processes,
@@ -272,7 +301,8 @@ results required before declaring the workstation production-ready.
 - [x] LinuxBox supports native Linux ABI, Debian Linux jail creation,
   configurable jail and SSH/VM backends, package-manager dispatch, local Linux
   archive transfer, CLI launch and application menu shortcuts.
-- [x] On-demand startup of configured bhyve profiles and SSH readiness checks.
+- [x] On-demand startup of configured bhyve profiles or named vm-bhyve
+  guests and SSH readiness checks.
 - [ ] Provision/configure Fedora and CachyOS VMs, Debian VNET jails and
   application-specific Linux userlands with storage and network isolation.
 - [x] Root-restricted QEMU guest-agent management channel for lifecycle,
@@ -367,6 +397,17 @@ results required before declaring the workstation production-ready.
   320 MHz/puncturing, regulatory and fractional S1G checks. Boot the rebuilt
   EFI loader in OVMF and verify acceptance of
   a valid committed image and rejection of a corrupted image.
+- [x] Build and install the companion vm-bhyve core in a disposable FreeBSD
+  host under KVM. Verify live capability detection, generated bhyve options,
+  resource conflicts by inode across managers, local display and balloon
+  configuration, mapped RAM zero-refault and wired/device protection, and
+  the balloon PFN, poison and report bounds regressions. Attach a QEMU USB
+  tablet to the FreeBSD host, detach its native HID driver, verify generation
+  ownership across launch preparation, initialize separate xHCI controllers,
+  VirtIO balloon and IVSHMEM with the guest CPU held by the debugger, verify
+  root:wheel 0660 console, 0600 agent and 0640 shared-memory permissions, and
+  restore the original USB driver and interface state. Exercise the shell and
+  Plasma tests on CachyOS and the native shell integration on FreeBSD.
 - [ ] Run L2 guest CPU/mapped Vulkan access and full CachyOS guest graphics.
   The local nested KVM test encountered an emulation failure at VMLAUNCH
   with both the locally built and the upstream FreeBSD kernel. A physical

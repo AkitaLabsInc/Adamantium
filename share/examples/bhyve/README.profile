@@ -21,6 +21,22 @@ The profile registry additionally checks canonical paths, inode identities
 and network endpoints before publishing ownership. Each running profile keeps
 its reservations until VM and device recovery complete.
 
+The companion vm-bhyve manager cooperates with this registry. It records
+guest identity and canonical storage/network reservations under
+/var/run/bhyve-profile while holding the same lock. Use the current versions
+of both projects for concurrent operation. The read-only command
+`vmprofile resources expanded-bhyve-config` emits tab-separated access modes
+and resource identities from a validated bhyve configuration. The manager
+also uses `ppt-recover` under the registry lock when an idle, reserved PCI
+function needs dedicated-link recovery. Both managers preserve ownership on
+failure and participate in the desktop sleep/restart transaction.
+
+Managed individual USB assignments use a plug-generation journal. The
+manager verifies each retained claim with `vmusb verify` before a subsequent
+guest launch, preserving the original interface and driver state across
+reboots. Separate emulated xHCI PCI functions can carry the tablet and
+groups of host USB devices concurrently.
+
 Hardware setup
 --------------
 

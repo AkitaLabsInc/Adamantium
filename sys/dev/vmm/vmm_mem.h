@@ -42,6 +42,7 @@ struct thread;
 struct vcpu;
 struct vm;
 struct vm_guest_paging;
+struct vm_mem_reclaim;
 struct vm_object;
 struct vmspace;
 
@@ -92,6 +93,7 @@ int vm_munmap_memseg(struct vm *vm, vm_paddr_t gpa, size_t len);
 int vm_map_user_mem(struct vm *vm, struct thread *td, vm_paddr_t gpa,
     vm_offset_t addr, size_t len);
 int vm_unmap_user_mem(struct vm *vm, vm_paddr_t gpa, size_t len);
+int vm_reclaim_mem(struct vm *vm, struct vm_mem_reclaim *reclaim);
 int vm_alloc_memseg(struct vm *vm, int ident, size_t len, bool sysmem,
     struct domainset *obj_domainset);
 void vm_free_memseg(struct vm *vm, int ident);

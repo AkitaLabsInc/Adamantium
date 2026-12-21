@@ -428,12 +428,13 @@ def stream_args(host, app, resolution, fps, bitrate, codec, decoder, hdr, overla
 
 
 class VMCenter(QMainWindow):
-    def __init__(self, initial=None, discovery=discover_guests, start=False):
+    def __init__(self, initial=None, discovery=discover_guests, start=False, view_vm=None):
         super().__init__()
         self.setWindowTitle("FreeBSD Virtual Machines")
         self.setMinimumSize(900, 580)
         self.resize(1260, 820)
         self.discovery = discovery
+        self.view_vm = view_vm
         self.initial = initial
         self.guests = {}
         self.selected = None
@@ -452,6 +453,11 @@ class VMCenter(QMainWindow):
         self.admin_guest = None
 
         self.make_ui()
+        if self.view_vm:
+            self.setWindowTitle(f"{self.view_vm} — Virtual Machine Display")
+            self.sidebar.hide()
+            self.lifecycle.hide()
+            self.tabs.setTabVisible(2, False)
         self.admin = QProcess(self)
         self.admin.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         self.admin.readyReadStandardOutput.connect(self.read_admin_output)
@@ -689,6 +695,10 @@ class VMCenter(QMainWindow):
 
     def refresh(self):
         guests = self.discovery()
+        if self.view_vm:
+            # The manager owns lifecycle operations. Keep this viewer pinned
+            # to the same VM, including throughout a guest restart.
+            guests = [guest for guest in guests if guest.vm == self.view_vm and guest.managed]
         old_selection = self.selected
         self.guests = {guest.key: guest for guest in guests}
         self.guest_list.blockSignals(True)
@@ -1040,6 +1050,9 @@ class VMCenter(QMainWindow):
             self.showNormal()
             for widget in (self.header, self.sidebar, self.lifecycle, self.tabs.tabBar(), self.activity):
                 widget.show()
+            if self.view_vm:
+                self.sidebar.hide()
+                self.lifecycle.hide()
             self.full_button.setText("Full screen")
         else:
             self.tabs.setCurrentIndex(0)
@@ -1280,14 +1293,26 @@ def main():
     parser.add_argument("profile", nargs="?")
     parser.add_argument("--start", action="store_true",
                         help="launch the selected profile if it is stopped")
+    parser.add_argument("--view", metavar="VM", help="open a display-only window for a managed VM")
+    parser.add_argument("--manager", action="store_true", help="open the installed vm-bhyve management app")
+    parser.add_argument("--gaming", action="store_true", help="open or start the configured gaming workspace")
     args = parser.parse_args()
-    if (args.profile and not valid_name(args.profile)) or (args.start and not args.profile):
+    if args.manager or args.gaming:
+        if args.profile or args.start or args.view or (args.manager and args.gaming):
+            parser.error("select a single management or display mode")
+        manager = "/usr/local/bin/vm-bhyve-plasma"
+        if os.access(manager, os.X_OK):
+            os.execv(manager, [manager, *(["--profile", "gaming"] if args.gaming else [])])
+        if args.gaming:
+            args.profile, args.start = "gaming", True
+    if ((args.profile and not valid_name(args.profile)) or (args.start and not args.profile)
+            or (args.view and (not valid_name(args.view) or args.profile or args.start))):
         parser.error("provide a valid VM profile name")
     app = QApplication([sys.argv[0]])
     app.setApplicationName("FreeBSD Virtual Machines")
     app.setWindowIcon(QIcon.fromTheme("computer"))
     apply_theme(app)
-    window = VMCenter(args.profile, start=args.start)
+    window = VMCenter(args.profile, start=args.start, view_vm=args.view)
     window.show()
     return app.exec()
 

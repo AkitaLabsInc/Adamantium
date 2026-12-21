@@ -505,6 +505,11 @@ Virtio SCSI interface.
 Virtio 9p (VirtFS) interface.
 .It Cm virtio-rnd
 Virtio RNG interface.
+.It Cm virtio-balloon
+Modern VirtIO guest memory balloon with optional free-page reporting.
+The guest must use unwired RAM without PCI passthrough devices.
+See
+.Xr bhyve_config 5 .
 .It Cm virtio-console
 Virtio console interface, which exposes named ports for communication
 between the guest and host userspaces over UNIX domain sockets.

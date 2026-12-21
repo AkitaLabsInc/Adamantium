@@ -101,6 +101,53 @@ python_flavor=$(in_target /usr/local/bin/python3 -c \
 install_packages "$python_flavor-qt6-pyqt"
 in_target /usr/local/bin/python3 -c 'from PyQt6 import QtWidgets'
 
+# Build the manager from the local source bundle provided with this release.
+# Preserve any configured datastore and first-boot vm-bhyve service settings.
+install_vm_manager()
+(
+	source=${BSDINSTALL_VM_BHYVE_SOURCE:-}
+	bundle="$assets/vm-bhyve-source.tar.gz"
+	[ -n "$source" ] || [ -r "$bundle" ] || exit 0
+	install_packages "$python_flavor-pyside6" polkit "$plasma-polkit-kde-agent-1" || exit 1
+	in_target /usr/local/bin/python3 -c 'from PySide6 import QtWidgets' || exit 1
+	install -d -m 0755 "$target/var/tmp" || exit 1
+	staging=$(mktemp -d "$target/var/tmp/desktop-vm-bhyve.XXXXXX") || exit 1
+	trap 'rm -rf "$staging"' EXIT
+	trap 'exit 1' HUP INT TERM
+	if [ -n "$source" ]; then
+		[ -f "$source/lib/vm-native" ] && [ -f "$source/Makefile" ] ||
+		    fail 'invalid vm-bhyve source checkout'
+		tar -C "$source" --exclude=__pycache__ --exclude='*.pyc' \
+		    -cf "$staging/source.tar" Makefile vm vm.8 lib os sample-templates rc.d src ui || exit 1
+		tar -C "$staging" -xf "$staging/source.tar" || exit 1
+		rm -f "$staging/source.tar" || exit 1
+	else
+		tar -C "$staging" -xf "$bundle" || exit 1
+	fi
+	in_target /usr/bin/make -C "${staging#"$target"}" install || exit 1
+	existing=$(in_target /usr/sbin/sysrc -n vm_dir 2>/dev/null) || existing=
+	if [ -z "$existing" ]; then
+		dataset=$(mount -p | awk -v dir="${target:-/}" '$2 == dir && $3 == "zfs" {print $1;exit}')
+		vm_dir=/var/vm
+		if [ -n "$dataset" ]; then
+			pool=${dataset%%/*}
+			storage=$(mount -p | awk -v dir="$target/var/vm" '$2 == dir && $3 == "zfs" {print $1;exit}')
+			if [ -z "$storage" ] && [ ! -e "$target/var/vm" ] &&
+			    ! zfs list -H "$pool/vm-bhyve" >/dev/null 2>&1; then
+				zfs create -o mountpoint=/var/vm "$pool/vm-bhyve" || exit 1
+				storage=$(mount -p | awk -v dir="$target/var/vm" '$2 == dir && $3 == "zfs" {print $1;exit}')
+			fi
+			[ -z "$storage" ] || vm_dir="zfs:$storage"
+		fi
+		if [ "$vm_dir" = /var/vm ]; then
+			install -d -m 0700 "$target/var/vm" || exit 1
+		fi
+		in_target /usr/sbin/sysrc "vm_dir=$vm_dir" vm_enable=YES || exit 1
+	fi
+)
+
+install_vm_manager || fail 'vm-bhyve desktop manager installation failed'
+
 extra_failed=0
 for package in wireshark reticulum socat "$python_flavor-pyserial" \
     "$python_flavor-meshcore_cli" "$python_flavor-pipx"; do

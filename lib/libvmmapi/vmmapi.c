@@ -368,6 +368,23 @@ vm_unmap_user_mem(struct vmctx *ctx, vm_paddr_t gpa, size_t len)
 }
 
 int
+vm_reclaim_memory(struct vmctx *ctx, vm_paddr_t gpa, size_t len,
+    size_t *discarded, size_t *resident)
+{
+	struct vm_mem_reclaim reclaim = { .gpa = gpa, .len = len };
+	int error;
+
+	error = ioctl(ctx->fd, VM_RECLAIM_MEM, &reclaim);
+	if (error == 0) {
+		if (discarded != NULL)
+			*discarded = reclaim.discarded;
+		if (resident != NULL)
+			*resident = reclaim.resident;
+	}
+	return (error);
+}
+
+int
 vm_mmap_getnext(struct vmctx *ctx, vm_paddr_t *gpa, int *segid,
     vm_ooffset_t *segoff, size_t *len, int *prot, int *flags)
 {

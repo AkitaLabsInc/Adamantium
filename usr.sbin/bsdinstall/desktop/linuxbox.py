@@ -71,6 +71,10 @@ def validate_profile(profile):
         if profile["backend"] != "vm":
             raise ValueError("Automatic VM startup requires a VM backend")
         valid_name(profile["start_profile"])
+    if profile.get("start_guest"):
+        if profile["backend"] != "vm" or profile.get("start_profile"):
+            raise ValueError("Select one automatic VM startup backend")
+        valid_name(profile["start_guest"])
     return profile
 
 
@@ -112,7 +116,8 @@ def ensure_jail(profile):
 
 
 def ensure_vm(profile):
-    start = profile.get("start_profile")
+    guest = profile.get("start_guest")
+    start = guest or profile.get("start_profile")
     if not start:
         return
     destination = profile["user"] + "@" + profile["target"]
@@ -128,14 +133,18 @@ def ensure_vm(profile):
 
     if ready():
         return
-    subprocess.run(privileged(["/usr/local/sbin/desktopctl", "vm-start", start]), check=True)
+    if guest:
+        subprocess.run(privileged(["/usr/local/sbin/vm", "desktop", "ensure", guest]), check=True)
+    else:
+        subprocess.run(privileged(["/usr/local/sbin/desktopctl", "vm-start", start]), check=True)
     deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
         if ready():
             return
         time.sleep(2)
-    raise ValueError(f"Guest {start} did not become reachable using its SSH key. "
-                     f"See /var/log/freebsd-desktop-vms/{start}.log")
+    log = (f"Inspect vm info {start} and its vm-bhyve.log" if guest else
+           f"See /var/log/freebsd-desktop-vms/{start}.log")
+    raise ValueError(f"Guest {start} did not become reachable using its SSH key. {log}")
 
 
 def command(profile, argv, *, root=False, gui=False, tty=False):
@@ -283,7 +292,9 @@ def main():
     add.add_argument("--manager", choices=["apt", "dnf", "pacman"], required=True)
     add.add_argument("--display", choices=["none", "x11"], default="none")
     add.add_argument("--xauthority", help="Xauthority file inside a jail with a shared X11 socket")
-    add.add_argument("--start-profile", type=valid_name, help="start a prepared bhyve profile on demand")
+    startup = add.add_mutually_exclusive_group()
+    startup.add_argument("--start-profile", type=valid_name, help="start a prepared bhyve profile on demand")
+    startup.add_argument("--start-guest", type=valid_name, help="start a vm-bhyve guest on demand")
     create = commands.add_parser("create", help="bootstrap a Debian Linux jail")
     create.add_argument("name")
     create.add_argument("--suite", default="stable")
@@ -302,10 +313,10 @@ def main():
     args = parser.parse_args()
 
     if args.action == "add":
-        if args.start_profile and args.backend != "vm":
+        if (args.start_profile or args.start_guest) and args.backend != "vm":
             raise ValueError("Automatic VM startup requires a VM backend")
         save_profile(args.name, {key: getattr(args, key) for key in
-                                ("backend", "target", "user", "manager", "display", "xauthority", "start_profile")})
+                                ("backend", "target", "user", "manager", "display", "xauthority", "start_profile", "start_guest")})
     elif args.action == "create":
         valid_name(args.name)
         if "." in args.name or args.name.isdigit():

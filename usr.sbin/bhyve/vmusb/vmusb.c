@@ -51,7 +51,8 @@ main(int argc, char **argv)
 	unsigned char serial[256];
 	uint8_t alt_indices[32], expected_alt[32];
 	char hex[3];
-	bool plan, detach;
+	const char *expected_serial;
+	bool plan, detach, verify;
 	bool supports_claim;
 	ssize_t n, i;
 	int j, active, length, error, status = 0, fd, claimed = 0, current_config;
@@ -60,9 +61,11 @@ main(int argc, char **argv)
 		goto usage;
 	plan = strcmp(argv[1], "plan") == 0;
 	detach = strcmp(argv[1], "detach") == 0;
+	verify = strcmp(argv[1], "verify") == 0;
 	if ((plan && (argc < 6 || argc > 7)) ||
-	    (!plan && argc != 9 && argc != 10) ||
-	    (!plan && !detach && strcmp(argv[1], "restore") != 0))
+	    (verify && (argc < 7 || argc > 8)) ||
+	    (!plan && !verify && argc != 9 && argc != 10) ||
+	    (!plan && !verify && !detach && strcmp(argv[1], "restore") != 0))
 		goto usage;
 	if (geteuid() != 0)
 		errx(EX_NOPERM, "run as root");
@@ -74,8 +77,10 @@ main(int argc, char **argv)
 		goto usage;
 	if (!plan) {
 		expected_plugtime = number(argv[6], UINT32_MAX);
-		expected_config = number(argv[7], UINT8_MAX);
-		expected_drivers = number(argv[8], UINT32_MAX);
+		if (!verify) {
+			expected_config = number(argv[7], UINT8_MAX);
+			expected_drivers = number(argv[8], UINT32_MAX);
+		}
 	}
 	if (libusb_init(&ctx) != 0)
 		errx(EX_IOERR, "cannot initialize libusb");
@@ -108,11 +113,13 @@ main(int argc, char **argv)
 			return (EX_UNAVAILABLE);
 		errx(EX_UNAVAILABLE, "USB device was unplugged or replaced");
 	}
-	if (plan && argc == 7 && *argv[6] != '\0') {
+	expected_serial = plan && argc == 7 ? argv[6] :
+	    verify && argc == 8 ? argv[7] : NULL;
+	if (expected_serial != NULL && *expected_serial != '\0') {
 		length = libusb_get_string_descriptor_ascii(handle,
 		    desc.iSerialNumber, serial, sizeof(serial));
-		if (length < 0 || (size_t)length != strlen(argv[6]) ||
-		    memcmp(serial, argv[6], length) != 0)
+		if (length < 0 || (size_t)length != strlen(expected_serial) ||
+		    memcmp(serial, expected_serial, length) != 0)
 			errx(EX_UNAVAILABLE, "USB serial does not match");
 	}
 	supports_claim = ioctl(fd, USB_GET_PASSTHROUGH, &claimed) == 0;
@@ -120,6 +127,11 @@ main(int argc, char **argv)
 		err(EX_IOERR, "USB_GET_PASSTHROUGH");
 	if (plan && claimed)
 		errx(EX_UNAVAILABLE, "USB device already has a passthrough owner");
+	if (verify) {
+		if (!supports_claim || !claimed)
+			errx(EX_UNAVAILABLE, "USB device has lost its passthrough claim");
+		goto close_handle;
+	}
 	/* Only the journalled claim permits a different physical configuration. */
 	if (!plan && !detach && claimed) {
 		if (libusb_get_configuration(handle, &current_config) != 0)
@@ -225,12 +237,14 @@ main(int argc, char **argv)
 	}
 done:
 	libusb_free_config_descriptor(config);
+close_handle:
 	libusb_close(handle);
 	libusb_free_device_list(devices, 1);
 	libusb_exit(ctx);
 	return (status);
 usage:
 	fprintf(stderr, "usage: vmusb plan bus address vendor product [serial]\n"
+	    "       vmusb verify bus address vendor product plugtime [serial]\n"
 	    "       vmusb detach|restore bus address vendor product plugtime config drivers [alternate-settings]\n");
 	return (EX_USAGE);
 }

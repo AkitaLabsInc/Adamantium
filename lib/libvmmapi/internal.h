@@ -8,6 +8,7 @@
 #define	__VMMAPI_INTERNAL_H__
 
 #include <sys/types.h>
+#include <dev/vmm/vmm_dev.h>
 #include <dev/vmm/vmm_mem.h>
 
 struct vmctx {
@@ -45,6 +46,7 @@ extern const char *vm_capstrmap[];
 	VM_MUNMAP_MEMSEG,	\
 	VM_MAP_USER_MEM,	\
 	VM_UNMAP_USER_MEM,	\
+	VM_RECLAIM_MEM,		\
 	VM_SET_REGISTER,	\
 	VM_GET_REGISTER,	\
 	VM_SET_REGISTER_SET,	\

@@ -157,6 +157,23 @@ class LinuxBoxTests(unittest.TestCase):
         command = linuxbox.command(self.profile, argv, root=True, tty=True)
         self.assertEqual(shlex.split(command[-1]), ["sudo", "--", *argv])
 
+    def test_manager_guest_on_demand(self):
+        profile = {key: value for key, value in self.profile.items() if key != "start_profile"}
+        profile["start_guest"] = "fedora-dev"
+        linuxbox.save_profile("managed", profile)
+        self.assertEqual(linuxbox.read_profile("managed"), profile)
+        with self.assertRaises(ValueError):
+            linuxbox.save_profile("ambiguous", {**profile, "start_profile": "fedora"})
+        stopped = subprocess.CompletedProcess([], 1)
+        ready = subprocess.CompletedProcess([], 0)
+        with (patch.object(linuxbox, "privileged", side_effect=lambda argv: argv),
+              patch.object(linuxbox.subprocess, "run", side_effect=[stopped, ready, ready]) as run):
+            linuxbox.ensure_vm(profile)
+            run.assert_any_call(["/usr/local/sbin/vm", "desktop", "ensure", "fedora-dev"], check=True)
+        with patch.object(linuxbox.subprocess, "run", return_value=ready) as run:
+            linuxbox.ensure_vm(profile)
+            self.assertEqual(run.call_count, 1)
+
     def test_linux_jail_user_environment(self):
         profile = {"backend": "jail", "target": "debian", "user": "developer",
                    "manager": "apt", "display": "x11", "xauthority": "/home/developer/.Xauthority"}

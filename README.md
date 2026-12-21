@@ -14,7 +14,8 @@ and input while the FreeBSD desktop remains available.
 | Area | Implementation |
 | --- | --- |
 | GPU and devices | Journalled PCI ownership, dedicated NVIDIA secondary-bus and link reset recovery with bounded retries, per-function PCI identity verification and DMA isolation, Resizable BAR reporting, opt-in write-combining GPU apertures with guest PAT support, IOMMU large pages, interrupt placement and dedicated USB-controller assignment. Managed single-device USB assignment includes physical configuration and alternate-interface changes, two in-flight isochronous batches per endpoint and SuperSpeedPlus reporting. |
-| Guest performance | Modern VirtIO block, input, network and console, parallel storage queues, direct TAP reception, bounded netmap TX batching, physical-core placement and wired memory admission |
+| Guest performance | Modern VirtIO block, input, network and console, parallel storage queues, direct TAP reception, bounded netmap TX batching, physical-core placement, wired memory admission, and VirtIO balloon/free-page reclamation for unwired guests |
+| VM management | Companion [vm-bhyve](https://github.com/sh4un-dot-com/vm-bhyve) Plasma manager, native capability detection, optimized Linux templates, shared PCI/USB, storage and CPU reservations, guest-agent lifecycle control, coordinated sleep and a local VirtIO GPU or IVSHMEM capture viewer |
 | Guest display | Native VM Center with local RFB console, modern VirtIO GPU 2D, isolated VirGL OpenGL and experimental Venus Vulkan rendering, host-visible blob mappings with PCI aperture relocation and lifetime management, context fences, scanout up to 4K, integrated input, shared GPU capture, fullscreen display selection and Moonlight/Sunshine streaming |
 | Shared memory | Private VirtIO GPU scanout and IVSHMEM regions, latest-frame publication with checked sequence counters, Linux ScreenCast capture and native-versus-guest round-trip measurement. Device regions and VirtIO GPU resource pools are included in host memory admission. |
 | Storage | ZFS snapshots and boot environments, read working-set learning and ARC warming, file-backed disk and firmware-variable locks, profile storage and network reservations |
@@ -27,6 +28,7 @@ and input while the FreeBSD desktop remains available.
 ## Getting started
 
 - [Desktop installation and workstation guide](usr.sbin/bsdinstall/desktop/README.md)
+- [Companion VM manager and workspace profiles](https://github.com/sh4un-dot-com/vm-bhyve)
 - [Bhyve profiles, GPU streaming, shared memory and performance measurement](share/examples/bhyve/README.profile)
 - [Implementation and hardware acceptance checklist](usr.sbin/bsdinstall/desktop/TODO.md)
 - [Performance engineering research and measurement plan](usr.sbin/bsdinstall/desktop/PERFORMANCE.md)
@@ -45,6 +47,12 @@ and upstream FreeBSD kernels. Full guest Vulkan execution and opaque memory
 export support, the software hibernation resume trampoline, complete
 6 GHz/EHT/MLO and HaLow association, Bluetooth 7.0 data paths, and physical
 FreeBSD-host compatibility and latency validation remain open.
+
+The companion VM manager has also passed native FreeBSD integration under
+KVM, including shared host reservations, actual kernel RAM reclamation,
+USB driver detach/verify/restore on a QEMU-emulated tablet, independent xHCI
+controllers, IVSHMEM initialization and local console/agent access modes.
+The guest CPUs were held by the debugger during device initialization.
 
 FreeBSD Source:
 ---------------

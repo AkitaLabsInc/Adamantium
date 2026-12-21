@@ -2,7 +2,7 @@
 Type=Application
 Name=Virtual Machines
 Comment=Manage bhyve guests and open local or accelerated guest displays
-Exec=/usr/local/bin/vmcenter
+Exec=/usr/local/bin/vmcenter --manager
 Icon=computer
 Categories=System;Utility;
 Terminal=false

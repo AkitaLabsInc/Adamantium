@@ -261,6 +261,17 @@ vm-agent|vm-recover)
 	case "${2:-}" in
 	''|.|..|-*|*[!a-zA-Z0-9_.-]*) fail 'invalid VM name' ;;
 	esac
+	manager_state="/var/run/bhyve-profile/vm-bhyve/$2"
+	if [ -f "$manager_state" ] && [ -x /usr/local/sbin/vm ] &&
+	    grep -Fxq 'manager=vm-bhyve' "$manager_state"; then
+		if [ "$1" = vm-recover ]; then
+			[ "$#" -eq 2 ] || usage
+			exec /usr/local/sbin/vm desktop recover "$2"
+		fi
+		[ "$#" -eq 3 ] || usage
+		case "$3" in ping|info|shutdown|reboot) ;; *) usage ;; esac
+		exec /usr/local/sbin/vm desktop agent "$2" "$3"
+	fi
 	if [ "$1" = vm-recover ]; then
 		[ "$#" -eq 2 ] || usage
 		exec /usr/local/sbin/vmprofile recover "$2"

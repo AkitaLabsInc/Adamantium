@@ -318,8 +318,6 @@ struct pci_xhci_softc {
 #define	XHCI_GADDR(sc,a)	paddr_guest2host((sc)->xsc_pi->pi_vmctx, \
 				    (a), XHCI_GADDR_SIZE(a))
 
-static int xhci_in_use;
-
 /* map USB errors to XHCI */
 static const int xhci_usb_errors[USB_ERR_MAX] = {
 	[USB_ERR_NORMAL_COMPLETION]	= XHCI_TRB_ERROR_SUCCESS,
@@ -3091,6 +3089,8 @@ pci_xhci_parse_devices(struct pci_xhci_softc *sc, nvlist_t *nvl)
 
 	sc->devices = calloc(XHCI_MAX_DEVS, sizeof(struct pci_xhci_dev_emu *));
 	sc->slots = calloc(XHCI_MAX_SLOTS, sizeof(struct pci_xhci_dev_emu *));
+	if (sc->devices == NULL || sc->slots == NULL)
+		goto free_arrays;
 
 	ndevices = 0;
 
@@ -3143,6 +3143,8 @@ pci_xhci_parse_devices(struct pci_xhci_softc *sc, nvlist_t *nvl)
 		DPRINTF(("pci_xhci adding device %s", device));
 
 		dev = calloc(1, sizeof(struct pci_xhci_dev_emu));
+		if (dev == NULL)
+			goto bad;
 		dev->xsc = sc;
 		dev->hci.hci_sc = dev;
 		dev->hci.hci_intr = pci_xhci_dev_intr;
@@ -3209,7 +3211,12 @@ pci_xhci_parse_devices(struct pci_xhci_softc *sc, nvlist_t *nvl)
 	}
 
 portsfinal:
+	pthread_mutex_lock(&sc->mtx);
 	sc->portregs = calloc(XHCI_MAX_DEVS, sizeof(struct pci_xhci_portregs));
+	if (sc->portregs == NULL) {
+		pthread_mutex_unlock(&sc->mtx);
+		goto bad;
+	}
 
 	if (ndevices > 0) {
 		for (i = 1; i <= XHCI_MAX_DEVS; i++) {
@@ -3218,6 +3225,7 @@ portsfinal:
 	} else {
 		WPRINTF(("pci_xhci no USB devices configured"));
 	}
+	pthread_mutex_unlock(&sc->mtx);
 	return (0);
 
 bad:
@@ -3231,6 +3239,7 @@ bad:
 		}
 	}
 
+free_arrays:
 	free(sc->devices);
 	free(sc->slots);
 
@@ -3243,20 +3252,22 @@ pci_xhci_init(struct pci_devinst *pi, nvlist_t *nvl)
 	struct pci_xhci_softc *sc;
 	int	error;
 
-	if (xhci_in_use) {
-		WPRINTF(("pci_xhci controller already defined"));
-		return (-1);
-	}
-	xhci_in_use = 1;
-
+	/* Each PCI function owns its rings, port state and interrupt source. */
 	sc = calloc(1, sizeof(struct pci_xhci_softc));
+	if (sc == NULL)
+		return (ENOMEM);
 	pi->pi_arg = sc;
 	sc->xsc_pi = pi;
 
 	sc->usb2_port_start = (XHCI_MAX_DEVS/2) + 1;
 	sc->usb3_port_start = 1;
 
-	pthread_mutex_init(&sc->mtx, NULL);
+	error = pthread_mutex_init(&sc->mtx, NULL);
+	if (error != 0) {
+		pi->pi_arg = NULL;
+		free(sc);
+		return (error);
+	}
 	/* discover devices */
 	error = pci_xhci_parse_devices(sc, nvl);
 	if (error < 0)
@@ -3324,6 +3335,7 @@ pci_xhci_init(struct pci_devinst *pi, nvlist_t *nvl)
 
 done:
 	if (error) {
+		pi->pi_arg = NULL;
 		pthread_mutex_destroy(&sc->mtx);
 		free(sc);
 	}

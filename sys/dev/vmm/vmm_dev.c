@@ -110,6 +110,11 @@ u_int vm_maxvmms;
 SYSCTL_UINT(_hw_vmm, OID_AUTO, maxvmms, CTLFLAG_RWTUN,
     &vm_maxvmms, 0, "Maximum number of VMM instances per user");
 
+SYSCTL_UINT(_hw_vmm, OID_AUTO, user_mem_mapping, CTLFLAG_RD,
+    SYSCTL_NULL_UINT_PTR, 1, "VMM supports shared userspace memory mappings");
+SYSCTL_UINT(_hw_vmm, OID_AUTO, mem_reclaim, CTLFLAG_RD,
+    SYSCTL_NULL_UINT_PTR, 1, "VMM supports reclamation of unused guest RAM");
+
 static void devmem_destroy(void *arg);
 static int devmem_create_cdev(struct vmmdev_softc *sc, int id, char *devmem);
 static void vmmdev_destroy(struct vmmdev_softc *sc);
@@ -411,6 +416,7 @@ static const struct vmmdev_ioctl vmmdev_ioctls[] = {
 	    VMMDEV_IOCTL_XLOCK_MEMSEGS | VMMDEV_IOCTL_LOCK_ALL_VCPUS),
 	VMMDEV_IOCTL(VM_UNMAP_USER_MEM,
 	    VMMDEV_IOCTL_XLOCK_MEMSEGS | VMMDEV_IOCTL_LOCK_ALL_VCPUS),
+	VMMDEV_IOCTL(VM_RECLAIM_MEM, VMMDEV_IOCTL_SLOCK_MEMSEGS),
 	VMMDEV_IOCTL(VM_REINIT,
 	    VMMDEV_IOCTL_XLOCK_MEMSEGS | VMMDEV_IOCTL_LOCK_ALL_VCPUS |
 	    VMMDEV_IOCTL_REINIT),
@@ -586,6 +592,9 @@ vmmdev_ioctl(struct cdev *cdev, u_long cmd, caddr_t data, int fflag,
 		error = vm_unmap_user_mem(sc->vm, mu->gpa, mu->len);
 		break;
 	}
+	case VM_RECLAIM_MEM:
+		error = vm_reclaim_mem(sc->vm, (struct vm_mem_reclaim *)data);
+		break;
 #ifdef __amd64__
 #ifdef COMPAT_FREEBSD12
 	case VM_ALLOC_MEMSEG_12:

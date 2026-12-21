@@ -38,6 +38,17 @@ Vulkan tools, Wi-Fi manager, VM Center, Moonlight on amd64, the Rocky Linux user
 utilities are installed through pkg. On aarch64 the profile uses the Plasma
 6 LTS packages. The display manager is enabled for the next boot.
 
+The companion [vm-bhyve](https://github.com/sh4un-dot-com/vm-bhyve) manager
+provides guest provisioning, a Plasma application, performance plans and
+workspace profiles. Keep the two source checkouts adjacent when building
+FreeBSD. The build bundles the matching manager sources when
+`../vm-bhyve/lib/vm-native` exists. Use `VM_BHYVE_SRCDIR=/path/to/vm-bhyve`
+to select another checkout. On an existing system, set
+`BSDINSTALL_VM_BHYVE_SOURCE=/path/to/vm-bhyve` when running `bsdinstall desktop`.
+The installer builds and installs the manager, provisions its Python/Qt and
+authorization dependencies, and initializes a dedicated ZFS dataset or
+directory for new installations. Its existing configuration is reused.
+
 ## Audio, graphics and updates
 
 The session autostart launches PipeWire with the installed WirePlumber
@@ -96,9 +107,11 @@ sudo vmprofile check /etc/bhyve/gaming.profile
 sudo desktopctl vm gaming
 ```
 
-The **Gaming VM** application menu item opens VM Center, selects the gaming
-profile and requests its launch through sudo. Open **Virtual Machines** from
-the application menu or run `vmcenter` to manage configured profiles. Additional
+The **Gaming VM** application menu item opens the gaming workspace in the
+vm-bhyve Plasma manager when installed. Open **Virtual Machines** to use that
+manager for provisioning, workspace transitions and performance controls. The
+original profile runner remains available through `vmcenter`; the Gaming VM
+launcher uses its gaming profile when the companion manager is unavailable. Additional
 named profiles in `/etc/bhyve` can launch Fedora, Debian, Windows or OpenBSD.
 The included `development.conf` and `development.profile` show independent
 Linux guests with their own local consoles, VirtIO GPU 2D displays, storage
@@ -117,6 +130,60 @@ and a host memory headroom estimate. Select memory, queue count and CPU
 placement for the actual host and backing storage.
 Root VM launches with a configured memory reserve serialize admission and
 memory setup. The check accounts for wired allocations by earlier guests.
+
+Both managers serialize their ownership records under `/var/run/bhyve-profile`.
+They exchange guest names, PCI reservations, file identities and CPU placement
+information. vm-bhyve uses the running bhyve configuration schema to enable
+modern VirtIO, parallel block workers, direct TAP reception, native memory
+admission and optional ARC warming. Its Linux templates select supported
+features automatically. The existing FreeBSD reset helper handles unavailable
+dedicated NVIDIA links for either manager while preserving PCI identity and
+ownership through a failed recovery. Set `passthruN_wc_bars=auto` and
+`passthruN_irq_cpu=N` in vm-bhyve to select eligible write-combining BARs and
+an interrupt CPU; the previous idle-device settings are restored on release.
+
+Install the QEMU guest agent inside supported guests and enable its service.
+For an existing vm-bhyve guest, select **Native display** in the Plasma app
+or configure it from the command line.
+
+```
+sudo vm desktop features -T
+sudo vm desktop configure fedora-dev 2d yes
+sudo vm desktop configure cachyos off yes
+sudo vm desktop settings -T fedora-dev
+sudo vm desktop agent fedora-dev info
+sudo vm desktop power sleep
+```
+
+Use `console` for the local firmware console, `2d` for a lightweight virtual
+desktop, `virgl` for OpenGL or `venus` for experimental Vulkan acceleration on
+a supported host render node. Select `ivshmem` for the shared-memory Linux
+GPU capture producer described below. The `off` setting retains existing
+graphics configuration and supports dedicated physical GPU outputs and
+streaming. Native console endpoints use
+wheel-only UNIX sockets, the agent uses a root-only socket, and the Plasma
+manager opens `vmcenter --view VM` for the integrated local display. The
+coordinated sleep hook checks every running guest's agent before shutting any
+guest down and restores both managers' guests from the durable workspace
+journal after wake.
+
+To assign individual devices in a stopped vm-bhyve guest, configure consecutive
+`usb0_bus`, `usb0_address`, `usb0_vendor`, `usb0_product`, and optional
+`usb0_serial` settings, or `input0_path=/dev/input/event4` for a native evdev
+device. Inspect `usbconfig list` and the device descriptors for the actual
+IDs. The manager uses the same USB generation and host-driver recovery helper
+as vmprofile. A dedicated PCI USB controller remains available for full guest
+driver control and demanding VR devices.
+
+The native display settings also include `balloon_size`. Choose `auto` to
+enable free-page reporting on a supported unwired guest, `0` for explicit
+reporting with zero inflation, or a size such as `512M` to request guest
+balloon inflation. Choose `off` to disable the device. The kernel retains the
+guest address space and discards backing only for guest-reported unused
+system RAM. It excludes temporarily wired or busy pages, host device memory
+and guests with passthrough DMA. Host admission continues to reserve the
+configured maximum guest allocation. See the
+[VirtIO balloon specification](https://docs.oasis-open.org/virtio/virtio/v1.3/virtio-v1.3.html).
 
 For NVMe/ZFS storage, use a dedicated dataset or zvol per guest and keep guest
 UEFI variables with that guest. Keep ZFS sync semantics and guest flushes
@@ -302,7 +369,7 @@ Enable X11 forwarding in the guest SSH server and install xauth there for
 applications that support X11.
 
 ```
-linuxbox add fedora vm fedora-dev --user developer --manager dnf --display x11
+linuxbox add fedora vm fedora-dev --user developer --manager dnf --display x11 --start-guest fedora-dev
 linuxbox add cachyos vm cachyos-dev --user gamer --manager pacman --start-profile cachyos
 linuxbox install fedora /absolute/path/to/application.rpm
 linuxbox run fedora application --some-option
@@ -315,7 +382,9 @@ archives are copied to a private temporary guest directory, installed with the
 guest package manager and cleaned up. A jail is started on demand if it is
 configured. SSH profiles can connect to running guests. An optional
 `--start-profile` launches a prepared bhyve profile on demand and waits up to
-120 seconds for the configured key-authenticated SSH endpoint. Classic Linux X11
+120 seconds for the configured key-authenticated SSH endpoint. Use
+`--start-guest` to start a vm-bhyve guest by name through `vm desktop ensure`.
+Classic Linux X11
 applications can be exported into the application menu. For GUI applications
 in a jail, an administrator can configure the required X11 socket mount and
 per-user Xauthority cookie and register the profile with `--display x11

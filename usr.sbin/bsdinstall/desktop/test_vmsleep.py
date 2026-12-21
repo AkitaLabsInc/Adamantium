@@ -2,8 +2,10 @@
 """Exercise power transactions without invoking real power or VM commands."""
 
 from pathlib import Path
+import fcntl
 import shutil
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -23,10 +25,15 @@ class SleepTests(unittest.TestCase):
         self.runtime.mkdir()
         self.profiles = self.root / "profiles"
         self.profiles.mkdir()
+        self.view = self.root / "view"
+        self.manager_lock = self.root / "manager.lock"
+        self.configs = self.root / "configs"
+        self.configs.mkdir()
         self.calls = []
         for name, value in (("RUNTIME", self.runtime), ("PERSISTENT", self.persistent),
                             ("VMM", self.vmm), ("boot_id", lambda: "first boot"),
                             ("PROFILE_ROOT", self.profiles),
+                            ("VIEW_ROOT", self.view), ("VM_MANAGER_LOCK", self.manager_lock),
                             ("power_ready", lambda: True), ("command", self.command),
                             ("run_action", self.agent)):
             mock = patch.object(vmsleep, name, value)
@@ -37,6 +44,16 @@ class SleepTests(unittest.TestCase):
                             lambda name, vm: self.profiles / (name + ".profile"))
         mock.start()
         self.addCleanup(mock.stop)
+        # Runtime ownership records on the installed system are root-owned.
+        lstat = Path.lstat
+
+        def root_records(path):
+            info = lstat(path)
+            if path.parent in (self.runtime / "vm-bhyve", self.configs):
+                return SimpleNamespace(st_uid=0, st_mode=info.st_mode)
+            return info
+
+        self.enterContext(patch.object(Path, "lstat", root_records))
 
     def start(self, vm):
         journal = self.runtime / "guests" / vm / "active"
@@ -53,6 +70,17 @@ class SleepTests(unittest.TestCase):
             shutil.rmtree(self.runtime / "guests" / vm / "active")
         return {"ready": True}
 
+    def start_manager(self, vm):
+        config = self.configs / (vm + ".conf")
+        config.write_text("desktop_agent=yes\n")
+        record = self.runtime / "vm-bhyve" / vm
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_text(f"vm={vm}\nmanager=vm-bhyve\nconfig={config}\n")
+        state = self.view / vm / "state"
+        state.parent.mkdir(parents=True, exist_ok=True)
+        state.write_text(f"vm={vm}\nmanager=vm-bhyve\nagent=managed\nphase=running\n")
+        (self.vmm / vm).touch()
+
     def command(self, *args, timeout=10):
         self.calls.append(args)
         if args[-1] in ("kern.power.suspend", "kern.power.hibernate"):
@@ -61,6 +89,15 @@ class SleepTests(unittest.TestCase):
             return "awake fw_suspend fw_hibernate"
         if args[0] == vmsleep.CTL and args[1] == "vm-start":
             self.start(args[2])
+        if args[0] == vmsleep.VM_MANAGER:
+            if args[1:3] == ("desktop", "config"):
+                return str(self.configs / (args[3] + ".conf"))
+            if args[1:3] == ("desktop", "agent") and args[-1] == "shutdown":
+                (self.vmm / args[3]).unlink()
+                (self.runtime / "vm-bhyve" / args[3]).unlink()
+                shutil.rmtree(self.view / args[3])
+            if args[1] == "start":
+                self.start_manager(args[2])
         return ""
 
     def test_graceful_sleep_resume(self):
@@ -106,6 +143,40 @@ class SleepTests(unittest.TestCase):
             vmsleep.resume(manually=True)
         self.assertTrue((self.vmm / "gaming").exists())
         self.assertIsNone(vmsleep.read_transaction())
+
+    def test_mixed_manager_sleep_resume(self):
+        self.start("gaming")
+        self.start_manager("fedora")
+        vmsleep.request("sleep", True)
+        transaction = vmsleep.read_transaction()
+        manager = next(guest for guest in transaction["guests"] if guest["vm"] == "fedora")
+        self.assertEqual(manager["manager"], "vm-bhyve")
+        self.assertEqual(manager["status"], "stopped")
+        pings = [i for i, call in enumerate(self.calls) if call[-1] == "ping"]
+        stops = [i for i, call in enumerate(self.calls) if call[-1] == "shutdown"]
+        self.assertEqual(len(pings), 2)
+        self.assertLess(max(pings), min(stops))
+        vmsleep.preflight()
+        vmsleep.resume()
+        self.assertEqual(vmsleep.running_vms(), {"gaming", "fedora"})
+        self.assertIn((vmsleep.VM_MANAGER, "start", "fedora"), self.calls)
+        self.assertIsNone(vmsleep.read_transaction())
+
+    def test_manager_profile_transition_veto(self):
+        self.start_manager("fedora")
+        with self.manager_lock.open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaisesRegex(vmsleep.SleepError, "profile operation"):
+                vmsleep.request("sleep", True)
+        self.assertFalse((self.runtime / vmsleep.GUARD).exists())
+        self.assertEqual(vmsleep.running_vms(), {"fedora"})
+
+    def test_duplicate_manager_reservation(self):
+        self.start("gaming")
+        self.start_manager("gaming")
+        with self.assertRaises(vmsleep.SleepError):
+            vmsleep.request("sleep", True)
+        self.assertFalse((self.runtime / vmsleep.GUARD).exists())
 
 
 if __name__ == "__main__":

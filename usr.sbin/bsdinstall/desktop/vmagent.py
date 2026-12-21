@@ -149,7 +149,14 @@ class GuestAgent:
 
 def run_action(name, action):
     directory = VIEW_ROOT / name
-    state = read_state(directory / "state")
+    info = directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        raise AgentError("Untrusted guest-agent directory")
+    path = directory / "state"
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        raise AgentError("Untrusted guest-agent state")
+    state = read_state(path)
     if (state.get("vm") != name or state.get("phase") != "running"
             or state.get("agent") != "managed" or not (VMM_ROOT / name).exists()):
         raise AgentError("A running managed guest-agent port is required")

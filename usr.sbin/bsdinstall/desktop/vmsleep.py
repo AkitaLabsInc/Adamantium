@@ -13,7 +13,7 @@ import subprocess
 import sys
 import time
 
-from vmagent import AgentError, read_state, run_action, valid_name
+from vmagent import AgentError, read_state, run_action, valid_name, VIEW_ROOT
 
 
 RUNTIME = Path("/var/run/bhyve-profile")
@@ -23,6 +23,8 @@ VMM = Path("/dev/vmm")
 GUARD = "sleep.guard"
 STATE = "sleep.json"
 CTL = "/usr/local/sbin/desktopctl"
+VM_MANAGER = "/usr/local/sbin/vm"
+VM_MANAGER_LOCK = Path("/var/run/vm-bhyve/profile.lock")
 STOP_TIMEOUT = 90
 START_TIMEOUT = 120
 
@@ -127,6 +129,54 @@ def journals():
     return result
 
 
+def manager_journals():
+    result = {}
+    for path in (RUNTIME / "vm-bhyve").glob("*"):
+        info = path.lstat()
+        if not valid_name(path.name) or not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise SleepError(f"Invalid vm-bhyve ownership journal {path}")
+        state = read_state(path)
+        if state.get("manager") != "vm-bhyve" or state.get("vm") != path.name:
+            raise SleepError(f"Invalid vm-bhyve guest identity {path}")
+        result[path.name] = state
+    return result
+
+
+def check_manager_transition():
+    # A profile transaction holds this lock while it changes guest and PCI
+    # ownership. Probe under the shared registry lock without waiting, so
+    # an operation waiting for the registry never deadlocks with sleep.
+    try:
+        fd = os.open(VM_MANAGER_LOCK, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise SleepError("A vm-bhyve lifecycle or profile operation is active") from exc
+    finally:
+        os.close(fd)
+
+
+def manager_config(vm, expected):
+    if not valid_name(vm) or not expected or not Path(expected).is_absolute():
+        raise SleepError(f"{vm}: invalid vm-bhyve restart configuration")
+    actual = command(VM_MANAGER, "desktop", "config", vm)
+    if actual != expected:
+        raise SleepError(f"{vm}: vm-bhyve guest configuration has changed")
+    info = Path(actual).lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        raise SleepError(f"{vm}: untrusted vm-bhyve guest configuration {actual}")
+    return actual
+
+
+def guest_action(guest, action):
+    if guest.get("manager") == "vm-bhyve":
+        return command(VM_MANAGER, "desktop", "agent", guest["vm"], action, timeout=15)
+    return run_action(guest["vm"], action)
+
+
 def running_vms():
     try:
         return {item.name for item in VMM.iterdir()}
@@ -155,7 +205,8 @@ def check_devices():
 
 
 def check_quiet():
-    active = journals()
+    check_manager_transition()
+    active = set(journals()) | set(manager_journals())
     running = running_vms()
     if active or running:
         names = ", ".join(sorted(set(active) | running))
@@ -164,12 +215,14 @@ def check_quiet():
 
 
 def collect(allow_guests):
+    check_manager_transition()
     active = journals()
+    managed = manager_journals()
     running = running_vms()
     if not allow_guests:
         check_quiet()
         return []
-    if set(active) != running:
+    if (set(active) & set(managed)) or (set(active) | set(managed)) != running:
         raise SleepError("Every running VM must have a complete managed profile journal; "
                          "finish setup, shut down manual VMs, or recover devices first")
     guests = []
@@ -185,11 +238,20 @@ def collect(allow_guests):
         info = journal.stat()
         guests.append((getattr(info, "st_birthtime", info.st_mtime),
                        {"vm": vm, "profile": name, "status": "pending"}))
+    for vm, record in managed.items():
+        state = read_state(VIEW_ROOT / vm / "state")
+        if (state.get("vm") != vm or state.get("manager") != "vm-bhyve" or
+                state.get("agent") != "managed" or state.get("phase") != "running"):
+            raise SleepError(f"{vm}: enable the vm-bhyve desktop guest agent before sleeping")
+        path = manager_config(vm, record.get("config"))
+        info = (RUNTIME / "vm-bhyve" / vm).stat()
+        guests.append((getattr(info, "st_birthtime", info.st_mtime),
+                       {"vm": vm, "manager": "vm-bhyve", "config": path, "status": "pending"}))
     return [guest for _, guest in sorted(guests, key=lambda entry: entry[0])]
 
 
 def quiet_vm(vm):
-    return vm not in running_vms() and vm not in journals()
+    return vm not in running_vms() and vm not in journals() and vm not in manager_journals()
 
 
 def wait_until(predicate, timeout):
@@ -203,6 +265,9 @@ def wait_until(predicate, timeout):
 
 def started(guest):
     vm = guest["vm"]
+    if guest.get("manager") == "vm-bhyve":
+        record = manager_journals().get(vm)
+        return bool(record and vm in running_vms() and record.get("config") == guest["config"])
     journal = journals().get(vm)
     if journal is None or vm not in running_vms():
         return False
@@ -225,13 +290,16 @@ def restart(state, manually=False):
         if status in ("pending", "started"):
             continue
         try:
-            profile_path(guest["profile"], vm)
+            if guest.get("manager") == "vm-bhyve":
+                manager_config(vm, guest["config"])
+            else:
+                profile_path(guest["profile"], vm)
             if status == "stopping" and not quiet_vm(vm):
                 # An accepted shutdown can still be in progress. An explicit
                 # recovery may preserve a responsive guest after timeout.
                 if not manually or not started(guest):
                     raise SleepError("guest shutdown or device recovery is still in progress")
-                run_action(vm, "ping")
+                guest_action(guest, "ping")
             elif status != "launching" or not started(guest):
                 if not quiet_vm(vm):
                     if not wait_until(lambda: started(guest), START_TIMEOUT):
@@ -239,7 +307,10 @@ def restart(state, manually=False):
                 else:
                     guest["status"] = "launching"
                     save(state)
-                    command(CTL, "vm-start", guest["profile"], timeout=15)
+                    if guest.get("manager") == "vm-bhyve":
+                        command(VM_MANAGER, "start", vm, timeout=15)
+                    else:
+                        command(CTL, "vm-start", guest["profile"], timeout=15)
                     if not wait_until(lambda: started(guest), START_TIMEOUT):
                         raise SleepError("VM did not start; inspect the profile launch log")
             guest["status"] = "started"
@@ -284,14 +355,14 @@ def request(mode, allow_guests):
         try:
             # Verify every agent before requesting shutdown from any of them.
             for guest in guests:
-                run_action(guest["vm"], "ping")
+                guest_action(guest, "ping")
             for guest in reversed(guests):
                 vm = guest["vm"]
                 print(f"{vm}: requesting graceful shutdown", flush=True)
                 guest["status"] = "stopping"
                 save(state)
                 if not quiet_vm(vm):
-                    run_action(vm, "shutdown")
+                    guest_action(guest, "shutdown")
                 if not wait_until(lambda: quiet_vm(vm), STOP_TIMEOUT):
                     raise SleepError(f"{vm}: shutdown or device recovery timed out")
                 guest["status"] = "stopped"

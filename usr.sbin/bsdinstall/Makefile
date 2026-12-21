@@ -47,6 +47,19 @@ DESKTOP=	desktop/setup.sh \
 		desktop/PERFORMANCE.md \
 		desktop/TODO.md
 
+# A workstation build can bundle its companion manager from the adjacent
+# source checkout. A source-only FreeBSD build remains self-contained.
+VM_BHYVE_SRCDIR?=	${SRCTOP:H}/vm-bhyve
+.if !empty(VM_BHYVE_SRCDIR) && exists(${VM_BHYVE_SRCDIR}/lib/vm-native) && exists(${VM_BHYVE_SRCDIR}/Makefile)
+DESKTOP+=	vm-bhyve-source.tar.gz
+CLEANFILES+=	vm-bhyve-source.tar.gz vm-bhyve-source.tar.gz.tmp
+
+vm-bhyve-source.tar.gz: .PHONY
+	tar -C "${VM_BHYVE_SRCDIR}" --exclude=__pycache__ --exclude='*.pyc' \
+	    -czf ${.TARGET}.tmp Makefile vm vm.8 lib os sample-templates rc.d src ui
+	mv ${.TARGET}.tmp ${.TARGET}
+.endif
+
 _BRANCH!=	${MAKE} -C ${SRCTOP}/release -V BRANCH
 BRANCH?=	${_BRANCH:C/-p[0-9]+$//}
 _REVISION!=	${MAKE} -C ${SRCTOP}/release -V REVISION

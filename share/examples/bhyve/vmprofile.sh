@@ -29,6 +29,10 @@ usage()
 	say "usage: vmprofile.sh check|run profile-file"
 	say "       vmprofile.sh status"
 	say "       vmprofile.sh recover [vm-name]"
+	say "       vmprofile.sh resources expanded-bhyve-config"
+	say "       vmprofile.sh ppt-recover vm-bhyve-guest"
+	say "       vmprofile.sh usb-claim vm-bhyve-guest expanded-bhyve-config"
+	say "       vmprofile.sh usb-release vm-bhyve-guest"
 	exit 1
 }
 
@@ -399,6 +403,46 @@ reset_links()
 	done
 }
 
+# The vm-bhyve manager calls this while holding the shared registry lock.
+# Its reservation records provide the same PCI identity and complete link
+# ownership guarantees as the native profile journal above.
+recover_manager_ppt()
+{
+	local guest="$1" file key device id member needed pending=
+	valid_name "$guest" || return 1
+	[ ! -e "$vmmdev/$guest" ] || return 1
+	records= resets=
+	set +f
+	for file in /var/run/vm-bhyve/owners/*; do
+		[ -f "$file" ] && [ ! -L "$file" ] || continue
+		[ "$(head -n 1 "$file")" = "$guest" ] || continue
+		key=${file##*/}
+		printf '%s\n' "$key" | grep -Eq '^[0-9]+-[0-9]+-[0-7]$' || return 1
+		device="pci0:$(printf '%s' "$key" | tr '-' ':')"
+		id=$(sed -n 's/^id=//p' "$file")
+		printf '%s\n' "$id" | grep -Eq '^[0-9a-fA-F]{8}$' || return 1
+		id=$(printf '%s' "$id" | tr 'A-F' 'a-f')
+		identity_matches "$device" "$id" reset && driver_is "$device" ppt &&
+		    ppt_idle "$device" || return 1
+		records="${records}${device} ppt ${id}
+"
+		ppt_available "$device" || pending="$pending $device"
+	done
+	set -f
+	[ -n "$pending" ] || return 0
+	auto_nvidia_links || return 1
+	for device in $resets; do
+		needed=0
+		for member in $(link_members "$device"); do
+			case " $pending " in *" $member "*) needed=1 ;; esac
+		done
+		[ "$needed" -eq 0 ] || reset_link "$device" reset || return 1
+	done
+	for device in $pending; do
+		ppt_available "$device" || return 1
+	done
+}
+
 # Use the kernel's scheduling topology to keep SMT siblings together.
 # Refuse incomplete or inconsistent topology information and manual pins.
 plan_cpus()
@@ -429,7 +473,15 @@ plan_cpus()
 	pinned=$(for journal in "$shared_active" "$runtime"/guests/*/active; do
 		[ -r "$journal/config" ] || continue
 		awk -F= '/^vcpu\.[0-9]+\.cpuset=[0-9]+$/ { print $2 }' "$journal/config"
-	done | sort -nu | paste -sd, -)
+	done
+	for journal in /var/run/vm-bhyve/affinity/*; do
+		[ -f "$journal" ] || continue
+		sed -n 's/^cpus=//p' "$journal" | tr ',' '\n'
+	done)
+	pinned=$(printf '%s\n' "$pinned" | awk '
+	    NF { if ($0 !~ /^[0-9]+$/) exit 1; print }
+	') || die "invalid vm-bhyve CPU reservation"
+	pinned=$(printf '%s\n' "$pinned" | sort -nu | paste -sd, -)
 	set -f
 	pins=$(printf '%s\n' "$topology" | awk -v allowed="$allowed" \
 	    -v physical="$physical" -v logical="$logical" -v reserve="$host_cores" \
@@ -586,6 +638,7 @@ configure_view()
 		            cfg[qga ".name"] = "org.qemu.guest_agent.0";
 		        }
 		        cfg[qga ".path"] = dir "/agent.sock";
+		        cfg[qga ".mode"] = "0600";
 		    }
 		    # Preserve the ordering of existing settings, then append new keys.
 		    for (i = 1; i <= n; i++) {
@@ -677,8 +730,12 @@ profile_resources()
 	    }
 	    END {
 	        add("file", "w", cfg["bootvars"]);
-	        for (dev in usb)
-	            add("usb", "w", cfg[dev ".bus"] "." cfg[dev ".address"]);
+	        for (dev in usb) {
+	            bus = cfg[dev ".bus"]; addr = cfg[dev ".address"];
+	            if (bus !~ /^(0|[1-9][0-9]*)$/ || bus+0 > 255 ||
+	                addr !~ /^[1-9][0-9]*$/ || addr+0 > 127) exit 1;
+	            add("usb", "w", (bus+0) "." (addr+0));
+	        }
 	        for (dev in devices) {
 	            type = cfg[dev ".device"];
 	            if (type == "virtio-blk" || type == "nvme") {
@@ -751,8 +808,8 @@ EOF
 # to detach or reattach host drivers. Record intent before either operation.
 prepare_usb()
 {
-	local slots slot entry bus address vendor product serial record key
-	usb_records=
+	local existing="${1:-}" slots slot entry bus address vendor product serial record key generation
+	usb_records= usb_identity= usb_overrides=
 	slots=$(printf '%s\n' "$config_dump" | awk -F= '
 	    /^pci\.[0-9]+\.[0-9]+\.[0-9]+\.slot\.[0-9]+\.device=hostusb$/ {
 	        sub(/\.device$/, "", $1); print $1
@@ -771,10 +828,23 @@ prepare_usb()
 		    }') || die "hostusb requires bus, address, vendor and product"
 		set -- $entry
 		[ "$#" -eq 4 ] || die "invalid hostusb selector"
+		bus=$1 address=$2 vendor=$3 product=$4
 		serial=$(printf '%s\n' "$config_dump" |
 		    awk -F= -v key="$slot.serial" '$1 == key { print substr($0,index($0,"=")+1) }')
-		record=$(vmusb plan "$1" "$2" "$3" "$4" "$serial") ||
-		    die "cannot plan hostusb ownership for $slot"
+		if [ -n "$existing" ]; then
+			generation=$(awk -v slot="$slot" -v bus="$bus" -v addr="$address" '
+			    $1==slot && $2==bus && $3==addr {print $6; found++}
+			    END {if (found!=1) exit 1}' "$existing/identity") ||
+			    die "USB assignment changed for $slot"
+			vmusb verify "$bus" "$address" "$vendor" "$product" "$generation" "$serial" ||
+			    die "USB claim is no longer valid for $slot"
+			record=$(awk -v bus="$bus" -v addr="$address" '$1==bus && $2==addr {print; found++}
+			    END {if (found!=1) exit 1}' "$existing/usb") ||
+			    die "USB recovery record missing for $slot"
+		else
+			record=$(vmusb plan "$bus" "$address" "$vendor" "$product" "$serial") ||
+			    die "cannot plan hostusb ownership for $slot"
+		fi
 		set -- $record
 		[ "$#" -eq 7 ] || [ "$#" -eq 8 ] || die "invalid vmusb ownership record"
 		for key in "$1" "$2" "$3" "$4" "$5" "$6" "$7"; do
@@ -795,6 +865,10 @@ prepare_usb()
 		    { print }
 		    END { print slot ".plugtime=" plugtime }')
 		usb_records="${usb_records}${record}
+"
+		usb_identity="${usb_identity}${slot} $1 $2 $3 $4 $5
+"
+		usb_overrides="${usb_overrides}${slot}.plugtime=$5
 "
 	done
 }
@@ -827,6 +901,67 @@ return_usb()
 		esac
 	done < "$active/usb"
 	return "$failed"
+}
+
+# The companion manager holds the common host registry lock while preparing
+# and returning USB assignments. Preserve the original configuration across
+# guest reboots, and verify that the same physical plug generation is present.
+manager_usb_journal()
+{
+	local guest="$1"
+	valid_name "$guest" || return 1
+	[ -f "$runtime/vm-bhyve/$guest" ] &&
+	    grep -Fxq "manager=vm-bhyve" "$runtime/vm-bhyve/$guest" &&
+	    grep -Fxq "vm=$guest" "$runtime/vm-bhyve/$guest" || return 1
+	active="$runtime/vm-bhyve-usb/$guest"
+	[ ! -L "$active" ] && [ ! -L "${active%/*}" ]
+}
+
+manager_usb_claim()
+{
+	local guest="$1" expanded="$2" staging previous
+	manager_usb_journal "$guest" || return 1
+	config_dump=$(cat -- "$expanded") || return 1
+	printf '%s\n' "$config_dump" | grep -Fxq "name=$guest" || return 1
+	if [ -d "$active" ]; then
+		[ -f "$active/ready" ] && [ "$(cat "$active/vm")" = "$guest" ] || return 1
+		prepare_usb "$active"
+		previous=$(cat "$active/identity") || return 1
+		[ "$previous" = "$(printf '%s' "$usb_identity")" ] ||
+		    die "USB assignment changed while $guest still owns the devices"
+		return 0
+	fi
+	prepare_usb
+	[ -n "$usb_records" ] || return 0
+	[ ! -e "$vmmdev/$guest" ] || return 1
+	mkdir -p "${active%/*}" || return 1
+	staging=$(mktemp -d "${active%/*}/.usb.XXXXXX") || return 1
+	if ! printf '%s\n' "$guest" > "$staging/vm" ||
+	    ! printf '%s' "$usb_records" > "$staging/usb" ||
+	    ! printf '%s' "$usb_identity" > "$staging/identity" ||
+	    ! printf '%s' "$usb_overrides" > "$staging/overrides" ||
+	    ! mv "$staging" "$active"; then
+		rm -f "$staging/vm" "$staging/usb" "$staging/identity" "$staging/overrides"
+		rmdir "$staging"
+		return 1
+	fi
+	claim_usb
+	touch "$active/ready"
+}
+
+manager_usb_release()
+{
+	local guest="$1" completed
+	manager_usb_journal "$guest" || return 1
+	[ -d "$active" ] || return 0
+	[ ! -e "$vmmdev/$guest" ] || return 1
+	[ "$(cat "$active/vm")" = "$guest" ] || return 1
+	return_usb || return 1
+	completed=$(mktemp -d "${active%/*}/.completed.XXXXXX") || return 1
+	mv "$active" "$completed/active" || { rmdir "$completed"; return 1; }
+	rm -f "$completed/active/vm" "$completed/active/usb" \
+	    "$completed/active/identity" "$completed/active/overrides" "$completed/active/ready"
+	rmdir "$completed/active" "$completed"
 }
 
 prepare_resources()
@@ -1100,7 +1235,35 @@ lock_shared()
 # retain ownership until recovery has finished, even after a process crash.
 check_conflicts()
 {
-	local journal entry device name other other_resources conflict
+	local journal entry device name other other_resources conflict owner key
+	[ ! -e "$runtime/vm-bhyve/$vm_name" ] ||
+	    die "VM $vm_name is reserved by vm-bhyve"
+	# vm-bhyve reserves resources while holding this same registry lock.
+	for entry in $devices; do
+		device=${entry%=*}
+		key=$(printf '%s' "${device#pci0:}" | tr ':' '-')
+		owner="/var/run/vm-bhyve/owners/$key"
+		if [ -f "$owner" ] || [ -f "/var/run/vm-bhyve/handoff/$key" ]; then
+			die "$device is reserved by vm-bhyve"
+		fi
+	done
+	if [ -n "$resources" ]; then
+		set +f
+		for journal in "$runtime"/vm-bhyve-resources/*; do
+			[ -f "$journal" ] || continue
+			other_resources=$(cat "$journal") || die "cannot read vm-bhyve resource reservation"
+			conflict=$(printf '%s\n---\n%s\n' "$resources" "$other_resources" |
+			    awk -F '\t' '
+			    $0 == "---" { second = 1; next }
+			    NF != 2 { next }
+			    !second { if (seen[$2] != "w") seen[$2] = $1; next }
+			    $2 in seen && ($1 == "w" || seen[$2] == "w") {
+			        print $2; exit
+			    }')
+			[ -z "$conflict" ] || die "$conflict is reserved by vm-bhyve guest ${journal##*/}"
+		done
+		set -f
+	fi
 	[ -n "$devices$resets$jails$prepare$restore$resources" ] || return 0
 	set +f
 	for journal in "$shared_active" "$runtime"/guests/*/active; do
@@ -1165,8 +1328,32 @@ shared_vm()
 }
 
 [ "$(id -u)" -eq 0 ] || die "run as root"
-[ "$(uname -s)" = FreeBSD ] && [ "$(uname -m)" = amd64 ] ||
+[ "$(uname -s)" = FreeBSD ] || die "run on FreeBSD"
+# The resource parser is useful to other bhyve managers on every supported
+# architecture and requires neither access to VMM nor a hardware claim.
+if [ "${1:-}" = resources ]; then
+	[ "$#" -eq 2 ] && [ -r "$2" ] || usage
+	profile_resources "$(cat -- "$2")"
+	exit $?
+fi
+case "${1:-}" in
+usb-claim)
+	[ "$#" -eq 3 ] && [ -r "$3" ] || usage
+	manager_usb_claim "$2" "$3" || die "vm-bhyve USB claim incomplete"
+	exit 0 ;;
+usb-release)
+	[ "$#" -eq 2 ] || usage
+	manager_usb_release "$2" || die "vm-bhyve USB recovery incomplete"
+	exit 0 ;;
+esac
+[ "$(uname -m)" = amd64 ] ||
     die "PCI passthrough profiles require an amd64 FreeBSD host"
+
+if [ "${1:-}" = ppt-recover ]; then
+	[ "$#" -eq 2 ] || usage
+	recover_manager_ppt "$2" || die "vm-bhyve PPT link recovery incomplete"
+	exit 0
+fi
 
 case "${1:-}" in
 status)

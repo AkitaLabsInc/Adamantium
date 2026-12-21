@@ -1,0 +1,114 @@
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#include <sys/param.h>
+#include <sys/mman.h>
+
+#include <machine/vmm.h>
+#include <machine/vmm_dev.h>
+
+#include <err.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <vmmapi.h>
+
+static struct vmctx *ctx;
+
+static void
+cleanup(void)
+{
+	if (ctx != NULL)
+		vm_destroy(ctx);
+}
+
+static void
+check(bool condition, const char *message)
+{
+	if (!condition)
+		errx(1, "%s", message);
+}
+
+static bool
+filled(const uint8_t *bytes, size_t len, uint8_t value)
+{
+	size_t i;
+
+	for (i = 0; i < len; i++) {
+		if (bytes[i] != value)
+			return (false);
+	}
+	return (true);
+}
+
+int
+main(void)
+{
+	char name[64];
+	uint8_t *ram, *external;
+	size_t pagesize, size, discarded, resident;
+	int fd;
+
+	pagesize = getpagesize();
+	size = 4 * pagesize;
+	atexit(cleanup);
+	snprintf(name, sizeof(name), "reclaim-%d", getpid());
+	ctx = vm_openf(name, VMMAPI_OPEN_CREATE);
+	check(ctx != NULL, "create guest");
+	check(vm_setup_memory(ctx, size, VM_MMAP_ALL) == 0, "allocate RAM");
+	check(vm_limit_rights(ctx) == 0, "limit VMM rights");
+	ram = vm_map_gpa(ctx, 0, size);
+	check(ram != NULL, "map RAM");
+	memset(ram, 0x5a, size);
+	check(mlock(ram + pagesize, pagesize) == 0, "wire one host mapping");
+	check(vm_reclaim_memory(ctx, 0, 3 * pagesize, &discarded, &resident) == 0,
+	    "discard unused guest RAM");
+	check(discarded == 2 * pagesize && resident == 2 * pagesize,
+	    "skip the temporarily wired page");
+	check(filled(ram, pagesize, 0) && filled(ram + pagesize, pagesize, 0x5a) &&
+	    filled(ram + 2 * pagesize, pagesize, 0) &&
+	    filled(ram + 3 * pagesize, pagesize, 0x5a), "verify zero-filled refault and preserved pages");
+	check(munlock(ram + pagesize, pagesize) == 0, "unwire host mapping");
+	check(vm_reclaim_memory(ctx, pagesize, pagesize, &discarded, &resident) == 0 &&
+	    discarded == pagesize && resident == pagesize && filled(ram + pagesize, pagesize, 0),
+	    "reclaim after unwiring");
+	check(vm_reclaim_memory(ctx, 3 * pagesize, 2 * pagesize, NULL, NULL) == -1 &&
+	    errno == EINVAL && filled(ram + 3 * pagesize, pagesize, 0x5a),
+	    "reject a range extending beyond RAM without partial discard");
+	check(vm_reclaim_memory(ctx, 1, pagesize, NULL, NULL) == -1 && errno == EINVAL,
+	    "reject unaligned range");
+	check(vm_reclaim_memory(ctx, UINT64_MAX - pagesize + 1, pagesize, NULL, NULL) == -1 &&
+	    errno == EINVAL, "reject overflowing range");
+	fd = shm_open(SHM_ANON, O_RDWR, 0600);
+	check(fd >= 0 && ftruncate(fd, pagesize) == 0, "create device backing");
+	external = mmap(NULL, pagesize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	check(external != MAP_FAILED, "map device backing");
+	memset(external, 0x7c, pagesize);
+	check(vm_map_user_mem(ctx, size + pagesize, external, pagesize) == 0,
+	    "map device aperture");
+	check(vm_reclaim_memory(ctx, size + pagesize, pagesize, NULL, NULL) == -1 &&
+	    errno == EINVAL && filled(external, pagesize, 0x7c), "protect external device memory");
+	check(vm_unmap_user_mem(ctx, size + pagesize, pagesize) == 0, "unmap device aperture");
+	munmap(external, pagesize);
+	close(fd);
+	vm_destroy(ctx);
+	ctx = NULL;
+
+	snprintf(name, sizeof(name), "reclaim-wired-%d", getpid());
+	ctx = vm_openf(name, VMMAPI_OPEN_CREATE);
+	check(ctx != NULL, "create wired guest");
+	vm_set_memflags(ctx, VM_MEM_F_WIRED);
+	check(vm_setup_memory(ctx, size, VM_MMAP_ALL) == 0, "allocate wired RAM");
+	ram = vm_map_gpa(ctx, 0, size);
+	check(ram != NULL, "map wired RAM");
+	memset(ram, 0x91, size);
+	check(vm_reclaim_memory(ctx, 0, pagesize, NULL, NULL) == -1 && errno == EBUSY &&
+	    filled(ram, size, 0x91), "protect wired guest RAM");
+	puts("Guest RAM reclaim, refault, wired pages and device protection passed");
+	return (0);
+}

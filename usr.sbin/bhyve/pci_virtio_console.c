@@ -38,6 +38,7 @@
 #include <sys/uio.h>
 #include <sys/types.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 
 #ifndef WITHOUT_CAPSICUM
@@ -401,10 +402,10 @@ pci_vtcon_sock_add(struct pci_vtcon_softc *sc, const char *port_name,
 {
 	struct pci_vtcon_sock *sock = NULL;
 	struct sockaddr_un sun = {0};
-	const char *name, *path;
+	const char *name, *path, *mode;
 	char *cp, *pathcopy;
 	long port;
-	int s = -1, fd = -1, error = 0;
+	int s = -1, fd = -1, pathfd = -1, error = 0;
 #ifndef WITHOUT_CAPSICUM
 	cap_rights_t rights;
 #endif
@@ -422,6 +423,16 @@ pci_vtcon_sock_add(struct pci_vtcon_softc *sc, const char *port_name,
 		EPRINTLN("vtcon: required path missing for port %ld", port);
 		error = -1;
 		goto out;
+	}
+	name = get_config_value_node(nvl, "name");
+	if (name == NULL || *name == '\0' || strlen(name) > VTCON_MAXNAME) {
+		EPRINTLN("vtcon: invalid name for port %ld", port);
+		return (-1);
+	}
+	mode = get_config_value_node(nvl, "mode");
+	if (mode != NULL && strcmp(mode, "0600") != 0 && strcmp(mode, "0660") != 0) {
+		EPRINTLN("vtcon: mode for port %ld must be 0600 or 0660", port);
+		return (-1);
 	}
 
 	sock = calloc(1, sizeof(struct pci_vtcon_sock));
@@ -471,6 +482,15 @@ pci_vtcon_sock_add(struct pci_vtcon_softc *sc, const char *port_name,
 		error = -1;
 		goto out;
 	}
+	if (mode != NULL) {
+		pathfd = openat(fd, sun.sun_path, O_PATH | O_NOFOLLOW | O_CLOEXEC);
+		if (pathfd < 0 || fchmodat(pathfd, "", strtol(mode, NULL, 8), AT_EMPTY_PATH) < 0) {
+			if (pathfd >= 0)
+				(void)funlinkat(fd, sun.sun_path, pathfd, 0);
+			error = -1;
+			goto out;
+		}
+	}
 
 	if (pci_vtcon_register_cleanup(fd, sun.sun_path) < 0) {
 		error = -1;
@@ -493,12 +513,6 @@ pci_vtcon_sock_add(struct pci_vtcon_softc *sc, const char *port_name,
 		errx(EX_OSERR, "Unable to apply rights for sandbox");
 #endif
 
-	name = get_config_value_node(nvl, "name");
-	if (name == NULL || *name == '\0' || strlen(name) > VTCON_MAXNAME) {
-		EPRINTLN("vtcon: invalid name for port %ld", port);
-		error = -1;
-		goto out;
-	}
 	sock->vss_port = pci_vtcon_port_add(sc, port, name, pci_vtcon_sock_tx, sock);
 	if (sock->vss_port == NULL) {
 		error = -1;
@@ -516,6 +530,8 @@ pci_vtcon_sock_add(struct pci_vtcon_softc *sc, const char *port_name,
 	}
 
 out:
+	if (pathfd != -1)
+		close(pathfd);
 	if (fd != -1)
 		close(fd);
 
