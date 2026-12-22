@@ -38,6 +38,40 @@ class PressureTests(unittest.TestCase):
         data.update(values)
         return self.controller.plan(host, {"fedora": replace(self.sample, **data)}, now)
 
+    def test_numa_reserves(self):
+        policy = CONFIG.replace('"guests"', '"domains":{"0":512,"1":768},"guests"').replace(
+            '"fedora":{', '"fedora":{"domain":0,').replace('"debian":{', '"debian":{"domain":1,')
+        config = vm.parse_config(policy)
+
+        def plan(host, domains, fedora=self.sample, debian=self.sample):
+            return vm.Controller(config).plan(host, {"fedora": fedora, "debian": debian},
+                                              1, preview=True, domain_mib=domains)
+
+        self.assertIsNone(plan(0, {}))
+        self.assertIsNone(plan(4096, {0: 512, 1: 768}))
+        change = plan(4096, {0: 500, 1: 1024})
+        self.assertEqual((change.name, change.target, change.reason), ("fedora", 12, "domain 0 below reserve"))
+        self.assertEqual(plan(0, {0: 400, 1: 1024}).name, "fedora")
+        inflated = replace(self.sample, target=64, actual_bytes=64 * vm.MIB)
+        self.assertIsNone(plan(4096, {0: 516}, fedora=inflated))
+        self.assertEqual(plan(4096, {0: 700}, fedora=inflated).target, 0)
+        urgent = replace(inflated, available=100)
+        self.assertEqual(plan(0, {0: 0}, debian=urgent).name, "debian")
+        for bad in ('"domain":true', '"domain":2', '"domain":"0"', '"domain":null'):
+            with self.assertRaises(ValueError):
+                vm.parse_config(policy.replace('"domain":0', bad))
+        for bad in ('"00":512', '"-1":512', '"0":false', '"256":512'):
+            with self.assertRaises(ValueError):
+                vm.parse_config(policy.replace('"0":512', bad))
+
+    @patch.object(vm, "counters", return_value=[400, 200, 88])
+    def test_numa_headroom(self, counters):
+        with patch.object(vm.os, "sysconf", return_value=4096):
+            self.assertEqual(vm.domain_available(2), 2)
+            counters.assert_called_once_with("vm.domain.2.stats.", "free_count inactive free_target")
+            counters.return_value = [0, 0, 512]
+            self.assertEqual(vm.domain_available(2), 0)
+
     def test_bad_policies(self):
         for value in ('{}', CONFIG.replace('debian', 'fedora'),
                       CONFIG.replace('debian', '../vm'), CONFIG.replace('64', '257'),

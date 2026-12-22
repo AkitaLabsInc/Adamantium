@@ -33,18 +33,25 @@ def parse_config(data):
         return type(value) is int and 0 < value <= maximum
 
     config = json.loads(data, object_pairs_hook=unique_keys)
-    if (not isinstance(config, dict) or set(config) != {"reserve_mib", "step_mib", "guests"}
+    if (not isinstance(config, dict) or set(config) - {"domains"} != {"reserve_mib", "step_mib", "guests"}
             or not positive(config["reserve_mib"], 1 << 30)
             or not positive(config["step_mib"], 256)):
         raise ValueError("expected reserve_mib, step_mib (1-256) and guests")
+    domains = config.get("domains", {})
+    if not isinstance(domains, dict) or any(
+            not re.fullmatch(r"0|[1-9][0-9]{0,2}", key) or int(key) > 255 or not positive(value, 1 << 30)
+            for key, value in domains.items()):
+        raise ValueError("expected domain numbers mapped to positive reserves in MiB")
     guests = config["guests"]
     if not isinstance(guests, dict) or not 1 <= len(guests) <= 64:
         raise ValueError("list between 1 and 64 guests")
     for name, limits in guests.items():
         if (not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", name)
-                or not isinstance(limits, dict) or set(limits) != {"floor_mib", "limit_mib"}
-                or not all(positive(v, 1 << 24) for v in limits.values())):
+                or not isinstance(limits, dict) or set(limits) - {"domain"} != {"floor_mib", "limit_mib"}
+                or not all(positive(limits[k], 1 << 24) for k in ("floor_mib", "limit_mib"))):
             raise ValueError("invalid VM name or missing positive floor_mib and limit_mib")
+        if "domain" in limits and (type(limits["domain"]) is not int or str(limits["domain"]) not in domains):
+            raise ValueError("guest domain needs a corresponding reserve")
     return config
 
 
@@ -72,6 +79,12 @@ def counters(prefix, names):
     if len(values) != len(keys) or not all(v.isdecimal() for v in values):
         raise ValueError("invalid host memory counters")
     return list(map(int, values))
+
+
+def domain_available(domain):
+    # ARC eviction isn't attributable to a specific NUMA domain here.
+    free, inactive, target = counters(f"vm.domain.{domain}.stats.", "free_count inactive free_target")
+    return max(0, free + inactive - target) * os.sysconf("SC_PAGE_SIZE") // MIB
 
 
 def host_available():
@@ -147,13 +160,14 @@ class Controller:
         self.guests = config["guests"]
         self.reserve = config["reserve_mib"]
         self.step = config["step_mib"]
+        self.domains = {int(k): v for k, v in config.get("domains", {}).items()}
         self.previous = {}
         self.expected = {}
         self.paused = set()
         self.cooldown = {}
         self.last_change = {}
 
-    def plan(self, host_mib, samples, now, preview=False):
+    def plan(self, host_mib, samples, now, preview=False, domain_mib=None):
         # Limit the entire host to one step each interval. Prefer guest
         # distress, then a host deficit, then returning surplus memory.
         candidates = []
@@ -161,6 +175,10 @@ class Controller:
         previous, self.previous = self.previous, samples
         for name, current in samples.items():
             limits = self.guests[name]
+            domain = limits.get("domain")
+            local = None
+            if domain is not None and domain in (domain_mib or {}):
+                local = self.domains[domain] - domain_mib[domain]
             target = current.target
             if self.expected.setdefault(name, target) != target:
                 self.paused.add(name)
@@ -174,16 +192,22 @@ class Controller:
             if margin < 0 or (last and last.pressure != current.pressure):
                 self.cooldown[name] = now + COOLDOWN
             if target and now < self.cooldown.get(name, 0):
-                priority, delta, reason = 2, -min(target, self.step), "guest pressure"
+                priority, delta, reason = 3, -min(target, self.step), "guest pressure"
             elif current.actual_bytes != target * MIB:
                 continue  # Don't stack changes on a slow or unresponsive driver.
-            elif deficit > 0 and margin > self.step and target < cap:
+            elif domain is not None and local is None:
+                continue  # No local evidence. Still allow emergency deflation above.
+            elif max(deficit, local or 0) > 0 and margin > self.step and target < cap:
                 if (None in current.pressure or (not last and not preview)
                         or now < self.cooldown.get(name, 0)):
                     continue
-                delta = min(self.step, margin - self.step, cap - target, deficit)
-                priority, reason = 1, "host below reserve"
-            elif target and deficit <= -2 * self.step:
+                delta = min(self.step, margin - self.step, cap - target, max(deficit, local or 0))
+                if local is not None and local > 0:
+                    priority, reason = 2, f"domain {domain} below reserve"
+                else:
+                    priority, reason = 1, "host below reserve"
+            elif (target and deficit <= -2 * self.step
+                  and (local is None or local <= -2 * self.step)):
                 priority, delta, reason = 0, -min(target, self.step), "host surplus"
             else:
                 continue
@@ -204,7 +228,17 @@ class Controller:
         host = host_available()
         now = time.monotonic()
         paused = self.paused.copy()
-        change = self.plan(host, samples, now, preview)
+        domain_mib = {}
+        for domain, reserve in self.domains.items():
+            try:
+                domain_mib[domain] = domain_available(domain)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                if preview:
+                    print(f"Domain {domain} counters unavailable")
+            else:
+                if preview:
+                    print(f"Domain {domain} available {domain_mib[domain]} MiB, reserve {reserve} MiB")
+        change = self.plan(host, samples, now, preview, domain_mib)
         for name in self.paused - paused:
             print(f"{name} target changed externally, paused until restart", flush=True)
         if preview:

@@ -67,17 +67,10 @@ if [ -f /mnt/pkg000.pkg ]; then
     pkg add -q /mnt/pkg*.pkg
 fi
 mkdir -p /etc/bhyve
-cat > /etc/bhyve/balloon.json <<EOF
-{"reserve_mib":10000,"step_mib":64,"guests":{
-    "debian":{"limit_mib":128,"floor_mib":640},
-    "fedora":{"limit_mib":128,"floor_mib":640}}}
-EOF
-python3 -I -u /usr/share/bsdinstall/desktop/vmpressure.py run >/tmp/policy 2>&1 &
-controller=$!
 ifconfig lo0 inet 127.0.0.1 up
 sysctl net.link.tap.up_on_open=1
 placement=${1:-default}
-if [ "$placement" = numa ]; then
+if [ "$placement" != default ]; then
     test "$(sysctl -n vm.ndomains)" = 2
     mkdir /tmp/planner
     tar -C /tmp/planner -xf /usr/share/bsdinstall/desktop/vm-bhyve-source.tar.gz lib/vm-perf
@@ -90,6 +83,28 @@ if [ "$placement" = numa ]; then
     test "$io" = 0,1
     previous=
 fi
+if [ "$placement" = local ]; then
+    # Leave the machine-wide reserve satisfied. Only domain pressure can
+    # cause inflation. Bind each policy to the actual vm-bhyve plan.
+    for vm in debian fedora; do
+        pins=$(printf '%s\n' "$plan" | awk -v vm="$vm" '$1 == vm {print $2}')
+        domain=$(perf::common_domain "$pins" "$domains")
+        case "$domain" in 0|1) echo "$domain" >"/tmp/$vm.domain" ;; *) exit 1 ;; esac
+    done
+    cat > /etc/bhyve/balloon.json <<EOF
+{"reserve_mib":64,"step_mib":64,"domains":{"0":4096,"1":4096},"guests":{
+    "debian":{"limit_mib":128,"floor_mib":640,"domain":$(cat /tmp/debian.domain)},
+    "fedora":{"limit_mib":128,"floor_mib":640,"domain":$(cat /tmp/fedora.domain)}}}
+EOF
+else
+    cat > /etc/bhyve/balloon.json <<EOF
+{"reserve_mib":10000,"step_mib":64,"guests":{
+    "debian":{"limit_mib":128,"floor_mib":640},
+    "fedora":{"limit_mib":128,"floor_mib":640}}}
+EOF
+fi
+python3 -I -u /usr/share/bsdinstall/desktop/vmpressure.py run >/tmp/policy 2>&1 &
+controller=$!
 for vm in debian fedora; do
     case "$vm" in
     debian) id=1 ;;
@@ -99,7 +114,7 @@ for vm in debian fedora; do
     ifconfig tap$id create
     ifconfig tap$id up
     set --
-    if [ "$placement" = numa ]; then
+    if [ "$placement" != default ]; then
         pins=$(printf '%s\n' "$plan" | awk -v vm="$vm" '$1 == vm {print $2}')
         domain=$(perf::common_domain "$pins" "$domains")
         test -n "$domain" && test "$domain" != "$previous" || exit 1
@@ -151,6 +166,10 @@ for vm in debian fedora; do
     tail -c 300 /tmp/$vm.bhyve
     grep -aE '^(GUEST_|CLOUD_|PRETTY_NAME=)' /tmp/$vm.log
     grep -aq '^CLOUD_GUEST_PASS' /tmp/$vm.log
+    if [ "$placement" = local ]; then
+        domain=$(cat "/tmp/$vm.domain")
+        grep -Fq "Requested $vm balloon 0 -> 64 MiB (domain $domain below reserve)" /tmp/policy
+    fi
     grep -Fq "Requested $vm balloon 64 -> 0 MiB (guest pressure)" /tmp/policy
     test "$(cat /tmp/$vm.exit)" = 1
     bhyvectl --vm="$vm" --destroy
@@ -222,9 +241,13 @@ def main():
     parser.add_argument("--cpu", default="host")
     parser.add_argument("--numa", action="store_true",
                         help="use vm-bhyve to plan two guests on separate host memory domains")
+    parser.add_argument("--domain-pressure", action="store_true",
+                        help="use per-domain reserves with vm-bhyve NUMA placement and host surplus")
     parser.add_argument("--code", type=Path, default=Path("/usr/share/OVMF/x64/OVMF_CODE.4m.fd"))
     parser.add_argument("--vars", type=Path, default=Path("/usr/share/OVMF/x64/OVMF_VARS.4m.fd"))
     args = parser.parse_args()
+    if args.domain_pressure:
+        args.numa = True
     for path in (args.freebsd, args.debian, args.fedora, args.code, args.output):
         if "," in str(path.absolute()):
             parser.error("QEMU paths cannot contain commas")
@@ -247,7 +270,7 @@ def main():
         try:
             console = Console(process, selector, log)
             console.boot(False)
-            mode = "numa" if args.numa else "default"
+            mode = "local" if args.domain_pressure else "numa" if args.numa else "default"
             console.command(f"mount -uw / && mount -t cd9660 /dev/cd0 /mnt && sh /mnt/test.sh {mode}", 720)
             console.send("sync; halt -p")
             if process.wait(timeout=60):
