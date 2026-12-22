@@ -94,10 +94,11 @@ add_captive_portal() {
 		return 0
 	fi
 
-	$LOGGER "New Captive Portal ($interface): $captive_portal_url"
+	# The URL can contain a per-client sign-in token.
+	$LOGGER "New Captive Portal ($interface)"
 
 	captive_portal_tmp=/var/run/captive-portal4.${interface}.tmp
-	if ! (umask 022; echo "$captive_portal_url" > $captive_portal_tmp); then
+	if ! (umask 022; printf '%s\n' "$captive_portal_url" > $captive_portal_tmp); then
 		rm -f $captive_portal_tmp
 		return 1
 	fi

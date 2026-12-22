@@ -464,6 +464,60 @@ def find_node(name, media_class):
     return matches[0] if matches else None
 
 
+def configured_route(key):
+    """Read the user's configured preference, independent of the current fallback."""
+    graph = json.loads(checked_command("pw-dump", timeout=5))
+    defaults = [entry for entry in graph if entry.get("type") == "PipeWire:Interface:Metadata"
+                and entry.get("props", {}).get("metadata.name") == "default"]
+    if len(defaults) != 1 or not isinstance(defaults[0].get("metadata"), list):
+        raise AudioError("Cannot read the WirePlumber default routes")
+    matches = [row.get("value") for row in defaults[0]["metadata"]
+               if row.get("subject") == 0 and row.get("key") == key]
+    if not matches:
+        return None
+    if len(matches) != 1 or not isinstance(matches[0], dict) or not isinstance(matches[0].get("name"), str):
+        raise AudioError("Invalid WirePlumber default route")
+    return matches[0]
+
+
+class DefaultRoutes:
+    """Undo just this connection's choices, including partial duplex setup."""
+    def __init__(self):
+        self.saved = {}
+        self.overridden = set()
+
+    def select(self, name, media_class, node):
+        key = {"Audio/Sink": "default.configured.audio.sink",
+               "Audio/Source": "default.configured.audio.source"}[media_class]
+        if key in self.overridden:
+            return
+        previous = configured_route(key)
+        if previous and previous["name"] == name:
+            return
+        if find_node(name, media_class) != node:
+            raise AudioError("LE Audio endpoint changed before routing")
+        self.saved[key] = name, previous
+        checked_command("wpctl", "set-default", str(node), timeout=5)
+
+    def restore(self):
+        while self.saved:
+            key, (name, previous) = self.saved.popitem()
+            try:
+                current = configured_route(key)
+                if not current or current["name"] != name:
+                    # Respect a user's new choice on subsequent automatic reconnects.
+                    self.overridden.add(key)
+                    continue
+                if previous is None:
+                    checked_command("pw-metadata", "-n", "default", "-d", "0", key, timeout=5)
+                else:
+                    checked_command("pw-metadata", "-n", "default", "0", key,
+                                    json.dumps(previous), "Spa:String:JSON", timeout=5)
+            except (AudioError, OSError, ValueError, subprocess.SubprocessError) as exc:
+                self.overridden.add(key)
+                print(f"Cannot restore {key} ({exc})", file=sys.stderr)
+
+
 def controller_ready(stream, process, timeout):
     deadline = time.monotonic() + timeout
     line = bytearray()
@@ -502,6 +556,7 @@ def connect_controller(path):
 
 
 def desktop_route(args):
+    routes = DefaultRoutes()
     delay = 1
     while True:
         started = time.monotonic()
@@ -511,7 +566,7 @@ def desktop_route(args):
                 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
                     listener.bind(os.fspath(path))
                     listener.listen(1)
-                    desktop_route_socket(args, listener, path)
+                    desktop_route_socket(args, listener, path, routes)
             if not args.reconnect:
                 return
         except (AudioError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
@@ -525,7 +580,7 @@ def desktop_route(args):
         delay = min(delay * 2, 30)
 
 
-def desktop_route_socket(args, listener, path):
+def desktop_route_socket(args, listener, path, routes):
     controller = stream = None
     pipewire = []
     command = ["/usr/local/bin/sudo", CONTROLLER, "--controller", "--socket", os.fspath(path), args.node, args.address,
@@ -584,9 +639,9 @@ def desktop_route_socket(args, listener, path):
             if time.monotonic() >= deadline:
                 raise AudioError("PipeWire endpoint was not published")
             time.sleep(.2)
-        for node, (_, media_class, audio_format) in zip(published, nodes):
+        for node, (name, media_class, audio_format) in zip(published, nodes):
             if args.default:
-                checked_command("wpctl", "set-default", str(node), timeout=5)
+                routes.select(name, media_class, node)
             print(f"Connected {media_class} at {audio_format['rate']} Hz, "
                   f"{audio_format.get('channels', 1)} channel(s), {audio_format['duration']} us", flush=True)
         while controller.poll() is None and all(process.poll() is None for process in pipewire):
@@ -594,6 +649,7 @@ def desktop_route_socket(args, listener, path):
         if controller.poll() not in (None, 0) or any(process.poll() not in (None, 0) for process in pipewire):
             raise AudioError("The LE Audio stream disconnected")
     finally:
+        routes.restore()
         for process in reversed(pipewire):
             stop_process(process)
         if stream is not None:

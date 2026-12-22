@@ -102,6 +102,125 @@ def host_values():
     }
 
 
+PORTAL_DIR = "/var/run"
+UNRESTRICTED = "urn:ietf:params:capport:unrestricted"
+
+
+def portal_url(value):
+    """Only accept absolute TLS endpoints with an unambiguous authority."""
+    from urllib.parse import urlsplit
+
+    if (not isinstance(value, str) or not 1 <= len(value) <= 2048
+            or not re.fullmatch(r"[!-~]+", value) or "\\" in value):
+        raise ValueError("invalid URL")
+    parsed = urlsplit(value)
+    if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+            or "%" in parsed.netloc or "#" in value or parsed.netloc.endswith(":") or parsed.port == 0
+            or not re.fullmatch(r"[a-zA-Z0-9.:-]+", parsed.hostname)):
+        raise ValueError("invalid portal authority")
+    return parsed
+
+
+def portal_advertisement(iface):
+    """Never expose a per-client API path or token in the desktop inventory."""
+    import stat
+
+    if not INTERFACE.fullmatch(iface):
+        raise ValueError("invalid interface")
+    values = set()
+    for family in (4, 6):
+        path = os.path.join(PORTAL_DIR, f"captive-portal{family}.{iface}")
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            continue
+        with os.fdopen(fd, "rb") as f:
+            info = os.fstat(f.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid or info.st_mode & 0o022
+                    or info.st_size > 2049):
+                raise ValueError("unsafe portal record")
+            value = f.read(2050).decode("ascii").removesuffix("\n")
+            if value != UNRESTRICTED:
+                portal_url(value)
+            values.add(value)
+    if len(values) > 1:
+        raise ValueError("conflicting portal advertisements")
+    return next(iter(values), "")
+
+
+def portal_label(iface):
+    try:
+        value = portal_advertisement(iface)
+        if value == UNRESTRICTED:
+            return "Unrestricted"
+        return portal_url(value).netloc if value else ""
+    except (OSError, ValueError):
+        return "Invalid or conflicting portal information"
+
+
+def portal_result(response):
+    if (response.status != 200 or response.headers.get_content_type() != "application/captive+json"
+            or response.headers.get("Content-Encoding", "identity").lower() != "identity"):
+        raise ValueError("unexpected API response")
+    data = response.read(65537)
+    if len(data) > 65536:
+        raise ValueError("oversize response")
+
+    def distinct(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("duplicate portal attribute")
+        return result
+
+    info = json.loads(data.decode("utf-8"), object_pairs_hook=distinct)
+    if not isinstance(info, dict) or type(info.get("captive")) is not bool:
+        raise ValueError("invalid portal status")
+    result = {"captive": info["captive"]}
+    if info["captive"] and "user-portal-url" in info:
+        url = info["user-portal-url"]
+        result.update(host=portal_url(url).netloc, url=url)
+    return result
+
+
+def portal_check(iface, expected):
+    """Explicit user request. Check the selected interface before TLS."""
+    from http.client import HTTPSConnection
+    import socket
+    import ssl
+
+    value = portal_advertisement(iface)
+    url = portal_url(value)
+    if url.netloc != expected:
+        raise ValueError("portal changed")
+    port = url.port or 443
+    for family, _, _, _, address in socket.getaddrinfo(url.hostname, port, type=socket.SOCK_STREAM):
+        version = "-inet6" if family == socket.AF_INET6 else "-inet"
+        route = fields(output("/sbin/route", "-n", "get", version, address[0]), ":")
+        if route.get("interface") != iface:
+            continue
+        context = ssl.create_default_context()
+        conn = HTTPSConnection(url.hostname, port, timeout=5, context=context)
+        try:
+            # Connect to the checked numeric address. Send SNI and validate
+            # the certificate against the advertised name, without redirects.
+            with socket.socket(family, socket.SOCK_STREAM) as sock:
+                sock.settimeout(5)
+                sock.connect(address)
+                conn.sock = context.wrap_socket(sock, server_hostname=url.hostname)
+            target = url.path or "/"
+            if url.query:
+                target += "?" + url.query
+            conn.request("GET", target, headers={"Accept": "application/captive+json"})
+            with conn.getresponse() as response:
+                result = portal_result(response)
+        finally:
+            conn.close()
+        if portal_advertisement(iface) != value:
+            raise ValueError("portal changed")
+        return result
+    raise ValueError("no route on the selected interface")
+
+
 def wireless():
     interfaces = output("/sbin/ifconfig", "-g", "wlan")
     result = []
@@ -113,7 +232,8 @@ def wireless():
         match = re.search(r"^\s*status:\s*(.*)$", info, re.M)
         result.append({"interface": name, "state": status.get("wpa_state", match.group(1) if match else "Unknown"),
                        "ssid": status.get("ssid", ""), "frequency": status.get("freq", ""),
-                       "security": status.get("key_mgmt", "")})
+                       "security": status.get("key_mgmt", ""), "bssid": status.get("bssid", ""),
+                       "pmf": status.get("pmf", ""), "portal": portal_label(name)})
     return result
 
 
@@ -150,4 +270,17 @@ def collect():
 
 
 if __name__ == "__main__":
-    print(json.dumps(collect(), ensure_ascii=True))
+    from http.client import HTTPException
+    import signal
+    import sys
+
+    if len(sys.argv) == 1:
+        print(json.dumps(collect(), ensure_ascii=True))
+    elif len(sys.argv) == 4 and sys.argv[1] == "--portal":
+        signal.alarm(15)
+        try:
+            print(json.dumps(portal_check(*sys.argv[2:])))
+        except (HTTPException, ValueError, OSError, RecursionError):
+            sys.exit("Cannot verify this portal. Check the network, route and certificate.")
+    else:
+        sys.exit(2)

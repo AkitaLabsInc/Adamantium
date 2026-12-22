@@ -12,8 +12,8 @@ import ssl
 import stat
 import sys
 
-from PyQt6.QtCore import Qt, QProcess, QSettings, QTimer
-from PyQt6.QtGui import QIcon
+from PyQt6.QtCore import Qt, QProcess, QSettings, QTimer, QUrl
+from PyQt6.QtGui import QIcon, QDesktopServices
 from PyQt6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBox,
                              QFileDialog, QFormLayout, QGroupBox,
                              QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
@@ -287,6 +287,9 @@ class Workstation(QMainWindow):
         self.wifi.currentIndexChanged.connect(self.wifi_details)
         wifi.addRow("Interface", self.wifi)
         self.data(wifi, "Connection", "wifi")
+        self.data(wifi, "Access point", "bssid")
+        self.portal_button = self.button("Check sign-in…", self.check_portal)
+        wifi.addRow("Captive portal", self.portal_button)
         start = len(self.admin_controls)
         self.actions(wifi,
                      self.button("Join network…", lambda: self.wifi_action("nearby"), admin=True),
@@ -417,8 +420,63 @@ class Workstation(QMainWindow):
     def wifi_details(self):
         current = next((row for row in self.inventory.get("wifi", []) if row["interface"] == self.wifi.currentText()), {})
         self.set_fields({"wifi": " · ".join(current.get(key, "") for key in ("state", "ssid", "frequency", "security") if current.get(key)) or "No WLAN interface"})
+        pmf = {"1": "PMF enabled", "2": "PMF required"}.get(current.get("pmf"), "")
+        self.set_fields({"bssid": " · ".join(filter(None, (current.get("bssid"), pmf)))})
+        portal = current.get("portal")
+        self.portal_button.setText("Check sign-in…" if self.portal_host() else portal or "None advertised")
+        self.portal_button.setEnabled(bool(self.portal_host()) and self.job.state() == QProcess.ProcessState.NotRunning)
         for control in self.wifi_controls:
             control.setEnabled(bool(current) and self.admin_ready())
+
+    def portal_host(self):
+        for row in self.inventory.get("wifi", []):
+            if row["interface"] == self.wifi.currentText() and row.get("state") in ("COMPLETED", "associated"):
+                host = row.get("portal", "")
+                if host != "Unrestricted" and " " not in host:
+                    return host
+        return ""
+
+    def check_portal(self):
+        iface, host = self.wifi.currentText(), self.portal_host()
+        if not host or self.job.state() != QProcess.ProcessState.NotRunning:
+            return
+        if QMessageBox.question(self, "Check network sign-in",
+                                f"Contact {host} over HTTPS on {iface} to check sign-in status?",
+                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        if (iface, host) != (self.wifi.currentText(), self.portal_host()):
+            return
+        self.portal_request = (iface, host)
+        self.wifi_query = (iface, "portal")
+        self.wifi_results = ""
+        self.run("/usr/local/libexec/freebsd-desktop/hoststate", "--portal", iface, host)
+
+    def show_portal(self, iface, output):
+        request = self.portal_request
+        if request != (self.wifi.currentText(), self.portal_host()) or request[0] != iface:
+            return
+        try:
+            result = json.loads(output)
+            if type(result["captive"]) is not bool:
+                raise ValueError
+            if not result["captive"]:
+                self.details.appendPlainText("The network reports that no sign-in is required.")
+                return
+            if not result.get("url"):
+                self.details.appendPlainText("Sign-in required. The network provided no sign-in page.")
+                return
+            url = QUrl(result["url"], QUrl.ParsingMode.StrictMode)
+            if not url.isValid() or url.scheme() != "https" or not url.host() or url.userInfo():
+                raise ValueError
+        except (KeyError, TypeError, ValueError):
+            self.details.appendPlainText("The network provided an invalid sign-in response.")
+            return
+        if QMessageBox.question(self, "Network sign-in", f"Open {url.authority()} in your browser?",
+                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
+            if request == (self.wifi.currentText(), self.portal_host()):
+                QDesktopServices.openUrl(url)
 
     def ble_details(self):
         current = next((row for row in self.inventory.get("bluetooth", []) if row["node"] == self.ble.currentText()), {})
@@ -431,6 +489,7 @@ class Workstation(QMainWindow):
 
     def update_controls(self):
         admin = self.admin_ready()
+        self.portal_button.setEnabled(bool(self.portal_host()) and self.job.state() == QProcess.ProcessState.NotRunning)
         for control in self.admin_controls:
             control.setEnabled(admin)
         for control in self.wifi_controls:
@@ -506,7 +565,9 @@ class Workstation(QMainWindow):
         self.refresh()
         if query and success:
             iface, action = query
-            if action == "access-points":
+            if action == "portal":
+                self.show_portal(iface, output)
+            elif action == "access-points":
                 self.switch_access_point(iface, output)
             else:
                 self.select_network(iface, action == "saved", output)

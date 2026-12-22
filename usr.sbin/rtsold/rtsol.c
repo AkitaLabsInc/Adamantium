@@ -907,8 +907,8 @@ captive_portal_set(struct ifinfo *ifi, const char *url)
 	if (ifi->ifi_captive_url == NULL)
 		return;
 
-	warnmsg(LOG_INFO, __func__, "New Captive Portal (%s): %s",
-	    ifi->ifname, url);
+	/* The URL can contain a per-client sign-in token. */
+	warnmsg(LOG_INFO, __func__, "New Captive Portal (%s)", ifi->ifname);
 }
 
 #define	PERIOD 0x2e

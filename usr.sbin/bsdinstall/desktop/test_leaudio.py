@@ -98,6 +98,34 @@ class AudioRouteTests(unittest.TestCase):
         self.assertIn("--channels=2", command)
         self.assertIn("--channel-map=FL,FR", command)
 
+    @patch.object(leaudio, "checked_command")
+    @patch.object(leaudio, "find_node", return_value=8)
+    @patch.object(leaudio, "configured_route")
+    def test_restore_preserves_manual_choice(self, preference, node, command):
+        routes = leaudio.DefaultRoutes()
+        preference.side_effect = [{"name": "speakers"}, None, {"name": "manual"}, {"name": "headset"}]
+        routes.select("headset", "Audio/Sink", 8)
+        routes.select("mic", "Audio/Source", 8)
+        routes.restore()
+        self.assertEqual(command.call_count, 3)
+        command.assert_called_with("pw-metadata", "-n", "default", "0", "default.configured.audio.sink",
+                                   '{"name": "speakers"}', "Spa:String:JSON", timeout=5)
+        routes.select("mic", "Audio/Source", 8)
+        routes.restore()
+        self.assertEqual(command.call_count, 3)
+
+    @patch.object(leaudio, "checked_command")
+    @patch.object(leaudio, "find_node", side_effect=(8, 10))
+    @patch.object(leaudio, "configured_route", side_effect=(None, None, {"name": "headset"}))
+    def test_failed_duplex_setup(self, preference, node, command):
+        routes = leaudio.DefaultRoutes()
+        routes.select("headset", "Audio/Sink", 8)
+        with self.assertRaises(leaudio.AudioError):
+            routes.select("mic", "Audio/Source", 9)
+        routes.restore()
+        command.assert_called_with("pw-metadata", "-n", "default", "-d", "0",
+                                   "default.configured.audio.sink", timeout=5)
+
     def exercise_route(self, direction, wrong_qos=False):
         events = []
         session = FakeASCS(events, direction, wrong_qos)
