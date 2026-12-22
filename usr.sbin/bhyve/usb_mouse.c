@@ -32,6 +32,7 @@
 
 #include <machine/vmm_snapshot.h>
 
+#include <assert.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,6 +42,7 @@
 #include <dev/usb/usbdi.h>
 
 #include "usb_emul.h"
+#include "config.h"
 #include "console.h"
 #include "bhyvegc.h"
 #include "debug.h"
@@ -72,7 +74,8 @@ enum {
 	UMSTR_MAX
 };
 
-static const char *umouse_desc_strings[] = {
+#define	UMOUSE_SERIAL_MAX	31
+static const char * const umouse_desc_strings[] = {
 	"\x09\x04",
 	"BHYVE",
 	"HID Tablet",
@@ -241,6 +244,7 @@ static struct umouse_bos_desc umouse_bosd = {
 
 struct umouse_softc {
 	struct usb_hci *hci;
+	char	serial[UMOUSE_SERIAL_MAX + 1];
 
 	struct umouse_report um_report;
 	int	newdata;
@@ -336,14 +340,25 @@ umouse_event(uint8_t button, int x, int y, void *arg)
 }
 
 static void *
-umouse_probe(struct usb_hci *hci, const nvlist_t *nvl __unused)
+umouse_probe(struct usb_hci *hci, const nvlist_t *nvl)
 {
 	struct umouse_softc *sc;
+	const char *serial;
 
+	serial = get_config_value_node(nvl, "serial");
+	if (serial == NULL)
+		serial = umouse_desc_strings[UMSTR_SERIAL];
+	if (*serial == '\0' || strlen(serial) > UMOUSE_SERIAL_MAX ||
+	    serial[strspn(serial, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	    "abcdefghijklmnopqrstuvwxyz-_")] != '\0') {
+		WPRINTF(("tablet: invalid serial number"));
+		return (NULL);
+	}
 	sc = calloc(1, sizeof(struct umouse_softc));
 	if (sc == NULL)
 		return (NULL);
 	sc->hci = hci;
+	strlcpy(sc->serial, serial, sizeof(sc->serial));
 
 	return (sc);
 }
@@ -466,48 +481,35 @@ umouse_request(void *scarg, struct usb_data_xfer *xfer)
 			data->bdone += len;
 			break;
 
-		case UDESC_STRING:
-			DPRINTF(("umouse: (->UDESC_STRING)"));
-			str = NULL;
-			if ((value & 0xFF) < UMSTR_MAX)
-				str = umouse_desc_strings[value & 0xFF];
-			else
-				goto done;
+		case UDESC_STRING: {
+			uint8_t desc[2 + UMOUSE_SERIAL_MAX * 2] = {0};
+			unsigned int id = value & 0xff;
 
-			if ((value & 0xFF) == UMSTR_LANG) {
-				udata[0] = 4;
-				udata[1] = UDESC_STRING;
-				data->blen = len - 2;
-				len -= 2;
-				data->bdone += 2;
-
-				if (len >= 2) {
-					udata[2] = str[0];
-					udata[3] = str[1];
-					data->blen -= 2;
-					data->bdone += 2;
-				} else
-					data->blen = 0;
-
+			if (id >= UMSTR_MAX) {
+				err = USB_ERR_STALLED;
 				goto done;
 			}
-
-			slen = 2 + strlen(str) * 2;
-			udata[0] = slen;
-			udata[1] = UDESC_STRING;
-
-			if (len > slen) {
-				data->blen = len - slen;
-				len = slen;
-			} else
-				data->blen = 0;
-			for (i = 2; i < len; i += 2) {
-				udata[i] = *str++;
-				udata[i+1] = '\0';
+			str = id == UMSTR_SERIAL ? sc->serial :
+			    umouse_desc_strings[id];
+			desc[1] = UDESC_STRING;
+			if (id == UMSTR_LANG) {
+				slen = 4;
+				memcpy(desc + 2, str, 2);
+			} else {
+				slen = 2 + strlen(str) * 2;
+				assert(slen <= sizeof(desc));
+				for (i = 2; i < slen; i += 2)
+					desc[i] = *str++;
 			}
-			data->bdone += slen;
-
+			/* Report the complete descriptor size in the header even
+			 * when the guest requests only a prefix during enumeration. */
+			desc[0] = slen;
+			len = MIN(len, slen);
+			memcpy(udata, desc, len);
+			data->blen -= len;
+			data->bdone = len;
 			break;
+		}
 
 		case UDESC_BOS:
 			DPRINTF(("umouse: USB3 BOS"));

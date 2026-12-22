@@ -80,7 +80,9 @@ Build `rfb_test` and `usb_tablet_test` in `usr.sbin/bhyve/tests` and add
 `--viewer` to run both native FreeBSD regressions on the installed disk.
 They cover raw and compressed updates, resize and local input-only mode,
 delayed tablet polling, motion coalescing, wheel and button ordering,
-overflow and reset. These binaries travel on the test payload CD.
+overflow, reset and partial USB string descriptor reads. The runner also
+checks the bundled vm-bhyve tablet serial setting against the installed
+bhyve configuration parser. These tests travel on the test payload CD.
 
 For the live memory regression, build `tools/regression/vmm/reclaim` and
 the `virtio_balloon_test` target in `usr.sbin/bhyve/tests` in the same
@@ -176,10 +178,13 @@ This leaves two virtual CPUs for other FreeBSD work. The outer KVM threads
 can still migrate on the physical workstation. Keep all other settings
 identical when comparing runs.
 
-Two additional switches apply to cloud-init guests only.
+These additional switches apply to cloud-init guests only.
 
 - `--dual-xhci` cycles the second virtual xHCI controller three times per
   boot. The first controller's tablet event path must stay present.
+- Add `--tablet-serials` to `--dual-xhci` to check the primary and spare USB
+  serial numbers in Linux sysfs before the first rebind and after each
+  rebind. Both the initial boot and the guest-agent reboot must pass.
 - `--tap-latency` requires `--performance`. The first boot uses fixed
   single-queue direct TAP. Add `--fixed-two` for a fixed two-queue baseline.
   The second boot uses adaptive two-queue direct TAP. A Python echo service

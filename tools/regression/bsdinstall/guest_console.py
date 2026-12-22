@@ -44,6 +44,14 @@ if test -f /mnt/seed/dual-xhci; then
     events() {
         find "$(readlink -f "$driver/$1")" -name 'event[0-9]*' -type d | sort
     }
+    check_tablets() {
+        if test -f /mnt/seed/tablet-serials; then
+            test "$(cat "$driver/$primary"/usb*/[0-9]*-*/serial)" = desktop-primary
+            test "$(cat "$driver/$spare"/usb*/[0-9]*-*/serial)" = desktop-spare
+            echo XHCI_SERIAL_PASS
+        fi
+    }
+    check_tablets
     baseline=$(events "$primary")
     test -n "$baseline"
     for pass in 1 2 3; do
@@ -59,6 +67,7 @@ if test -f /mnt/seed/dual-xhci; then
         done
         test -n "$(events "$spare")"
         test "$(events "$primary")" = "$baseline"
+        check_tablets
     done
     echo XHCI_REBIND_PASS
 fi
@@ -94,7 +103,11 @@ else
     marker=AGENT
     ifconfig tap0 up
     set -- -m 1536M -s 7,ahci-cd,/tmp/seed.iso
-    if [ -f /mnt/dual-xhci ]; then set -- "$@" -s 4,xhci,tablet -s 9,xhci,tablet; fi
+    if [ -f /mnt/tablet-serials ]; then
+        set -- "$@" -s 4,xhci,tablet=serial=desktop-primary -s 9,xhci,tablet=serial=desktop-spare
+    elif [ -f /mnt/dual-xhci ]; then
+        set -- "$@" -s 4,xhci,tablet -s 9,xhci,tablet
+    fi
 fi
 if [ -f /mnt/pin-vcpus ]; then
     set -- "$@" -p 0:2 -p 1:3
@@ -182,6 +195,10 @@ for mode in reboot shutdown; do
         grep -a '^TAP_RTT_NS idle 512 ' "$mode.log"
     fi
     if [ -f /mnt/dual-xhci ]; then grep -a '^XHCI_REBIND_PASS' "$mode.log"; fi
+    if [ -f /mnt/tablet-serials ]; then
+        test "$(grep -ac '^XHCI_SERIAL_PASS' "$mode.log")" = 4
+        echo "Both tablet serials verified before and after three controller rebinds"
+    fi
     if [ -f /mnt/performance ]; then
         bhyvectl --vm="$name" --get-page-sizes >"$mode.ram"
         cat "$mode.ram"
@@ -243,6 +260,8 @@ def main():
                         help="exercise adaptive multiqueue TAP and verify memory and vLAPIC counters")
     parser.add_argument("--dual-xhci", action="store_true",
                         help="cycle a second tablet controller in the disposable cloud guest")
+    parser.add_argument("--tablet-serials", action="store_true",
+                        help="assign and verify distinct serials on both --dual-xhci tablets")
     parser.add_argument("--tap-latency", action="store_true",
                         help="compare single-queue direct TAP with adaptive multiqueue in a cloud guest")
     parser.add_argument("--fixed-two", action="store_true",
@@ -254,6 +273,8 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.cycles <= 25:
         parser.error("--cycles must be between 1 and 25")
+    if args.tablet_serials and not args.dual_xhci:
+        parser.error("--tablet-serials requires --dual-xhci")
     if args.fixed_two and not args.tap_latency:
         parser.error("--fixed-two requires --tap-latency")
     if args.tap_latency and (args.cachyos_desktop or not args.performance):
@@ -268,6 +289,9 @@ def main():
     if args.tap_latency:
         for target in (seed, payload):
             shutil.copyfile(Path(__file__).with_name("tap_latency.py"), target / "tap_latency.py")
+    if args.tablet_serials:
+        (seed / "tablet-serials").touch()
+        (payload / "tablet-serials").touch()
     if args.dual_xhci:
         (seed / "dual-xhci").touch()
         (payload / "dual-xhci").touch()

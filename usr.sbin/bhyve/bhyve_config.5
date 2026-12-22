@@ -438,6 +438,13 @@ The following USB device models are supported:
 .It Li tablet
 A USB tablet device which provides precise cursor synchronization
 when using VNC.
+The optional
+.Va serial
+identifies the tablet across controller resets.
+It accepts 1 to 31 ASCII letters, digits, hyphens or underscores.
+The default is
+.Dq 01 .
+Use distinct values for multiple tablets and preserve them on restore.
 .It Li hostusb
 An independently selected physical USB device with asynchronous control,
 bulk, interrupt and isochronous transfers.

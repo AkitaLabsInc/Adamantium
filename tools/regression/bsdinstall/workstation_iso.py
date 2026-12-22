@@ -66,6 +66,7 @@ def payload(args):
     if args.viewer:
         for test in ("rfb_test", "usb_tablet_test"):
             shutil.copyfile(obj / "usr.sbin/bhyve/tests" / test, directory / test)
+        shutil.copyfile(Path(__file__).with_name("tablet_manager.sh"), directory / "tablet_manager.sh")
     if args.balloon:
         shutil.copyfile(ROOT / "tools/regression/vmm/reclaim/pressure.sh", directory / "pressure.sh")
         for path in ("tools/regression/vmm/reclaim/reclaim", "usr.sbin/bhyve/tests/virtio_balloon_test"):
@@ -109,11 +110,15 @@ class Console:
     def loader_prompt(self):
         # Under CPU load OVMF can echo NUL in place of the final CR. Only
         # complete that input line for an idempotent loader set/show command.
-        reply = self.expect(rb"(?s).*?(?:OK |\x00)")
-        if reply[0].endswith(b"\x00"):
-            self.send("", loader=True)
-            return self.expect(rb"(?s).*?OK ")[0]
-        return reply[0]
+        # Wait for the real prompt first. A dropped character in the
+        # middle of a line must not leave a second prompt in the FIFO.
+        try:
+            return self.expect(rb"(?s).*?OK ", 5)[0]
+        except RuntimeError:
+            if self.process.poll() is not None or not self.buffer.endswith(b"\x00"):
+                raise
+        self.send("", loader=True)
+        return self.expect(rb"(?s).*?OK ")[0]
 
     def command(self, line, timeout=90):
         self.send(f'( {line} ); printf "\\n__STATUS__%s\\n" "$?"')
@@ -190,6 +195,7 @@ def check_system(c, roam_round_trips, viewer=False):
     if viewer:
         c.command("install -m 0555 /mnt/rfb_test /mnt/usb_tablet_test /tmp/ && "
                   "/tmp/rfb_test && /tmp/usb_tablet_test")
+        c.command("sh /mnt/tablet_manager.sh")
         print("Firmware console and USB tablet regressions passed", flush=True)
     c.command("kldload -n ng_hci && btgatt 2>&1 | grep controller-add && /tmp/att_test")
     c.command("/tmp/pmf_test && PATH=/tmp:$PATH "

@@ -1210,11 +1210,16 @@ the session over an encrypted channel provided by IPsec or SSH.
 .Sm off
 .It
 .Ar tablet
+.Op Cm =serial= Ar id
 .Sm on
 .El
 .Pp
 A USB tablet device that provides precise cursor synchronization
 when using VNC.
+To give two controllers distinct guest-visible tablet identities, use
+.Fl s Cm 4,xhci,tablet=serial=primary
+and
+.Fl s Cm 9,xhci,tablet=serial=spare .
 The interrupt endpoint advertises a 1 ms interval.
 The tablet coalesces motion while preserving up to 32 reports of
 button changes, wheel movement and the latest position.

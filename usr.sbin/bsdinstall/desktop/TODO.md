@@ -230,6 +230,9 @@ results required before declaring the workstation production-ready.
 - [x] Rebind a second emulated xHCI controller three times per boot while
   checking the primary tablet's input path in Fedora and Debian. Repeat
   after guest-agent reboot.
+- [x] Give emulated tablets stable serial numbers in bhyve and vm-bhyve.
+  Test partial USB string reads and verify both identities in Debian before
+  and after each secondary controller rebind on both boots.
 - [x] Balance mapped and unmapped guest RAM against configured memory on
   both boots of installed CachyOS, Fedora and Debian with the viewer active.
   Record the initial Debian boot fault separately from the successful rerun.

@@ -47,9 +47,17 @@ class GuestConsoleTest(unittest.TestCase):
 
     def test_loader_nul(self):
         console = Mock()
-        console.expect.side_effect = [(b"show boot_single\x00",), (b"\r\nYES\r\nOK ",)]
+        console.process.poll.return_value = None
+        console.buffer = b"show boot_single\x00"
+        console.expect.side_effect = [RuntimeError(), (b"\r\nYES\r\nOK ",)]
         self.assertIn(b"YES", Console.loader_prompt(console).splitlines())
         console.send.assert_called_once_with("", loader=True)
+
+    def test_loader_nul_mid_line(self):
+        console = Mock()
+        console.expect.return_value = (b"set boot_single\x00YES\r\nOK ",)
+        Console.loader_prompt(console)
+        console.send.assert_not_called()
 
 
 if __name__ == "__main__":

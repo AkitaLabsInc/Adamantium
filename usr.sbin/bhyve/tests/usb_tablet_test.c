@@ -13,6 +13,65 @@
 int raw_stdio;
 static struct bhyvegc_image image;
 static unsigned int interrupts;
+static const char *test_serial;
+
+const char *
+get_config_value_node(const nvlist_t *nvl __unused, const char *name)
+{
+	assert(strcmp(name, "serial") == 0);
+	return (test_serial);
+}
+
+static void
+test_strings(struct usb_hci *hci)
+{
+	struct usb_device_request req = {
+		.bmRequestType = UT_READ_DEVICE,
+		.bRequest = UR_GET_DESCRIPTOR,
+	};
+	struct usb_data_xfer xfer = { .ndata = 1, .ureq = &req };
+	struct umouse_softc *first, *second;
+	static const uint8_t pad2[] = {
+		12, UDESC_STRING, 'p', 0, 'a', 0, 'd', 0, '-', 0, '2', 0
+	};
+	uint8_t buf[32];
+	int n;
+
+	first = umouse_probe(hci, NULL);
+	assert(first != NULL && strcmp(first->serial, "01") == 0);
+	test_serial = "pad-2";
+	second = umouse_probe(hci, NULL);
+	assert(second != NULL && strcmp(second->serial, "pad-2") == 0);
+	assert(strcmp(first->serial, "01") == 0);
+	xfer.data[0].buf = buf;
+	USETW(req.wValue, (UDESC_STRING << 8) | UMSTR_SERIAL);
+	for (n = 0; n <= 12; n++) {
+		memset(buf, 0xaa, sizeof(buf));
+		xfer.data[0].blen = n;
+		USETW(req.wLength, n);
+		assert(umouse_request(second, &xfer) == USB_ERR_NORMAL_COMPLETION);
+		assert(xfer.data[0].bdone == n && xfer.data[0].blen == 0);
+		assert(buf[n] == 0xaa);
+		if (n > 0)
+			assert(buf[0] == 12);
+	}
+	assert(memcmp(buf, pad2, sizeof(pad2)) == 0);
+	xfer.data[0].blen = sizeof(buf);
+	USETW(req.wLength, sizeof(buf));
+	USETW(req.wValue, (UDESC_STRING << 8) | UMSTR_LANG);
+	assert(umouse_request(second, &xfer) == USB_ERR_SHORT_XFER);
+	assert(xfer.data[0].bdone == 4 && xfer.data[0].blen == sizeof(buf) - 4);
+	assert(buf[0] == 4 && buf[1] == UDESC_STRING &&
+	    buf[2] == 0x09 && buf[3] == 0x04);
+	free(first);
+	free(second);
+	test_serial = "invalid/name";
+	assert(umouse_probe(hci, NULL) == NULL);
+	test_serial = "0123456789abcdef0123456789abcdef";
+	assert(umouse_probe(hci, NULL) == NULL);
+	test_serial = NULL;
+	puts("USB tablet serial and descriptor lengths passed");
+}
 
 struct bhyvegc_image *
 console_get_image(void)
@@ -109,6 +168,7 @@ main(void)
 	struct usb_data_xfer xfer = { .ndata = 1 };
 	unsigned int i;
 
+	test_strings(&hci);
 	assert(umouse_init(&sc) == 0);
 	assert(umouse_confd.endpd.bInterval == 4);
 	assert(UGETW(umouse_confd.sscompd.wBytesPerInterval) == sizeof(r));

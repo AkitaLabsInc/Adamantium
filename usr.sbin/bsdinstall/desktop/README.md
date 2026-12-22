@@ -417,6 +417,14 @@ and buffers button and wheel transitions, keeping the newest 32 reports if
 the guest falls behind. The interval describes the USB endpoint. Compositing,
 guest scheduling and monitor refresh also contribute to input latency.
 
+When multiple controllers have tablets, give each a distinct USB identity.
+The bundled vm-bhyve accepts `xhci_mouse_serial=desktop-primary` for the
+tablet added by `xhci_mouse=yes` or the native display. With bhyve directly,
+use `-s 4,xhci,tablet=serial=desktop-primary` and
+`-s 9,xhci,tablet=serial=desktop-spare` on unused slots. Use 1 to 31 ASCII
+letters, digits, underscores or hyphens. Omitting the setting keeps the
+original serial number `01`.
+
 The development example includes the modern VirtIO GPU device. For another
 Linux development or general desktop guest, configure one at an unused PCI
 slot in its bhyve configuration.
