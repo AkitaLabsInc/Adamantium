@@ -398,6 +398,7 @@ install -m 0444 "$assets/org.freebsd.desktop.policy" "$localbase/share/polkit-1/
 install -m 0555 "$assets/session.sh" "$localbase/libexec/freebsd-desktop/session"
 install -m 0555 "$assets/desktop-sleep.sh" "$localbase/etc/rc.d/desktop_sleep"
 install -m 0555 "$assets/desktop-pressure.sh" "$localbase/etc/rc.d/desktop_pressure"
+install -m 0555 "$assets/desktop-graphics.sh" "$localbase/etc/rc.d/desktop_graphics"
 for entry in disks bluetooth gaming vmcenter updates communications host-settings; do
 	install -m 0644 "$assets/$entry.desktop" "$localbase/share/applications/freebsd-$entry.desktop"
 done
@@ -453,7 +454,7 @@ if [ ! -e "$target/boot/loader.conf.d/desktop-power.conf" ]; then
 fi
 # On bare metal, set up login only after all required packages and tools exist.
 in_target /usr/local/libexec/freebsd-desktop/plasma-login "$session"
-in_target /usr/sbin/sysrc sddm_enable=YES
+in_target /usr/sbin/sysrc desktop_graphics_enable=YES sddm_enable=YES
 if [ "$extra_failed" -ne 0 ]; then
 	fail 'desktop installed with incomplete graphics, firmware, streaming or communications packages. Retry the profile'
 fi

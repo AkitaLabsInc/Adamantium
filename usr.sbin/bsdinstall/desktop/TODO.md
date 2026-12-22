@@ -97,6 +97,11 @@ services. Physical acceptance is still required before a beta release.
   Krusader file manager with Plasma LTS, whose KDE CLI tools conflict
   with Dolphin's current dependency. Reject future mixed-flavor
   dependency closures during release preparation.
+- [x] Configure the firmware framebuffer before SDDM on hosts without
+  DRM or a native NVIDIA device. Check Xorg's conflicting automatic probes
+  on QEMU EFI VGA and use a single scfb device while preserving
+  administrator graphics configurations and removing the generated
+  fallback when an accelerated driver becomes available.
 - [ ] Verify the full offline test ISO, including all distribution
   checksums and the original signed desktop package repository. Exercise
   a fresh ZFS desktop installation, authenticated SDDM login, PipeWire

@@ -203,7 +203,9 @@ def check_login(args, disk, password):
         c.expect(rb"# ")
         c.command("for i in $(jot 90); do test -S /tmp/.X11-unix/X0 && "
                   "pgrep -f '^/usr/local/bin/sddm-greeter' >/dev/null && break; sleep 1; done; "
-                  "test -S /tmp/.X11-unix/X0 && pgrep -f '^/usr/local/bin/sddm-greeter'", 120)
+                  "(test -S /tmp/.X11-unix/X0 && pgrep -f '^/usr/local/bin/sddm-greeter') || "
+                  "{ ps axww | grep -E 'sddm|Xorg|dbus'; "
+                  "tail -100 /var/log/sddm.log /var/log/Xorg.0.log; exit 1; }", 120)
         reader = ConsoleSession(args.output / "vnc.sock")
         reader.start()
         try:

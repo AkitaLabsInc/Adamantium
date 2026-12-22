@@ -23,6 +23,7 @@ DESKTOP=	desktop/setup.sh \
 		desktop/meshtastic.sh \
 		desktop/desktop-sleep.sh \
 		desktop/desktop-pressure.sh \
+		desktop/desktop-graphics.sh \
 		desktop/session.sh \
 		desktop/linuxbox.py \
 		desktop/linuxbox_exchange.py \

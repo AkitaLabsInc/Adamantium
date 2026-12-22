@@ -110,6 +110,10 @@ the matching packages are available. The current Plasma profile includes
 Dolphin. The LTS profile includes Krusader because the current Dolphin port
 requires the incompatible current Plasma KDE CLI tools. Existing Plasma
 installations are detected.
+At boot the desktop graphics service selects the firmware framebuffer
+driver when DRM and NVIDIA device nodes are absent and no administrator
+graphics configuration exists. It removes its own unmodified fallback
+when a graphics driver becomes available.
 An existing current Plasma installation without DRM can select LTS explicitly.
 SDDM is enabled for the next boot with Breeze and a valid installed session.
 An explicit session selection updates SDDM's remembered session while keeping
