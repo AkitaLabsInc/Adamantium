@@ -291,7 +291,7 @@ install_vm_manager()
 	fi
 	# A source-minimal installation can still use the clang installed
 	# with its Mesa/PipeWire package dependencies. Full base images ship cc.
-	if in_target /usr/bin/test -x /usr/bin/cc; then
+	if in_target /bin/test -x /usr/bin/cc; then
 		in_target /usr/bin/make -C "${staging#"$target"}" install || exit 1
 	else
 		compiler=
