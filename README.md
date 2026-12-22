@@ -119,6 +119,9 @@ admission, Morse HaLow SDIO address-window and firmware staging tests, and
 stereo duplex LC3 transport through the native HCI ISO interface. The
 workstation ISO booted through UEFI in QEMU/KVM and the live installer
 completed a WPA2/CCMP association between two simulated native radios.
+The FreeBSD wireless regression also completed WPA3 SAE hash-to-element
+and Enhanced Open (OWE) associations on wtap, including mandatory PMF,
+group rekey and reconnection. Physical 6 GHz and Wi-Fi 7 testing remains open.
 Plasma Workstation Settings can join, remember, reconnect to and forget
 personal networks separately on each interface. It can also switch between
 access points on a saved network. Two simulated WPA2 access points on

@@ -578,6 +578,17 @@ results required before declaring the workstation production-ready.
 - [x] Initiate bounded station SA Queries for unexpected unprotected class 2
   and class 3 disconnects. Test retry deadlines, late responses, suppression
   and local send failure in the native FreeBSD PMF regression.
+- [x] Install and rotate access point integrity group keys independently of
+  station receive keys. Apply PMF per association, reject incompatible
+  protection policies and send protected management frames on wtap.
+- [x] Complete WPA3 Personal SAE hash-to-element authentication on a native
+  FreeBSD wtap AP and station. Preserve RSNXE in scan and association data
+  and require both SAE H2E and mandatory PMF in the station status.
+- [x] Exchange OWE parameters through hostapd and net80211 with a bounded
+  per-station request lifetime. Complete the four-way handshake using CCMP
+  and mandatory PMF on the simulated 2.4 GHz network.
+- [x] Exercise saved WPA2, SAE and OWE desktop profiles through group key
+  renewal, supplicant restart, reconnection and removal under FreeBSD.
 - [ ] Physical WPA3 H2E and enterprise association at 6 GHz, full PMF
   interoperability including BIP-GMAC and SA Queries, OWE and regulatory
   power policies beyond LPI. Validate 320 MHz EHT on physical Wi-Fi 7 hardware.
@@ -910,6 +921,14 @@ results required before declaring the workstation production-ready.
   FreeBSD host. Verify two vCPUs, VirtIO disk fsync and readback, switching
   network channels 2→1→2 with ICMP, a 128-entry RSS table rewrite, VirtIO
   GPU framebuffer initialization, emulated xHCI HID tablet and shutdown.
+- [x] Run repeatable nested reboot and shutdown pairs with fresh overlays,
+  separate serial logs, optional vCPU pinning and automatic capture of the
+  first Linux fault or out-of-memory kill.
+- [ ] Resolve intermittent Debian 13 startup failures under nested KVM
+  with two emulated xHCI controllers and adaptive TAP. A repeated run
+  recorded a double fault. A separate run with pinned vCPUs recorded an
+  out-of-memory kill of systemd-udevd. Verify the fix across repeated boots
+  and on a physical FreeBSD host before treating the configuration as stable.
 - [x] Repeat two rounds of queue changes and ICMP exchanges on the CachyOS
   kernel fixture using both direct-enabled TAP and separate VALE rings.
 - [x] Install a persistent CachyOS test system from signed packages with a

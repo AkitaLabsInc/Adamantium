@@ -955,7 +955,11 @@ It starts a WPA2/CCMP access point and two stations, tests independent
 profiles, restarts the supplicant, and verifies that an incorrect password
 leaves the working credentials intact. It then runs an enterprise AP with
 a temporary CA, verifies TTLS and PEAP, rejects a mismatched server domain,
-and checks the saved profile and frequency after reconnecting.
+and checks the saved profile and frequency after reconnecting. It recreates
+the AP and station with mandatory PMF for each of WPA2 Personal, WPA3 SAE
+hash-to-element and Enhanced Open (OWE). Each profile must use CCMP, finish
+group rekey, reconnect after a supplicant restart and leave the primary
+configuration intact when forgotten.
 
 The installer requests Wireshark, MeshCore CLI, Reticulum, serial tools and
 pipx from Ports. The Meshtastic launcher installs the Python CLI in a
@@ -1082,6 +1086,19 @@ Diffie-Hellman association request element and the kernel returns validated
 association-response IEs and reject status through routing-socket events. A
 native `wtap` access point and station exchanged 520 association-response IE
 bytes successfully, including two large vendor elements.
+
+FreeBSD hostapd and net80211 now complete the SAE H2E and OWE exchanges
+on wtap. The simulated medium uses software encryption. The AP keeps
+transmit integrity keys separate from each station's receive keys and
+records the negotiated PMF policy for each peer. The AP passes the station's
+full association request elements to hostapd so it can check the RSN
+extension against the handshake. For OWE the kernel waits for a matching
+hostapd reply before joining the station. A retry, AP reconfiguration or
+three-second timeout invalidates the previous request.
+
+These regression results cover channel 1 at 2412 MHz with simulated radios.
+Hardware offload, 6 GHz operation and recovery of a stale protected
+association after an abrupt client loss still need interoperability tests.
 The managed 6 GHz station path requires explicit HE enablement, an LPI AP,
 firmware self-managed regulatory permission for every constituent channel
 and matching HE 6 GHz capabilities. EHT 320 MHz is selected when the driver,
