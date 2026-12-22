@@ -1031,7 +1031,7 @@ linux_sync_file_range(struct thread *td, struct linux_sync_file_range_args *uap)
 int
 linux_pread(struct thread *td, struct linux_pread_args *uap)
 {
-	struct vnode *vp;
+	struct file *fp;
 	off_t offset;
 	int error;
 
@@ -1043,13 +1043,16 @@ linux_pread(struct thread *td, struct linux_pread_args *uap)
 
 	error = kern_pread(td, uap->fd, uap->buf, uap->nbyte, offset);
 	if (error == 0) {
-		/* This seems to violate POSIX but Linux does it. */
-		error = fgetvp(td, uap->fd, &cap_pread_rights, &vp);
+		/*
+		 * Linux returns EISDIR even for a zero-length read.  A
+		 * seekable descriptor (e.g. memfd) need not have a vnode.
+		 */
+		error = fget(td, uap->fd, &cap_pread_rights, &fp);
 		if (error != 0)
 			return (error);
-		if (vp->v_type == VDIR)
+		if (fp->f_vnode != NULL && fp->f_vnode->v_type == VDIR)
 			error = EISDIR;
-		vrele(vp);
+		fdrop(fp, td);
 	}
 	return (error);
 }
@@ -1495,6 +1498,11 @@ fcntl_common(struct thread *td, struct linux_fcntl_args *args)
 		return (0);
 
 	case LINUX_F_ADD_SEALS:
+		/* Never report success after dropping an unsupported seal. */
+		if (((u_int)args->arg & ~(LINUX_F_SEAL_SEAL |
+		    LINUX_F_SEAL_SHRINK | LINUX_F_SEAL_GROW |
+		    LINUX_F_SEAL_WRITE)) != 0)
+			return (EINVAL);
 		return (kern_fcntl(td, args->fd, F_ADD_SEALS,
 		    linux_to_bsd_bits(args->arg, seal_bitmap, 0)));
 
