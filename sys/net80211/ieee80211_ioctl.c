@@ -1803,6 +1803,46 @@ mlmelookup(void *arg, const struct ieee80211_scan_entry *se)
 	}
 }
 
+/*
+ * Run the driver's teardown against the old BSS.  Replacing iv_bss in
+ * RUN makes the subsequent AUTH transition look like a deauthentication
+ * of the target AP.  The driver may also still own the old channel and
+ * station.  Manual SCAN leaves the old link without starting a scan.
+ * Only the ioctl path can wait for the state task here.
+ */
+static int
+mlme_leave_bss(struct ieee80211vap *vap)
+{
+	struct ieee80211com *ic = vap->iv_ic;
+	struct task *task;
+	int error;
+
+	IEEE80211_LOCK(ic);
+	if (vap->iv_roaming != IEEE80211_ROAMING_MANUAL ||
+	    (vap->iv_state != IEEE80211_S_RUN && vap->iv_state != IEEE80211_S_SLEEP)) {
+		IEEE80211_UNLOCK(ic);
+		return (0);
+	}
+	if (vap->iv_nstate_n != 0 ||
+	    (vap->iv_flags_ext & (IEEE80211_FEXT_STATEWAIT | IEEE80211_FEXT_REINIT)) != 0 ||
+	    taskqueue_member(ic->ic_tq, curthread)) {
+		IEEE80211_UNLOCK(ic);
+		return (EBUSY);
+	}
+	task = &vap->iv_nstate_task[vap->iv_nstate_b];
+	error = ieee80211_new_state_locked(vap, IEEE80211_S_SCAN,
+	    IEEE80211_SCAN_MANUAL_ROAM);
+	IEEE80211_UNLOCK(ic);
+	if (error != EINPROGRESS)
+		return (EBUSY);
+	ieee80211_draintask(ic, task);
+	IEEE80211_LOCK(ic);
+	error = vap->iv_state == IEEE80211_S_SCAN && vap->iv_nstate_n == 0 &&
+	    vap->iv_roaming == IEEE80211_ROAMING_MANUAL ? 0 : EBUSY;
+	IEEE80211_UNLOCK(ic);
+	return (error);
+}
+
 static int
 setmlme_assoc_sta(struct ieee80211vap *vap,
 	const uint8_t mac[IEEE80211_ADDR_LEN], int ssid_len,
@@ -1825,11 +1865,11 @@ setmlme_assoc_sta(struct ieee80211vap *vap,
 	if (!lookup.found)
 		return ENOENT;
 	mlmedebug(vap, mac, IEEE80211_MLME_ASSOC, 0);
-	rv = ieee80211_sta_join(vap, lookup.se.se_chan, &lookup.se);
+	rv = mlme_leave_bss(vap);
+	if (rv == 0 && !ieee80211_sta_join(vap, lookup.se.se_chan, &lookup.se))
+		rv = EIO;
 	ieee80211_ies_cleanup(&lookup.se.se_ies);
-	if (rv == 0)
-		return EIO;		/* XXX unique but could be better */
-	return 0;
+	return (rv);
 }
 
 static int

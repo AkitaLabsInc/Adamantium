@@ -344,6 +344,18 @@ sta_newstate(struct ieee80211vap *vap, enum ieee80211_state nstate, int arg)
 			 */
 			/* FALLTHROUGH */
 		case IEEE80211_S_RUN:		/* beacon miss */
+			if (arg == IEEE80211_SCAN_MANUAL_ROAM &&
+			    vap->iv_roaming == IEEE80211_ROAMING_MANUAL) {
+				/*
+				 * The supplicant has already selected the next AP.
+				 * Retire the old keys and station without sending
+				 * a DISASSOC event for the pending connection.
+				 */
+				ieee80211_pmf_reset(vap);
+				ic->ic_node_cleanup(ni);
+				if_link_state_change(vap->iv_ifp, LINK_STATE_DOWN);
+				break;
+			}
 			/*
 			 * Beacon miss.  Notify user space and if not
 			 * under control of a user application (roaming

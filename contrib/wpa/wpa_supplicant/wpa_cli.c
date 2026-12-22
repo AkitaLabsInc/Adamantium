@@ -3963,7 +3963,7 @@ static const struct wpa_cli_cmd wpa_cli_commands[] = {
 #endif /* CONFIG_TESTING_OPTIONS */
 	{ "roam", wpa_cli_cmd_roam, wpa_cli_complete_bss,
 	  cli_cmd_flag_none,
-	  "<addr> = roam to the specified BSS" },
+	  "[from=<current addr>] <addr> = roam to the specified BSS, optionally requiring a fresh scan and matching source" },
 #ifdef CONFIG_MESH
 	{ "mesh_interface_add", wpa_cli_cmd_mesh_interface_add, NULL,
 	  cli_cmd_flag_none,

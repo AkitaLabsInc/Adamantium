@@ -44,6 +44,9 @@ enum ieee80211_state {
 };
 #define	IEEE80211_S_MAX		(IEEE80211_S_SLEEP+1)
 
+/* RUN -> SCAN before a supplicant-directed change of BSS. */
+#define	IEEE80211_SCAN_MANUAL_ROAM	(-2)
+
 #define	IEEE80211_SEND_MGMT(_ni,_type,_arg) \
 	((*(_ni)->ni_ic->ic_send_mgmt)(_ni, _type, _arg))
 

@@ -6104,6 +6104,22 @@ static int wpa_supplicant_ctrl_iface_roam(struct wpa_supplicant *wpa_s,
 	struct wpa_bss *bss;
 	struct wpa_ssid *ssid = wpa_s->current_ssid;
 	struct wpa_radio_work *already_connecting;
+	bool directed = os_strncmp(addr, "from=", 5) == 0;
+
+	/* Check the source and target in the same event-loop turn. The
+	 * prefix also makes older supplicants reject this form of ROAM. */
+	if (directed) {
+		u8 from[ETH_ALEN];
+		char *target = os_strchr(addr + 5, ' ');
+
+		if (!target || target - (addr + 5) != ETH_ALEN * 3 - 1 ||
+		    hwaddr_aton(addr + 5, from) ||
+		    os_strlen(target + 1) != ETH_ALEN * 3 - 1 ||
+		    wpa_s->wpa_state != WPA_COMPLETED ||
+		    os_memcmp(from, wpa_s->bssid, ETH_ALEN) != 0)
+			return -1;
+		addr = target + 1;
+	}
 
 	if (hwaddr_aton(addr, bssid)) {
 		wpa_printf(MSG_DEBUG, "CTRL_IFACE ROAM: invalid "
@@ -6124,6 +6140,18 @@ static int wpa_supplicant_ctrl_iface_roam(struct wpa_supplicant *wpa_s,
 		wpa_printf(MSG_DEBUG, "CTRL_IFACE ROAM: Target AP not found "
 			   "from BSS table");
 		return -1;
+	}
+	if (directed) {
+		struct os_reltime now;
+
+		if (os_memcmp(bssid, wpa_s->bssid, ETH_ALEN) == 0 ||
+		    bss->last_update_idx != wpa_s->bss_update_idx ||
+		    os_reltime_before(&bss->last_update, &wpa_s->scan_trigger_time) ||
+		    os_get_reltime(&now) < 0 ||
+		    os_reltime_expired(&now, &bss->last_update, 10)) {
+			wpa_printf(MSG_DEBUG, "CTRL_IFACE ROAM: stale target");
+			return -1;
+		}
 	}
 
 	/*
