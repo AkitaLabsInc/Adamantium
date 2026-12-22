@@ -1736,6 +1736,9 @@ vlapic_deliver_intr(struct vm *vm, bool level, uint32_t dest, bool phys,
 	}
 }
 
+static VMM_STAT(VLAPIC_HW_POST, "vlapic hardware post requests");
+static VMM_STAT(VLAPIC_IPI_POST, "vlapic fallback IPI requests");
+
 void
 vlapic_post_intr(struct vlapic *vlapic, int hostcpu, int ipinum)
 {
@@ -1748,10 +1751,13 @@ vlapic_post_intr(struct vlapic *vlapic, int hostcpu, int ipinum)
 	 * If neither of these features are available then fallback to
 	 * sending an IPI to 'hostcpu'.
 	 */
-	if (vlapic->ops.post_intr)
+	if (vlapic->ops.post_intr) {
+		vmm_stat_incr(vlapic->vcpu, VLAPIC_HW_POST, 1);
 		(*vlapic->ops.post_intr)(vlapic, hostcpu);
-	else
+	} else {
+		vmm_stat_incr(vlapic->vcpu, VLAPIC_IPI_POST, 1);
 		ipi_cpu(hostcpu, ipinum);
+	}
 }
 
 static void

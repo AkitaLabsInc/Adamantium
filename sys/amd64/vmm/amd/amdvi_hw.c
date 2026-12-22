@@ -1088,7 +1088,9 @@ amdvi_create_mapping(void *arg, vm_paddr_t gpa, vm_paddr_t hpa,
     uint64_t len, uint64_t *res_len)
 {
 	struct amdvi_domain *domain;
+	int error;
 
+	*res_len = 0;
 	domain = (struct amdvi_domain *)arg;
 	if (!amdvi_mapping_valid(domain, gpa, len) || (hpa & PAGE_MASK) != 0 ||
 	    hpa > (AMDVI_PT_MASK | PAGE_MASK) ||
@@ -1104,10 +1106,13 @@ amdvi_create_mapping(void *arg, vm_paddr_t gpa, vm_paddr_t hpa,
 	 * If host domain is created w/o page table, skip IOMMU page
 	 * table set-up.
 	 */
+	if (domain->ptp != NULL) {
+		error = amdvi_pt_update(domain->ptp, domain->ptp_level, gpa,
+		    hpa, len, true, domain->id != 0 && amdvi_large_pages != 0);
+		if (error != 0)
+			return (error);
+	}
 	*res_len = len;
-	if (domain->ptp != NULL)
-		return (amdvi_pt_update(domain->ptp, domain->ptp_level, gpa,
-		    hpa, len, true, domain->id != 0 && amdvi_large_pages != 0));
 	return (0);
 }
 
@@ -1115,7 +1120,9 @@ static int
 amdvi_remove_mapping(void *arg, vm_paddr_t gpa, uint64_t len, uint64_t *res_len)
 {
 	struct amdvi_domain *domain;
+	int error;
 
+	*res_len = 0;
 	domain = (struct amdvi_domain *)arg;
 	if (!amdvi_mapping_valid(domain, gpa, len))
 		return (EINVAL);
@@ -1123,10 +1130,13 @@ amdvi_remove_mapping(void *arg, vm_paddr_t gpa, uint64_t len, uint64_t *res_len)
 	 * If host domain is created w/o page table, skip IOMMU page
 	 * table set-up.
 	 */
+	if (domain->ptp != NULL) {
+		error = amdvi_pt_update(domain->ptp, domain->ptp_level, gpa,
+		    0, len, false, false);
+		if (error != 0)
+			return (error);
+	}
 	*res_len = len;
-	if (domain->ptp != NULL)
-		return (amdvi_pt_update(domain->ptp, domain->ptp_level, gpa,
-		    0, len, false, domain->id != 0 && amdvi_large_pages != 0));
 	return (0);
 }
 

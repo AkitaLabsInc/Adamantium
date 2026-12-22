@@ -195,7 +195,7 @@ show_memmap(struct vmctx *ctx)
 	vm_ooffset_t segoff;
 	vm_paddr_t gpa;
 	size_t maplen, seglen;
-	int error, flags, prot, segid, delim;
+	int error, flags, prot, segid;
 
 	printf("Address     Length      Segment     Offset      ");
 	printf("Prot  Flags\n");
@@ -222,16 +222,11 @@ show_memmap(struct vmctx *ctx)
 		    prot & PROT_WRITE ? 'W' : '-',
 		    prot & PROT_EXEC ? 'X' : '-');
 
-		delim = '\0';
-		if (flags & VM_MEMMAP_F_WIRED) {
-			printf("%cwired", delim);
-			delim = '/';
-		}
+		if (flags & VM_MEMMAP_F_WIRED)
+			printf("wired");
 #ifdef __amd64__
-		if (flags & VM_MEMMAP_F_IOMMU) {
-			printf("%ciommu", delim);
-			delim = '/';
-		}
+		if (flags & VM_MEMMAP_F_IOMMU)
+			printf("%siommu", flags & VM_MEMMAP_F_WIRED ? "/" : "");
 #endif
 		printf("\n");
 
