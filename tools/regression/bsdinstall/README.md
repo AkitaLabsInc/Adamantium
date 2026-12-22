@@ -18,7 +18,8 @@ GPT/UFS, checks the distribution hashes, installs the Intel wireless and
 Bluetooth firmware packages, and boots the disk with fresh EFI variables
 and the installer CD removed. The second boot checks the desktop assets,
 Bluetooth HCI module and ATT regression, PMF, wtap WPA2 personal and
-enterprise association, failed server-domain verification, saved networks,
+enterprise association, SAE H2E, OWE, failed server-domain verification,
+group rekey and reconnection with mandatory PMF, saved networks,
 directed roaming between two same-SSID access points and automatic recovery,
 VNET restart and GPT restoration on a separate memory disk.
 The output directory retains both serial logs and the disk for investigation.
@@ -163,6 +164,18 @@ guest reports discard support and verifies the pool after guest recovery.
 
 Add `--performance` to the console command for adaptive direct multiqueue
 TAP, per-vCPU post counts and RAM coverage at both guest ready signals.
+Use `--cycles N` for 1 to 25 reboot/shutdown pairs. Every pair starts with
+fresh disk snapshots and EFI variables. With multiple pairs the runner
+retains a separate `cycle-NN/serial.log` for each pair. It stops on the first
+failure. The log includes context from the first observed Linux fault,
+panic, emergency initramfs prompt or out-of-memory kill. The guest disks
+are temporary, so retain the serial logs for comparison.
+
+Add `--pin-vcpus` to bind the two guest vCPUs to FreeBSD CPUs 2 and 3.
+This leaves two virtual CPUs for other FreeBSD work. The outer KVM threads
+can still migrate on the physical workstation. Keep all other settings
+identical when comparing runs.
+
 Two additional switches apply to cloud-init guests only.
 
 - `--dual-xhci` cycles the second virtual xHCI controller three times per

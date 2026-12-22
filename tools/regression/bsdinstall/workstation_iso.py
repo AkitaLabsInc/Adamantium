@@ -106,6 +106,15 @@ class Console:
             self.process.stdin.write(data[start:start + size])
             time.sleep(0.065 if loader else 0.035)
 
+    def loader_prompt(self):
+        # Under CPU load OVMF can echo NUL in place of the final CR. Only
+        # complete that input line for an idempotent loader set/show command.
+        reply = self.expect(rb"(?s).*?(?:OK |\x00)")
+        if reply[0].endswith(b"\x00"):
+            self.send("", loader=True)
+            return self.expect(rb"(?s).*?OK ")[0]
+        return reply[0]
+
     def command(self, line, timeout=90):
         self.send(f'( {line} ); printf "\\n__STATUS__%s\\n" "$?"')
         if self.expect(rb"__STATUS__(\d+)\r?\n", timeout)[1] != b"0":
@@ -118,15 +127,15 @@ class Console:
         self.expect(rb"OK ")
         for line in ("set console=comconsole", "set bsdinstall.multicons_disable=YES"):
             self.send(line, loader=True)
-            self.expect(rb"OK ")
+            self.loader_prompt()
         if not install:
             # A lost '-' in boot -s can silently boot to a login prompt.
             # Set the loader variable separately and confirm the round trip.
             for attempt in range(3):
                 self.send("set boot_single=YES", loader=True)
-                self.expect(rb"OK ")
+                self.loader_prompt()
                 self.send("show boot_single", loader=True)
-                if b"YES" in self.expect(rb"(?s).*?OK ")[0].splitlines():
+                if b"YES" in self.loader_prompt().splitlines():
                     break
             else:
                 raise RuntimeError("Could not confirm single-user mode in the loader")
@@ -185,8 +194,9 @@ def check_system(c, roam_round_trips, viewer=False):
     c.command("kldload -n ng_hci && btgatt 2>&1 | grep controller-add && /tmp/att_test")
     c.command("/tmp/pmf_test && PATH=/tmp:$PATH "
               f"ROAM_ROUND_TRIPS={roam_round_trips} sh /mnt/desktop_wifi.sh",
-              360 + (roam_round_trips - 1) * 30)
-    print("Installed Bluetooth, PMF, WPA2 personal, roaming and enterprise regressions passed", flush=True)
+              660 + (roam_round_trips - 1) * 30)
+    print("Installed Bluetooth, PMF, WPA2, SAE H2E, OWE, roaming and enterprise regressions passed",
+          flush=True)
     c.command("kldload -n if_bridge && kldload -n if_epair && "
               f"sh /mnt/linuxbox_vnet.sh {assets}")
     c.command('disk=$(mdconfig -a -t swap -s 64m) && gpart restore -l "$disk" < /mnt/layout.gpt && '

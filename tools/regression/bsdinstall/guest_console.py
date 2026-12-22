@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause
-"""Exercise the installed RFB and QGA clients through two Linux boots."""
+"""Exercise the installed RFB and QGA clients through repeated Linux boot pairs."""
 
 from pathlib import Path
 import shutil
@@ -79,6 +79,10 @@ HOST = r"""#!/bin/sh
 set -eu
 test -f /root/workstation-iso-test
 kldload -n vmm
+if [ ! -c /dev/vmmctl ]; then
+    echo 'FreeBSD did not initialize vmm. Check the CPU and EPT/NPT messages above.' >&2
+    exit 1
+fi
 if [ -f /mnt/pkg000.pkg ]; then pkg add -q /mnt/pkg*.pkg; fi
 ifconfig lo0 inet 127.0.0.1 up
 ifconfig tap0 create
@@ -92,6 +96,10 @@ else
     set -- -m 1536M -s 7,ahci-cd,/tmp/seed.iso
     if [ -f /mnt/dual-xhci ]; then set -- "$@" -s 4,xhci,tablet -s 9,xhci,tablet; fi
 fi
+if [ -f /mnt/pin-vcpus ]; then
+    set -- "$@" -p 0:2 -p 1:3
+    echo 'Pinning bhyve vCPUs 0 and 1 to FreeBSD CPUs 2 and 3'
+fi
 base_net=tap0,modern=true,mac=02:00:00:00:02:02
 sysctl net.link.tap.up_on_open=1
 name=desktop-probe
@@ -100,6 +108,23 @@ mkdir -p /var/run/bhyve-view
 mkdir -m 0750 "$dir"
 cd "$dir"
 printf 'vm=%s\nphase=running\nagent=managed\n' "$name" >state
+# Retain the first fault before a long trace or subsequent timeout pushes
+# the useful diagnostic out of the serial tail. Check through shutdown too.
+fault='Kernel panic - not syncing|Oops:|general protection fault|kernel BUG at |invalid opcode:|^\(initramfs\)'
+fault="$fault|BUG: (kernel|unable to handle|Bad page|KASAN)|Out of memory: Killed process|oom-kill:|invoked oom-killer:"
+guest_fault()
+{
+    grep -aEq "$fault" "$mode.log"
+}
+diagnose()
+{
+    tail -c 620 "$mode.bhyve"
+    if guest_fault; then
+        echo "First guest fault during $mode"
+        grep -aE -m 1 -B 12 -A 60 "$fault" "$mode.log" | head -c 12000
+    fi
+    tail -c 10000 "$mode.log"
+}
 for mode in reboot shutdown; do
     net=$base_net
     if [ -f /mnt/performance ]; then
@@ -133,14 +158,16 @@ for mode in reboot shutdown; do
             "$name" >$mode.bhyve 2>&1 || rc=$?
         echo "$rc" >$mode.exit
     ) &
+    : >"$mode.log"
     (for n in $(jot 100); do
         nc -d 127.0.0.1 3031 >$mode.log && exit 0
         sleep 0.2
     done) &
-    trap 'tail -c 620 "$mode.bhyve"; tail -c 10000 "$mode.log"' EXIT
+    serial_pid=$!
+    trap diagnose EXIT
     /usr/local/bin/python3 -IB /mnt/console_probe.py console
     for tick in $(jot 240); do
-        if [ -s "$mode.exit" ] || grep -aq "^${marker}_FAILURE" "$mode.log"; then exit 1; fi
+        if guest_fault || [ -s "$mode.exit" ] || grep -aq "^${marker}_FAILURE" "$mode.log"; then exit 1; fi
         if grep -aq "^${marker}_READY" "$mode.log"; then break; fi
         if [ $((tick % 30)) -eq 0 ]; then
             echo "Waiting for $marker during $mode at $tick seconds"
@@ -187,11 +214,14 @@ for mode in reboot shutdown; do
         /usr/local/bin/python3 -IB /mnt/console_probe.py "$mode"
     fi
     for tick in $(jot 90); do
+        if guest_fault; then exit 1; fi
         if [ -s "$mode.exit" ]; then break; fi
         sleep 1
     done
     case "$mode" in reboot) rc=0 ;; shutdown) rc=1 ;; esac
     test "$(cat "$mode.exit")" = "$rc"
+    wait "$serial_pid"
+    if guest_fault; then exit 1; fi
     bhyvectl --vm="$name" --destroy
     rm -f agent.sock console.sock
     echo "Guest $mode verified"
@@ -217,7 +247,13 @@ def main():
                         help="compare single-queue direct TAP with adaptive multiqueue in a cloud guest")
     parser.add_argument("--fixed-two", action="store_true",
                         help="use two queues for the fixed TAP baseline to isolate batching")
+    parser.add_argument("--pin-vcpus", action="store_true",
+                        help="pin bhyve vCPUs to separate FreeBSD CPUs 2 and 3")
+    parser.add_argument("--cycles", type=int, default=1, metavar="N",
+                        help="run 1 to 25 reboot/shutdown pairs with fresh snapshots and logs")
     args = parser.parse_args()
+    if not 1 <= args.cycles <= 25:
+        parser.error("--cycles must be between 1 and 25")
     if args.fixed_two and not args.tap_latency:
         parser.error("--fixed-two requires --tap-latency")
     if args.tap_latency and (args.cachyos_desktop or not args.performance):
@@ -225,6 +261,8 @@ def main():
     if args.dual_xhci and args.cachyos_desktop:
         parser.error("--dual-xhci needs the cloud-init probe")
     seed, payload = nested_guest.prepare(parser, args, HOST)
+    if args.pin_vcpus:
+        (payload / "pin-vcpus").touch()
     if args.fixed_two:
         (payload / "fixed-two").touch()
     if args.tap_latency:
@@ -247,7 +285,7 @@ def main():
             (seed / "meta-data").write_text(f"instance-id: console-{mode}\nlocal-hostname: console\n")
             (seed / "user-data").write_text(GUEST)
             nested_guest.make_iso(seed, payload / (mode + ".iso"), "cidata")
-    nested_guest.run(args)
+    nested_guest.run(args, cycles=args.cycles)
     print("Console frames, reconnection, socket permissions and agent lifecycle passed")
 
 

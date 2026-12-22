@@ -50,10 +50,24 @@ ethernets:
     return seed, payload
 
 
-def run(args):
+def run(args, *, cycles=1):
+    if not 1 <= cycles <= 25:
+        raise ValueError("cycles must be between 1 and 25")
     out = args.output.absolute()
     payload = out / "payload"
-    make_iso(payload, out / "payload.iso", "bhyvetest")
+    iso = out / "payload.iso"
+    make_iso(payload, iso, "bhyvetest")
+    for cycle in range(1, cycles + 1):
+        target = out
+        if cycles > 1:
+            target = out / f"cycle-{cycle:02}"
+            target.mkdir(mode=0o700)
+            print(f"Cycle {cycle}/{cycles} logging to {target}/serial.log", flush=True)
+        _boot(args, target, iso)
+
+
+def _boot(args, out, iso):
+    # Start each pair of guest boots with fresh firmware and disk overlays.
     shutil.copyfile(args.vars, out / "vars.fd")
     command = ["qemu-system-x86_64", "-enable-kvm", "-cpu", args.cpu, "-smp", "4", "-m", "4096",
                "-machine", "q35", "-nic", "none", "-nographic", "-monitor", "none", "-serial", "stdio",
@@ -61,7 +75,7 @@ def run(args):
                "-drive", f"if=pflash,format=raw,file={out}/vars.fd"]
     for path, fmt in ((args.freebsd, "qcow2"), (args.linux, "raw")):
         command += ["-drive", f"if=virtio,format={fmt},file={path.absolute()},snapshot=on"]
-    command += ["-drive", f"file={out}/payload.iso,format=raw,media=cdrom,readonly=on"]
+    command += ["-drive", f"file={iso},format=raw,media=cdrom,readonly=on"]
     with (selectors.DefaultSelector() as selector, (out / "serial.log").open("wb") as log,
           subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, bufsize=0) as process):
@@ -75,3 +89,4 @@ def run(args):
         finally:
             if process.poll() is None:
                 process.kill()
+                process.wait()

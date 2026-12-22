@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: BSD-2-Clause
+"""Local tests of the nested boot runner. No hardware or guest images needed."""
+from pathlib import Path
+import subprocess
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+import guest_console
+import nested_guest
+from workstation_iso import Console
+
+
+class GuestConsoleTest(unittest.TestCase):
+    def test_first_fault(self):
+        # Run the same shell functions used by the disposable FreeBSD host.
+        host = guest_console.HOST
+        functions = host[host.index("fault="):host.index("for mode in reboot shutdown")]
+        script = "set -eu\nmode=reboot\n" + functions + "\nif guest_fault; then diagnose; exit 1; fi"
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "reboot.bhyve").touch()
+            log = Path(tmp, "reboot.log")
+            for line in ("Oops: double fault", "invoked oom-killer:",
+                         "Out of memory: Killed process 168", "Kernel panic - not syncing",
+                         "general protection fault", "(initramfs) "):
+                with self.subTest(line=line):
+                    log.write_text("early context\n" + line + "\n" + "late output\n" * 1500)
+                    result = subprocess.run(["sh", "-c", script], cwd=tmp, text=True,
+                                            capture_output=True)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("First guest fault during reboot", result.stdout)
+                    self.assertIn("early context\n" + line, result.stdout)
+            log.write_text("Loading initial ramdisk ...\nUnpacking initramfs...\nAGENT_READY\n")
+            subprocess.run(["sh", "-c", script], cwd=tmp, check=True)
+
+    def test_cycles_stop_on_failure(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(nested_guest, "make_iso") as make_iso, \
+                patch.object(nested_guest, "_boot", side_effect=[None, RuntimeError]) as boot:
+            args = SimpleNamespace(output=Path(tmp))
+            with self.assertRaises(RuntimeError):
+                nested_guest.run(args, cycles=3)
+            make_iso.assert_called_once()
+            self.assertEqual([call.args[1].name for call in boot.call_args_list],
+                             ["cycle-01", "cycle-02"])
+            self.assertFalse((args.output / "cycle-03").exists())
+
+    def test_loader_nul(self):
+        console = Mock()
+        console.expect.side_effect = [(b"show boot_single\x00",), (b"\r\nYES\r\nOK ",)]
+        self.assertIn(b"YES", Console.loader_prompt(console).splitlines())
+        console.send.assert_called_once_with("", loader=True)
+
+
+if __name__ == "__main__":
+    unittest.main()
