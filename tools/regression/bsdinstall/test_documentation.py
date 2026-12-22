@@ -10,7 +10,7 @@ from urllib.parse import unquote, urlsplit
 
 
 ROOT = Path(__file__).resolve().parents[3]
-GUIDES = [ROOT / "README.md", ROOT / "share/examples/bhyve/README.profile"]
+GUIDES = [ROOT / "README.md", ROOT / "ADAMANIUM.md", ROOT / "share/examples/bhyve/README.profile"]
 for directory in ("usr.sbin/bsdinstall/desktop", "tools/regression/bsdinstall",
                   "tools/tools/nvidia-witness",
                   "tools/regression/vmm/linux-smoke"):
@@ -25,7 +25,7 @@ def anchors(text):
 class WorkstationDocs(unittest.TestCase):
     def test_source_commands_exist(self):
         scripts = re.compile(r"(?:tools/regression|release/tools|usr\.sbin/bsdinstall/desktop|"
-                             r"share/examples/bhyve)/[\w./-]+\.(?:py|sh)\b")
+                             r"share/examples/bhyve)/[\w./-]+\.(?:py|sh|c)\b")
         for guide in GUIDES:
             for path in scripts.findall(guide.read_text()):
                 with self.subTest(guide=guide.relative_to(ROOT), example=path):

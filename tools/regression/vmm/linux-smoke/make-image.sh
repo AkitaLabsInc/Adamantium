@@ -30,6 +30,11 @@ if [ "${BHYVE_BALLOON:-0}" = 1 ]; then
 	drivers="$drivers virtio_balloon"
 	extra=" bhyve_balloon=1"
 fi
+if [ "${BHYVE_WAKEUP:-0}" = 1 ]; then
+	${CC:-cc} -static -std=c11 -O2 -Wall -Wextra -o "$work/root/vmwake" \
+	    "$here/../../../../share/examples/bhyve/vmwake.c"
+	extra="$extra bhyve_wakeup=1"
+fi
 for driver in $drivers; do
 	modprobe --set-version "$release" --show-depends "$driver"
 done > "$work/dependencies"

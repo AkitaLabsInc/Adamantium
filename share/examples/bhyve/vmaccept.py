@@ -584,6 +584,25 @@ def performance_evidence(native, guest, requirement):
         for field in ("rate_hz", "scheduled"):
             if a["shared_probe"].get(field) != b["shared_probe"].get(field):
                 raise AcceptanceError("Shared-memory probe rates or durations differ")
+    if "wakeup_us" in required:
+        for stats in (a["wakeup_us"], b["wakeup_us"]):
+            if not isinstance(stats, dict):
+                raise AcceptanceError("Invalid wake-up summary")
+            samples = stats.get("samples")
+            period = stats.get("period_us")
+            missed = stats.get("missed")
+            if (type(samples) is not int or not 1 <= samples <= 1000000 or
+                    type(period) is not int or not 100 <= period <= 1000000 or
+                    type(missed) is not int or not 0 <= missed <= samples):
+                raise AcceptanceError("Invalid wake-up schedule or missed period count")
+            values = [stats.get(key) for key in ("p50", "p95", "p99", "p999", "p9999", "max")]
+            if (any(type(x) not in (int, float) or not math.isfinite(x) or x < 0 for x in values)
+                    or values != sorted(values) or bool(missed) != (stats["max"] >= period)):
+                raise AcceptanceError("Invalid wake-up distribution")
+        if any(a["wakeup_us"][key] != b["wakeup_us"][key] for key in ("period_us", "samples")):
+            raise AcceptanceError("Wake-up periods or sample counts differ")
+        if "wakeup_us.p9999" in requirement.get("limits", {}) and a["wakeup_us"]["samples"] < 10000:
+            raise EvidencePending("At least 10000 scheduled samples are needed to resolve p99.99")
     if "hid" in required:
         if not a["hid"].get("device_id") or not b["hid"].get("device_id"):
             raise EvidencePending("Evdev hardware identities are required")
@@ -605,7 +624,7 @@ def performance_evidence(native, guest, requirement):
         raise EvidencePending("Acceptance limits need to be specified for each required measurement")
     evaluated = {}
     for key, constraints in limits.items():
-        if not constraints or set(constraints) - {"max", "min", "max_ratio", "min_ratio"}:
+        if not constraints or set(constraints) - {"max", "max_exclusive", "min", "max_ratio", "min_ratio"}:
             raise AcceptanceError(f"Invalid performance limit for {key}")
         baseline, actual = measurement(native, key), measurement(guest, key)
         if (not all(math.isfinite(value) and value >= 0 for value in (baseline, actual)) or
@@ -614,6 +633,7 @@ def performance_evidence(native, guest, requirement):
             raise AcceptanceError(f"Invalid performance value for {key}")
         ratio = actual / baseline if baseline else None
         passed = (("max" not in constraints or actual <= constraints["max"]) and
+                  ("max_exclusive" not in constraints or actual < constraints["max_exclusive"]) and
                   ("min" not in constraints or actual >= constraints["min"]) and
                   ("max_ratio" not in constraints or actual <= baseline * constraints["max_ratio"]) and
                   ("min_ratio" not in constraints or actual >= baseline * constraints["min_ratio"]))

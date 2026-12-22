@@ -205,10 +205,17 @@ python3 -B tools/regression/bsdinstall/workstation_iso.py \
 ```
 
 The CPU overrides are specific to Intel nested VMX. Omit them on AMD.
+If QEMU reports a KVM internal error, the runner stops waiting for the
+Linux startup marker. Save the original serial log and CPU settings.
 This test requires both Linux success markers and a guest poweroff.
 Use `--network vale` to run the same test with two independently scheduled
 netmap rings and a TAP peer attached to the virtual switch. The default
 uses one TAP descriptor for the two guest queue pairs.
+
+To include the [periodic wake-up test](../vmm/linux-smoke/README.md#periodic-wake-up-test),
+set `BHYVE_WAKEUP=1` on the image build command. After the run, use
+`python3 -B share/examples/bhyve/vmbench.py wakeup --serial /path/to/new-nested-directory/installed.log`
+from the source root. Keep nested timings separate from bare-metal results.
 
 Add `--performance` for the installed kernel and bhyve performance checks.
 Build `virtio_pci_test` in `usr.sbin/bhyve/tests`, plus

@@ -500,13 +500,13 @@ cmp_ns(const void *a, const void *b)
 }
 
 static double
-percentile(const uint64_t *samples, size_t n, unsigned per_mille)
+percentile(const uint64_t *samples, size_t n, unsigned basis_points)
 {
 	size_t rank;
 
 	if (n == 0)
 		return (0);
-	rank = (n * per_mille + 999) / 1000;
+	rank = ((uint64_t)n * basis_points + 9999) / 10000;
 	return (samples[rank - 1] / 1000.0);
 }
 
@@ -519,10 +519,11 @@ print_distribution(const char *name, uint64_t *samples, size_t count)
 		return;
 	}
 	printf("\"%s\":{\"p50_us\":%.3f,\"p95_us\":%.3f,"
-	    "\"p99_us\":%.3f,\"p999_us\":%.3f,\"max_us\":%.3f}",
-	    name, percentile(samples, count, 500), percentile(samples, count, 950),
-	    percentile(samples, count, 990), percentile(samples, count, 999),
-	    percentile(samples, count, 1000));
+	    "\"p99_us\":%.3f,\"p999_us\":%.3f,\"p9999_us\":%.3f,"
+	    "\"max_us\":%.3f}", name, percentile(samples, count, 5000),
+	    percentile(samples, count, 9500), percentile(samples, count, 9900),
+	    percentile(samples, count, 9990), percentile(samples, count, 9999),
+	    percentile(samples, count, 10000));
 }
 
 static int

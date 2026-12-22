@@ -18,6 +18,66 @@ input device through the guest, GPU, display and audio output.
 - Use the [measurement protocol](#measurement-protocol) and
   [guest acceptance criteria](#guest-acceptance) to qualify a machine.
 
+## Proposed Adamanium targets
+
+These are proposed goals for the [three profiles](../../../ADAMANIUM.md).
+They are unqualified until the workload runs on the intended hardware.
+Keep the platform, firmware, guest software, CPU count and test inputs
+fixed. Report each device path and load condition separately.
+
+| Workload | Goal | Comparison |
+| --- | ---: | --- |
+| CPU throughput | ≥95% of native | Completed work per second on the same cores |
+| Memory bandwidth | ≥90% of native | Same STREAM operation, working set and NUMA placement |
+| Direct NVMe throughput | ≥95% of native | Same device, fio job, queue depth, flush and cache settings |
+| Direct network throughput | ≥95% of native | Same NIC or VF, peer, packet size and stream count |
+| Dedicated vCPU wake-up | p99 <50 µs and p99.99 <100 µs | Periodic guest timer, corroborated by host scheduling traces |
+| Workstation display at 120 Hz | ≤8.33 ms per frame | Measure presentation intervals and count frames over budget |
+| Core idle memory | <1 GB | Report host use, ARC and guest memory separately |
+| Core boot | <15 seconds | End of firmware to working management service |
+| Template deployment | <10 seconds | Local clone request to VM launch, with guest readiness timed separately |
+
+### Periodic wake-up delay
+
+The [vmwake collector](../../../share/examples/bhyve/vmwake.c) sleeps
+until absolute monotonic deadlines. It measures when a userspace thread
+runs again. This includes timer delivery and OS scheduling. Correlate with
+host tracing to attribute time to the VMM. Use the separate shared-memory
+and input probes for IPC and physical device delays.
+
+Run the [capture procedure](../../../share/examples/bhyve/README.profile)
+on native Linux and the installed Linux guest. Record the vCPU pinning,
+host physical core and SMT siblings, timer settings, scheduler policy,
+background activity and IRQ placement. Repeat at idle and under controlled
+load. Preserve the raw JSON and keep individual runs separate. Each missed
+period remains in the distribution. The worst delay can span many periods.
+
+An optional entry in the `performance` array of a copy of
+[acceptance.json](../../../share/examples/bhyve/acceptance.json) checks
+the strict wake-up targets. Include `wakeup_us` in `required_measurements`
+for a profile requiring this test. The example specifies 100,000 samples
+at one millisecond and also checks for zero missed periods.
+
+```json
+{
+  "name": "dedicated-wakeup",
+  "native": "performance/wake-native.json",
+  "guest": "performance/wake-guest.json",
+  "required": ["wakeup_us"],
+  "limits": {
+    "wakeup_us.samples": {"min": 100000},
+    "wakeup_us.period_us": {"min": 1000, "max": 1000},
+    "wakeup_us.p99": {"max_exclusive": 50},
+    "wakeup_us.p9999": {"max_exclusive": 100},
+    "wakeup_us.missed": {"max": 0}
+  }
+}
+```
+
+The matrix checks the schedule and the reported virtualization identity.
+Retain the outer host's hardware and kernel records independently. A
+nested Linux guest can identify bhyve while its FreeBSD host runs on KVM.
+
 ## Lessons from the reviewed projects
 
 | Project and technique | Application to this fork |
@@ -89,6 +149,7 @@ and resolution, input device and polling mode, and active host workloads.
 | CachyOS game on direct GPU, shared display and Moonlight | Frame time p50/p95/p99/p99.9 and maximum, sustained FPS, skipped/presented frames, capture/encode/decode timing |
 | HID and VR | Native versus guest report intervals, missed/late reports, isochronous packet status and jitter, external input-to-photon timing, headset compositor missed frames |
 | Shared memory | Fixed-rate request deadlines, miss rate, scheduled latency, actual round trip and frame copy bandwidth |
+| Periodic timer | Matched interval and sample count, wake-up delay p50/p95/p99/p99.9/p99.99, maximum and missed periods |
 | Audio | Actual OSS buffer geometry, PipeWire graph period/rate and ERR counters, recording dropouts, audio loopback RTT |
 | Guest NIC and wireless gateway | TCP throughput, UDP throughput/jitter/loss, RTT tails under simultaneous game and disk traffic, actual Wi-Fi bands and channels, BLE PHY/data-length capabilities and negotiated connection parameters |
 | ZFS and VM disk | fio per-job completion latency tails, IOPS, throughput, cold/warm launches, ARC hits, reclaim, host memory headroom, and concurrent guest effects |
@@ -139,6 +200,38 @@ out of 3,000, showing considerable run-to-run variation. The probe uses
 shared memory and bypasses the virtual NIC. These results cannot establish
 an RSS speedup, physical input latency or frame delivery performance.
 Repeat on a physical host under matched CPU placement and workload.
+
+### Periodic timer placement trial
+
+On December 22, 2026 the [wake-up probe](#periodic-wake-up-delay)
+ran on a Core i7-11700F workstation under ordinary scheduling. A native
+CachyOS 7.3.9 run on logical CPU 5 recorded 100,000 one-millisecond
+slots. Its p99 was 694.947 µs, p99.99 was 1,847.085 µs and maximum was
+3,431.809 µs. It missed 513 periods. Background load and activity on
+the SMT sibling were uncontrolled. This run alone exceeded the proposed
+latency budgets.
+
+For the functional test, four fresh R11 FreeBSD live systems ran under
+QEMU/KVM with four vCPUs and 8 GiB. The initial default Intel VMX
+configuration hit a KVM emulation failure before Linux started. All four
+completed runs used the [nested VMX overrides](../../../tools/regression/vmm/linux-smoke/README.md#nested-vmx).
+Each bhyve guest used two vCPUs, 768 MiB, multiqueue VirtIO block and TAP
+and a minimal CachyOS 7.3.9 initramfs. The Linux worker ran on guest vCPU
+1 for 10,000 slots at 1 ms. The split configuration set `-p 0:2 -p 1:3
+-o io.cpuset=0,1` inside the FreeBSD VM. The outer QEMU threads remained
+unpinned.
+
+| Run in order | bhyve placement | p99 (µs) | p99.9 (µs) | p99.99 (µs) | Maximum (µs) | Missed periods |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | Default | 17,239 | 28,045 | 32,897 | 33,045 | 6,504 |
+| 2 | Split | 2,014 | 3,082 | 4,873 | 5,873 | 598 |
+| 3 | Split | 2,124 | 4,189 | 7,189 | 7,410 | 1,768 |
+| 4 | Default | 1,160 | 2,250 | 3,130 | 4,096 | 527 |
+
+The placement advantage reversed on the second pair. The short runs
+also leave just one sample above p99.99. Keep the defaults unchanged.
+These data cannot quantify bhyve overhead. Repeat on bare-metal FreeBSD
+using matched schedules and trace timer delivery and runnable delays.
 
 ### Local memory for pinned guests
 

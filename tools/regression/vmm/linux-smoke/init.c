@@ -14,6 +14,7 @@
 #include <net/if.h>
 #include <netinet/ip.h>
 #include <netinet/ip_icmp.h>
+#include <sched.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,6 +25,7 @@
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/utsname.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static void
@@ -217,6 +219,28 @@ test_network(void)
 	close(fd);
 }
 
+static void
+test_wakeup(void)
+{
+	cpu_set_t cpus;
+	pid_t worker;
+	int status;
+
+	worker = fork();
+	require(worker != -1, "start vmwake");
+	if (worker == 0) {
+		CPU_ZERO(&cpus);
+		CPU_SET(1, &cpus);
+		if (sched_setaffinity(0, sizeof(cpus), &cpus) < 0)
+			_exit(1);
+		puts("BHYVE_LINUX_WAKEUP");
+		execl("/vmwake", "vmwake", "10000", "1000", NULL);
+		_exit(1);
+	}
+	require(waitpid(worker, &status, 0) == worker && WIFEXITED(status) &&
+	    WEXITSTATUS(status) == 0, "wake-up probe on vCPU 1");
+}
+
 int
 main(void)
 {
@@ -228,6 +252,8 @@ main(void)
 	load_modules();
 	test_disk();
 	test_network();
+	if (getenv("bhyve_wakeup") != NULL)
+		test_wakeup();
 	/* Allow time for the host to request and verify live balloon changes. */
 	if (getenv("bhyve_balloon") != NULL) {
 		puts("BHYVE_LINUX_BALLOON_READY");

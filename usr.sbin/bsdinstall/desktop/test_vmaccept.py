@@ -2,8 +2,11 @@
 """Exercise guest acceptance and recovery verification using synthetic devices."""
 
 import importlib.util
+import io
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -25,6 +28,91 @@ vmbench = load_example("vmbench")
 
 
 class AcceptanceTests(unittest.TestCase):
+    def test_fixed_rate_wakeups(self):
+        raw = {"version": 1, "kind": "vmwake", "scheduled": 4, "period_us": 1000,
+               "delay_ns": [800, 2020000, 1020000, 20000]}
+        summary = vmbench.wakeup_summary(raw)
+        self.assertEqual((summary["samples"], summary["missed"], summary["max"]), (4, 2, 2020))
+        for change in ({"kind": "evdev"}, {"scheduled": 5}, {"period_us": 0},
+                       {"delay_ns": [1, 1000000, 100, 0]}, {"delay_ns": [1, 2, -1, 4]},
+                       {"delay_ns": [1, 2, False, 4]}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                vmbench.wakeup_summary({**raw, **change})
+        # Nearest rank p99.99 excludes exactly the worst of 10,000 samples.
+        stats = vmbench.distribution(range(1, 10001))
+        self.assertEqual((stats["p999"], stats["p9999"], stats["max"]), (9990, 9999, 10000))
+
+    @unittest.skipUnless(shutil.which("cc"), "requires a C compiler")
+    def test_wakeup_collector(self):
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / "vmwake"
+            subprocess.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                            EXAMPLES / "vmwake.c", "-o", binary], check=True)
+            raw = subprocess.check_output([binary, "20", "1000"])
+            stats = vmbench.wakeup_summary(json.loads(raw))
+            self.assertEqual((stats["period_us"], stats["samples"]), (1000, 20))
+            for invalid in (("0", "1000"), ("1", "0"), ("1000001", "1000"), ("1x", "1000")):
+                result = subprocess.run([binary, *invalid], capture_output=True)
+                self.assertEqual(result.returncode, 2)
+                self.assertFalse(result.stdout)
+
+    def test_wakeup_targets_require_equal_schedules_and_strict_tails(self):
+        def capture(target, hypervisor):
+            stats = dict(vmbench.distribution([1] * 10000), period_us=1000, missed=0)
+            return {"version": 1, "target": target, "workload": "timer", "settings": "pinned",
+                    "inventory": {"system": "Linux",
+                                  "virtualization": {"status": 0, "output": hypervisor}},
+                    "measurements": {"wakeup_us": stats}}
+
+        native, guest = capture("native", "none"), capture("guest", "bhyve")
+        requirement = {"required": ["wakeup_us"],
+                       "limits": {"wakeup_us.p99": {"max_exclusive": 50},
+                                  "wakeup_us.p9999": {"max_exclusive": 100},
+                                  "wakeup_us.missed": {"max": 0}}}
+        stats = guest["measurements"]["wakeup_us"]
+        stats.update(p99=49.999, p999=60, p9999=99.999, max=110)
+        self.assertTrue(vmaccept.performance_evidence(native, guest, requirement)["passed"])
+        for key, value in (("p99", 50), ("p9999", 100)):
+            with patch.dict(stats, {key: value}):
+                self.assertFalse(vmaccept.performance_evidence(native, guest, requirement)["passed"])
+        with patch.dict(stats, period_us=500):
+            with self.assertRaisesRegex(vmaccept.AcceptanceError, "periods"):
+                vmaccept.performance_evidence(native, guest, requirement)
+        with patch.dict(stats, missed=1):
+            with self.assertRaisesRegex(vmaccept.AcceptanceError, "distribution"):
+                vmaccept.performance_evidence(native, guest, requirement)
+        with patch.dict(guest["measurements"], wakeup_us=None):
+            with self.assertRaisesRegex(vmaccept.AcceptanceError, "summary"):
+                vmaccept.performance_evidence(native, guest, requirement)
+        with patch.dict(stats, samples=5000), patch.dict(native["measurements"]["wakeup_us"], samples=5000):
+            with self.assertRaises(vmaccept.EvidencePending):
+                vmaccept.performance_evidence(native, guest, requirement)
+
+    def test_compare_old_captures(self):
+        a = vmbench.distribution([5, 10])
+        b = dict(a)
+        del a["p9999"]
+        with patch("sys.stdout", new_callable=io.StringIO) as output:
+            vmbench.compare_distribution("latency", a, b, "µs")
+            self.assertNotIn("p9999", output.getvalue())
+            self.assertIn("p999", output.getvalue())
+
+    def test_smoke_wakeup_requires_one_complete_guest_run(self):
+        raw = {"version": 1, "kind": "vmwake", "scheduled": 10000, "period_us": 1000,
+               "delay_ns": [1000] * 10000}
+        marker = b"BHYVE_LINUX_WAKEUP\r\n"
+        record = json.dumps(raw).encode() + b"\r\n"
+        passed = b"BHYVE_LINUX_SMOKE_PASS\r\n"
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "serial.log"
+            log.write_bytes(b"host\r\n" + record + marker + record + passed)
+            self.assertEqual(vmbench.smoke_wakeup(log)["p9999"], 1)
+            for invalid in (marker, marker + record, passed + marker + record,
+                            marker + record + passed + marker + record + passed):
+                log.write_bytes(invalid)
+                with self.assertRaises(ValueError):
+                    vmbench.smoke_wakeup(log)
+
     def test_virtualization_and_vulkan_device(self):
         self.assertEqual(vmaccept.environment({"virtualization": {"status": 1, "output": "none"}}, "Linux"),
                          "bare-metal")

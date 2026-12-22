@@ -93,6 +93,7 @@ def check_console(path):
     """A successful shell command or QEMU exit can hide a kernel diagnostic."""
     failure = re.compile(
         rb"panic: |Fatal trap \d+|lock order reversal:|acquiring duplicate lock of same type:"
+        rb"|KVM internal error\. Suberror: \d+"
         rb"|Warning: memory type \S+ leaked memory on destroy"
         rb"|pid \d+ \([^)]+\).*exited on signal \d+"
         rb"|GEOM: .*secondary GPT header is not in the last LBA")
@@ -129,6 +130,9 @@ class Console:
                 self.buffer = self.buffer[-65536:] + data
                 if b"KDB: enter: panic" in self.buffer:
                     raise RuntimeError("FreeBSD entered the kernel debugger after a panic")
+                if b"KVM internal error. Suberror:" in self.buffer:
+                    raise RuntimeError("KVM internal error in outer QEMU, check the serial log "
+                                       "and nested CPU settings")
                 if b"qemu-system-x86_64: virtio-blk missing headers" in self.buffer:
                     raise RuntimeError("QEMU rejected a FreeBSD VirtIO block descriptor chain")
         raise RuntimeError(f"Expected {pattern!r}. Last serial output {self.buffer[-400:]!r}")

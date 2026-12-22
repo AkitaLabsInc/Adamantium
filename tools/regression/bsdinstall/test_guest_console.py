@@ -33,6 +33,7 @@ class GuestConsoleTest(unittest.TestCase):
                             b"pid 4715 (plasmashell), jid 0, uid 1001: exited on signal 6",
                             b"acquiring duplicate lock of same type: os.rwlock_sx",
                             b"Warning: memory type nvidia leaked memory on destroy",
+                            b"KVM internal error. Suberror: 1",
                             b"lock order reversal:", b"panic: bad state", b"Fatal trap 12",
                             b"GEOM: da0: the secondary GPT header is not in the last LBA."):
                 log.write_bytes(b"__STATUS__0\r\n" + symptom + b"\r\nAll buffers synced.\r\n")
@@ -145,6 +146,13 @@ class GuestConsoleTest(unittest.TestCase):
         console.buffer = b"KDB: ent"
         with self.assertRaisesRegex(RuntimeError, "kernel debugger"):
             console.expect(rb"__STATUS__", 60)
+
+    def test_outer_kvm_failure_terminates_nested_wait(self):
+        process = SimpleNamespace(stdout=io.BytesIO(b"error: 1\nemulation failure\n"))
+        console = Console(process, Mock(), io.BytesIO())
+        console.buffer = b"KVM internal error. Sub"
+        with self.assertRaisesRegex(RuntimeError, "KVM internal error"):
+            console.expect(rb"BHYVE_LINUX_MQ_PASS", 180)
 
     def test_shutdown_drains_full_serial_pipe(self):
         payload = b"x" * (256 * 1024)

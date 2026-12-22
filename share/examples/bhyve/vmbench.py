@@ -19,6 +19,10 @@ import sys
 import time
 
 
+PERCENTILES = (("p50", 5000), ("p95", 9500), ("p99", 9900),
+               ("p999", 9990), ("p9999", 9999), ("max", 10000))
+
+
 def distribution(values):
     samples = sorted(values)
     if not samples:
@@ -26,9 +30,48 @@ def distribution(values):
     if any(not math.isfinite(value) or value < 0 for value in samples):
         raise ValueError("invalid latency sample")
     result = {"samples": len(samples)}
-    for name, quantile in (("p50", .50), ("p95", .95), ("p99", .99),
-                           ("p999", .999), ("max", 1)):
-        result[name] = samples[math.ceil(len(samples) * quantile) - 1]
+    for name, basis_points in PERCENTILES:
+        result[name] = samples[(len(samples) * basis_points - 1) // 10000]
+    return result
+
+
+def wakeup_summary(raw):
+    """Summarize every scheduled slot, including ones covered by a late wake."""
+    if not isinstance(raw, dict) or raw.get("version") != 1 or raw.get("kind") != "vmwake":
+        raise ValueError("expected vmwake output")
+    period, count, delays = raw.get("period_us"), raw.get("scheduled"), raw.get("delay_ns")
+    if (type(period) is not int or not 100 <= period <= 1000000 or
+            type(count) is not int or not 1 <= count <= 1000000 or
+            not isinstance(delays, list) or len(delays) != count):
+        raise ValueError("invalid vmwake schedule or incomplete capture")
+    interval = period * 1000
+    previous = missed = 0
+    for delay in delays:
+        if type(delay) is not int or not 0 <= delay < 2**64:
+            raise ValueError("invalid vmwake delay")
+        if previous >= interval and delay != previous - interval:
+            raise ValueError("inconsistent vmwake delays across a missed period")
+        missed += delay >= interval
+        previous = delay
+    return dict(distribution(delay / 1000 for delay in delays), period_us=period, missed=missed)
+
+
+def smoke_wakeup(path):
+    """Read one guest result without assigning the analysis host's inventory."""
+    result = None
+    passed = False
+    with path.open("rb") as serial:
+        for line in serial:
+            if line.strip() == b"BHYVE_LINUX_WAKEUP":
+                if result is not None:
+                    raise ValueError("multiple wake-up runs in this log")
+                result = wakeup_summary(json.loads(next(serial, b"")))
+            elif result is not None and line.strip() == b"BHYVE_LINUX_SMOKE_PASS":
+                passed = True
+    if not passed:
+        raise ValueError("missing wake-up result or Linux smoke success marker")
+    if result["period_us"] != 1000 or result["samples"] != 10000:
+        raise ValueError("unexpected Linux smoke wake-up schedule")
     return result
 
 
@@ -163,6 +206,8 @@ def record(args):
         measurements["frame_ms"] = distribution(csv_samples(args.frametimes, "frametime"))
     if args.latency:
         measurements["latency_us"] = distribution(csv_samples(args.latency, args.latency_column))
+    if args.wakeup:
+        measurements["wakeup_us"] = wakeup_summary(read_json(args.wakeup))
     if args.hid:
         hid = read_json(args.hid)
         if hid.get("version") != 1 or hid.get("kind") != "evdev":
@@ -232,6 +277,15 @@ def display_metric(name, native, guest, unit):
     print(f"| {name} | {base:.3f} {unit} | {value:.3f} {unit} | {delta} |")
 
 
+def compare_distribution(name, x, y, unit, suffix=""):
+    for key, _ in PERCENTILES:
+        field = key + suffix
+        # Existing captures predate p99.99. Never substitute a maximum.
+        if key == "p9999" and (field not in x or field not in y):
+            continue
+        display_metric(f"{name} {field}", x[field], y[field], unit)
+
+
 def compare(args):
     native, guest = read_json(args.native), read_json(args.guest)
     if (native["version"] != 1 or guest["version"] != 1 or
@@ -242,14 +296,21 @@ def compare(args):
     a, b = native["measurements"], guest["measurements"]
     if not a.keys() & b.keys():
         raise ValueError("the records have no matching measurements")
+    if "wakeup_us" in a and "wakeup_us" in b:
+        x, y = a["wakeup_us"], b["wakeup_us"]
+        if x["period_us"] != y["period_us"] or x["samples"] != y["samples"]:
+            raise ValueError("wake-up periods or sample counts differ")
     print(f"# {native['workload']}\n")
     print("| Metric | Native | Guest | Guest change |")
     print("| --- | ---: | ---: | ---: |")
-    for metric, unit in (("frame_ms", "ms"), ("latency_us", "µs")):
+    for metric, unit in (("frame_ms", "ms"), ("latency_us", "µs"), ("wakeup_us", "µs")):
         if metric in a and metric in b:
-            for key in ("samples", "p50", "p95", "p99", "p999", "max"):
-                display_metric(f"{metric} {key}", a[metric][key], b[metric][key],
-                               "" if key == "samples" else unit)
+            x, y = a[metric], b[metric]
+            display_metric(f"{metric} samples", x["samples"], y["samples"], "")
+            if metric == "wakeup_us":
+                display_metric("Wake-up period", x["period_us"], y["period_us"], unit)
+                display_metric("Missed periods", x["missed"], y["missed"], "")
+            compare_distribution(metric, x, y, unit)
     if "shared_probe" in a and "shared_probe" in b:
         x, y = a["shared_probe"], b["shared_probe"]
         if x["rate_hz"] != y["rate_hz"]:
@@ -258,15 +319,13 @@ def compare(args):
                        y["missed"] * 100 / y["scheduled"], "%")
         for series in ("scheduled_latency", "roundtrip"):
             if x.get(series) and y.get(series):
-                for key in ("p50_us", "p95_us", "p99_us", "p999_us", "max_us"):
-                    display_metric(f"Probe {series} {key}", x[series][key], y[series][key], "µs")
+                compare_distribution(f"Probe {series}", x[series], y[series], "µs", "_us")
     if "hid" in a and "hid" in b:
         x, y = a["hid"], b["hid"]
         if x["duration_seconds"] != y["duration_seconds"]:
             raise ValueError("HID capture durations differ")
         for series in ("report_interval_us", "arrival_interval_us"):
-            for key in ("p50", "p95", "p99", "p999", "max"):
-                display_metric(f"HID {series} {key}", x[series][key], y[series][key], "µs")
+            compare_distribution(f"HID {series}", x[series], y[series], "µs")
         display_metric("HID dropped synchronization events", x["sync_dropped"], y["sync_dropped"], "")
     if "vr" in a and "vr" in b:
         x, y = a["vr"], b["vr"]
@@ -282,7 +341,7 @@ def compare(args):
             px = x[direction]["clat_ns"].get("percentile", {})
             py = y[direction]["clat_ns"].get("percentile", {})
             for key in sorted(px.keys() & py.keys(), key=float):
-                if float(key) in (50, 95, 99, 99.9):
+                if float(key) in (50, 95, 99, 99.9, 99.99):
                     display_metric(f"fio {job} {direction} p{float(key):g}",
                                    px[key] / 1000, py[key] / 1000, "µs")
     for key in sorted(a.get("iperf", {}).keys() & b.get("iperf", {}).keys()):
@@ -361,6 +420,7 @@ def main():
     capture.add_argument("--frametimes", type=Path)
     capture.add_argument("--latency", type=Path)
     capture.add_argument("--latency-column", default="latency_us")
+    capture.add_argument("--wakeup", type=Path, help="raw periodic timer delays from vmwake")
     capture.add_argument("--probe", type=Path)
     capture.add_argument("--fio", type=Path)
     capture.add_argument("--iperf", type=Path)
@@ -373,6 +433,9 @@ def main():
     vr = sub.add_parser("vr", help="capture active OpenVR compositor counters")
     vr.add_argument("--seconds", type=float, default=30)
     vr.add_argument("--output", type=Path, required=True)
+    wake = sub.add_parser("wakeup", help="summarize timer delay without recording a host inventory")
+    wake.add_argument("input", type=Path, help="raw vmwake JSON or Linux smoke serial log")
+    wake.add_argument("--serial", action="store_true", help="read the Linux smoke result from a log")
     diff = sub.add_parser("compare")
     diff.add_argument("native", type=Path)
     diff.add_argument("guest", type=Path)
@@ -384,6 +447,9 @@ def main():
             hid_timing(args)
         elif args.action == "vr":
             vr_capture(args)
+        elif args.action == "wakeup":
+            summary = smoke_wakeup(args.input) if args.serial else wakeup_summary(read_json(args.input))
+            print(json.dumps({"wakeup_us": summary}, indent=2, allow_nan=False))
         else:
             compare(args)
     except (OSError, ValueError, KeyError, TypeError) as exc:

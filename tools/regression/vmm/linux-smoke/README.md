@@ -57,6 +57,33 @@ The image prints `BHYVE_LINUX_BALLOON_READY` and waits 20 seconds before
 poweroff. The installer regression's `--balloon` option uses that interval
 to test guest reports and live target changes.
 
+### Periodic wake-up test
+
+Set `BHYVE_WAKEUP=1` to run [vmwake](../../../../share/examples/bhyve/vmwake.c)
+on Linux vCPU 1 after the disk and network tests. Build from this
+directory. Retain the complete guest serial log, including the raw JSON
+line after `BHYVE_LINUX_WAKEUP`. The collector writes only after the
+10,000 one-millisecond deadlines have elapsed. Allow extra time for
+serial transmission.
+
+```sh
+BHYVE_WAKEUP=1 sh make-image.sh /tmp/bhyve-wake-test
+```
+
+Boot the resulting image as above. Summarize the log without recording
+the analysis machine as the guest.
+
+```sh
+python3 -B ../../../../share/examples/bhyve/vmbench.py wakeup --serial /path/to/installed.log
+```
+
+The summary requires one complete capture followed by the Linux success
+marker. The reported vCPU is a guest CPU. Record host affinity separately.
+The [physical comparison](../../../../usr.sbin/bsdinstall/desktop/PERFORMANCE.md#periodic-wake-up-delay)
+uses longer runs on an installed guest.
+
+### Nested VMX
+
 For a nested KVM test of FreeBSD on Intel, retain VPID and INVVPID and disable
 the outer VMX APIC virtualization features if KVM cannot emulate nested entry.
 The local successful QEMU configuration used

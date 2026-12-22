@@ -11,7 +11,7 @@ remain open until someone runs them on the target system.
 | Area | Next evidence needed |
 | --- | --- |
 | [Installer and login](#beta-release-readiness) | Repeat the interactive install on a spare disk and check login, authorization, portals, logout and a second login on X11 and Wayland. |
-| [Devices and graphics](#bhyve-devices-and-latency) | Resolve the NVIDIA lock diagnostic, complete physical reset cycles, verify Venus scanout and test USB, VR and real monitor switching. |
+| [Devices and graphics](#bhyve-devices-and-latency) | Qualify the experimental NVIDIA fix in a packaged driver, complete physical reset cycles, verify Venus scanout and test USB, VR and real monitor switching. |
 | [CPU, memory and storage](#cpu-memory-storage-and-resource-management) | Measure pressure and tail latency on a physical workstation. Repeat the [two-guest storage tests](PERFORMANCE.md#two-linux-guests-on-one-zfs-pool) before changing defaults. |
 | [Power](#suspend-and-resume) | Validate wake, device restoration, image protection and interrupted transitions across storage controllers and firmware. |
 | [Radios and audio](#desktop-installation-and-hardware-management) | Complete MLO and HaLow driver work. Validate physical 6 GHz, roaming, Bluetooth bonding, LE Audio and microphone reconnect. |
@@ -22,6 +22,33 @@ Use the [regression procedures](../../../tools/regression/bsdinstall/README.md)
 and [measurement protocol](PERFORMANCE.md#measurement-protocol) when
 reporting results. Record the exact builds, device identities, setup and
 failure logs.
+
+## Adamanium milestones
+
+The [proposed roadmap](../../../ADAMANIUM.md) keeps the Workstation
+release checks first. These items track the shared platform work.
+
+- [x] Check the current source against the proposed queue work. This fork
+  already implements opt-in multiqueue for network and block devices.
+- [x] Record periodic wake-up delay, missed periods, p99.99 and maximum.
+  Exercise the collector on native CachyOS, FreeBSD under KVM and a
+  CachyOS kernel under nested bhyve. Keep these runs separate.
+- [ ] Compare pinned and unpinned vCPUs on a physical FreeBSD host.
+  Measure tail latency with idle and busy siblings, then add desktop,
+  storage, backup and network contention using the [same schedule](PERFORMANCE.md#periodic-wake-up-delay).
+- [ ] Extend the vm-bhyve resource preview to include shared caches,
+  interrupt routing, PCI locality, host exclusions and recovery actions.
+  Check the applied placement against the preview after launch.
+- [ ] Compare 15.2 and 16-CURRENT on a separate build line. Verify matching
+  kernel modules, bhyve interfaces, package ABI and installer assets.
+- [ ] Define a headless Core install using the companion manager's
+  `install-core` target. Verify VM startup and restore with no Qt or
+  graphical session. Test one guest definition on both profiles.
+- [ ] Expose inventory and placement through a shared local interface
+  for CLI and Plasma. Test authorization, stale state and recovery before
+  offering remote control.
+- [ ] Exercise failed boot-environment upgrades and independent guest
+  restores. Select an Edge reference board before specifying its image.
 
 ## Beta release readiness
 

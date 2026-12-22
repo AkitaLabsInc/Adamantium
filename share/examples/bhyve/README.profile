@@ -639,9 +639,48 @@ For a native reference on the same bare-metal Linux system create a scratch
 128 MiB file with truncate, run pong on that file and run ping against the
 same file from another process. Pin each process to matching physical cores
 when comparing CPU-placement settings. The probe counts missed deadlines
-and records p50, p95, p99, p99.9 and maximum scheduled and request-to-response
+and records p50, p95, p99, p99.9, p99.99 and maximum scheduled and request-to-response
 latencies. It measures shared-memory IPC and scheduling, while an external
 input-to-photon test measures the complete display and device chain.
+
+Periodic timer wake-up
+----------------------
+
+Build vmwake.c in the native OS and again in the guest. Run as a regular
+user. It inherits the caller's scheduling policy and affinity. The arguments
+are the number of scheduled samples and period in microseconds. For example,
+on native Linux pick an allowed CPU and run 100,000 samples at 1 ms.
+
+    cc -O2 -std=c11 vmwake.c -o vmwake
+    taskset -c 5 ./vmwake 100000 1000 > native-raw.json
+    python3 vmbench.py record --target native --workload periodic-wake \
+        --settings '1ms pinned idle' --wakeup native-raw.json --output wake-native.json
+
+In the Linux guest select the vCPU corresponding to the intended physical
+core. The example uses vCPU 1. Save the host mapping and the condition of
+the SMT sibling alongside the raw results. Record on the system that ran
+each measurement so the inventory reflects the correct OS.
+
+    cc -O2 -std=c11 vmwake.c -o vmwake
+    taskset -c 1 ./vmwake 100000 1000 > guest-raw.json
+    python3 vmbench.py record --target guest --workload periodic-wake \
+        --settings '1ms pinned idle' --wakeup guest-raw.json --output wake-guest.json
+
+Copy both records to the analysis machine and compare them.
+
+    python3 vmbench.py compare wake-native.json wake-guest.json
+
+To inspect a raw file without collecting any machine inventory, run
+`python3 vmbench.py wakeup guest-raw.json`. The `--serial` option reads a
+Linux smoke log produced with `BHYVE_WAKEUP=1`.
+
+On FreeBSD use `cpuset -l 5 ./vmwake 100000 1000` for a host reference.
+A delay of at least one whole period counts as a miss. If a wake covers
+several deadlines, each elapsed slot records its delay to that same wake.
+The raw delays are nanoseconds. The `wakeup_us` summary uses microseconds
+and nearest-rank percentiles. `p9999` means p99.99. A 10,000-slot capture
+leaves just one observation above that rank. Use longer repeated tests
+to estimate tails and inspect the maximum even when the percentiles pass.
 
 Host sleep and workspace recovery
 ---------------------------------

@@ -5,6 +5,12 @@ guests that need their own kernel or hardware drivers. For gaming, run
 CachyOS, the NVIDIA driver, Steam and Proton **inside the Linux guest**.
 Keep a working display, keyboard and network connection on the host.
 
+The [Adamanium proposal](ADAMANIUM.md) describes a Workstation-first
+roadmap, a shared headless Core and a future Edge profile. The
+[performance targets](usr.sbin/bsdinstall/desktop/PERFORMANCE.md#proposed-adamanium-targets)
+define how to evaluate the design. The current development tree remains
+FreeBSD 16.0-CURRENT.
+
 **Testing status · December 22, 2026.** R11 is an amd64 test image for
 disposable machines. **Do not install R9 or the R10 draft.** R9 can erase
 an unrelated imported ZFS pool. R10 broke desktop D-Bus activation.
