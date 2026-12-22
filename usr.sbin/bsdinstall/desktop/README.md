@@ -42,7 +42,10 @@ installed the Intel wireless and Bluetooth packages from the local
 archives and rebooted from the target disk. Its live installer completed
 a native WPA2/CCMP association using simulated radios. The installed
 bhyve booted the CachyOS kernel fixture and passed storage, memory and
-network checks.
+network checks. A separate installed CachyOS test guest ran Weston on
+VirtIO GPU 2D, exchanged keyboard and tablet events with the viewer and
+passed agent reboot and shutdown. See the
+[software display measurements](PERFORMANCE.md#installed-cachyos-wayland-guest).
 
 During network setup, select the wireless adapter, then choose the SSID
 and security mode. The installer waits for the selected network to
@@ -384,6 +387,11 @@ when a managed guest reboots. Use Ctrl+Shift+F11 for full screen and
 Ctrl+Shift+F12 to release console input. The local console is suitable for
 firmware, installation and general guest administration.
 
+The emulated xHCI tablet advertises a 1 ms poll interval. It coalesces motion
+and buffers button and wheel transitions, keeping the newest 32 reports if
+the guest falls behind. The interval describes the USB endpoint. Compositing,
+guest scheduling and monitor refresh also contribute to input latency.
+
 The development example includes the modern VirtIO GPU device. For another
 Linux development or general desktop guest, configure one at an unused PCI
 slot in its bhyve configuration.
@@ -411,8 +419,12 @@ in the guest compositor. VM Center's Auto display follows the first complete
 GPU frame and keeps the firmware console connection for keyboard and tablet
 input. If the guest disables or resets its scanout, Auto returns to the
 firmware display over the same console connection and switches again when
-the next scanout is available. The host reads the private scanout device
-directly, with asynchronously published frames and a composited cursor. Resolution is
+the next scanout is available. On a local console, VM Center asks bhyve
+to skip copying and checksumming hidden firmware pixels. Resize messages
+still update the input coordinate space. Older servers can ignore the hint.
+The viewer checks for a root-owned scanout with mode `0600` or `0640`
+and group wheel. A non-root wheel member can read the latter and cannot
+write it. Frames are published asynchronously with a composited cursor. Resolution is
 supported up to 3840×2160 with sufficient region and resource memory.
 The device implements the VirtIO 2D resource, transfer, flush and fence
 protocol. For host-accelerated OpenGL in development guests, install the

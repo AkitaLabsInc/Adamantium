@@ -18,7 +18,7 @@ def make_iso(source, target, label):
 def options(description):
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("freebsd", type=Path, help="workstation_iso.py installed qcow2 image")
-    parser.add_argument("linux", type=Path, help="trusted Linux cloud-init raw disk")
+    parser.add_argument("linux", type=Path, help="trusted Linux guest raw disk")
     parser.add_argument("output", type=Path, help="new output directory")
     parser.add_argument("--bhyve-uefi", type=Path, required=True)
     parser.add_argument("--cpu", default="host")

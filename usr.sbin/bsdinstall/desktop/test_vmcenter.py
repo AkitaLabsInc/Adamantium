@@ -318,7 +318,7 @@ class ViewerTests(unittest.TestCase):
             def refresh_metrics(self):
                 pass
 
-        app = QApplication.instance() or QApplication([])
+        self.app = QApplication.instance() or QApplication([])
         guest = Guest("profile/gaming", "cachyos", "gaming", {}, (), (), True)
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"XDG_CONFIG_HOME": tmp}):
             directory = Path(tmp) / "linuxbox/profiles"
@@ -404,7 +404,7 @@ class ViewerTests(unittest.TestCase):
             def refresh_metrics(self):
                 pass
 
-        app = QApplication.instance() or QApplication([])
+        self.app = QApplication.instance() or QApplication([])
         for source in ("ivshmem", "gpu"):
             with self.subTest(source=source):
                 guest = Guest("profile/gaming", "cachyos", "gaming",
@@ -466,7 +466,7 @@ class ViewerTests(unittest.TestCase):
 
     def test_inventory_and_selection(self):
         from unittest.mock import patch
-        from vmcenter import QApplication, Guest, VMCenter, discover_guests, apply_theme
+        from vmcenter import QApplication, VMCenter, discover_guests, apply_theme
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             profiles, vmm, views = (root / part for part in ("profiles", "vmm", "view"))

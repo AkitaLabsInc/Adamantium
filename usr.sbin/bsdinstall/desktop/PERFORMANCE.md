@@ -184,6 +184,33 @@ Fedora 45 used its packaged guest agent 11.1.2. Debian 13 used a supplied
 11.1.4 agent. These are functional checks. They do not measure display or
 input latency.
 
+### Installed CachyOS Wayland guest
+
+The [desktop regression](../../../tools/regression/bsdinstall/README.md#installed-cachyos-wayland-guest)
+ran on a CachyOS workstation with a four-vCPU, 4 GiB FreeBSD host under
+QEMU/KVM. In bhyve, two vCPUs and 2 GiB ran linux-cachyos 7.3.9-1, Weston
+15.0.1 with the DRM backend and Pixman, and qemu-guest-agent 11.1.4.
+The client selected the VirtIO GPU connector, then the test restarted
+Weston to switch from 800×600 to 1280×720. Both resolutions passed key,
+absolute cursor and button checks. The tablet endpoint reported 1 ms.
+After agent reboot, the disk digest matched, the private link worked again
+and the test repeated the 1280×720 checks before shutdown.
+
+Each sample starts just before the FreeBSD console worker queues a key
+press and release. A fullscreen Wayland client paints a different color on
+each release. The timer stops when the shared display worker returns the
+matching pixels at three points. The next sample waits for that response.
+
+| Nested software path, 1280×720 | Samples | p50 | p95 | p99 | Maximum |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First complete development run | 128 | 33.412 ms | 115.203 ms | 233.118 ms | 264.263 ms |
+
+The high tail latency warrants further testing. This closed-loop measurement
+includes both schedulers, software painting, scanout and viewer polling.
+It excludes physical input, Qt presentation and monitor refresh. Vulkan
+discovery reported llvmpipe. GPU passthrough, Venus, game frame times and
+physical input-to-display latency still need separate measurements.
+
 ## Guest acceptance
 
 Run the matching workload and device inventory in CachyOS, Fedora, Debian

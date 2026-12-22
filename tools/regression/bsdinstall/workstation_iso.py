@@ -56,6 +56,9 @@ def payload(args):
         shutil.copyfile(args.bhyve_uefi, directory / "BHYVE_UEFI.fd")
     if args.numa:
         shutil.copyfile(ROOT / "tools/regression/vmm/numa/placement.sh", directory / "placement.sh")
+    if args.viewer:
+        for test in ("rfb_test", "usb_tablet_test"):
+            shutil.copyfile(obj / "usr.sbin/bhyve/tests" / test, directory / test)
     if args.balloon:
         shutil.copyfile(ROOT / "tools/regression/vmm/reclaim/pressure.sh", directory / "pressure.sh")
         for path in ("tools/regression/vmm/reclaim/reclaim", "usr.sbin/bhyve/tests/virtio_balloon_test"):
@@ -146,7 +149,7 @@ def install_system(c):
     print("UEFI install and offline Intel firmware passed", flush=True)
 
 
-def check_system(c, roam_round_trips):
+def check_system(c, roam_round_trips, viewer=False):
     assets = "/usr/share/bsdinstall/desktop"
     c.command("mount -uw / && test -f /root/workstation-iso-test && uname -a")
     c.command("pkg info -e wifi-firmware-iwlwifi-kmod-22000 && pkg info -e iwmbt-firmware && "
@@ -157,6 +160,10 @@ def check_system(c, roam_round_trips):
               "&& grep -q exchange_profiles vmcenter.py && grep -q copy_verified disks.py")
     c.command("mount -t cd9660 /dev/cd0 /mnt && "
               "install -m 0555 /mnt/wtap /mnt/vis_map /mnt/pmf_test /mnt/att_test /tmp/")
+    if viewer:
+        c.command("install -m 0555 /mnt/rfb_test /mnt/usb_tablet_test /tmp/ && "
+                  "/tmp/rfb_test && /tmp/usb_tablet_test")
+        print("Firmware console and USB tablet regressions passed", flush=True)
     c.command("kldload -n ng_hci && btgatt 2>&1 | grep controller-add && /tmp/att_test")
     c.command("/tmp/pmf_test && PATH=/tmp:$PATH "
               f"ROAM_ROUND_TRIPS={roam_round_trips} sh /mnt/desktop_wifi.sh",
@@ -247,7 +254,7 @@ def run(args, install):
             if install:
                 install_system(console)
             else:
-                check_system(console, args.roam_round_trips)
+                check_system(console, args.roam_round_trips, args.viewer)
                 if args.linux_image:
                     check_linux(console, args.network, args.balloon, args.numa)
             console.send("sync; halt -p")
@@ -270,6 +277,8 @@ def main():
                         help="number of round trips between simulated access points (1 to 100)")
     parser.add_argument("--balloon", action="store_true",
                         help="verify guest memory reports using a BHYVE_BALLOON=1 Linux image")
+    parser.add_argument("--viewer", action="store_true",
+                        help="run the FreeBSD bhyve RFB and USB tablet regressions")
     parser.add_argument("--network", choices=("tap", "vale"), default="tap",
                         help="Linux smoke test network backend")
     parser.add_argument("--bhyve-uefi", type=Path, help="edk2-bhyve firmware for the Linux guest")

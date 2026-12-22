@@ -93,7 +93,7 @@ mapping and S1G geometry checks, LE private-address resolution against
 persisted bonds and ASCS endpoint states. Native scan results now carry beacon
 TSF and age, and the SDIO bridge passed a simulated multi-function card's
 attachment, register and FIFO transfers, interrupt dispatch and detach.
-All 81 desktop Python regressions and 14 companion vm-bhyve regression
+All 84 desktop Python regressions and 14 companion vm-bhyve regression
 scripts passed on the CachyOS build host. VM Center can provision and manage
 standalone jails and select a configured monitor input. FreeBSD VM tests
 covered VNET restart, station SA Query logic, GPT layout restoration, FAT
@@ -131,7 +131,12 @@ The test ISO installed onto a new GPT/UFS virtual disk, installed pkg,
 CA roots, Intel Wi-Fi and Bluetooth firmware without network downloads,
 and booted from its installed EFI partition. The installed bhyve and VMM
 passed nested CachyOS kernel, shared-memory, SMP, VirtIO storage and network
-checks. Installed Debian 13 and Fedora 45 cloud guests also initialized
+checks. A separate installed CachyOS guest booted twice in bhyve, ran Weston
+at 800×600 and 1280×720 and verified keyboard and tablet input through
+VM Center's console and shared display workers. The
+[128 key-to-frame samples](usr.sbin/bsdinstall/desktop/PERFORMANCE.md#installed-cachyos-wayland-guest)
+showed high tail latency with nested software rendering. Installed Debian
+13 and Fedora 45 cloud guests also initialized
 the VirtIO GPU framebuffer and USB tablet, switched queue counts and
 reprogrammed RSS. Both missed some 1 kHz shared-memory deadlines. Tests on
 two virtual NUMA nodes verified physical page placement for pinned, wired

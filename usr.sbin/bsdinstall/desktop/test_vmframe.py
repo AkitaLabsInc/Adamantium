@@ -97,7 +97,6 @@ class FrameTests(unittest.TestCase):
         # The malformed guest cannot cause an oversized host allocation.
         self.publish(4, 4, b"\0" * 64)
         self.frame()
-        span = ((1024 * 1024 - 4096) // 2) & ~63
         with self.region.open("r+b") as file:
             file.seek(16)
             file.write(struct.pack("<Q", 2))

@@ -136,6 +136,12 @@ results required before declaring the workstation production-ready.
   and verify the stored physical device generation before reusing it.
   Independent emulated xHCI PCI functions allow separate tablet and host USB
   controllers, with checked allocation and synchronized port publication.
+- [x] Advertise a 1 ms interrupt interval on the emulated high-speed xHCI
+  tablet, check the negotiated Linux interval and bound absolute coordinates
+  at the edges of the framebuffer.
+- [x] Buffer button transitions and wheel steps across delayed guest polls.
+  Test a drag with 1,000 motion events, overflow retaining the final release
+  and reset discarding stale reports in the FreeBSD tablet regression.
 - [ ] Extend physical USB coverage to bulk streams, precise physical/virtual
   microframe synchronization, physical reset and identity-safe automatic
   reattachment. Validate VR and advanced controller features on real hardware.
@@ -154,6 +160,12 @@ results required before declaring the workstation production-ready.
   cursor and a rate-limited private host-local scanout. Support profile
   selection and automatic firmware/GPU display switching with console
   keyboard and tablet input retained across resolution changes.
+- [x] Skip hidden firmware pixel copies and checksums on the local console
+  during shared viewing. Keep resize messages active and refresh the full
+  image when returning to the same RFB connection.
+- [x] Enforce root and wheel ownership and restrictive scanout modes in
+  the viewer. Verify a non-root wheel viewer can map the display read-only,
+  a non-member cannot read it and the agent socket stays root-only.
 - [x] Isolated optional VirGL OpenGL rendering with DRM/EGL, negotiated
   capsets, explicit contexts, coherent guest backing, bounded resource
   accounting, context/global completion fences, scanout and reset.
@@ -803,9 +815,12 @@ results required before declaring the workstation production-ready.
   the native console client, reconnect after a truncated RFB greeting, check
   wheel console and root-only agent access and use agent reboot and shutdown
   with Debian 13 and Fedora 45 on bhyve.
-- [ ] Exercise GUI guest installation, live resize and further malformed
-  clients. Repeat console and agent lifecycle checks in full CachyOS and
-  Windows installations with compatible VirtIO drivers.
+- [x] Reconnect the VM Center console to the installed CachyOS guest.
+  Verify guest agent identity, vCPU count, reboot and subsequent clean
+  shutdown with the packaged qemu-guest-agent.
+- [ ] Exercise GUI guest installation, live resize without restarting the
+  compositor and further malformed clients. Repeat console and agent
+  lifecycle checks on Windows with compatible VirtIO drivers.
 - [ ] Verify actual NVIDIA/AMD guest encoding and host hardware decoding
   with Sunshine/Moonlight at 1080p/1440p/4K, high refresh rates and supported
   HDR/audio modes. Compare end-to-end input, capture, encode, transport,
@@ -813,12 +828,20 @@ results required before declaring the workstation production-ready.
 - [x] Map the same 16 MiB IVSHMEM BAR through the Linux guest and the
   FreeBSD host device. Exchange probes at 1 kHz under nested KVM. Record
   missed deadlines and completed-probe percentiles in [PERFORMANCE.md](PERFORMANCE.md).
+- [x] Measure 128 ordered key-to-frame round trips through the installed
+  viewer workers, bhyve and a Wayland client. Record raw samples and
+  p50/p95/p99 under nested KVM with software rendering.
 - [ ] Verify frame integrity, reboot and BAR-remap behavior,
   memory headroom and isolation from other guests. Benchmark the latest-frame
   protocol and compare GPU readback/capture/presentation with direct output.
-- [ ] Boot the modern VirtIO GPU in CachyOS. Test compositor
-  output selection, mode changes, cursor, fences, memory exhaustion, resets,
-  automatic viewer switching and shared display input. Exercise GPU BAR
+- [x] Start Weston on the CachyOS VirtIO GPU DRM connector, receive an
+  800×600 Wayland surface, restart the compositor at 1280×720 in the same
+  boot and verify the new dimensions and pixels in the FreeBSD viewer.
+- [x] Send keyboard and absolute tablet input over the firmware console.
+  Verify the composited cursor, guest click coordinates, press and release
+  events and matching Wayland color changes at both resolutions.
+- [ ] Exercise CachyOS GPU fences, memory exhaustion, resets and automatic
+  GUI viewer switching under load. Exercise GPU BAR
   write-combining with supported NVIDIA/AMD hardware and compare actual
   framebuffer and PCIe bandwidth, frame times and reset behavior.
 
@@ -830,7 +853,14 @@ results required before declaring the workstation production-ready.
   GPU framebuffer initialization, emulated xHCI HID tablet and shutdown.
 - [x] Repeat two rounds of queue changes and ICMP exchanges on the CachyOS
   kernel fixture using both direct-enabled TAP and separate VALE rings.
-- [ ] Boot a full CachyOS installation. Verify desktop graphics, input,
+- [x] Install a persistent CachyOS test system from signed packages with a
+  GPT disk, EFI system partition, systemd-boot, ext4 root and linux-cachyos.
+  Boot its installed kernel and userspace in bhyve under KVM.
+- [x] Restore isolated TAP connectivity across bhyve exit and restart in
+  the [CachyOS regression](../../../tools/regression/bsdinstall/README.md#installed-cachyos-wayland-guest).
+  Verify ICMP on each boot, a changed boot ID and the digest of 8 MiB of
+  synced random data on the two-queue VirtIO disk.
+- [ ] Verify interactive desktop installation, games, graphics, input,
   physical USB and audio workloads across the three Linux guests. Verify
   Windows 11 and OpenBSD with compatible guest drivers and firmware settings.
 - [x] Provide the release acceptance manifest and matrix evaluator for CachyOS,

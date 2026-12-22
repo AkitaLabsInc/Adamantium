@@ -3,7 +3,6 @@
 """Probe the installed VM Center client and socket permissions inside FreeBSD."""
 
 import os
-from pathlib import Path
 import socket
 import stat
 import sys
@@ -100,6 +99,8 @@ def main():
     report = vmagent.run_action(VM, "info")
     if not report.get("os", {}).get("id") or len(report.get("vcpus", [])) != 2:
         raise RuntimeError(f"Missing guest OS or CPU information: {report}")
+    if len(sys.argv) == 3 and report["os"]["id"] != sys.argv[2]:
+        raise RuntimeError(f"Expected {sys.argv[2]} guest, received {report['os']['id']}")
     print("Agent", report["version"], report["os"]["id"], mode, flush=True)
     vmagent.run_action(VM, mode)
 

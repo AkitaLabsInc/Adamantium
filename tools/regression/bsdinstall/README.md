@@ -65,6 +65,12 @@ the Linux fixture with vCPUs and memory on the larger domain. Run this test
 only on the isolated host created by the harness. Per-domain page counts
 include unrelated allocations on a busy workstation.
 
+Build `rfb_test` and `usb_tablet_test` in `usr.sbin/bhyve/tests` and add
+`--viewer` to run both native FreeBSD regressions on the installed disk.
+They cover raw and compressed updates, resize and local input-only mode,
+delayed tablet polling, motion coalescing, wheel and button ordering,
+overflow and reset. These binaries travel on the test payload CD.
+
 For the live memory regression, build `tools/regression/vmm/reclaim` and
 the `virtio_balloon_test` target in `usr.sbin/bhyve/tests` in the same
 FreeBSD build environment. Build the Linux image with `BHYVE_BALLOON=1`
@@ -144,6 +150,43 @@ and its dependencies under `--agent-dir DIR` if the service is absent.
 It checks framebuffer reception before and after a truncated RFB greeting,
 socket permissions, guest identity, CPU count and both agent reboot and
 shutdown. Save `serial.log` and the exit status for each run.
+
+## Installed CachyOS Wayland guest
+
+On an x86-64 CachyOS build host, use a normal account with KVM access,
+current pacman sync databases, public keyring and mirror lists. The builder
+needs Bash, fakeroot, bsdtar, QEMU, sfdisk, e2fsprogs, mtools, a C compiler,
+pkg-config, Wayland development files and wayland-protocols. Use a new
+private output directory on a Linux filesystem with 12 GiB free. Package
+downloads require network access on a cache miss. Set `CACHYOS_CACHE` to
+reuse a different directory of package archives.
+
+```sh
+bash tools/regression/bsdinstall/cachyos/make-image.sh /var/tmp/new-cachyos
+python3 -B tools/regression/bsdinstall/guest_console.py \
+    /path/to/disk.qcow2 /var/tmp/new-cachyos/cachyos.raw /path/to/new-desktop-output \
+    --cachyos-desktop --bhyve-uefi /path/to/BHYVE_UEFI.fd \
+    --python-pkg indexinfo.pkg --python-pkg expat.pkg --python-pkg libffi.pkg \
+    --python-pkg mpdecimal.pkg --python-pkg readline.pkg --python-pkg gettext-runtime.pkg \
+    --python-pkg python312.pkg --python-pkg python3.pkg
+```
+
+Use the same outer CPU overrides as the installer regression if needed.
+The builder resolves generic x86-64 packages from cachyos, core and extra,
+checks hashes and signatures and records package names and digests in
+`plan`. It copies the build host's CachyOS release metadata. Installation
+and package hooks run inside a networkless QEMU guest using fresh keyrings.
+Its only writable installation target is the new 6 GiB test disk. Keep this
+disk private. It starts a fixed test service as root and has no interactive
+desktop account. The console harness uses temporary writes for both disks.
+
+On the first boot, check for `CACHY_TABLET 1ms`, the selected VirtIO GPU
+connector, both Weston modes and input responses. After agent reboot check
+for `CACHY_STORAGE_REBOOT`, a second ping exchange, the 128 ordered
+`KEY_FRAME_US` measurements in microseconds and `Guest shutdown verified`.
+The test uses a private TAP with no route to the outside. The viewer worker
+switches back to firmware on the same connection. See the
+[measurement boundaries](../../../usr.sbin/bsdinstall/desktop/PERFORMANCE.md#installed-cachyos-wayland-guest).
 
 On disposable FreeBSD with Python 3 and `e2fsprogs-core` installed, run
 `sudo python3 -B tools/regression/bsdinstall/disk_manager.py` from a

@@ -1,0 +1,16 @@
+[Unit]
+Description=Disposable CachyOS bhyve desktop acceptance
+After=systemd-udev-trigger.service systemd-user-sessions.service
+ConditionVirtualization=bhyve
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/cachyos-accept
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/ttyS0
+TTYReset=no
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target
