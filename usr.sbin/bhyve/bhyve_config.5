@@ -24,7 +24,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd December 21, 2026
+.Dd December 22, 2026
 .Dt BHYVE_CONFIG 5
 .Os
 .Sh NAME
@@ -1120,7 +1120,14 @@ VirtIO Input Interfaces support the following variables:
 .Bl -column "Name" "Format" "Default"
 .It Sy Name Ta Sy Format Ta Sy Default Ta Sy Description
 .It Va path Ta path Ta Ta
-The path of the input event device exposed to the guest
+The path of the input event device exposed to the guest.
+.It Va evdev_serial Ta string Ta Ta
+Require an exact match for the unique identifier returned by
+.Dv EVIOCGUNIQ
+on the opened device before taking exclusive access.
+An empty identifier, a missing device identifier or a mismatch prevents
+guest startup.
+This option does not search for a different event device.
 .El
 .Ss VirtIO Network Interface Settings
 In addition to the network backend settings,

@@ -104,6 +104,7 @@ static const struct config_option config_options[] = {
 	{ "pci.B.S.F.buffer_periods", CONFIG_OPTION_INTEGER },
 
 	{ "pci.B.S.F.serial", CONFIG_OPTION_STRING },
+	{ "pci.B.S.F.evdev_serial", CONFIG_OPTION_STRING },
 	{ "pci.B.S.F.rfb", CONFIG_OPTION_STRING },
 	{ "pci.B.S.F.rfb_mode", CONFIG_OPTION_STRING },
 	{ "pci.B.S.F.fps", CONFIG_OPTION_INTEGER },

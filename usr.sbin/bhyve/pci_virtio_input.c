@@ -671,6 +671,8 @@ pci_vtinput_init(struct pci_devinst *pi, nvlist_t *nvl)
 {
 	struct pci_vtinput_softc *sc;
 	pthread_mutexattr_t mtx_attr;
+	const char *expected;
+	char serial[256] = { 0 };
 	bool mutex_initialized = false;
 	int error, evversion;
 
@@ -699,6 +701,21 @@ pci_vtinput_init(struct pci_devinst *pi, nvlist_t *nvl)
 	error = ioctl(sc->vsc_fd, EVIOCGVERSION, &evversion);
 	if (error < 0) {
 		WPRINTF(("%s: %s is no evdev", __func__, sc->vsc_evdev));
+		goto failed;
+	}
+
+	/*
+	 * Event numbers are reusable. Check the opened descriptor, so that
+	 * a device change between manager validation and open cannot grab
+	 * another controller or the desktop keyboard.
+	 */
+	expected = get_config_value_node(nvl, "evdev_serial");
+	if (expected != NULL && (expected[0] == '\0' ||
+	    ioctl(sc->vsc_fd, EVIOCGUNIQ(sizeof(serial)), serial) < 0 ||
+	    memchr(serial, '\0', sizeof(serial)) == NULL ||
+	    strcmp(serial, expected) != 0)) {
+		WPRINTF(("%s: evdev serial mismatch on %s", __func__,
+		    sc->vsc_evdev));
 		goto failed;
 	}
 
