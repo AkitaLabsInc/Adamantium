@@ -49,7 +49,7 @@ class Guest:
         size = 1 if loader else 12
         for start in range(0, len(data), size):
             self.process.stdin.write(data[start:start + size])
-            time.sleep(0.035)
+            time.sleep(0.065 if loader else 0.035)
 
     def boot(self):
         self.expect(rb"Autoboot in [0-9]+ seconds")
@@ -58,7 +58,15 @@ class Guest:
         self.expect(b"OK ")
         self.send("set console=comconsole", loader=True)
         self.expect(b"OK ")
-        self.send("boot -s", loader=True)
+        for _ in range(3):
+            self.send("set boot_single=YES", loader=True)
+            self.expect(b"OK ")
+            self.send("show boot_single", loader=True)
+            if b"YES" in self.expect(rb"(?s).*?OK ")[0].splitlines():
+                break
+        else:
+            raise RuntimeError("Could not confirm single-user mode")
+        self.send("boot", loader=True)
         self.expect(b"Enter full pathname of shell", 180)
         self.send("")
         self.expect(b"# ")
@@ -138,6 +146,8 @@ def main():
     parser.add_argument("--network", action="store_true", help="cycle an isolated VirtIO link after wake")
     parser.add_argument("--linux-image", type=Path, help="boot a nested linux-smoke guest after wake")
     parser.add_argument("--bhyve-uefi", type=Path, help="matching bhyve UEFI firmware")
+    parser.add_argument("--workspace-python-pkg", type=Path, action="append", default=[],
+                        help="exercise workstation sleep transaction hooks with offline Python packages")
     parser.add_argument("--cycles", type=int, default=3)
     parser.add_argument("--smp", type=int, default=2)
     parser.add_argument("--nvme", action="store_true",
@@ -156,6 +166,8 @@ def main():
         payload = directory / "payload"
         payload.mkdir()
         shutil.copyfile(args.kernel, payload / "kernel")
+        for i, package in enumerate(args.workspace_python_pkg):
+            shutil.copyfile(package, payload / f"pkg{i:03}.pkg")
         if args.veto:
             shutil.copyfile(args.veto, payload / "s3veto.ko")
         if args.linux_image:
@@ -208,13 +220,22 @@ def main():
                     guest.send("reboot")
                     guest.boot()
                     guest.command('test "$(sysctl -n kern.bootfile)" = /boot/s3test/kernel')
-                    if args.veto or args.linux_image:
+                    if args.veto or args.linux_image or args.workspace_python_pkg:
                         guest.command("mount -t cd9660 /dev/cd0 /mnt")
-                    if args.linux_image:
+                    if args.linux_image or args.workspace_python_pkg:
                         # nextboot points the module search path at s3test,
                         # which contains just the replacement kernel.
                         guest.command("sysctl 'kern.module_path=/boot/s3test;/boot/kernel' && "
                                       "kldload -n vmm")
+                    if args.workspace_python_pkg:
+                        guest.command("test -f /root/workstation-iso-test && pkg add -q /mnt/pkg*.pkg")
+                        guest.command("cd /usr/share/bsdinstall/desktop && "
+                                      "hooks() { /usr/local/bin/python3 -B vmsleep.py \"$1\"; }")
+                        guest.command("bhyvectl --vm=sleep-blocker --create && "
+                                      "if hooks preflight >/tmp/busy 2>&1; then false; else "
+                                      "grep -q sleep-blocker /tmp/busy; fi && "
+                                      "bhyvectl --vm=sleep-blocker --destroy")
+                        print("Live VMM context blocked workspace preflight", flush=True)
                     if args.network:
                         guest.command("ifconfig vtnet0 inet 10.0.2.15/24 up && ping -n -o -c 5 10.0.2.2")
                     if args.nvme:
@@ -228,7 +249,15 @@ def main():
                         if args.network:
                             guest.reconnect()
                     for cycle in range(1, args.cycles + 1):
+                        if args.workspace_python_pkg:
+                            guest.command("hooks preflight && test -f /var/run/bhyve-profile/sleep.guard "
+                                          "&& hooks status | grep -q suspending && sync")
                         resumed = guest.sleep_cycle(cycle, bool(args.veto))
+                        if args.workspace_python_pkg:
+                            guest.command("hooks resume && hooks resume && hooks status | grep -q idle && "
+                                          "test ! -e /var/run/bhyve-profile/sleep.guard && "
+                                          "test ! -e /var/db/freebsd-desktop/sleep.json")
+                            print(f"S3 wake {cycle} workspace guard and journal cleanup passed", flush=True)
                         if args.nvme:
                             guest.command(f'printf "NVMe wake {cycle}\\n" > /tmp/s3data/state && sync && '
                                           f'test "$(cat /tmp/s3data/state)" = "NVMe wake {cycle}"')

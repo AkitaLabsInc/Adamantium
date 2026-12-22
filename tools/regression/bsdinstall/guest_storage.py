@@ -76,20 +76,28 @@ exercise() {
     sha256sum proof.* > manifest
     sync -f .
     if test "$media" = "image zvol"; then
-        # Use the same transport, file sizes and cache state on both backends.
-        for depth in 1 8; do
+        # Match transfer sizes and transport. The final two passes measure
+        # the guest page cache separately from direct reads through ZFS.
+        for pass in qd1 qd8 buffered repeat; do
+            direct=1
+            depth=1
+            case "$pass" in
+                qd8) depth=8 ;;
+                buffered|repeat) direct=0 ;;
+            esac
             fio --eta=never --name=read --filename=proof.0.0 --size=8m --rw=randread \
-                --bs=16k --direct=1 --ioengine=libaio --iodepth="$depth" --readonly \
-                --output-format=json --output=/run/"$1-$depth".json
-            python3 - "$1" "$depth" <<'PYFIO'
+                --bs=16k --direct="$direct" --invalidate=0 --randrepeat=1 --ioengine=libaio --iodepth="$depth" --readonly \
+                --output-format=json --output=/run/"$1-$pass".json
+            python3 - "$1" "$pass" <<'PYFIO'
 import json, sys
-backend, depth = sys.argv[1:]
-with open(f'/run/{backend}-{depth}.json') as f:
+backend, phase = sys.argv[1:]
+with open(f'/run/{backend}-{phase}.json') as f:
     job = json.load(f)['jobs'][0]
 reads = job['read']
-assert not job['error'] and reads['io_bytes'] == 8 * 1024 * 1024
+if job['error'] or reads['io_bytes'] != 8 * 1024 * 1024:
+    raise SystemExit('incomplete read workload')
 p = reads['clat_ns']['percentile']
-print('STORAGE_READ', backend, depth, reads['iops'], p['50.000000'], p['95.000000'], p['99.000000'])
+print('STORAGE_READ', backend, phase, reads['iops'], p['50.000000'], p['95.000000'], p['99.000000'])
 PYFIO
         done
         dev=$(disk_for "$1")
@@ -236,6 +244,15 @@ for phase in write recover; do
             test "$cut" = yes
             grep -aq "^STORAGE_FIO_PASS $mode" "$phase.log"
             grep -aq "^STORAGE_RESET_PASS $mode" "$phase.log"
+            if [ "$media" = "image zvol" ]; then
+                for pass in qd1 qd8 buffered repeat; do
+                    grep -aq "^STORAGE_READ $mode $pass " "$phase.log"
+                done
+                grep -aq "^STORAGE_DISCARD $mode [0-9]" "$phase.log"
+                if grep -aq "^STORAGE_DISCARD $mode [1-9]" "$phase.log"; then
+                    grep -aq "^STORAGE_TRIM_PASS $mode" "$phase.log"
+                fi
+            fi
         else
             grep -aq "^STORAGE_RECOVERY_PASS $mode" "$phase.log"
         fi

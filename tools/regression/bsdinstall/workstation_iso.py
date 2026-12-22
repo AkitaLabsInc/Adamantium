@@ -54,6 +54,13 @@ def payload(args):
     if args.linux_image:
         shutil.copyfile(args.linux_image, directory / "linux.raw")
         shutil.copyfile(args.bhyve_uefi, directory / "BHYVE_UEFI.fd")
+    if args.performance:
+        for path in ("tools/regression/vmm/tap/tap_test", "tools/regression/vmm/amdvi/amdvi_test",
+                     "usr.sbin/bhyve/tests/virtio_pci_test", "tools/regression/net80211/he/he_test",
+                     "tools/regression/net80211/sdio/sdio_test.ko"):
+            shutil.copyfile(obj / path, directory / Path(path).name)
+        for script in ("amdvi/coverage.sh", "tap/manager.sh"):
+            shutil.copyfile(ROOT / "tools/regression/vmm" / script, directory / Path(script).name)
     if args.numa:
         shutil.copyfile(ROOT / "tools/regression/vmm/numa/placement.sh", directory / "placement.sh")
     if args.viewer:
@@ -112,11 +119,22 @@ class Console:
         for line in ("set console=comconsole", "set bsdinstall.multicons_disable=YES"):
             self.send(line, loader=True)
             self.expect(rb"OK ")
+        if not install:
+            # A lost '-' in boot -s can silently boot to a login prompt.
+            # Set the loader variable separately and confirm the round trip.
+            for attempt in range(3):
+                self.send("set boot_single=YES", loader=True)
+                self.expect(rb"OK ")
+                self.send("show boot_single", loader=True)
+                if b"YES" in self.expect(rb"(?s).*?OK ")[0].splitlines():
+                    break
+            else:
+                raise RuntimeError("Could not confirm single-user mode in the loader")
         # A busy OVMF serial console can lose a character. Only retry a
         # rejected command after the loader explicitly returns to its prompt.
         target = rb"Console type \[vt100\]:" if install else rb"Enter full pathname of shell"
         for attempt in range(3):
-            self.send("boot" if install else "boot -s", loader=True)
+            self.send("boot", loader=True)
             if self.expect(target + rb"|unknown command[\r\n]+OK ", 180)[0].startswith(b"unknown"):
                 continue
             break
@@ -177,8 +195,16 @@ def check_system(c, roam_round_trips, viewer=False):
     print("VNET restart and GPT restore passed", flush=True)
 
 
-def check_linux(c, network, balloon, numa):
+def check_linux(c, network, balloon, numa, performance=False):
     c.command("kldload -n vmm && cp /mnt/linux.raw /tmp/linux.raw && truncate -s 4m /tmp/scratch.raw")
+    if performance:
+        c.command("install -m 0555 /mnt/tap_test /mnt/amdvi_test /mnt/virtio_pci_test /mnt/he_test /tmp/ && "
+                  "/tmp/amdvi_test && /tmp/virtio_pci_test && /tmp/he_test && kldload /mnt/sdio_test.ko && "
+                  "kldunload sdio_test")
+        c.command("ifconfig tap10 create && ifconfig tap10 inet 192.0.2.1/24 up && "
+                  "/tmp/tap_test && ifconfig tap10 destroy")
+        c.command("sh /mnt/coverage.sh && sh /mnt/manager.sh")
+        print("AMD-Vi, CPU mappings, TAP prefix, batching, MLO and simulated Morse SDIO passed", flush=True)
     placement = ""
     if numa:
         c.command("sh /mnt/placement.sh")
@@ -192,6 +218,8 @@ def check_linux(c, network, balloon, numa):
     else:
         backend = "tap0,modern=true,queues=2,rx_direct=true"
         detach = ""
+    if performance:
+        backend += ",adaptive_batch=true"
     device = ""
     markers = [b"BHYVE_LINUX_MQ_PASS"]
     if balloon:
@@ -256,7 +284,7 @@ def run(args, install):
             else:
                 check_system(console, args.roam_round_trips, args.viewer)
                 if args.linux_image:
-                    check_linux(console, args.network, args.balloon, args.numa)
+                    check_linux(console, args.network, args.balloon, args.numa, args.performance)
             console.send("sync; halt -p")
             if process.wait(timeout=60):
                 raise RuntimeError("QEMU exited abnormally")
@@ -279,6 +307,8 @@ def main():
                         help="verify guest memory reports using a BHYVE_BALLOON=1 Linux image")
     parser.add_argument("--viewer", action="store_true",
                         help="run the FreeBSD bhyve RFB and USB tablet regressions")
+    parser.add_argument("--performance", action="store_true",
+                        help="verify DMA mappings, adaptive batching, TAP steering and radio drivers")
     parser.add_argument("--network", choices=("tap", "vale"), default="tap",
                         help="Linux smoke test network backend")
     parser.add_argument("--bhyve-uefi", type=Path, help="edk2-bhyve firmware for the Linux guest")
@@ -288,6 +318,8 @@ def main():
     args = parser.parse_args()
     if bool(args.linux_image) != bool(args.bhyve_uefi):
         parser.error("Use --linux-image and --bhyve-uefi together")
+    if args.performance and not args.linux_image:
+        parser.error("--performance requires --linux-image")
     if args.network == "vale" and not args.linux_image:
         parser.error("VALE requires --linux-image")
     if args.balloon and not args.linux_image:

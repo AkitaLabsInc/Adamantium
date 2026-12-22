@@ -35,11 +35,41 @@ else
 fi
 udevadm settle
 test -c /dev/virtio-ports/org.qemu.guest_agent.0
+if test -f /mnt/seed/dual-xhci; then
+    driver=/sys/bus/pci/drivers/xhci_hcd
+    primary=0000:00:04.0
+    spare=0000:00:09.0
+    test -L "$driver/$primary"
+    test -L "$driver/$spare"
+    events() {
+        find "$(readlink -f "$driver/$1")" -name 'event[0-9]*' -type d | sort
+    }
+    baseline=$(events "$primary")
+    test -n "$baseline"
+    for pass in 1 2 3; do
+        test -n "$(events "$spare")"
+        echo "$spare" >"$driver/unbind"
+        test ! -e "$driver/$spare"
+        test "$(events "$primary")" = "$baseline"
+        echo "$spare" >"$driver/bind"
+        udevadm settle
+        for tick in {1..40}; do
+            if test -n "$(events "$spare")"; then break; fi
+            sleep 0.25
+        done
+        test -n "$(events "$spare")"
+        test "$(events "$primary")" = "$baseline"
+    done
+    echo XHCI_REBIND_PASS
+fi
 sleep 1
 if ! systemctl is-active --quiet "$unit"; then
     journalctl --no-pager -u "$unit" -n 12
     echo AGENT_FAILURE service failed
     exit 1
+fi
+if test -f /mnt/seed/tap_latency.py; then
+    python3 -IB /mnt/seed/tap_latency.py client
 fi
 echo AGENT_READY "$unit"
 """
@@ -60,7 +90,9 @@ else
     marker=AGENT
     ifconfig tap0 up
     set -- -m 1536M -s 7,ahci-cd,/tmp/seed.iso
+    if [ -f /mnt/dual-xhci ]; then set -- "$@" -s 4,xhci,tablet -s 9,xhci,tablet; fi
 fi
+base_net=tap0,modern=true,mac=02:00:00:00:02:02
 sysctl net.link.tap.up_on_open=1
 name=desktop-probe
 dir=/var/run/bhyve-view/$name
@@ -69,18 +101,30 @@ mkdir -m 0750 "$dir"
 cd "$dir"
 printf 'vm=%s\nphase=running\nagent=managed\n' "$name" >state
 for mode in reboot shutdown; do
-    if [ "$marker" = CACHY ]; then
+    net=$base_net
+    if [ -f /mnt/performance ]; then
+        net=$net,queues=2,rx_direct=true,adaptive_batch=true
+    fi
+    if [ "$marker" = CACHY ] || [ -f /mnt/tap_latency.py ]; then
         # On last close, an ordinary TAP loses its IP addresses and routes.
         ifconfig tap0 inet 192.0.2.1/24 up
         ifconfig tap0 inet | grep -F 'inet 192.0.2.1 '
-    else
-        cp /mnt/$mode.iso /tmp/seed.iso
+    fi
+    if [ "$marker" = AGENT ]; then cp /mnt/$mode.iso /tmp/seed.iso; fi
+    if [ -f /mnt/tap_latency.py ]; then
+        if [ "$mode" = reboot ]; then
+            net=$base_net,rx_direct=true
+            if [ -f /mnt/fixed-two ]; then net=$net,queues=2; fi
+        fi
+        echo "TAP timing $net"
+        /usr/local/bin/python3 -IB /mnt/tap_latency.py server &
+        echo_pid=$!
     fi
     (
         rc=0
         bhyve -c 2 -AHP -s 0,hostbridge -s 1,lpc "$@" \
             -s 2,virtio-blk,/dev/vtbd1,modern=true,num_queues=2 \
-            -s 5,virtio-net,tap0,modern=true,mac=02:00:00:00:02:02 \
+            -s 5,virtio-net,"$net" \
             -o pci.0.6.0.device=virtio-console -o pci.0.6.0.modern=true \
             -o pci.0.6.0.port.1.name=org.qemu.guest_agent.0 \
             -o pci.0.6.0.port.1.path=$dir/agent.sock -o pci.0.6.0.port.1.mode=0600 \
@@ -93,14 +137,39 @@ for mode in reboot shutdown; do
         nc -d 127.0.0.1 3031 >$mode.log && exit 0
         sleep 0.2
     done) &
-    trap 'tail -c 620 "$mode.bhyve"; tail -c 3500 "$mode.log"' EXIT
+    trap 'tail -c 620 "$mode.bhyve"; tail -c 10000 "$mode.log"' EXIT
     /usr/local/bin/python3 -IB /mnt/console_probe.py console
     for tick in $(jot 240); do
         if [ -s "$mode.exit" ] || grep -aq "^${marker}_FAILURE" "$mode.log"; then exit 1; fi
         if grep -aq "^${marker}_READY" "$mode.log"; then break; fi
+        if [ $((tick % 30)) -eq 0 ]; then
+            echo "Waiting for $marker during $mode at $tick seconds"
+            tail -c 400 "$mode.log"
+        fi
         sleep 1
     done
     grep -a "^${marker}_READY" "$mode.log"
+    if [ -f /mnt/tap_latency.py ]; then
+        wait "$echo_pid"
+        grep -a '^TAP_RTT_NS continuous 512 ' "$mode.log"
+        grep -a '^TAP_RTT_NS idle 512 ' "$mode.log"
+    fi
+    if [ -f /mnt/dual-xhci ]; then grep -a '^XHCI_REBIND_PASS' "$mode.log"; fi
+    if [ -f /mnt/performance ]; then
+        bhyvectl --vm="$name" --get-page-sizes >"$mode.ram"
+        cat "$mode.ram"
+        awk -F= -v role="$marker" '
+            /^ram_.*_bytes=/ { sum += $2; n++ }
+            /^ram_unmapped_bytes=/ { absent = $2 }
+            END { exit !(n == 4 && sum == (role == "CACHY" ? 2048 : 1536) * 1048576 && absent < sum) }
+        ' "$mode.ram"
+        for cpu in 0 1; do
+            bhyvectl --vm="$name" --cpu="$cpu" --get-stats >"$mode.$cpu.stats"
+            echo "vcpu $cpu"
+            grep '^vlapic hardware post requests' "$mode.$cpu.stats"
+            grep '^vlapic fallback IPI requests' "$mode.$cpu.stats"
+        done
+    fi
     if [ "$marker" = CACHY ]; then
         /usr/local/bin/python3 -IB /mnt/display_probe.py "$mode"
         for tick in $(jot 30); do
@@ -140,8 +209,32 @@ def main():
                        help="test the installed system from cachyos/make-image.sh instead of cloud-init")
     parser.add_argument("--python-pkg", type=Path, action="append", default=[],
                         help="offline FreeBSD Python package in dependency order")
+    parser.add_argument("--performance", action="store_true",
+                        help="exercise adaptive multiqueue TAP and verify memory and vLAPIC counters")
+    parser.add_argument("--dual-xhci", action="store_true",
+                        help="cycle a second tablet controller in the disposable cloud guest")
+    parser.add_argument("--tap-latency", action="store_true",
+                        help="compare single-queue direct TAP with adaptive multiqueue in a cloud guest")
+    parser.add_argument("--fixed-two", action="store_true",
+                        help="use two queues for the fixed TAP baseline to isolate batching")
     args = parser.parse_args()
+    if args.fixed_two and not args.tap_latency:
+        parser.error("--fixed-two requires --tap-latency")
+    if args.tap_latency and (args.cachyos_desktop or not args.performance):
+        parser.error("--tap-latency needs the cloud-init probe and --performance")
+    if args.dual_xhci and args.cachyos_desktop:
+        parser.error("--dual-xhci needs the cloud-init probe")
     seed, payload = nested_guest.prepare(parser, args, HOST)
+    if args.fixed_two:
+        (payload / "fixed-two").touch()
+    if args.tap_latency:
+        for target in (seed, payload):
+            shutil.copyfile(Path(__file__).with_name("tap_latency.py"), target / "tap_latency.py")
+    if args.dual_xhci:
+        (seed / "dual-xhci").touch()
+        (payload / "dual-xhci").touch()
+    if args.performance:
+        (payload / "performance").touch()
     shutil.copyfile(Path(__file__).with_name("console_probe.py"), payload / "console_probe.py")
     for i, package in enumerate(args.python_pkg):
         shutil.copyfile(package, payload / f"pkg{i:03}.pkg")
