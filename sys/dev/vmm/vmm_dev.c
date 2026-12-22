@@ -118,6 +118,8 @@ SYSCTL_UINT(_hw_vmm, OID_AUTO, mem_reclaim, CTLFLAG_RD,
     SYSCTL_NULL_UINT_PTR, 1, "VMM supports reclamation of unused guest RAM");
 SYSCTL_UINT(_hw_vmm, OID_AUTO, balloon_ctl, CTLFLAG_RD,
     SYSCTL_NULL_UINT_PTR, 1, "VMM supports live balloon control and counters");
+SYSCTL_UINT(_hw_vmm, OID_AUTO, balloon_stats, CTLFLAG_RD,
+    SYSCTL_NULL_UINT_PTR, 1, "VMM supports guest memory statistics and conditional balloon updates");
 
 static void devmem_destroy(void *arg);
 static int devmem_create_cdev(struct vmmdev_softc *sc, int id, char *devmem);
@@ -424,6 +426,7 @@ static const struct vmmdev_ioctl vmmdev_ioctls[] = {
 	    VMMDEV_IOCTL_XLOCK_MEMSEGS | VMMDEV_IOCTL_LOCK_ALL_VCPUS),
 	VMMDEV_IOCTL(VM_RECLAIM_MEM, VMMDEV_IOCTL_SLOCK_MEMSEGS),
 	VMMDEV_IOCTL(VM_BALLOON_CTL, VMMDEV_IOCTL_XLOCK_MEMSEGS),
+	VMMDEV_IOCTL(VM_BALLOON_STATS, VMMDEV_IOCTL_XLOCK_MEMSEGS),
 	VMMDEV_IOCTL(VM_REINIT,
 	    VMMDEV_IOCTL_XLOCK_MEMSEGS | VMMDEV_IOCTL_LOCK_ALL_VCPUS |
 	    VMMDEV_IOCTL_REINIT),
@@ -607,6 +610,9 @@ vmmdev_ioctl(struct cdev *cdev, u_long cmd, caddr_t data, int fflag,
 		break;
 	case VM_BALLOON_CTL:
 		error = vm_balloon_ctl(sc->vm, (struct vm_balloon_state *)data);
+		break;
+	case VM_BALLOON_STATS:
+		error = vm_balloon_stats(sc->vm, (struct vm_balloon_stats *)data);
 		break;
 #ifdef __amd64__
 #ifdef COMPAT_FREEBSD12

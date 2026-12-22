@@ -48,6 +48,13 @@ Use `--network vale` to run the same test with two independently scheduled
 netmap rings and a TAP peer attached to the virtual switch. The default
 uses one TAP descriptor for the two guest queue pairs.
 
+For the live memory regression, build `tools/regression/vmm/reclaim` and
+the `virtio_balloon_test` target in `usr.sbin/bhyve/tests` in the same
+FreeBSD build environment. Build the Linux image with `BHYVE_BALLOON=1`
+and add `--balloon` to the installer command. This runs the parser and VMM
+reclamation tests, then requires live guest statistics, a conditional
+32 MiB target change, rejection of the reused sample and a return to zero.
+
 ## Testing VNET separately
 
 To run only the VNET regression on a disposable FreeBSD system, leave

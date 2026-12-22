@@ -130,4 +130,30 @@ struct vm_remote_memmap {
 };
 #define	VM_MAP_REMOTE_MEM	_IOW('v', 120, struct vm_remote_memmap)
 
+/*
+ * Guest statistics are advisory. UINT64_MAX means the guest did not
+ * supply that field. The host stamps each report with its own ID and age.
+ * Keep the original VM_BALLOON_CTL ioctl usable by existing consumers.
+ */
+struct vm_balloon_stats {
+	uint32_t operation;
+#define	VM_BALLOON_STATS_GET	0
+#define	VM_BALLOON_STATS_REPORT	1
+#define	VM_BALLOON_STATS_CLEAR	2
+#define	VM_BALLOON_STATS_ADJUST	3
+	uint32_t reserved;
+	uint64_t sample;
+	uint64_t age_ms;
+	uint64_t capacity;
+	uint64_t target;
+	uint64_t actual;
+	uint64_t total;
+	uint64_t available;
+	uint64_t free_bytes;
+	uint64_t swap_out;
+	uint64_t oom_kills;
+	uint64_t alloc_stalls;
+};
+#define	VM_BALLOON_STATS	_IOWR('v', 121, struct vm_balloon_stats)
+
 #endif /* _DEV_VMM_DEV_H_ */

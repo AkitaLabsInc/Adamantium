@@ -45,6 +45,7 @@ struct vm_guest_paging;
 struct vm_mem_reclaim;
 struct vm_remote_memmap;
 struct vm_balloon_state;
+struct vm_balloon_stats;
 struct vm_object;
 struct vmspace;
 
@@ -78,6 +79,15 @@ struct vm_mem {
 	uint64_t		mem_balloon_actual;
 	uint64_t		mem_balloon_discarded;
 	uint64_t		mem_balloon_resident;
+	uint64_t		mem_balloon_capacity;
+	uint64_t		mem_balloon_sample;
+	sbintime_t		mem_balloon_time;
+	uint64_t		mem_guest_total;
+	uint64_t		mem_guest_available;
+	uint64_t		mem_guest_free;
+	uint64_t		mem_guest_swap_out;
+	uint64_t		mem_guest_oom_kills;
+	uint64_t		mem_guest_alloc_stalls;
 };
 
 int	vm_mem_init(struct vm_mem *mem, vm_offset_t lo, vm_offset_t hi);
@@ -103,6 +113,7 @@ int vm_map_remote_mem(struct vm *, struct thread *, const struct vm_remote_memma
 int vm_unmap_user_mem(struct vm *vm, vm_paddr_t gpa, size_t len);
 int vm_reclaim_mem(struct vm *vm, struct vm_mem_reclaim *reclaim);
 int vm_balloon_ctl(struct vm *vm, struct vm_balloon_state *state);
+int vm_balloon_stats(struct vm *vm, struct vm_balloon_stats *stats);
 int vm_alloc_memseg(struct vm *vm, int ident, size_t len, bool sysmem,
     struct domainset *obj_domainset);
 void vm_free_memseg(struct vm *vm, int ident);

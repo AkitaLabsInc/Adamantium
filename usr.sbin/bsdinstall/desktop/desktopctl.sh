@@ -19,7 +19,7 @@ root_required()
 
 usage()
 {
-	fail 'usage: desktopctl monitor identify iicN|monitor VM status,host,guest|jail start name|jail stop name jid|status|status-json|devices|radios|wifi status|wifi nearby interface|wifi saved interface|wifi join interface|wifi connect interface|wifi forget interface|wifi capabilities interface|wifi scan interface|wifi scan6 interface|wifi reconnect interface|wifi recover interface|ble-status node|ble-link node handle|ble-scan node [auto|legacy|extended|coded [interval window [duplicates]]]|vm-cache|audio|audio-stats|audio-latency [auto|frames]|graphics|updates|upgrade|sleep [--guests]|hibernate [--guests]|hibernate-storage [provider|off]|hibernate-test sector|image|sleep-status|sleep-recover|wake-report|wake-recover|vm profile|vm-start profile|vm-check profile|vm-log profile|vm-recover vm-name|vm-agent vm-name action'
+	fail 'usage: desktopctl monitor identify iicN|monitor VM status,host,guest|jail start name|jail stop name jid|status|status-json|devices|radios|wifi status|wifi nearby interface|wifi saved interface|wifi join interface|wifi connect interface|wifi forget interface|wifi capabilities interface|wifi scan interface|wifi scan6 interface|wifi reconnect interface|wifi recover interface|ble-status node|ble-link node handle|ble-scan node [auto|legacy|extended|coded [interval window [duplicates]]]|vm-cache|vm-pressure check,preview,run|audio|audio-stats|audio-latency [auto|frames]|graphics|updates|upgrade|sleep [--guests]|hibernate [--guests]|hibernate-storage [provider|off]|hibernate-test sector|image|sleep-status|sleep-recover|wake-report|wake-recover|vm profile|vm-start profile|vm-check profile|vm-log profile|vm-recover vm-name|vm-agent vm-name action'
 }
 
 known_wlan()
@@ -128,6 +128,12 @@ vm-cache)
 	[ "$#" -eq 1 ] || usage
 	[ -x /usr/local/sbin/vmcache ] || fail 'install the bhyve vmcache example'
 	exec /usr/local/sbin/vmcache status
+	;;
+vm-pressure)
+	[ "$#" -eq 2 ] || usage
+	case "$2" in check|preview|run) ;; *) usage ;; esac
+	root_required
+	exec /usr/local/libexec/freebsd-desktop/vmpressure.py "$2"
 	;;
 radios)
 	wifi_status

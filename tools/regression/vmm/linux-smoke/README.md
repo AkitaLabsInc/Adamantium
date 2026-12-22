@@ -42,6 +42,13 @@ after each change. Require `BHYVE_LINUX_MQ_PASS` in addition to the boot
 marker when testing that configuration. The [workstation installer
 regression](../../bsdinstall/README.md) automates both checks.
 
+Build with `BHYVE_BALLOON=1 sh make-image.sh /tmp/bhyve-balloon-test`
+to include the Linux balloon driver. Attach
+`-s 5,virtio-balloon,balloon_size=0,page_reporting=true` to the unwired VM.
+The image prints `BHYVE_LINUX_BALLOON_READY` and waits 20 seconds before
+poweroff. The installer regression's `--balloon` option uses that interval
+to test guest reports and live target changes.
+
 For a nested KVM test of FreeBSD on Intel, retain VPID and INVVPID and disable
 the outer VMX APIC virtualization features if KVM cannot emulate nested entry.
 The local successful QEMU configuration used

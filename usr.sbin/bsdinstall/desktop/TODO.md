@@ -246,9 +246,15 @@ results required before declaring the workstation production-ready.
   discarded and resident-page reclamation counters through bhyvectl, the
   vm-bhyve CLI and the Plasma live memory action. Reject PPT assignment and
   new wired RAM while a balloon is enabled.
-- [ ] Integrate guest pressure and OOM feedback into automatic host-wide
-  balloon policies. Measure fully booted Linux guest page reporting and
-  memory pressure under concurrent workloads.
+- [x] Integrate VirtIO guest statistics, swap, stall and OOM feedback into
+  an opt-in host-wide balloon service with a shared adjustment budget,
+  free-page and ARC accounting, per-guest limits, override detection and
+  conditional targets. Display driver readings through vm-bhyve and Plasma.
+  On a disposable FreeBSD host, verify CachyOS guest reports, stale sample
+  rejection, 32 MiB inflation, deflation and automatic control with a forced
+  reserve deficit followed by a manual override.
+- [ ] Measure fully booted Linux guest page reporting and memory pressure
+  under concurrent workloads, including actual swapping and OOM recovery.
 - [ ] Compare ZFS ARC pressure, guest cache behavior, zvol and image I/O,
   discard, crash consistency, queue depth, and host responsiveness under
   multi-VM workloads. Determine defaults from benchmark results.

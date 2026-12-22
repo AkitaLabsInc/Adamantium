@@ -258,6 +258,7 @@ install -d -m 0755 "$target/etc/bhyve/monitors"
 install -m 0444 "$assets/rfbclient.py" "$localbase/libexec/freebsd-desktop/rfbclient.py"
 install -m 0444 "$assets/sharedframe.py" "$localbase/libexec/freebsd-desktop/sharedframe.py"
 install -m 0555 "$assets/vmagent.py" "$localbase/libexec/freebsd-desktop/vmagent.py"
+install -m 0555 "$assets/vmpressure.py" "$localbase/libexec/freebsd-desktop/vmpressure.py"
 install -m 0555 "$assets/vmsleep.py" "$localbase/libexec/freebsd-desktop/vmsleep.py"
 install -m 0555 "$assets/hoststate.py" "$localbase/libexec/freebsd-desktop/hoststate"
 install -m 0555 "$assets/desktop-admin.py" "$localbase/libexec/freebsd-desktop/desktop-admin"
@@ -278,6 +279,7 @@ fi
 install -m 0444 "$assets/org.freebsd.desktop.policy" "$localbase/share/polkit-1/actions/org.freebsd.desktop.policy"
 install -m 0555 "$assets/session.sh" "$localbase/libexec/freebsd-desktop/session"
 install -m 0555 "$assets/desktop-sleep.sh" "$localbase/etc/rc.d/desktop_sleep"
+install -m 0555 "$assets/desktop-pressure.sh" "$localbase/etc/rc.d/desktop_pressure"
 for entry in disks bluetooth gaming vmcenter updates communications host-settings; do
 	install -m 0644 "$assets/$entry.desktop" "$localbase/share/applications/freebsd-$entry.desktop"
 done

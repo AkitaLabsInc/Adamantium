@@ -21,6 +21,7 @@ DESKTOP=	desktop/setup.sh \
 		desktop/desktop-net.sh \
 		desktop/meshtastic.sh \
 		desktop/desktop-sleep.sh \
+		desktop/desktop-pressure.sh \
 		desktop/session.sh \
 		desktop/linuxbox.py \
 		desktop/linuxbox-create.sh \
@@ -31,6 +32,7 @@ DESKTOP=	desktop/setup.sh \
 		desktop/rfbclient.py \
 		desktop/sharedframe.py \
 		desktop/vmagent.py \
+		desktop/vmpressure.py \
 		desktop/vmsleep.py \
 		desktop/hoststate.py \
 		desktop/hostsettings.py \

@@ -53,6 +53,8 @@ main(void)
 	char name[64];
 	uint8_t *ram, *external;
 	struct vm_balloon_state balloon;
+	struct vm_balloon_stats stats;
+	uint64_t sample;
 	size_t pagesize, size, discarded, resident;
 	int fd;
 
@@ -68,6 +70,30 @@ main(void)
 	    .target = pagesize };
 	check(vm_balloon_ctl(ctx, &balloon) == 0 && balloon.enabled &&
 	    balloon.target == pagesize, "initialize live balloon");
+	stats = (struct vm_balloon_stats){ .operation = VM_BALLOON_STATS_GET };
+	check(vm_balloon_stats(ctx, &stats) < 0 && errno == ENOENT, "no initial report");
+	stats.operation = VM_BALLOON_STATS_REPORT;
+	stats.available = pagesize;
+	stats.total = size;
+	stats.oom_kills = 4;
+	check(vm_balloon_stats(ctx, &stats) == 0, "report guest pressure");
+	stats = (struct vm_balloon_stats){ .operation = VM_BALLOON_STATS_GET };
+	check(vm_balloon_stats(ctx, &stats) == 0 && stats.available == pagesize &&
+	    stats.capacity == size && stats.oom_kills == 4 && stats.sample != 0,
+	    "read memory report under Capsicum");
+	sample = stats.sample;
+	stats.operation = VM_BALLOON_STATS_ADJUST;
+	stats.target = size;
+	check(vm_balloon_stats(ctx, &stats) < 0 && errno == EINVAL,
+	    "reject conditional inflation beyond VM limit");
+	stats.target = 0;
+	check(vm_balloon_stats(ctx, &stats) == 0, "conditional deflation");
+	check(vm_balloon_stats(ctx, &stats) < 0 && errno == ESTALE, "reject duplicate adjustment");
+	stats.operation = VM_BALLOON_STATS_REPORT;
+	check(vm_balloon_stats(ctx, &stats) == 0, "publish next report");
+	stats.operation = VM_BALLOON_STATS_GET;
+	check(vm_balloon_stats(ctx, &stats) == 0 && stats.sample != sample &&
+	    stats.target == 0, "distinct guest reports");
 #ifdef __amd64__
 	check(vm_assign_pptdev(ctx, 255, 31, 7) == -1 && errno == EBUSY,
 	    "reject PCI assignment to balloon-enabled guest before selecting a device");
@@ -80,6 +106,9 @@ main(void)
 	balloon.target = 2 * pagesize;
 	check(vm_balloon_ctl(ctx, &balloon) == 0 && balloon.target == 2 * pagesize,
 	    "change live balloon target");
+	stats.operation = VM_BALLOON_STATS_ADJUST;
+	check(vm_balloon_stats(ctx, &stats) < 0 && errno == ESTALE, "manual override wins");
+	puts("VMM guest pressure reporting and conditional target updates passed");
 	balloon.operation = VM_BALLOON_SET_ACTUAL;
 	balloon.actual = pagesize;
 	check(vm_balloon_ctl(ctx, &balloon) == 0 && balloon.actual == pagesize,

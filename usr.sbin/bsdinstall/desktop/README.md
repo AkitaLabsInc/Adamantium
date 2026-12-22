@@ -286,6 +286,59 @@ The status includes the requested and guest-reported inflation and cumulative
 discarded bytes and resident pages reclaimed by the kernel. Guest response
 depends on the driver and workload.
 
+### Automatic guest memory management
+
+On a kernel with `hw.vmm.balloon_stats`, `bhyvectl --vm=fedora-dev --get-balloon`
+and `vm desktop balloon fedora-dev` also show driver statistics when available.
+The Plasma live memory dialog displays available memory, report age, swap
+activity, allocation stalls and OOM kills. These counters come from the guest.
+FreeBSD supplies the capacity, report identifier and age.
+
+The workstation installer includes a disabled-by-default service for
+**unwired guests**. Leave the gaming VM wired for dedicated PCI devices.
+To opt in, create `/etc/bhyve/balloon.json` as root. Use a root-owned file
+and directory without group or other write access. The example values
+are starting points for testing, in MiB.
+
+```json
+{
+  "reserve_mib": 2048,
+  "step_mib": 64,
+  "guests": {
+    "fedora-dev": {"floor_mib": 768, "limit_mib": 512},
+    "debian": {"floor_mib": 384, "limit_mib": 256}
+  }
+}
+```
+
+```sh
+sudo desktopctl vm-pressure check
+sudo desktopctl vm-pressure preview
+sudo service desktop_pressure onestart
+sudo service desktop_pressure onestop
+```
+
+Preview estimates one change from current readings. Use `sudo desktopctl
+vm-pressure run` for a foreground trial, or enable startup with
+`sudo sysrc desktop_pressure_enable=YES` and `sudo service desktop_pressure start`.
+The service logs changes via syslog. Restart it after editing the policy.
+
+- The service samples every five seconds. Host headroom includes free and
+  inactive pages above the page daemon's target and evictable ZFS ARC above
+  its minimum. This estimate does not relax VM startup admission.
+- Below the host reserve, reclaim at most one step across all guests per
+  interval, after two fresh reports with stable pressure counters. Leave
+  the guest's available-memory floor plus one step of margin. Inflation is
+  capped at the smaller of its limit and half the configured guest RAM.
+- Return memory when host surplus reaches two steps. A guest below its floor
+  or with changed swap-out, stall or OOM counters takes priority for memory
+  return and gets a minute without further inflation.
+- The service skips missing and stale reports. The kernel rejects decisions
+  based on superseded samples. A change to the expected target detected
+  during monitoring pauses automation for that VM until service restart.
+  Stopping the service leaves current targets in place. Use the manual
+  balloon action above to return them to zero.
+
 For NVMe/ZFS storage, use a dedicated dataset or zvol per guest and keep guest
 UEFI variables with that guest. Keep ZFS sync semantics and guest flushes
 intact. Compare `primarycache=metadata` against the default for a guest disk

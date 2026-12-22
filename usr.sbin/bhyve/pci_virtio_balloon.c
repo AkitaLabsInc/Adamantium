@@ -35,14 +35,18 @@
 #define BALLOON_PAGESHIFT	12
 #define BALLOON_PAGESIZE		(1U << BALLOON_PAGESHIFT)
 #define BALLOON_F_MUST_TELL_HOST	(1ULL << 0)
+#define BALLOON_F_STATS_VQ	(1ULL << 1)
 #define BALLOON_F_DEFLATE_ON_OOM	(1ULL << 2)
 #define BALLOON_F_PAGE_POISON	(1ULL << 4)
 #define BALLOON_F_REPORTING	(1ULL << 5)
 #define BALLOON_INFLATE		0
 #define BALLOON_DEFLATE		1
+#define BALLOON_STATS		2
 /* Linux PCI places enabled optional queues consecutively. */
-#define BALLOON_REPORT_LINUX	2
+#define BALLOON_REPORT_WITH_STATS	3
 #define BALLOON_REPORT_SPEC	4
+#define BALLOON_STAT_SIZE	10	/* packed le16 tag + le64 value */
+#define BALLOON_MAX_STATS	128
 #define BALLOON_QUEUES		5
 #define BALLOON_RING		128
 #define BALLOON_MAX_PFNS	1024
@@ -74,10 +78,13 @@ struct pci_balloon_softc {
 	struct balloon_config config;
 	uint32_t target;
 	unsigned int pending;
+	uint16_t stats_idx;
+	bool stats_held;
 };
 
 static uint32_t balloon_target;
 static bool balloon_reporting;
+static bool balloon_stats;
 
 bool
 pci_virtio_balloon_configure(size_t memsize)
@@ -92,6 +99,7 @@ pci_virtio_balloon_configure(size_t memsize)
 
 	balloon_target = 0;
 	balloon_reporting = false;
+	balloon_stats = false;
 	for (bus = 0; bus <= PCI_BUSMAX; bus++) {
 		snprintf(path, sizeof(path), "pci.%d", bus);
 		if (find_config_node(path) == NULL)
@@ -136,6 +144,9 @@ pci_virtio_balloon_configure(size_t memsize)
 	if (sysctlbyname("hw.vmm.balloon_ctl", &supported, &len, NULL, 0) != 0 ||
 	    len != sizeof(supported) || supported == 0)
 		errx(EX_UNAVAILABLE, "VirtIO balloon requires the VMM balloon control ABI");
+	len = sizeof(supported);
+	balloon_stats = sysctlbyname("hw.vmm.balloon_stats", &supported, &len,
+	    NULL, 0) == 0 && len == sizeof(supported) && supported != 0;
 	return (true);
 }
 
@@ -223,16 +234,93 @@ balloon_report(struct pci_balloon_softc *sc, const struct iovec *iov,
 	return (true);
 }
 
+/* Capture the entire packed statistics chain before decoding split fields. */
+static bool
+balloon_parse_stats(const struct iovec *iov, const struct vi_req *req,
+    struct vm_balloon_stats *stats)
+{
+	uint8_t data[BALLOON_STAT_SIZE * BALLOON_MAX_STATS];
+	size_t bytes = 0;
+	uint32_t seen = 0;
+
+	if (req->readable == 0 || req->writable != 0)
+		return (false);
+	for (int i = 0; i < req->readable; i++) {
+		if (iov[i].iov_len > sizeof(data) - bytes)
+			return (false);
+		memcpy(data + bytes, iov[i].iov_base, iov[i].iov_len);
+		bytes += iov[i].iov_len;
+	}
+	if (bytes == 0 || bytes % BALLOON_STAT_SIZE != 0)
+		return (false);
+	*stats = (struct vm_balloon_stats){
+	    .operation = VM_BALLOON_STATS_REPORT, .free_bytes = UINT64_MAX,
+	    .available = UINT64_MAX, .total = UINT64_MAX, .swap_out = UINT64_MAX,
+	    .oom_kills = UINT64_MAX, .alloc_stalls = UINT64_MAX };
+	for (size_t i = 0; i < bytes; i += BALLOON_STAT_SIZE) {
+		uint16_t tag = le16dec(data + i);
+		uint64_t value = le64dec(data + i + 2);
+
+		switch (tag) {
+		case 1:  stats->swap_out = value; break;
+		case 4:  stats->free_bytes = value; break;
+		case 5:  stats->total = value; break;
+		case 6:  stats->available = value; break;
+		case 10: stats->oom_kills = value; break;
+		case 11: stats->alloc_stalls = value; break;
+		default: continue;	/* Ignore optional and future tags. */
+		}
+		if ((seen & (1U << tag)) != 0)
+			return (false);
+		seen |= 1U << tag;
+	}
+	return (true);
+}
+
+static bool
+balloon_stats_enabled(struct pci_balloon_softc *sc)
+{
+	return ((sc->vs.vs_negotiated_caps & BALLOON_F_STATS_VQ) != 0);
+}
+
+/*
+ * Return the held buffer only when asking the driver for a new sample.
+ * Immediately returning every descriptor would create a polling loop.
+ */
+static void
+balloon_poll_stats(struct pci_balloon_softc *sc)
+{
+	struct vqueue_info *vq = &sc->queues[BALLOON_STATS];
+
+	if (!vi_driver_ready(&sc->vs) || !balloon_stats_enabled(sc) ||
+	    !vq_ring_ready(vq))
+		return;
+	if (sc->stats_held) {
+		sc->stats_held = false;
+		vq_relchain(vq, sc->stats_idx, 0);
+		vq_endchains(vq, !vq_has_descs(vq));
+	}
+	/* The initial buffer may have been posted before DRIVER_OK. */
+	vq_kick_enable(vq);
+	if (vq_has_descs(vq)) {
+		vq_kick_disable(vq);
+		sc->pending |= 1U << BALLOON_STATS;
+	}
+}
+
 static bool
 balloon_drain(struct pci_balloon_softc *sc, unsigned int queue)
 {
 	struct vqueue_info *vq = &sc->queues[queue];
 	struct iovec iov[BALLOON_RING];
 	struct vi_req req;
+	struct vm_balloon_stats stats;
 	bool valid;
 	int n;
 
 	if (!vq_ring_ready(vq))
+		return (false);
+	if (queue == BALLOON_STATS && sc->stats_held)
 		return (false);
 	/* Bound work per scheduling turn and let other vCPUs access config. */
 	if (vq_has_descs(vq)) {
@@ -247,7 +335,24 @@ balloon_drain(struct pci_balloon_softc *sc, unsigned int queue)
 		case BALLOON_DEFLATE:
 			valid = balloon_pfns(sc, iov, &req, queue == BALLOON_INFLATE);
 			break;
-		case BALLOON_REPORT_LINUX:
+		case BALLOON_STATS:
+			if (balloon_stats_enabled(sc)) {
+				if (!balloon_parse_stats(iov, &req, &stats)) {
+					vi_needs_reset(&sc->vs);
+					return (false);
+				}
+				(void)vm_balloon_stats(sc->vs.vs_pi->pi_vmctx, &stats);
+				sc->stats_idx = req.idx;
+				sc->stats_held = true;
+				return (false);
+			}
+			/* Linux without the optional stats queue uses index 2. */
+			valid = balloon_report(sc, iov, &req);
+			break;
+		case BALLOON_REPORT_WITH_STATS:
+			valid = balloon_stats_enabled(sc) &&
+			    balloon_report(sc, iov, &req);
+			break;
 		case BALLOON_REPORT_SPEC:
 			valid = balloon_report(sc, iov, &req);
 			break;
@@ -285,6 +390,7 @@ balloon_worker(void *arg)
 	for (;;) {
 		clock_gettime(CLOCK_MONOTONIC, &now);
 		if (timespeccmp(&now, &next, >=)) {
+			balloon_poll_stats(sc);
 			state = (struct vm_balloon_state){ .operation = VM_BALLOON_GET };
 			if (vm_balloon_ctl(sc->vs.vs_pi->pi_vmctx, &state) == 0 && state.enabled) {
 				target = state.target >> BALLOON_PAGESHIFT;
@@ -332,8 +438,12 @@ balloon_reset(void *arg)
 {
 	struct pci_balloon_softc *sc = arg;
 	struct vm_balloon_state state = { .operation = VM_BALLOON_SET_ACTUAL };
+	struct vm_balloon_stats stats = { .operation = VM_BALLOON_STATS_CLEAR };
 
 	memset(&sc->config, 0, sizeof(sc->config));
+	if (balloon_stats)
+		(void)vm_balloon_stats(sc->vs.vs_pi->pi_vmctx, &stats);
+	sc->stats_held = false;
 	(void)vm_balloon_ctl(sc->vs.vs_pi->pi_vmctx, &state);
 	sc->config.num_pages = htole32(sc->target);
 	sc->pending = 0;
@@ -416,6 +526,8 @@ balloon_init(struct pci_devinst *pi, nvlist_t *nvl __unused)
 		goto free_mtx;
 	if (balloon_reporting)
 		balloon_consts.vc_hv_caps |= BALLOON_F_REPORTING;
+	if (balloon_stats)
+		balloon_consts.vc_hv_caps |= BALLOON_F_STATS_VQ;
 	sc->target = balloon_target;
 	sc->config.num_pages = htole32(sc->target);
 	state.target = (uint64_t)sc->target << BALLOON_PAGESHIFT;
@@ -425,9 +537,15 @@ balloon_init(struct pci_devinst *pi, nvlist_t *nvl __unused)
 	}
 	vi_softc_linkup(&sc->vs, &balloon_consts, sc, pi, sc->queues);
 	sc->vs.vs_mtx = &sc->mtx;
-	for (i = 0; i < BALLOON_QUEUES; i++)
-		sc->queues[i].vq_qsize = i < 2 || (balloon_reporting &&
-		    (i == BALLOON_REPORT_LINUX || i == BALLOON_REPORT_SPEC)) ? BALLOON_RING : 0;
+	for (i = 0; i < BALLOON_STATS; i++)
+		sc->queues[i].vq_qsize = BALLOON_RING;
+	if (balloon_stats || balloon_reporting)
+		sc->queues[BALLOON_STATS].vq_qsize = BALLOON_RING;
+	if (balloon_reporting) {
+		if (balloon_stats)
+			sc->queues[BALLOON_REPORT_WITH_STATS].vq_qsize = BALLOON_RING;
+		sc->queues[BALLOON_REPORT_SPEC].vq_qsize = BALLOON_RING;
+	}
 	pci_set_cfgdata16(pi, PCIR_VENDOR, VIRTIO_VENDOR);
 	pci_set_cfgdata16(pi, PCIR_DEVICE, 0x1040 + VIRTIO_ID_BALLOON);
 	pci_set_cfgdata8(pi, PCIR_CLASS, PCIC_MEMORY);

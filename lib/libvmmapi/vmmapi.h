@@ -46,6 +46,7 @@ struct iovec;
 struct vcpu;
 struct vmctx;
 struct vm_balloon_state;
+struct vm_balloon_stats;
 struct vm_snapshot_meta;
 enum x2apic_state;
 
@@ -125,6 +126,7 @@ int	vm_unmap_user_mem(struct vmctx *ctx, vm_paddr_t gpa, size_t len);
 int	vm_reclaim_memory(struct vmctx *ctx, vm_paddr_t gpa, size_t len,
 	    size_t *discarded, size_t *resident);
 int	vm_balloon_ctl(struct vmctx *ctx, struct vm_balloon_state *state);
+int	vm_balloon_stats(struct vmctx *ctx, struct vm_balloon_stats *stats);
 
 int	vm_create(const char *name);
 struct vmctx *vm_open(const char *name);

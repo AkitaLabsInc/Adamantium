@@ -76,6 +76,7 @@ static int get_cpu_topology;
 static int get_vm_pid;
 static int get_balloon, set_balloon;
 static size_t balloon_size;
+static uint64_t balloon_sample;
 #ifdef BHYVE_SNAPSHOT
 static int vm_suspend_opt;
 #endif
@@ -94,6 +95,7 @@ enum {
 #endif
 	SET_RUNDIR,
 	SET_BALLOON,
+	IF_BALLOON_SAMPLE,
 	OPT_LAST,
 };
 
@@ -145,6 +147,7 @@ setup_options(void)
 		{ "get-vm-pid",		NO_ARG, &get_vm_pid,		1 },
 		{ "get-balloon", NO_ARG, &get_balloon,	1 },
 		{ "set-balloon", REQ_ARG, 0,		SET_BALLOON },
+		{ "if-balloon-sample", REQ_ARG, 0,	IF_BALLOON_SAMPLE },
 #ifdef BHYVE_SNAPSHOT
 		{ "checkpoint", 	REQ_ARG, 0,	SET_CHECKPOINT_FILE},
 		{ "suspend", 		REQ_ARG, 0,	SET_SUSPEND_FILE},
@@ -386,6 +389,14 @@ snapshot_request(const char *vmname, char *file, bool suspend, const char *rundi
 }
 #endif
 
+static void
+print_balloon_stat(const char *key, uint64_t value)
+{
+
+	if (value != UINT64_MAX)
+		printf("balloon_guest_%s=%" PRIu64 "\n", key, value);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -453,6 +464,14 @@ main(int argc, char *argv[])
 				usage(opts);
 			set_balloon = 1;
 			break;
+		case IF_BALLOON_SAMPLE:
+			if (strspn(optarg, "0123456789") != strlen(optarg))
+				usage(opts);
+			errno = 0;
+			balloon_sample = strtoull(optarg, NULL, 10);
+			if (errno != 0 || balloon_sample == 0)
+				usage(opts);
+			break;
 		default:
 			usage(opts);
 		}
@@ -460,7 +479,7 @@ main(int argc, char *argv[])
 	argc -= optind;
 	argv += optind;
 
-	if (vmname == NULL)
+	if (vmname == NULL || (balloon_sample != 0 && !set_balloon))
 		usage(opts);
 
 	if (rundir == NULL)
@@ -503,12 +522,36 @@ main(int argc, char *argv[])
 		error = show_memmap(ctx);
 
 	if (!error && (set_balloon || get_balloon)) {
+		struct vm_balloon_stats stats = { .operation = VM_BALLOON_STATS_GET };
 		struct vm_balloon_state balloon = {
 			.operation = set_balloon ? VM_BALLOON_SET_TARGET : VM_BALLOON_GET,
 			.target = balloon_size,
 		};
 
-		error = vm_balloon_ctl(ctx, &balloon);
+		if (balloon_sample != 0) {
+			stats.operation = VM_BALLOON_STATS_ADJUST;
+			stats.sample = balloon_sample;
+			stats.target = balloon_size;
+			error = vm_balloon_stats(ctx, &stats);
+			balloon.operation = VM_BALLOON_GET;
+		}
+		if (!error)
+			error = vm_balloon_ctl(ctx, &balloon);
+		if (!error && get_balloon && !set_balloon && balloon.enabled &&
+		    vm_balloon_stats(ctx, &stats) == 0) {
+			/* Target and actual must describe the same sample read. */
+			balloon.actual = stats.actual;
+			balloon.target = stats.target;
+			printf("balloon_sample=%" PRIu64 "\nballoon_age_ms=%" PRIu64
+			    "\nballoon_capacity_bytes=%" PRIu64 "\n",
+			    stats.sample, stats.age_ms, stats.capacity);
+			print_balloon_stat("total", stats.total);
+			print_balloon_stat("available", stats.available);
+			print_balloon_stat("free_bytes", stats.free_bytes);
+			print_balloon_stat("swap_out", stats.swap_out);
+			print_balloon_stat("oom_kills", stats.oom_kills);
+			print_balloon_stat("alloc_stalls", stats.alloc_stalls);
+		}
 		if (error == 0) {
 			printf("balloon_enabled=%u\nballoon_target_bytes=%" PRIu64
 			    "\nballoon_actual_bytes=%" PRIu64 "\nballoon_discarded_bytes=%" PRIu64

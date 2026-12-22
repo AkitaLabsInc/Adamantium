@@ -51,6 +51,42 @@ vm_reclaim_memory(struct vmctx *ctx __unused, vm_paddr_t gpa, size_t len,
 	return (0);
 }
 
+static void
+test_stats(void)
+{
+	struct vm_balloon_stats stats;
+	struct vi_req req = { .readable = 2 };
+	uint8_t fields[7 * BALLOON_STAT_SIZE];
+	const uint16_t tags[] = { 6, 5, 4, 1, 10, 11, 65535 };
+	struct iovec iov[2];
+
+	for (unsigned int i = 0; i < nitems(tags); i++) {
+		le16enc(fields + i * BALLOON_STAT_SIZE, tags[i]);
+		le64enc(fields + i * BALLOON_STAT_SIZE + 2, (1ULL << 36) + i);
+	}
+	for (unsigned int split = 1; split < sizeof(fields); split++) {
+		iov[0] = (struct iovec){ .iov_base = fields, .iov_len = split };
+		iov[1] = (struct iovec){ .iov_base = fields + split,
+		    .iov_len = sizeof(fields) - split };
+		assert(balloon_parse_stats(iov, &req, &stats));
+		assert(stats.available == (1ULL << 36) && stats.total == stats.available + 1 &&
+		    stats.free_bytes == stats.available + 2 && stats.swap_out == stats.available + 3 &&
+		    stats.oom_kills == stats.available + 4 && stats.alloc_stalls == stats.available + 5);
+	}
+	le16enc(fields + 6 * BALLOON_STAT_SIZE, 6);
+	assert(!balloon_parse_stats(iov, &req, &stats));
+	req.readable = 1;
+	assert(!balloon_parse_stats(iov, &req, &stats));
+	iov[0].iov_len = BALLOON_STAT_SIZE;
+	assert(balloon_parse_stats(iov, &req, &stats) && stats.oom_kills == UINT64_MAX);
+	req.writable = 1;
+	assert(!balloon_parse_stats(iov, &req, &stats));
+	req.writable = 0;
+	iov[0].iov_len = SIZE_MAX;
+	assert(!balloon_parse_stats(iov, &req, &stats));
+	puts("VirtIO balloon split statistics, bounds, absent and duplicate tags passed");
+}
+
 int
 main(void)
 {
@@ -61,6 +97,7 @@ main(void)
 	uint32_t pfns[3] = { htole32(0), htole32(1), htole32(4) };
 	uint32_t value;
 
+	test_stats();
 	/* The first inflated page contains the request itself. The complete
 	 * fragmented PFN list must be captured before any page is discarded. */
 	memset(guest, 0x5a, sizeof(guest));

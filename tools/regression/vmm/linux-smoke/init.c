@@ -228,6 +228,11 @@ main(void)
 	load_modules();
 	test_disk();
 	test_network();
+	/* Allow time for the host to request and verify live balloon changes. */
+	if (getenv("bhyve_balloon") != NULL) {
+		puts("BHYVE_LINUX_BALLOON_READY");
+		sleep(20);
+	}
 	puts("BHYVE_LINUX_SMOKE_PASS");
 	sync();
 	reboot(RB_POWER_OFF);

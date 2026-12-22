@@ -54,6 +54,10 @@ def payload(args):
     if args.linux_image:
         shutil.copyfile(args.linux_image, directory / "linux.raw")
         shutil.copyfile(args.bhyve_uefi, directory / "BHYVE_UEFI.fd")
+    if args.balloon:
+        shutil.copyfile(ROOT / "tools/regression/vmm/reclaim/pressure.sh", directory / "pressure.sh")
+        for path in ("tools/regression/vmm/reclaim/reclaim", "usr.sbin/bhyve/tests/virtio_balloon_test"):
+            shutil.copyfile(obj / path, directory / Path(path).name)
     subprocess.run(["xorriso", "-as", "mkisofs", "-quiet", "-R", "-o",
                     work / "payload.iso", directory], check=True)
 
@@ -151,7 +155,7 @@ def check_system(c):
     print("VNET restart and GPT restore passed", flush=True)
 
 
-def check_linux(c, network):
+def check_linux(c, network, balloon):
     c.command("kldload -n vmm && cp /mnt/linux.raw /tmp/linux.raw && truncate -s 4m /tmp/scratch.raw")
     c.command("ifconfig tap0 create && ifconfig tap0 inet 192.0.2.1/24 up && sysctl net.link.tap.up_on_open=1")
     if network == "vale":
@@ -161,16 +165,24 @@ def check_linux(c, network):
     else:
         backend = "tap0,modern=true,queues=2,rx_direct=true"
         detach = ""
+    device = ""
+    markers = [b"BHYVE_LINUX_MQ_PASS"]
+    if balloon:
+        c.command("install -m 0555 /mnt/virtio_balloon_test /mnt/reclaim /tmp/ && "
+                  "/tmp/virtio_balloon_test && /tmp/reclaim")
+        device = "-s 5,virtio-balloon,balloon_size=0,page_reporting=true "
+        markers.append(b"BHYVE_LINUX_BALLOON_READY")
+        c.command("sh /mnt/pressure.sh </dev/null >/tmp/pressure.log 2>&1 & :")
     # bhyve leaves the console nonblocking. Keep teardown in the same
     # shell command so sh can reset its terminal before the next input.
     c.send("( bhyve -c 2 -m 768M -AHP -s 0,hostbridge -s 1,lpc "
            "-s 2,virtio-blk,/tmp/linux.raw,modern=true,num_queues=2 "
            "-s 3,virtio-blk,/tmp/scratch.raw,modern=true,num_queues=2 "
-           f"-s 4,virtio-net,{backend} "
+           f"-s 4,virtio-net,{backend} {device}"
            "-l com1,stdio -l bootrom,/mnt/BHYVE_UEFI.fd linux-smoke; rc=$?; "
            f"bhyvectl --vm=linux-smoke --destroy && {detach}ifconfig tap0 destroy || exit 99; "
            'exit "$rc" ); echo __BHYVE_EXIT__$?')
-    for marker in (b"BHYVE_LINUX_MQ_PASS", b"BHYVE_LINUX_SMOKE_PASS"):
+    for marker in markers + [b"BHYVE_LINUX_SMOKE_PASS"]:
         match = c.expect(marker + rb"|BHYVE_LINUX_SMOKE_FAIL|__BHYVE_EXIT__\d+", 180)
         if match[0] != marker:
             raise RuntimeError(f"Linux boot failed before {marker!r}")
@@ -178,6 +190,9 @@ def check_linux(c, network):
         raise RuntimeError("Expected the Linux guest to power off")
     c.expect(rb"# ")
     time.sleep(1)
+    if balloon:
+        c.command('cat /tmp/pressure.log && grep -q "deflation passed" /tmp/pressure.log')
+        print("Guest memory statistics, conditional live targets and deflation passed", flush=True)
     print(f"Nested bhyve Linux boot, memory, storage, {network} queue changes and ICMP passed", flush=True)
 
 
@@ -202,7 +217,7 @@ def run(args, install):
             console.boot(install)
             (install_system if install else check_system)(console)
             if not install and args.linux_image:
-                check_linux(console, args.network)
+                check_linux(console, args.network, args.balloon)
             console.send("sync; halt -p")
             if process.wait(timeout=60):
                 raise RuntimeError("QEMU exited abnormally")
@@ -217,6 +232,8 @@ def main():
     parser.add_argument("obj", type=Path, help="amd64.amd64 build directory")
     parser.add_argument("output", type=Path, help="new directory for the disposable installation")
     parser.add_argument("--linux-image", type=Path, help="optional VMM linux-smoke boot image")
+    parser.add_argument("--balloon", action="store_true",
+                        help="verify guest memory reports using a BHYVE_BALLOON=1 Linux image")
     parser.add_argument("--network", choices=("tap", "vale"), default="tap",
                         help="Linux smoke test network backend")
     parser.add_argument("--bhyve-uefi", type=Path, help="edk2-bhyve firmware for the Linux guest")
@@ -228,6 +245,8 @@ def main():
         parser.error("Use --linux-image and --bhyve-uefi together")
     if args.network == "vale" and not args.linux_image:
         parser.error("VALE requires --linux-image")
+    if args.balloon and not args.linux_image:
+        parser.error("--balloon requires --linux-image")
     for path in (args.iso, args.code, args.vars, args.output):
         if "," in str(path):
             parser.error("QEMU drive paths cannot contain commas")

@@ -244,14 +244,18 @@ vm_balloon_ctl(struct vm *vm, struct vm_balloon_state *state)
 			return (EINVAL);
 		if (state->operation == VM_BALLOON_INIT) {
 			mem->mem_balloon_enabled = true;
+			mem->mem_balloon_capacity = total;
 			mem->mem_balloon_actual = 0;
 			mem->mem_balloon_discarded = 0;
 			mem->mem_balloon_resident = 0;
 		}
 		if (state->operation == VM_BALLOON_SET_ACTUAL)
 			mem->mem_balloon_actual = amount;
-		else
+		else {
 			mem->mem_balloon_target = amount;
+			/* Invalidate outstanding policy decisions on manual changes. */
+			mem->mem_balloon_sample = 0;
+		}
 	}
 	state->enabled = mem->mem_balloon_enabled;
 	state->target = mem->mem_balloon_target;
@@ -259,6 +263,64 @@ vm_balloon_ctl(struct vm *vm, struct vm_balloon_state *state)
 	state->discarded = mem->mem_balloon_discarded;
 	state->resident = mem->mem_balloon_resident;
 	return (0);
+}
+
+int
+vm_balloon_stats(struct vm *vm, struct vm_balloon_stats *s)
+{
+	static uint64_t sequence;
+	struct vm_mem *mem = vm_mem(vm);
+	struct vm_balloon_state state;
+	sbintime_t now;
+
+	vm_assert_memseg_xlocked(vm);
+	if (!mem->mem_balloon_enabled)
+		return (ENXIO);
+	if (s->reserved != 0)
+		return (EINVAL);
+	now = sbinuptime();
+	switch (s->operation) {
+	case VM_BALLOON_STATS_CLEAR:
+		mem->mem_balloon_sample = 0;
+		return (0);
+	case VM_BALLOON_STATS_REPORT:
+		/* Never interpret a guest value as a host allocation limit. */
+		mem->mem_guest_total = s->total;
+		mem->mem_guest_available = s->available;
+		mem->mem_guest_free = s->free_bytes;
+		mem->mem_guest_swap_out = s->swap_out;
+		mem->mem_guest_oom_kills = s->oom_kills;
+		mem->mem_guest_alloc_stalls = s->alloc_stalls;
+		mem->mem_balloon_time = now;
+		/* A name can be reused by a different VM between CLI calls. */
+		mem->mem_balloon_sample = atomic_fetchadd_64(&sequence, 1) + 1;
+		return (0);
+	case VM_BALLOON_STATS_GET:
+		if (mem->mem_balloon_sample == 0)
+			return (ENOENT);
+		s->sample = mem->mem_balloon_sample;
+		s->age_ms = sbttoms(now - mem->mem_balloon_time);
+		s->capacity = mem->mem_balloon_capacity;
+		s->actual = mem->mem_balloon_actual;
+		s->target = mem->mem_balloon_target;
+		s->total = mem->mem_guest_total;
+		s->available = mem->mem_guest_available;
+		s->free_bytes = mem->mem_guest_free;
+		s->swap_out = mem->mem_guest_swap_out;
+		s->oom_kills = mem->mem_guest_oom_kills;
+		s->alloc_stalls = mem->mem_guest_alloc_stalls;
+		return (0);
+	case VM_BALLOON_STATS_ADJUST:
+		/* Compare and set under the memory lock, including across reset. */
+		if (s->sample == 0 || s->sample != mem->mem_balloon_sample ||
+		    now - mem->mem_balloon_time >= 10 * SBT_1S)
+			return (ESTALE);
+		state = (struct vm_balloon_state){
+		    .operation = VM_BALLOON_SET_TARGET, .target = s->target };
+		return (vm_balloon_ctl(vm, &state));
+	default:
+		return (EINVAL);
+	}
 }
 
 void
@@ -269,6 +331,8 @@ vm_mem_cleanup(struct vm *vm)
 
 	mem = vm_mem(vm);
 	mem->mem_balloon_enabled = false;
+	mem->mem_balloon_capacity = 0;
+	mem->mem_balloon_sample = 0;
 	mem->mem_balloon_target = 0;
 	mem->mem_balloon_actual = 0;
 	mem->mem_balloon_discarded = 0;

@@ -23,8 +23,14 @@ trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work/root/dev" "$work/root/proc" "$work/root/sys" "$work/root/modules"
 ${CC:-cc} -static -O2 -Wall -Wextra -o "$work/root/init" "$here/init.c"
 
-# Keep dependency order for modular virtio-pci, block and network drivers.
-for driver in virtio_pci virtio_blk virtio_net; do
+# Keep dependency order for modular VirtIO drivers.
+drivers="virtio_pci virtio_blk virtio_net"
+extra=
+if [ "${BHYVE_BALLOON:-0}" = 1 ]; then
+	drivers="$drivers virtio_balloon"
+	extra=" bhyve_balloon=1"
+fi
+for driver in $drivers; do
 	modprobe --set-version "$release" --show-depends "$driver"
 done > "$work/dependencies"
 awk '$1 == "insmod" && !seen[$2]++ { print $2 }' "$work/dependencies" > "$work/module-paths"
@@ -49,7 +55,7 @@ mcopy -i "$work/esp.fat" "$efi" ::/EFI/BOOT/BOOTX64.EFI
 mcopy -i "$work/esp.fat" "$kernel" ::/vmlinuz
 mcopy -i "$work/esp.fat" "$work/initramfs.gz" ::/initramfs.gz
 printf 'default smoke.conf\ntimeout 0\n' > "$work/loader.conf"
-printf 'title bhyve Linux smoke\nlinux /vmlinuz\ninitrd /initramfs.gz\noptions console=ttyS0,115200 rdinit=/init panic=1 loglevel=4\n' > "$work/smoke.conf"
+printf 'title bhyve Linux smoke\nlinux /vmlinuz\ninitrd /initramfs.gz\noptions console=ttyS0,115200 rdinit=/init panic=1 loglevel=4%s\n' "$extra" > "$work/smoke.conf"
 mcopy -i "$work/esp.fat" "$work/loader.conf" ::/loader/loader.conf
 mcopy -i "$work/esp.fat" "$work/smoke.conf" ::/loader/entries/smoke.conf
 truncate -s 68M "$out/linux-boot.raw"
