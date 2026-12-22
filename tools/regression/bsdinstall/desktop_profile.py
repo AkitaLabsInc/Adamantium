@@ -40,7 +40,7 @@ timeout 3 pactl info | grep 'Server Name: .*PipeWire'
 python3 -I -c 'from PyQt6 import QtWidgets; from PySide6 import QtDBus'
 kreadconfig6 --group General --key ColorScheme | grep -x BreezeDark
 for attempt in $(jot 90); do
-    if timeout 3 dbus-send --session --print-reply --dest=org.vm_bhyve.Plasma \\
+    if timeout 3 dbus-send --session --print-reply=literal --dest=org.vm_bhyve.Plasma \\
         /org/vm_bhyve/Plasma org.vm_bhyve.Plasma.GetState >"$HOME/vm-state.log" &&
         grep -Eq '"ready"[[:space:]]*:[[:space:]]*true' "$HOME/vm-state.log"; then
         break
@@ -181,6 +181,13 @@ def check_login(args, disk, password):
         c.command("mount -uw / && test -f /root/workstation-iso-test")
         if args.filesystem == "zfs":
             c.command("zfs mount -a && mount -t zfs | grep ' on / '", 90)
+            c.command("zfs list -H zroot/vm-bhyve && "
+                      "test \"$(sysrc -n vm_dir)\" = zfs:zroot/vm-bhyve && bectl list")
+        if not args.installed_disk:
+            c.command("printf 'int main(void) { return 0; }\\n' >/tmp/desktop-cc.c && "
+                      "cc --version && cc /tmp/desktop-cc.c -o /tmp/desktop-cc && "
+                      "/tmp/desktop-cc && cc -m32 /tmp/desktop-cc.c -o /tmp/desktop-cc32 && "
+                      "/tmp/desktop-cc32", 120)
         c.command("mount -t cd9660 /dev/iso9660/DESKTOP_PROFILE_TEST /mnt && "
                   "sh /mnt/account.sh && umount /mnt")
         c.command("pkg info -e plasma6lts-plasma && pkg info -e pipewire && "
@@ -214,7 +221,7 @@ def check_login(args, disk, password):
             reader.stop()
             reader.join(timeout=10)
         c.command(f"printf '%s\\n' {shlex.quote(password)} | su - {USER} -c "
-                  "'sudo -S -p "" /usr/bin/id -u' | grep -x 0")
+                  "'sudo -S /usr/bin/id -u' | grep -x 0")
         print("Password-authenticated Plasma session, audio, sudo and VM D-Bus passed", flush=True)
 
 

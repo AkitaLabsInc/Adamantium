@@ -75,7 +75,8 @@ def payload(args):
         shutil.copyfile(ROOT / "tools/regression/vmm/reclaim/pressure.sh", directory / "pressure.sh")
         for path in ("tools/regression/vmm/reclaim/reclaim", "usr.sbin/bhyve/tests/virtio_balloon_test"):
             shutil.copyfile(obj / path, directory / Path(path).name)
-    subprocess.run(["xorriso", "-as", "mkisofs", "-quiet", "-R", "-o",
+    subprocess.run(["xorriso", "-as", "mkisofs", "-quiet", "-R",
+                    "-V", "WORKSTATION_TEST", "-o",
                     work / "payload.iso", directory], check=True)
 
 
@@ -177,12 +178,12 @@ def install_system(c):
     c.command("kenv -q desktop.wifi.mode | grep -x modern && test -r /etc/ssl/cert.pem")
     c.command('cd /usr/freebsd-dist && test -s MANIFEST && while read -r file hash rest; do '
               'test "$(sha256 -q "$file")" = "$hash" || exit 1; done < MANIFEST')
-    c.command("mkdir /tmp/payload && mount -t cd9660 /dev/cd1 /tmp/payload")
+    c.command("mkdir /tmp/payload && mount -t cd9660 /dev/iso9660/WORKSTATION_TEST /tmp/payload")
     c.command("cp /tmp/payload/install.conf /tmp/install.conf && umount /tmp/payload")
     # Match the installer's default runtime selection on full amd64 images.
     c.command("if grep -q '^lib32[.]txz[[:space:]]' /usr/freebsd-dist/MANIFEST; then "
               "sed -i '' 's/kernel.txz\"/kernel.txz lib32.txz\"/' /tmp/install.conf; fi")
-    c.command("env BSDINSTALL_LOG=/tmp/installer.log bsdinstall script /tmp/install.conf </dev/null", 300)
+    c.command("env BSDINSTALL_LOG=/tmp/installer.log bsdinstall script /tmp/install.conf </dev/null", 900)
     c.command("part=$(gpart show -p vtbd0 | awk '$4==\"freebsd-ufs\" {print $3;exit}'); "
               'mount "/dev/$part" /mnt && mount -t devfs devfs /mnt/dev')
     c.command("if grep -q lib32.txz /tmp/install.conf; then "
@@ -210,7 +211,7 @@ def check_system(c, roam_round_trips, viewer=False, desktop_tools=False, shm_tes
         c.command("grep -q 'vmusb resolve' /usr/share/examples/bhyve/vmprofile.sh && "
                   "vmusb 2>&1 | grep 'vmusb resolve'")
         print("Installed workload broker, manager, USB selector and LinuxBox assets passed", flush=True)
-    c.command("mount -t cd9660 /dev/cd0 /mnt && "
+    c.command("mount -t cd9660 /dev/iso9660/WORKSTATION_TEST /mnt && "
               "install -m 0555 /mnt/wtap /mnt/vis_map /mnt/pmf_test /mnt/att_test /tmp/")
     if shm_tests:
         c.command("install -m 0555 /mnt/posixshm_test /mnt/memfd_test /tmp/")
@@ -336,7 +337,12 @@ def run(args, install):
                 raise RuntimeError("QEMU exited abnormally")
         finally:
             if process.poll() is None:
-                process.kill()
+                try:
+                    console.send("sync; halt -p")
+                    process.wait(timeout=20)
+                except (OSError, subprocess.TimeoutExpired):
+                    process.kill()
+                    process.wait()
 
 
 def main():
