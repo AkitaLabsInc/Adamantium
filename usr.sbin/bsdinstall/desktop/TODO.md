@@ -115,12 +115,21 @@ services. Physical acceptance is still required before a beta release.
 - [x] Preserve the complete primary and backup GPT on amd64 hybrid
   installation media. Retain both El Torito boot entries and place the
   backup partition table after the ISO filesystem.
-- [ ] Verify the full offline test ISO, including all distribution
+- [x] Verify the full offline test ISO, including all distribution
   checksums and the original signed desktop package repository. Exercise
   a fresh ZFS desktop installation, authenticated SDDM login, PipeWire
   and WirePlumber, the VM manager's session D-Bus interface, and native
   compiler and multilib execution. Repeat the installed bhyve and radio
-  regression with the full release media.
+  regression with the full release media. R9 passed the BIOS, UEFI and
+  removable USB boot checks, all five distribution sets, 1,087 desktop
+  archives and 53 firmware and bootstrap archives. The fresh ZFS desktop
+  exposed real OSS playback and capture nodes, persisted the VM panel
+  widget and passed password-authenticated sudo. The separate fresh UFS
+  installation passed the nested CachyOS kernel, network and balloon tests.
+- [ ] Investigate the WITNESS isofs/ZFS vnode lock order reversal observed
+  while installing the signed offline desktop profile on ZFS. The preflight
+  and final R9 installations completed successfully. Preserve the diagnostic
+  kernel checks during investigation and repeat installation and unmount tests.
 - [x] Synchronize the current source with FreeBSD upstream main. Cross-build
   amd64 world with external Clang and the bundled toolchain disabled, plus
   GENERIC and the VMM, wireless, SDIO, USB and Bluetooth modules. Verify both

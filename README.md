@@ -160,6 +160,19 @@ uses the bundled repository when present and retains the normal online
 configuration for subsequent package upgrades. Earlier engineering
 images used smaller base and kernel sets.
 
+The December 22 R9 full amd64 test ISO includes base, kernel, lib32, test
+and source distributions, 1,087 desktop package archives and 53 firmware
+and bootstrap archives. Its distribution and package digests, signed
+repository, primary and backup GPT, and BIOS and UEFI boot paths were
+verified. Fresh offline UFS and ZFS installations passed under KVM. The
+installed Plasma LTS session authenticated through SDDM, exposed native
+OSS playback and capture through PipeWire, used Breeze Dark and provided
+the VM manager's session D-Bus interface and panel widget. The native
+compiler and 32-bit runtime executed successfully, and the installed VMM
+passed the nested CachyOS kernel, multiqueue TAP, storage and live memory
+reclaim regressions. This image is ready for physical testing with the
+remaining hardware work tracked in the beta checklist.
+
 ## Beta readiness and hardware validation
 
 The available CachyOS workstation has an Intel AX201/AX1650i-class Wi-Fi 6
