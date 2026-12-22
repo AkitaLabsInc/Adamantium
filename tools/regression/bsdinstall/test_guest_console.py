@@ -13,6 +13,34 @@ from workstation_iso import Console
 
 
 class GuestConsoleTest(unittest.TestCase):
+    def test_controller_probe_delivery(self):
+        # The cloud seed is not mounted by the desktop guest. Its copy of
+        # the same probe must be accessible to the FreeBSD guest agent client.
+        for desktop in (False, True):
+            with self.subTest(desktop=desktop), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                firmware = root / "uefi.fd"
+                firmware.touch()
+                output = root / "test"
+                argv = ["guest_console", "host", "guest", str(output), "--bhyve-uefi",
+                        str(firmware), "--dual-xhci", "--tablet-serials"]
+                if desktop:
+                    argv.append("--cachyos-desktop")
+                with patch("sys.argv", argv), patch.object(nested_guest, "run") as run, \
+                        patch.object(nested_guest, "make_iso"), patch("builtins.print"):
+                    guest_console.main()
+                run.assert_called_once()
+                payload, seed = output / "payload", output / "seed"
+                for flag in ("dual-xhci", "tablet-serials"):
+                    self.assertTrue((payload / flag).is_file())
+                    if not desktop:
+                        self.assertTrue((seed / flag).is_file())
+                probe = (payload if desktop else seed) / "xhci.sh"
+                self.assertEqual(probe.read_bytes(), Path(__file__).with_name("xhci.sh").read_bytes())
+                self.assertEqual((payload / "guest_workload.py").is_file(), desktop)
+                if not desktop:
+                    self.assertIn("/mnt/seed/xhci.sh", (seed / "user-data").read_text())
+
     def test_first_fault(self):
         # Run the same shell functions used by the disposable FreeBSD host.
         host = guest_console.HOST

@@ -36,40 +36,9 @@ fi
 udevadm settle
 test -c /dev/virtio-ports/org.qemu.guest_agent.0
 if test -f /mnt/seed/dual-xhci; then
-    driver=/sys/bus/pci/drivers/xhci_hcd
-    primary=0000:00:04.0
-    spare=0000:00:09.0
-    test -L "$driver/$primary"
-    test -L "$driver/$spare"
-    events() {
-        find "$(readlink -f "$driver/$1")" -name 'event[0-9]*' -type d | sort
-    }
-    check_tablets() {
-        if test -f /mnt/seed/tablet-serials; then
-            test "$(cat "$driver/$primary"/usb*/[0-9]*-*/serial)" = desktop-primary
-            test "$(cat "$driver/$spare"/usb*/[0-9]*-*/serial)" = desktop-spare
-            echo XHCI_SERIAL_PASS
-        fi
-    }
-    check_tablets
-    baseline=$(events "$primary")
-    test -n "$baseline"
-    for pass in 1 2 3; do
-        test -n "$(events "$spare")"
-        echo "$spare" >"$driver/unbind"
-        test ! -e "$driver/$spare"
-        test "$(events "$primary")" = "$baseline"
-        echo "$spare" >"$driver/bind"
-        udevadm settle
-        for tick in {1..40}; do
-            if test -n "$(events "$spare")"; then break; fi
-            sleep 0.25
-        done
-        test -n "$(events "$spare")"
-        test "$(events "$primary")" = "$baseline"
-        check_tablets
-    done
-    echo XHCI_REBIND_PASS
+    serials=no
+    if test -f /mnt/seed/tablet-serials; then serials=yes; fi
+    /usr/bin/bash /mnt/seed/xhci.sh "$serials"
 fi
 sleep 1
 if ! systemctl is-active --quiet "$unit"; then
@@ -79,6 +48,9 @@ if ! systemctl is-active --quiet "$unit"; then
 fi
 if test -f /mnt/seed/linuxbox_probe.py; then
     python3 -IB /mnt/seed/linuxbox_probe.py "$(cat /mnt/seed/phase)"
+fi
+if test -f /mnt/seed/evdev.sh; then
+    /usr/bin/bash /mnt/seed/evdev.sh
 fi
 if test -f /mnt/seed/tap_latency.py; then
     python3 -IB /mnt/seed/tap_latency.py client
@@ -91,6 +63,11 @@ HOST = r"""#!/bin/sh
 set -eu
 test -f /root/workstation-iso-test
 kldload -n vmm
+hypervisor=/usr/sbin/bhyve
+if [ -f /mnt/bhyve ]; then
+    install -m 0555 /mnt/bhyve /tmp/bhyve
+    hypervisor=/tmp/bhyve
+fi
 if [ ! -c /dev/vmmctl ]; then
     echo 'FreeBSD did not initialize vmm. Check the CPU and EPT/NPT messages above.' >&2
     exit 1
@@ -100,16 +77,59 @@ ifconfig lo0 inet 127.0.0.1 up
 ifconfig tap0 create
 if [ -f /mnt/display_probe.py ]; then
     marker=CACHY
-    set -- -m 2048M -s 3,virtio-gpu,size=32M,width=1280,height=720,resource_memory=64M,viewer=true \
-        -s 4,xhci,tablet
+    set -- -m 2048M -s 3,virtio-gpu,size=32M,width=1280,height=720,resource_memory=64M,viewer=true
+    if [ -f /mnt/runtime.sh ]; then
+        set -- "$@" -s 7,virtio-blk,/dev/vtbd2,ro,modern=true
+    fi
 else
     marker=AGENT
     ifconfig tap0 up
     set -- -m 1536M -s 7,ahci-cd,/tmp/seed.iso
-    if [ -f /mnt/tablet-serials ]; then
-        set -- "$@" -s 4,xhci,tablet=serial=desktop-primary -s 9,xhci,tablet=serial=desktop-spare
-    elif [ -f /mnt/dual-xhci ]; then
-        set -- "$@" -s 4,xhci,tablet -s 9,xhci,tablet
+fi
+if [ -f /mnt/tablet-serials ]; then
+    set -- "$@" -s 4,xhci,tablet=serial=desktop-primary -s 9,xhci,tablet=serial=desktop-spare
+elif [ -f /mnt/dual-xhci ]; then
+    set -- "$@" -s 4,xhci,tablet -s 9,xhci,tablet
+elif [ "$marker" = CACHY ]; then
+    set -- "$@" -s 4,xhci,tablet
+fi
+if [ -f /mnt/evdev_source ]; then
+    kldload -n uinput
+    install -m 0555 /mnt/evdev_source /tmp/evdev_source
+    /tmp/evdev_source >/tmp/evdev.path &
+    pad=$!
+    for tick in $(jot 50); do
+        if [ -s /tmp/evdev.path ]; then break; fi
+        sleep 0.1
+    done
+    input=$(cat /tmp/evdev.path)
+    test -c "$input"
+    # A different device at this event number must never be grabbed.
+    if timeout 5 "$hypervisor" -c 1 -m 128M -s 0,hostbridge -s 1,lpc \
+        -s 10,virtio-input,"$input",evdev_serial=other \
+        -l bootrom,/mnt/BHYVE_UEFI.fd wrong-pad >/tmp/wrong.log 2>&1; then exit 1; fi
+    grep -F 'evdev serial mismatch' /tmp/wrong.log || { cat /tmp/wrong.log; exit 1; }
+    bhyvectl --vm=wrong-pad --destroy 2>/dev/null || :
+    if [ -f /mnt/bhyve ]; then
+        # Testing an external binary against an older base image.
+        set -- "$@" -s 10,virtio-input,"$input",evdev_serial=pad:01
+    else
+        # Exercise the manager shipped on the actual installation.
+        manager=$(mktemp -d)
+        tar -C "$manager" -xf /usr/share/bsdinstall/desktop/vm-bhyve-source.tar.gz \
+            lib/vm-config lib/vm-native
+        . "$manager/lib/vm-config"
+        . "$manager/lib/vm-native"
+        NATIVE_SCHEMA_LOADED="" NATIVE_PCI_LOADED=""
+        native::require evdev-serial
+        VM_CONFIG="input0_path=$input
+input0_serial=pad:01"
+        _devices="" _opts="" _bus=0 _slot=10 _maxslots=32
+        native::add_host_devices
+        test "$_devices" = " -s 0:10:0,virtio-input,$input"
+        test "$_opts" = " -o pci.0.10.0.evdev_serial=pad:01"
+        set -- "$@" $_devices $_opts
+        echo "VM manager evdev assignment verified"
     fi
 fi
 if [ -f /mnt/pin-vcpus ]; then
@@ -163,7 +183,7 @@ for mode in reboot shutdown; do
     fi
     (
         rc=0
-        bhyve -c 2 -AHP -s 0,hostbridge -s 1,lpc "$@" \
+        "$hypervisor" -c 2 -AHP -s 0,hostbridge -s 1,lpc "$@" \
             -s 2,virtio-blk,/dev/vtbd1,modern=true,num_queues=2 \
             -s 5,virtio-net,"$net" \
             -o pci.0.6.0.device=virtio-console -o pci.0.6.0.modern=true \
@@ -197,10 +217,18 @@ for mode in reboot shutdown; do
         grep -a '^TAP_RTT_NS continuous 512 ' "$mode.log"
         grep -a '^TAP_RTT_NS idle 512 ' "$mode.log"
     fi
-    if [ -f /mnt/dual-xhci ]; then grep -a '^XHCI_REBIND_PASS' "$mode.log"; fi
-    if [ -f /mnt/tablet-serials ]; then
-        test "$(grep -ac '^XHCI_SERIAL_PASS' "$mode.log")" = 4
-        echo "Both tablet serials verified before and after three controller rebinds"
+    if [ -f /mnt/dual-xhci ]; then
+        usb_log=$mode.log
+        if [ "$marker" = CACHY ]; then
+            usb_log=$mode.xhci
+            /usr/local/bin/python3 -IB /mnt/guest_workload.py xhci >"$usb_log" ||
+                { cat "$usb_log"; exit 1; }
+        fi
+        grep -a '^XHCI_REBIND_PASS' "$usb_log"
+        if [ -f /mnt/tablet-serials ]; then
+            test "$(grep -ac '^XHCI_SERIAL_PASS' "$usb_log")" = 4
+            echo "Both tablet serials verified before and after three controller rebinds"
+        fi
     fi
     if [ -f /mnt/performance ]; then
         bhyvectl --vm="$name" --get-page-sizes >"$mode.ram"
@@ -216,6 +244,13 @@ for mode in reboot shutdown; do
             grep '^vlapic hardware post requests' "$mode.$cpu.stats"
             grep '^vlapic fallback IPI requests' "$mode.$cpu.stats"
         done
+    fi
+    if [ -f /mnt/evdev.sh ]; then
+        if [ "$marker" = CACHY ]; then
+            /usr/local/bin/python3 -IB /mnt/guest_workload.py evdev
+        else
+            grep -a '^EVDEV_REPORTS 12' "$mode.log"
+        fi
     fi
     if [ -f /mnt/linuxbox_probe.py ]; then
         /usr/local/bin/python3 -IB /mnt/linuxbox_probe.py "$mode"
@@ -235,6 +270,9 @@ for mode in reboot shutdown; do
             reboot) grep -aq '^CACHY_STORAGE_FIRST' "$mode.log" ;;
             shutdown) grep -aq '^CACHY_STORAGE_REBOOT' "$mode.log" ;;
         esac
+        if [ -f /mnt/vulkan_frames ]; then
+            /usr/local/bin/python3 -IB /mnt/guest_workload.py vulkan
+        fi
         /usr/local/bin/python3 -IB /mnt/console_probe.py "$mode" cachyos
     else
         /usr/local/bin/python3 -IB /mnt/console_probe.py "$mode"
@@ -253,6 +291,7 @@ for mode in reboot shutdown; do
     echo "Guest $mode verified"
     trap - EXIT
 done
+if [ -f /mnt/evdev_source ]; then kill "$pad"; fi
 ifconfig tap0 destroy
 """
 
@@ -267,10 +306,18 @@ def main():
                         help="offline FreeBSD Python package in dependency order")
     parser.add_argument("--performance", action="store_true",
                         help="exercise adaptive multiqueue TAP and verify memory and vLAPIC counters")
+    parser.add_argument("--evdev-source", type=Path, help="FreeBSD evdev_source test executable")
+    parser.add_argument("--bhyve", type=Path, help="override bhyve in the disposable FreeBSD overlay")
+    parser.add_argument("--gaming-media", type=Path,
+                        help="private read-only Proton and Steam test media from make-runtime.sh")
+    parser.add_argument("--vulkan32-probe", type=Path,
+                        help="also exercise the 32-bit Vulkan loader in the multilib test guest")
+    parser.add_argument("--vulkan-probe", type=Path,
+                        help="Linux vulkan_frames binary for the disposable CachyOS Wayland test")
     parser.add_argument("--linuxbox", action="store_true",
                         help="test private application state and networking in a disposable systemd VM")
     parser.add_argument("--dual-xhci", action="store_true",
-                        help="cycle a second tablet controller in the disposable cloud guest")
+                        help="cycle a second tablet controller in the disposable Linux guest")
     parser.add_argument("--tablet-serials", action="store_true",
                         help="assign and verify distinct serials on both --dual-xhci tablets")
     parser.add_argument("--tap-latency", action="store_true",
@@ -284,14 +331,19 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.cycles <= 25:
         parser.error("--cycles must be between 1 and 25")
+    if args.gaming_media:
+        if not args.vulkan_probe or not args.gaming_media.is_file() or "," in str(args.gaming_media.absolute()):
+            parser.error("--gaming-media needs --vulkan-probe and a regular file path without commas")
+    if args.vulkan32_probe and not args.vulkan_probe:
+        parser.error("--vulkan32-probe needs --vulkan-probe")
+    if args.vulkan_probe and not args.cachyos_desktop:
+        parser.error("--vulkan-probe needs --cachyos-desktop")
     if args.tablet_serials and not args.dual_xhci:
         parser.error("--tablet-serials requires --dual-xhci")
     if args.fixed_two and not args.tap_latency:
         parser.error("--fixed-two requires --tap-latency")
     if args.tap_latency and (args.cachyos_desktop or not args.performance):
         parser.error("--tap-latency needs the cloud-init probe and --performance")
-    if args.dual_xhci and args.cachyos_desktop:
-        parser.error("--dual-xhci needs the cloud-init probe")
     seed, payload = nested_guest.prepare(parser, args, HOST)
     if args.linuxbox:
         here = Path(__file__).resolve().parent
@@ -300,6 +352,24 @@ def main():
             (payload / "linuxbox-cloud").touch()
         shutil.copyfile(here / "linuxbox_probe.py", target / "linuxbox_probe.py")
         shutil.copyfile(here.parents[2] / "usr.sbin/bsdinstall/desktop/linuxbox.py", target / "linuxbox.py")
+    if args.bhyve:
+        shutil.copyfile(args.bhyve, payload / "bhyve")
+    if args.evdev_source:
+        shutil.copyfile(args.evdev_source, payload / "evdev_source")
+        shutil.copyfile(Path(__file__).with_name("evdev.sh"), payload / "evdev.sh")
+        if not args.cachyos_desktop:
+            shutil.copyfile(payload / "evdev.sh", seed / "evdev.sh")
+    if args.cachyos_desktop and (args.evdev_source or args.dual_xhci or args.vulkan_probe):
+        shutil.copyfile(Path(__file__).with_name("guest_workload.py"), payload / "guest_workload.py")
+    if args.gaming_media:
+        shutil.copyfile(Path(__file__).with_name("cachyos") / "runtime.sh", payload / "runtime.sh")
+    if args.vulkan32_probe:
+        with args.vulkan32_probe.open("rb") as probe:
+            if probe.read(5) != b"\x7fELF\x01":
+                parser.error("--vulkan32-probe must be a 32-bit Linux ELF")
+        shutil.copyfile(args.vulkan32_probe, payload / "vulkan_frames32")
+    if args.vulkan_probe:
+        shutil.copyfile(args.vulkan_probe, payload / "vulkan_frames")
     if args.pin_vcpus:
         (payload / "pin-vcpus").touch()
     if args.fixed_two:
@@ -311,6 +381,8 @@ def main():
         (seed / "tablet-serials").touch()
         (payload / "tablet-serials").touch()
     if args.dual_xhci:
+        target = payload if args.cachyos_desktop else seed
+        shutil.copyfile(Path(__file__).with_name("xhci.sh"), target / "xhci.sh")
         (seed / "dual-xhci").touch()
         (payload / "dual-xhci").touch()
     if args.performance:

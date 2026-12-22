@@ -40,6 +40,9 @@ def payload(args):
     directory = work / "payload"
     directory.mkdir()
     (directory / "install.conf").write_text(INSTALL)
+    if args.shm_tests:
+        for name in ("posixshm_test", "memfd_test"):
+            shutil.copyfile(args.shm_tests / name, directory / name)
     for path in ("tools/tools/wtap/wtap/wtap", "tools/tools/wtap/vis_map/vis_map",
                  "tools/regression/net80211/pmf/pmf_test", "tools/regression/bluetooth/att/att_test"):
         shutil.copyfile(obj / path, directory / Path(path).name)
@@ -174,9 +177,14 @@ def install_system(c):
               'test "$(sha256 -q "$file")" = "$hash" || exit 1; done < MANIFEST')
     c.command("mkdir /tmp/payload && mount -t cd9660 /dev/cd1 /tmp/payload")
     c.command("cp /tmp/payload/install.conf /tmp/install.conf && umount /tmp/payload")
+    # Match the installer's default runtime selection on full amd64 images.
+    c.command("if grep -q '^lib32[.]txz[[:space:]]' /usr/freebsd-dist/MANIFEST; then "
+              "sed -i '' 's/kernel.txz\"/kernel.txz lib32.txz\"/' /tmp/install.conf; fi")
     c.command("env BSDINSTALL_LOG=/tmp/installer.log bsdinstall script /tmp/install.conf </dev/null", 300)
     c.command("part=$(gpart show -p vtbd0 | awk '$4==\"freebsd-ufs\" {print $3;exit}'); "
               'mount "/dev/$part" /mnt && mount -t devfs devfs /mnt/dev')
+    c.command("if grep -q lib32.txz /tmp/install.conf; then "
+              "test -x /mnt/libexec/ld-elf32.so.1 && test -s /mnt/usr/lib32/libc++.so.1; fi")
     c.command(". /usr/libexec/bsdinstall/offline-firmware.subr && "
               "offline_firmware_install /mnt wifi-firmware-iwlwifi-kmod-22000 && "
               "offline_firmware_install /mnt iwmbt-firmware", 120)
@@ -184,7 +192,7 @@ def install_system(c):
     print("UEFI install and offline Intel firmware passed", flush=True)
 
 
-def check_system(c, roam_round_trips, viewer=False, desktop_tools=False):
+def check_system(c, roam_round_trips, viewer=False, desktop_tools=False, shm_tests=False):
     assets = "/usr/share/bsdinstall/desktop"
     c.command("mount -uw / && test -f /root/workstation-iso-test && uname -a")
     c.command("pkg info -e wifi-firmware-iwlwifi-kmod-22000 && pkg info -e iwmbt-firmware && "
@@ -202,6 +210,16 @@ def check_system(c, roam_round_trips, viewer=False, desktop_tools=False):
         print("Installed workload broker, manager, USB selector and LinuxBox assets passed", flush=True)
     c.command("mount -t cd9660 /dev/cd0 /mnt && "
               "install -m 0555 /mnt/wtap /mnt/vis_map /mnt/pmf_test /mnt/att_test /tmp/")
+    if shm_tests:
+        c.command("install -m 0555 /mnt/posixshm_test /mnt/memfd_test /tmp/")
+        # An ATF skip also returns zero. Inspect the result file.
+        for binary, cases in (("posixshm_test", "largepage_mlock"),
+                              ("memfd_test", "basic cloexec disallowed_sealing write_seal mmap_write_seal "
+                               "truncate_seals get_seals dup_seals immutable_seals")):
+            c.command(f'cd /tmp && for case_name in {cases}; do echo "{binary} $case_name"; '
+                      f'./{binary} -r /tmp/shm.result "$case_name" && grep -x passed /tmp/shm.result '
+                      '|| { cat /tmp/shm.result; exit 1; }; done', 150)
+        print("Large-page locking, partial unlock and native memfd regressions passed", flush=True)
     if viewer:
         c.command("install -m 0555 /mnt/rfb_test /mnt/usb_tablet_test /tmp/ && "
                   "/tmp/rfb_test && /tmp/usb_tablet_test")
@@ -308,7 +326,7 @@ def run(args, install):
             if install:
                 install_system(console)
             else:
-                check_system(console, args.roam_round_trips, args.viewer, args.desktop_tools)
+                check_system(console, args.roam_round_trips, args.viewer, args.desktop_tools, args.shm_tests)
                 if args.linux_image:
                     check_linux(console, args.network, args.balloon, args.numa, args.performance)
             console.send("sync; halt -p")
@@ -331,6 +349,8 @@ def main():
                         help="number of round trips between simulated access points (1 to 100)")
     parser.add_argument("--balloon", action="store_true",
                         help="verify guest memory reports using a BHYVE_BALLOON=1 Linux image")
+    parser.add_argument("--shm-tests", type=Path,
+                        help="directory with self-contained FreeBSD memfd_test and posixshm_test programs")
     parser.add_argument("--desktop-tools", action="store_true",
                         help="check installed resource broker, companion, USB and LinuxBox assets")
     parser.add_argument("--viewer", action="store_true",

@@ -14,7 +14,9 @@ cd -- "$1"
 mkdir -p db/sync empty cache keyring stage
 chmod 700 keyring
 cp /etc/pacman.d/gnupg/{pubring.kbx,trustdb.gpg} keyring/
-for repo in cachyos core extra; do
+repos=(cachyos core extra)
+if [[ ${CACHYOS_GAMING:-0} == 1 ]]; then repos+=(multilib); fi
+for repo in "${repos[@]}"; do
     cp "/var/lib/pacman/sync/$repo.db" db/sync/
     if [[ -f /var/lib/pacman/sync/$repo.db.sig ]]; then
         cp "/var/lib/pacman/sync/$repo.db.sig" db/sync/
@@ -36,6 +38,12 @@ CONF
 packages=(base linux-cachyos cachyos-settings cachyos-keyring cachyos-mirrorlist
     mkinitcpio qemu-guest-agent weston mesa-utils vulkan-tools vulkan-swrast
     mesa libdrm iproute2 iputils ethtool wayland-utils libinput evtest seatd)
+if [[ ${CACHYOS_GAMING:-0} == 1 ]]; then
+    printf '[multilib]\nInclude = /etc/pacman.d/mirrorlist\n' >>pacman.conf
+    packages+=(xorg-server-xvfb xorg-xauth xorg-xkbcomp libxext libxrandr libxcomposite
+        libxcursor libxi libxinerama libxrender lib32-glibc lib32-vulkan-icd-loader
+        lib32-vulkan-swrast steam)
+fi
 printf '%s\n' "${packages[@]}" >stage/packages
 pac=(pacman --config "$PWD/pacman.conf" --root "$PWD/empty" --dbpath "$PWD/db"
     --gpgdir "$PWD/keyring" --cachedir "$PWD/cache" --logfile "$PWD/pacman.log" --noconfirm)
@@ -72,7 +80,11 @@ mkdir -p stage/{proc,run,dev,sys,tmp,mnt}
 # The unprivileged image writer needs to read even execute-only helpers.
 # The final guest is installed from the original signed packages.
 find stage -type f ! -readable -exec chmod u+r {} +
-truncate -s 3G bootstrap.raw
+if [[ ${CACHYOS_GAMING:-0} == 1 ]]; then
+    truncate -s 5G bootstrap.raw
+else
+    truncate -s 3G bootstrap.raw
+fi
 mkfs.ext4 -q -F -d stage bootstrap.raw
 truncate -s 6G guest.raw
 printf 'label: gpt\nstart=2048,size=1048576,type=U\nstart=1050624,type=L\n' |

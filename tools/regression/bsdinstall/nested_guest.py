@@ -92,6 +92,9 @@ def _boot(args, out, iso):
         drives.append((args.linux, "raw"))
     for path, fmt in drives:
         command += ["-drive", f"if=virtio,format={fmt},file={path.absolute()},snapshot=on"]
+    media = getattr(args, "gaming_media", None)
+    if media:
+        command += ["-drive", f"if=virtio,format=raw,readonly=on,file={media.absolute()}"]
     command += ["-drive", f"file={iso},format=raw,media=cdrom,readonly=on"]
     with (selectors.DefaultSelector() as selector, (out / "serial.log").open("wb") as log,
           subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,

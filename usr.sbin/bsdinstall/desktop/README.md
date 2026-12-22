@@ -280,7 +280,14 @@ journal after wake.
 To assign individual devices in a stopped vm-bhyve guest, configure consecutive
 `usb0_bus`, `usb0_address`, `usb0_vendor`, `usb0_product`, and optional
 `usb0_serial` settings, or `input0_path=/dev/input/event4` for a native evdev
-device. Inspect `usbconfig list` and the device descriptors for the actual
+device. For evdev endpoints with a stable unique identifier, also set
+`input0_serial="controller-serial"`. The manager checks for bhyve's
+`evdev-serial` feature. bhyve compares `evdev_serial` with `EVIOCGUNIQ`
+on the opened descriptor before grabbing it. A missing or mismatched ID
+stops startup. Update the path when the controller moves to a new event
+number. Interfaces that share an ID still need distinct paths.
+
+Inspect `usbconfig list` and the device descriptors for the actual
 IDs. To follow an address change between launches on the same bus, set
 `usb0_address="auto"` and supply the serial. The selector refuses an absent
 or ambiguous identity. Replugging during a session requires a guest restart.
@@ -649,6 +656,26 @@ linuxbox create debian --suite stable
 linuxbox install debian htop
 linuxbox run debian htop
 ```
+
+Use `linuxbox doctor debian` after installing Python 3 in the target.
+It runs as the application user. A VM profile uses SSH with X11, agent and
+port forwarding disabled. Each check reports its own result. Use repeatable
+`--require` flags in launch scripts to exit unsuccessfully when a required
+feature is missing.
+
+```sh
+linuxbox install debian python3
+linuxbox doctor debian --json --require memfd_pread --require shm_fd_transfer
+linuxbox doctor fedora --require user_namespace --require seccomp_query
+```
+
+The checks cover `epoll_eventfd`, `pty_ioctl`, `shm_fd_transfer`,
+`memfd_pread`, `memfd_seals`, `user_namespace`, `seccomp_query`,
+`drm_render_node` and `vulkan_device`. Seccomp status and device
+enumeration alone cannot confirm sandbox isolation or GPU acceleration.
+In a Debian 13 Linux jail the tested VS Code tunnel and NVIDIA command-line
+tools started, but Edge could not create its browser sandbox. Use a full
+Linux guest for that workload. Leave application sandboxing enabled.
 
 The creator requires a signed Debian Release. If the FreeBSD debootstrap
 package lacks Debian keys, the creator verifies the pinned archive keyring

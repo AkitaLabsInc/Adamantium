@@ -114,5 +114,7 @@ INI
     fi
 done
 echo CACHY_COMPLETE
-sleep 90
+# The optional read-only runtime disk is used to initialize a fresh
+# Proton prefix and run the PE workload before the agent requests reboot.
+if [[ -b /dev/vdb ]]; then sleep 240; else sleep 90; fi
 false

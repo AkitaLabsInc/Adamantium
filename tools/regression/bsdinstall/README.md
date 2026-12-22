@@ -23,6 +23,17 @@ group rekey and reconnection with mandatory PMF, saved networks,
 directed roaming between two same-SSID access points and automatic recovery,
 VNET restart and GPT restoration on a separate memory disk.
 The output directory retains both serial logs and the disk for investigation.
+If the manifest includes `lib32.txz`, the installer also selects it and
+checks the installed 32-bit ELF interpreter and C++ runtime.
+
+Pass `--shm-tests /path/to/programs` to include `posixshm_test` and
+`memfd_test` from `tests/sys/posixshm`. Link the FreeBSD programs with
+`libprivateatf-c.a` if the target omits the tests distribution. The runner
+requires explicit ATF passes for large-page locking, partial unlock, sealing,
+truncation, mappings and descriptor duplication. To exercise the 2 MiB
+case in a small KVM instance, append `,pdpe1gb=off` to its `--cpu` option.
+Leave larger pages enabled when testing 1 GiB mappings on a suitably
+provisioned host.
 
 Use `--roam-round-trips 50` for 100 directed handoffs. Each switch must
 finish authentication on the requested BSSID without changing either
@@ -201,14 +212,17 @@ This leaves two virtual CPUs for other FreeBSD work. The outer KVM threads
 can still migrate on the physical workstation. Keep all other settings
 identical when comparing runs.
 
-These additional switches apply to cloud-init guests only.
+The USB checks run on both cloud-init guests and the CachyOS desktop.
 
 - `--dual-xhci` cycles the second virtual xHCI controller three times per
-  boot. The first controller's tablet event path must stay present.
+  boot. The test verifies both PCI and USB device IDs before unbinding the
+  spare. The first controller's tablet event path must stay present.
+  On CachyOS the agent runs the checks with Weston active. The viewer
+  must still receive frames and deliver pointer and keyboard input.
 - Add `--tablet-serials` to `--dual-xhci` to check the primary and spare USB
   serial numbers in Linux sysfs before the first rebind and after each
   rebind. Both the initial boot and the guest-agent reboot must pass.
-- `--tap-latency` requires `--performance`. The first boot uses fixed
+- `--tap-latency` requires a cloud-init guest and `--performance`. The first boot uses fixed
   single-queue direct TAP. Add `--fixed-two` for a fixed two-queue baseline.
   The second boot uses adaptive two-queue direct TAP. A Python echo service
   listens only on the isolated TAP. The client times 512 verified round trips
@@ -273,6 +287,98 @@ On disposable FreeBSD with Python 3 and `e2fsprogs-core` installed, run
 trusted checkout. It allocates its own 192 MiB memory disk and detaches
 it on completion. It accepts no physical disk argument.
 
+## Controller identity, Vulkan and Proton
+
+Use only trusted disposable guest disks, programs and packages. The host
+runner requires the workstation test marker. These tests use QGA guest
+execution in the private fixture and do not add a command endpoint to VM
+Center. All disks use temporary overlays. Use a new private output directory
+per run. Keep images containing proprietary test files out of releases.
+
+Build `evdev_source.c` on FreeBSD with `cc -O2 -Wall -Wextra -Werror
+evdev_source.c -o evdev_source`. Append `--evdev-source /path/to/evdev_source`
+to the console command above. Include `--dual-xhci --tablet-serials`
+to test USB recovery alongside the gamepad. On a current installation the bundled vm-bhyve
+manager must detect `evdev-serial` and generate both the device path and
+the matching PCI option. To test a separate binary on an older base image,
+use `--bhyve /path/to/bhyve`. This mode supplies those options directly.
+The test creates a new FreeBSD uinput controller, checks
+that bhyve rejects the wrong serial and checks 12 complete alternating button
+reports on both boots. The cloud fixtures check input during initialization.
+CachyOS reads the same stream via the guest agent. The fixture never opens a
+workstation controller.
+
+Build `vulkan_frames.c` separately on Linux and FreeBSD with their Vulkan
+headers and loaders. Use `-I/usr/local/include -L/usr/local/lib` on FreeBSD.
+An argument selects a required substring of the default device name and
+rejects CPU devices. Without an argument this test also supports software
+renderers. The program compares every pixel of every readback. The timings
+only cover submission through fence completion.
+
+```sh
+cd tools/regression/bsdinstall
+cc -O2 -Wall -Wextra -Werror vulkan_frames.c -lvulkan -o frames-linux
+./frames-linux NVIDIA
+python3 -B host_vulkan.py disk.qcow2 new-host --bhyve-uefi BHYVE_UEFI.fd \
+    --probe /path/to/frames-freebsd --pkg first-dependency.pkg --pkg next.pkg
+```
+
+Supply the complete FreeBSD `vulkan-tools`, `vulkan-loader` and `mesa-dri`
+dependency set in installation order. Use the matching amd64 `lib32`
+distribution for LLVM's runtime dependencies. The host test explicitly
+selects the llvmpipe ICD, runs as nobody and checks that a hardware
+requirement fails. No Linux or vendor driver is installed in the host.
+
+Add `--vulkan-probe /path/to/frames-linux` to the CachyOS console command.
+Both boots must present at least three different textured samples from
+`vkcube` through the VM Center shared-frame reader. To include a Windows
+Vulkan application, build the optional gaming image and private runtime
+ISO. The builder needs the local multilib database and about 16 GiB of
+free working space. The PE build uses CachyOS Wine development files,
+Clang, LLD and Vulkan headers.
+
+```sh
+CACHYOS_GAMING=1 bash cachyos/make-image.sh /var/tmp/cachy-gaming
+bash cachyos/make-pe.sh frames.exe
+bash cachyos/make-runtime.sh "/path/to/Proton - Experimental" \
+    /path/to/ubuntu12_32/steam frames.exe private.iso
+```
+
+To also check 32-bit Vulkan, compile `vulkan_frames.c` with `-m32` and
+`-lvulkan` on a multilib Linux system and pass the result with
+`--vulkan32-probe /path/to/frames-linux32`. This is a separate Linux
+workload on the multilib image. Use the new `cachyos.raw`, `--vulkan-probe`
+and `--gaming-media private.iso`
+together. The guest mounts the extra VirtIO disk read-only. The gaming programs
+run in a network namespace with no external interfaces. Its unprivileged
+test account loads the Steam client ELF with the guest 32-bit interpreter,
+then runs the Windows workload with the Proton launcher in a new prefix and
+a private X server. No Steam profile, sign-in, game library or online update
+is needed. The ELF test covers library resolution only. When the guest has
+no default route, a separate 15-second offline `-version` query records
+the native client's startup output and `STEAM_OFFLINE_EXIT`. An exit code
+of 124 indicates a timeout. Review the output separately from graphics
+results. Pass `--require-steam-exit-zero` to the summary tool to reject a
+missing or failed query. Steam can require an online update at first launch.
+Test client updates, login and games separately.
+
+Run the following from the regression directory. Use `--multilib` to require
+both 32-bit Linux readbacks, independent of Steam client loading. Use the
+same physical device and operating conditions for both runs. Choose an
+increase limit from repeated baseline measurements. Here 15 percent is
+illustrative.
+
+```sh
+python3 -B guest_graphics_summary.py new/serial.log --proton --multilib
+python3 -B guest_graphics_summary.py new/serial.log --proton --multilib \
+    --baseline previous/serial.log --max-p95-increase 15
+```
+
+Save the JSON with each package update. Compare the kernel, Vulkan loader,
+ICD driver number, device IDs, Steam package and executable digest, Proton
+and Wine versions. Use `--hardware` to reject CPU and unknown device types.
+A virtual adapter still requires independent proof of its rendering path.
+
 ## Workload admission, USB identity and Debian VNET
 
 Use the private test installation and per-run output directories described
@@ -298,6 +404,33 @@ Debian archive subset containing trixie amd64 minbase, `hello` and
 `debian-archive-keyring_2025.1_all.deb` with the original archive paths.
 It serves the data on a private bridge, requires an apt request from the
 jail's own address and checks execution after a jail restart and cleanup.
+
+## Linux application compatibility
+
+Build both static executables on Linux with a multilib-capable compiler.
+The same binaries run directly on Linux and in the Debian jail.
+
+```sh
+cc -static -O2 -Wall -Wextra -Werror linux_memfd.c -o memfd-amd64
+cc -m32 -static -O2 -Wall -Wextra -Werror linux_memfd.c -o memfd-i386
+./memfd-amd64 && ./memfd-i386
+```
+
+Append `--memfd-probe ./memfd-amd64 --memfd-probe ./memfd-i386` to
+`linuxbox_debian.py`. For an alternate 64-bit module built for the same
+kernel, add `--linux64 /path/to/linux64.ko`. Reads before and after sealing,
+offset preservation, EOF, unknown flags, rejected writes and error returns
+for directories, pipes and closed descriptors must all match.
+
+An optional `--apps /private/lab` takes trusted local copies of
+`code-tunnel`, `nvidia-smi` and `msedge/`. The signed Debian mirror must
+include the packages listed in `linuxbox_debian.py` and their dependencies.
+The runner checks the jail user's identity, LinuxBox capability report and
+CLI startup. It separately records browser rendering or the original error
+from the sandbox. The version and help tests exercise loading. GPU access
+and browser rendering require separate checks. Keep the sandbox enabled
+and use a Linux VM where
+required features are absent. Protect the private payload ISO and logs.
 
 ## Sign-in and audio
 

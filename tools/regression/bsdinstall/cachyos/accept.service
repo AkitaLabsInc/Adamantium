@@ -10,7 +10,7 @@ StandardOutput=tty
 StandardError=tty
 TTYPath=/dev/ttyS0
 TTYReset=no
-TimeoutStartSec=300
+TimeoutStartSec=540
 
 [Install]
 WantedBy=multi-user.target

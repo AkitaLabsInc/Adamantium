@@ -4,7 +4,42 @@ Checked items have an implementation in this source tree or an integrated
 Ports/base-system component. The validation lists track the hardware and guest
 results required before declaring the workstation production-ready.
 
-## December workstation acceptance batch
+## December 22 workstation acceptance batch
+
+These are the first 25 open entries at `b8922b883db6`. The numbering stays
+fixed for this batch. A software or nested test only covers the paths it
+exercised. See the [test procedures](../../../tools/regression/bsdinstall/README.md)
+and [graphics results](PERFORMANCE.md#vulkan-readback-and-presentation).
+
+| # | Scope | Verified work or remaining requirement |
+| ---: | --- | --- |
+| 1 | Physical installation | Install on hardware, log in to Plasma, validate drivers and wake. |
+| 2 | Radios and power | Exercise target adapters, firmware, suspend and interrupted power. |
+| 3 | Guest matrix | Finish installed OS, upgrade, GPU, VR and latency checks. |
+| 4 | Host networking | Implement supported zero-copy paths and compare real interrupt moderation. |
+| 5 | Posted interrupts | Measure hardware counters and implement IOMMU remapping. |
+| 6 | USB reattachment | Synthetic controller tests leave streams, physical reset and VR open. |
+| 7 | NVIDIA recovery | Complete 100 physical crash and reset cycles. |
+| 8 | Venus | Verify opaque memory, BAR changes, pacing and GPU-only scanout on FreeBSD DRM. |
+| 9 | Windows display | Test capture, interrupts, HDR, input, sound and physical DDC switching. |
+| 10 | Device networking | Measure physical NIC and USB radio assignment with management traffic. |
+| 11 | Latency | Fence timings cover a single operation. Measure input-to-display and VR on hardware. |
+| 12 | Integrated viewer | Serial rejection and gamepad events passed on Debian, Fedora and CachyOS across reboot. CachyOS also passed two-boot Wayland presentation. Finish Venus and live recovery under load. |
+| 13 | Host pressure | Exercise swap and OOM recovery on physical FreeBSD. |
+| 14 | Sleep | Repeat S3 and suspend-to-idle across hardware and firmware. |
+| 15 | Hibernation | Complete image protection, quiescence and chipset and storage restoration. |
+| 16 | Workspace restoration | Exercise recovery through real firmware transitions and failures. |
+| 17 | 6 GHz | Verify H2E, enterprise, PMF and 320 MHz with a capable AP and radio. |
+| 18 | MLO | Complete association, link keys, channel contexts and driver scheduling. |
+| 19 | HaLow | Complete native S1G MAC, chip boot, calibration and physical SDIO validation. |
+| 20 | Wi-Fi management | Verify roaming, portals and multi-adapter behavior on target NICs. |
+| 21 | Bluetooth | Exercise hardware bonding, HID, audio routing, transport and wake. |
+| 22 | Linux applications | **Validation complete.** Sandboxed Edge needs a full Linux guest. See the compatibility results below. |
+| 23 | Graphics runtimes | FreeBSD Vulkan, Steam ELF loading and two CachyOS Proton graphics runs passed. Finish Steam client, game and driver release comparisons. |
+| 24 | Satmux | Measure downloads and development traffic on an actual high-delay link. |
+| 25 | Guest Vulkan | Verify the FreeBSD Venus renderer with accelerated scanout and repeat with physical passthrough. |
+
+## Previous December workstation acceptance batch
 
 These numbers follow the first 25 open entries at `80e4993ea7f8`, in
 order. They stay fixed as entries close. The detailed checkboxes below
@@ -278,6 +313,12 @@ services. Physical acceptance is still required before a beta release.
 - [ ] Exercise the vm-bhyve native viewer, USB/evdev selectors, Venus and
   memory reporting with fully booted CachyOS, Fedora and Debian guests,
   including multiple xHCI controllers and hotplug/recovery under load.
+  Optional `input0_serial` is checked on the opened evdev descriptor.
+  A synthetic FreeBSD controller produced 12 alternating button reports
+  per boot in Debian 13, Fedora 45 and CachyOS 7.3.9-1. The wrong serial
+  was rejected before exclusive access. The dual xHCI test also ran
+  while Weston was active on CachyOS. The viewer still delivered
+  keyboard and tablet input after three rebinds of the spare controller.
 
 ## CPU, memory, storage and resource management
 
@@ -793,11 +834,26 @@ services. Physical acceptance is still required before a beta release.
   reject a changed VM Center account selection.
 - [x] Forward individual Wayland application windows from a VM via Waypipe.
   Render a Debian guest's shared-memory client in headless Weston on Linux.
-- [ ] Validate proprietary applications and Linux compatibility gaps
+- [x] Validate proprietary applications and Linux compatibility gaps
   (system calls, ioctl interfaces, namespaces, sandboxing, graphics and IPC).
+  Debian 13 VNET jail, UID 1200. VS Code tunnel 1.151.1 and Edge
+  159.0.4402.70 returned versions. NVIDIA SMI 620.85.02 returned help.
+  Edge rejected headless rendering with no usable sandbox. User namespaces,
+  seccomp query, a DRM render node and Vulkan were unavailable. PTY,
+  epoll/eventfd, shared mapping and descriptor transfer passed. Fixed
+  Linux memfd offset reads and unsupported seal flags and ran the same
+  regression on native Linux and FreeBSD with both 32-bit and 64-bit binaries.
 - [ ] Validate native Vulkan for host applications and current Linux Steam,
   Proton and Vulkan drivers inside CachyOS against the guest kernel versions.
   Track upstream releases and measure reproducible guest graphics regressions.
+  The Vulkan test reads back and compares every pixel. The two-boot report
+  checks the kernel, loader, devices, timings and visible Wayland changes.
+  Its hardware mode rejects the CPU renderer used in the nested lab.
+  The signed multilib image resolved the 32-bit Steam client dependencies.
+  Proton Experimental 11.0 ran a Windows Vulkan executable with readback
+  on both boots. Both Linux 32-bit Vulkan runs passed. The separate Steam
+  query returned 254 because the client requires an online update.
+  Retain the guest version report when testing an update.
 - [ ] Measure Satmux for TCP downloads and development on an actual
   high-delay link. Keep latency-sensitive guest game traffic on the direct path.
 

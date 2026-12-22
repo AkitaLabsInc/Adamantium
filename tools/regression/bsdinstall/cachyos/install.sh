@@ -49,6 +49,10 @@ if grep -q '^error:' /run/install.log; then exit 1; fi
 install -m 0644 /cachyos-release /mnt/etc/os-release
 echo cachyos-bhyve > /mnt/etc/hostname
 sed -i '/^\[core\]/i [cachyos]\nInclude = /etc/pacman.d/cachyos-mirrorlist\n' /mnt/etc/pacman.conf
+if grep -qx steam /packages; then
+    printf '\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n' >>/mnt/etc/pacman.conf
+    chroot /mnt pacman -Q steam lib32-glibc lib32-vulkan-swrast
+fi
 chroot /mnt pacman-key --init
 chroot /mnt pacman-key --populate archlinux cachyos
 chroot /mnt gpgconf --homedir /etc/pacman.d/gnupg --kill all

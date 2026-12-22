@@ -304,6 +304,37 @@ initramfs startup. A two-controller run without the new network options
 and a repeat of the combined configuration both passed. The cause remains
 unresolved. Keep Debian under repeated boot testing.
 
+## Vulkan readback and presentation
+
+The `vulkan_frames` test clears a 640×360 optimal image, copies it to a
+mapped buffer, waits for the fence and verifies all pixels. One warm-up
+precedes 32 measured submissions. The timer covers queue submission through
+fence completion. It excludes verification, display presentation and input.
+With 32 samples the nearest-rank p99 is the largest observation.
+
+| System | Device | p50 µs | p95 µs | p99 µs |
+| --- | --- | ---: | ---: | ---: |
+| Native Linux | RTX 3070 | 245.4 | 292.8 | 302.9 |
+| FreeBSD 16 CURRENT under KVM | llvmpipe, LLVM 19.1.7 | 95.6 | 160.5 | 172.9 |
+| CachyOS 7.3.9-1 under bhyve, first boot | llvmpipe, LLVM 23.1.5 | 1768.2 | 3134.9 | 3420.9 |
+| Same guest after reboot | llvmpipe, LLVM 23.1.5 | 1820.3 | 6087.8 | 6376.1 |
+
+These use different drivers, devices and host loads. They cannot establish a
+virtualization overhead or gaming latency. In the CachyOS run the viewer
+observed 19 and 24 distinct textured samples from 48-frame Wayland cube runs.
+Sampling verifies visible changes. It does not measure dropped frames.
+A separate multilib image used Steam 1.0.0.87-3, Proton Experimental
+11.0 (20261209), Wine 11.0 and Mesa 26.3.1. On both boots it loaded the
+Steam executable with the 32-bit guest interpreter and ran the same probe
+as a Windows PE through Proton. The shared viewer received 33 and 17
+different Wayland samples in the Linux portion. The PE used a private X
+server for offscreen readback. Its p95 varied from 5.36 to 23.98 ms
+under nested load. That variation is large enough to obscure small changes.
+
+Compare only controlled repeats on the same device and workload using
+`guest_graphics_summary.py`. Gate hardware runs separately and confirm the
+actual PCI assignment, Vulkan ICD and renderer before accepting a result.
+
 ## Guest acceptance
 
 Run the matching workload and device inventory in CachyOS, Fedora, Debian
