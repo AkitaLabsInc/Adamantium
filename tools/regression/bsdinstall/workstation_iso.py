@@ -80,6 +80,10 @@ def payload(args):
                     work / "payload.iso", directory], check=True)
 
 
+class GuestCommandError(RuntimeError):
+    """The guest shell returned an unsuccessful command status."""
+
+
 class Console:
     def __init__(self, process, selector, log):
         self.process, self.selector, self.log = process, selector, log
@@ -88,12 +92,15 @@ class Console:
 
     def expect(self, pattern, timeout=90):
         end = time.monotonic() + timeout
-        while time.monotonic() < end:
+        while True:
             match = re.search(pattern, self.buffer)
             if match:
                 self.buffer = self.buffer[match.end():]
                 return match
-            if self.selector.select(1):
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                break
+            if self.selector.select(min(1, remaining)):
                 data = self.process.stdout.read(65536)
                 if not data:
                     break
@@ -118,7 +125,7 @@ class Console:
         # Wait for the real prompt first. A dropped character in the
         # middle of a line must not leave a second prompt in the FIFO.
         try:
-            return self.expect(rb"(?s).*?OK ", 5)[0]
+            return self.expect(rb"(?s).*?OK ", 10)[0]
         except RuntimeError:
             # Firmware can also drop the CR entirely. Complete only the
             # exact command we just sent, never arbitrary partial input.
@@ -131,7 +138,7 @@ class Console:
     def command(self, line, timeout=90):
         self.send(f'( {line} ); printf "\\n__STATUS__%s\\n" "$?"')
         if self.expect(rb"__STATUS__(\d+)\r?\n", timeout)[1] != b"0":
-            raise RuntimeError(f"FreeBSD command failed: {line}")
+            raise GuestCommandError(f"FreeBSD command failed: {line}")
         self.expect(rb"# ")
 
     def boot(self, install, loader_settings=()):

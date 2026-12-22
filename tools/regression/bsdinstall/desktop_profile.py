@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import time
 
-from workstation_iso import Console
+from workstation_iso import Console, GuestCommandError
 from rfbclient import ConsoleSession
 
 
@@ -104,6 +104,9 @@ test -f /root/workstation-iso-test
 printf '%s\\n' {shlex.quote(password_hash)} | pw usermod root -H 0
 printf '%s\\n' {shlex.quote(password_hash)} | pw useradd -n {USER} \\
     -d {HOME_DIR} -m -s /bin/sh -G wheel,video,audio,dialer -H 0
+# Use a fixed serial terminal size on the disposable root account.
+printf '%s\\n' 'PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin' \\
+    'export PATH' 'stty rows 25 cols 80' 'PS1="# "' > /root/.profile
 install -m 0555 /mnt/profile-session /usr/local/libexec/desktop-profile-test
 install -d -o {USER} -g {USER} -m 0700 {HOME_DIR}/.config/autostart
 install -m 0600 -o {USER} -g {USER} /mnt/probe.desktop {HOME_DIR}/.config/autostart/
@@ -170,7 +173,7 @@ def machine(args, disk, install=False):
                 process.wait()
 
 
-def snapshot(reader, target, timeout=20):
+def snapshot(reader, target, timeout=20, greeter=False):
     from PIL import Image
 
     deadline = time.monotonic() + timeout
@@ -179,8 +182,14 @@ def snapshot(reader, target, timeout=20):
         result = reader.snapshot()
         if result.frame:
             frame = result.frame
-            Image.frombytes("RGB", (frame.width, frame.height),
-                            bytes(frame.pixels), "raw", "BGRX").save(target)
+            picture = Image.frombytes("RGB", (frame.width, frame.height),
+                                      bytes(frame.pixels), "raw", "BGRX")
+            # SDDM's process and X socket can exist before its themed
+            # password field is visible. Avoid typing into an empty frame.
+            if greeter and picture.resize((16, 16)).getcolors(16) is not None:
+                time.sleep(0.2)
+                continue
+            picture.save(target)
             return
         if not reader.is_alive():
             raise RuntimeError(result.message)
@@ -233,15 +242,30 @@ def check_login(args, disk, password):
         reader = ConsoleSession(args.output / "vnc.sock")
         reader.start()
         try:
-            time.sleep(3)
-            snapshot(reader, args.output / "sddm.png")
-            keys(reader, [ord(letter) for letter in password] + [0xff0d])
-            c.command(f"for i in $(jot 120); do if pgrep -U {USER} -x plasmashell >/dev/null; "
-                      f"then break; fi; sleep 1; done; pgrep -U {USER} -x plasmashell", 150)
+            for attempt in range(3):
+                snapshot(reader, args.output / "sddm.png", timeout=120, greeter=True)
+                time.sleep(2)
+                reader.key(0xffe3, True)
+                keys(reader, [ord("a")])
+                reader.key(0xffe3, False)
+                keys(reader, [ord(letter) for letter in password] + [0xff0d])
+                try:
+                    c.command("for i in $(jot 40); do "
+                              "pgrep -f '^/usr/local/bin/sddm-greeter' >/dev/null || break; "
+                              "sleep 1; done; "
+                              "! pgrep -f '^/usr/local/bin/sddm-greeter' >/dev/null", 120)
+                    break
+                except GuestCommandError:
+                    if attempt == 2:
+                        raise
+                    c.command("pgrep -f '^/usr/local/bin/sddm-greeter'")
+            c.command(f"for i in $(jot 180); do if pgrep -U {USER} -x plasmashell >/dev/null; "
+                      f"then break; fi; sleep 1; done; pgrep -U {USER} -x plasmashell", 300)
+            c.command("ck-list-sessions")
             c.command(f"for i in $(jot 180); do grep -qs '^DESKTOP_SESSION_STATUS=' "
                       f"{HOME_DIR}/desktop-profile.log && break; sleep 1; done; "
                       f"cat {HOME_DIR}/desktop-profile.log && "
-                      f"grep -x DESKTOP_SESSION_PASSED {HOME_DIR}/desktop-profile.log", 210)
+                      f"grep -x DESKTOP_SESSION_PASSED {HOME_DIR}/desktop-profile.log", 300)
             snapshot(reader, args.output / "plasma.png")
         finally:
             reader.stop()

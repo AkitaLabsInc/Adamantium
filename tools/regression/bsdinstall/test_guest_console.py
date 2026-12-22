@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Local tests of the nested boot runner. No hardware or guest images needed."""
+import io
 from pathlib import Path
 import subprocess
 import tempfile
@@ -103,6 +104,14 @@ class GuestConsoleTest(unittest.TestCase):
         console.expect.return_value = (b"set boot_single\x00YES\r\nOK ",)
         Console.loader_prompt(console, "set boot_single=YES")
         console.send.assert_not_called()
+
+    def test_received_prompt_at_deadline(self):
+        process = SimpleNamespace(stdout=io.BytesIO(b"OK "))
+        selector = Mock()
+        selector.select.return_value = True
+        console = Console(process, selector, io.BytesIO())
+        with patch("workstation_iso.time.monotonic", side_effect=[0, 0, 2]):
+            self.assertEqual(console.expect(rb"OK ", 1)[0], b"OK ")
 
 
 if __name__ == "__main__":
