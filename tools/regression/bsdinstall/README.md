@@ -164,6 +164,29 @@ in nanoseconds. The two direct reads use QD1 and QD8. Two buffered passes
 follow without cache invalidation. The test requires successful TRIM if the
 guest reports discard support and verifies the pool after guest recovery.
 
+With `--zfs --zfs-peer`, two guests run the tests concurrently, each with
+a separate root overlay and two 192 MiB scratch devices. Both must be
+writing before the controller cuts guest power. The host logs loopback
+RTT percentiles in milliseconds and ARC and pool counters. For a repeat
+with constrained ARC, add `--arc-mib 128`. These settings apply only to
+the disposable FreeBSD VM. Use a fresh output directory for each trial.
+Run `python3 -B tools/regression/bsdinstall/guest_storage_summary.py
+run1/serial.log run2/serial.log` with the complete set of logs. It groups
+runs by ARC maximum, checks discard and recovery and reports the median
+of per-guest p99 values in microseconds. The [two-guest results](../../../usr.sbin/bsdinstall/desktop/PERFORMANCE.md#two-linux-guests-on-one-zfs-pool)
+show how to compare the measurements.
+
+Add `--linuxbox` to the console command for a systemd guest with Bash
+and coreutils. Cloud guests require Python 3. The cloud-init seed runs
+the batch service checks in Fedora using the guest journal. The fixed CachyOS test guest uses its
+private guest-agent socket. Use only disposable guest images. Each test
+provisions two isolated application state directories, verifies the
+unprivileged identity and loopback-only network, and reopens the state
+after reboot while checking cross-application access. The tests exercise
+the generated systemd command. Normal LinuxBox usage goes through SSH.
+Add `--desktop-tools` to the installer regression to check for the new
+broker, manager, USB and LinuxBox assets after installation.
+
 Add `--performance` to the console command for adaptive direct multiqueue
 TAP, per-vCPU post counts and RAM coverage at both guest ready signals.
 Use `--cycles N` for 1 to 25 reboot/shutdown pairs. Every pair starts with
@@ -250,6 +273,32 @@ On disposable FreeBSD with Python 3 and `e2fsprogs-core` installed, run
 trusted checkout. It allocates its own 192 MiB memory disk and detaches
 it on completion. It accepts no physical disk argument.
 
+## Workload admission, USB identity and Debian VNET
+
+Use the private test installation and per-run output directories described
+above. For `workloads.py` include the same `--python-pkg` options as for
+the console regression unless Python is already installed. Use a trusted
+vm-bhyve checkout and FreeBSD binaries built from the matching sources.
+
+```sh
+python3 -B tools/regression/bsdinstall/workloads.py disk.qcow2 new-broker \
+    --bhyve-uefi BHYVE_UEFI.fd --vm-bhyve ../vm-bhyve
+python3 -B tools/regression/bsdinstall/usb_identity.py disk.qcow2 new-usb \
+    --bhyve-uefi BHYVE_UEFI.fd --vmusb /path/to/freebsd/vmusb
+python3 -B tools/regression/bsdinstall/linuxbox_debian.py disk.qcow2 new-jail \
+    --bhyve-uefi BHYVE_UEFI.fd --mirror /path/to/trixie-mirror \
+    --pkg dependency.pkg --pkg python3.pkg --pkg debootstrap.pkg
+```
+
+The first test uses two NUMA domains and checks a real jail and competing
+launch reservations. The USB test replaces a virtual tablet via QMP and
+verifies a serial cannot select the wrong device. The Debian test needs
+the FreeBSD package dependency closure in installation order and a signed
+Debian archive subset containing trixie amd64 minbase, `hello` and
+`debian-archive-keyring_2025.1_all.deb` with the original archive paths.
+It serves the data on a private bridge, requires an apt request from the
+jail's own address and checks execution after a jail restart and cleanup.
+
 ## Sign-in and audio
 
 Run `python3 -B tools/regression/bsdinstall/audio_graph.py` on a test
@@ -257,6 +306,25 @@ machine with PipeWire, WirePlumber and dbus-run-session. It creates a
 private runtime, disables hardware monitors and uses a socket pair in place
 of a radio. The two cycles verify simultaneous stereo and microphone data,
 reconnection and restoration of both explicit and automatic defaults.
+
+For six-channel JACK and concurrent screen capture, use the PipeWire JACK
+implementation, Weston with the PipeWire backend, `weston-simple-shm` and
+GStreamer with the PipeWire plugin. The screen test captures only the
+private test compositor. Supply `--jack-config` for a nonstandard `jack.conf`.
+
+```sh
+cc -O2 -o /tmp/jack_graph tools/regression/bsdinstall/jack_graph.c $(pkg-config --cflags --libs jack)
+python3 -B tools/regression/bsdinstall/audio_graph.py --jack-probe /tmp/jack_graph --screen
+```
+
+Build `usb_pcm.c` for the FreeBSD target and run the following on the
+Linux test host. QEMU uses a private WAV sink. The probe checks the USB
+parent driver and separately verifies both playback frequencies.
+
+```sh
+python3 -B tools/regression/bsdinstall/usb_audio.py disk.qcow2 new-audio \
+    --bhyve-uefi BHYVE_UEFI.fd --probe /path/to/freebsd/usb_pcm
+```
 
 Run `tools/regression/bsdinstall/portal.py` with Python 3 on the disposable
 FreeBSD installation as root. It starts an ephemeral loopback HTTPS server,

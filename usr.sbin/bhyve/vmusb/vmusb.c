@@ -37,6 +37,54 @@ number(const char *str, unsigned long max)
 	return (value);
 }
 
+/*
+ * Resolve a cold-start selector on one bus. Never claim or detach here.
+ * A subsequent plan rechecks the serial and records the plug generation.
+ */
+static unsigned
+resolve(libusb_device **devices, ssize_t count, unsigned bus, unsigned vendor,
+    unsigned product, const char *serial)
+{
+	struct libusb_device_descriptor desc;
+	libusb_device_handle *handle;
+	unsigned char value[256];
+	ssize_t i;
+	unsigned address;
+	int length;
+
+	if (*serial == '\0' || strlen(serial) >= sizeof(value))
+		errx(EX_USAGE, "a unique USB serial is required");
+	address = 0;
+	for (i = 0; i < count; i++) {
+		if (libusb_get_bus_number(devices[i]) != bus)
+			continue;
+		if (libusb_get_device_descriptor(devices[i], &desc) != 0)
+			errx(EX_IOERR, "cannot inspect USB device descriptor");
+		if (desc.bDeviceClass == LIBUSB_CLASS_HUB ||
+		    desc.idVendor != vendor || desc.idProduct != product ||
+		    desc.iSerialNumber == 0)
+			continue;
+		if (libusb_open(devices[i], &handle) != 0)
+			errx(EX_IOERR, "cannot check all matching USB devices");
+		length = libusb_get_string_descriptor_ascii(handle,
+		    desc.iSerialNumber, value, sizeof(value));
+		libusb_close(handle);
+		if (length < 0)
+			errx(EX_IOERR, "cannot read USB serial");
+		if ((size_t)length != strlen(serial) ||
+		    memcmp(value, serial, length) != 0)
+			continue;
+		if (address != 0)
+			errx(EX_UNAVAILABLE, "ambiguous USB serial on bus %u", bus);
+		address = libusb_get_device_address(devices[i]);
+		if (address == 0 || address > 127)
+			errx(EX_UNAVAILABLE, "invalid USB device address");
+	}
+	if (address == 0)
+		errx(EX_UNAVAILABLE, "USB serial not found on bus %u", bus);
+	return (address);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -52,7 +100,7 @@ main(int argc, char **argv)
 	uint8_t alt_indices[32], expected_alt[32];
 	char hex[3];
 	const char *expected_serial;
-	bool plan, detach, verify;
+	bool plan, detach, verify, lookup;
 	bool supports_claim;
 	ssize_t n, i;
 	int j, active, length, error, status = 0, fd, claimed = 0, current_config;
@@ -62,20 +110,23 @@ main(int argc, char **argv)
 	plan = strcmp(argv[1], "plan") == 0;
 	detach = strcmp(argv[1], "detach") == 0;
 	verify = strcmp(argv[1], "verify") == 0;
-	if ((plan && (argc < 6 || argc > 7)) ||
+	lookup = strcmp(argv[1], "resolve") == 0;
+	if (lookup && argc != 6)
+		goto usage;
+	if (!lookup && ((plan && (argc < 6 || argc > 7)) ||
 	    (verify && (argc < 7 || argc > 8)) ||
 	    (!plan && !verify && argc != 9 && argc != 10) ||
-	    (!plan && !verify && !detach && strcmp(argv[1], "restore") != 0))
+	    (!plan && !verify && !detach && strcmp(argv[1], "restore") != 0)))
 		goto usage;
 	if (geteuid() != 0)
 		errx(EX_NOPERM, "run as root");
 	bus = number(argv[2], UINT8_MAX);
-	addr = number(argv[3], 127);
-	vendor = number(argv[4], UINT16_MAX);
-	product = number(argv[5], UINT16_MAX);
-	if (addr == 0)
+	addr = lookup ? 0 : number(argv[3], 127);
+	vendor = number(argv[lookup ? 3 : 4], UINT16_MAX);
+	product = number(argv[lookup ? 4 : 5], UINT16_MAX);
+	if (!lookup && addr == 0)
 		goto usage;
-	if (!plan) {
+	if (!plan && !lookup) {
 		expected_plugtime = number(argv[6], UINT32_MAX);
 		if (!verify) {
 			expected_config = number(argv[7], UINT8_MAX);
@@ -87,6 +138,10 @@ main(int argc, char **argv)
 	n = libusb_get_device_list(ctx, &devices);
 	if (n < 0)
 		errx(EX_IOERR, "cannot enumerate USB devices");
+	if (lookup) {
+		printf("%u\n", resolve(devices, n, bus, vendor, product, argv[5]));
+		goto cleanup;
+	}
 	for (i = 0; i < n; i++)
 		if (libusb_get_bus_number(devices[i]) == bus &&
 		    libusb_get_device_address(devices[i]) == addr) {
@@ -239,11 +294,13 @@ done:
 	libusb_free_config_descriptor(config);
 close_handle:
 	libusb_close(handle);
+cleanup:
 	libusb_free_device_list(devices, 1);
 	libusb_exit(ctx);
 	return (status);
 usage:
-	fprintf(stderr, "usage: vmusb plan bus address vendor product [serial]\n"
+	fprintf(stderr, "usage: vmusb resolve bus vendor product serial\n"
+	    "       vmusb plan bus address vendor product [serial]\n"
 	    "       vmusb verify bus address vendor product plugtime [serial]\n"
 	    "       vmusb detach|restore bus address vendor product plugtime config drivers [alternate-settings]\n");
 	return (EX_USAGE);

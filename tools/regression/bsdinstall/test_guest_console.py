@@ -50,13 +50,30 @@ class GuestConsoleTest(unittest.TestCase):
         console.process.poll.return_value = None
         console.buffer = b"show boot_single\x00"
         console.expect.side_effect = [RuntimeError(), (b"\r\nYES\r\nOK ",)]
-        self.assertIn(b"YES", Console.loader_prompt(console).splitlines())
+        self.assertIn(b"YES", Console.loader_prompt(console, "show boot_single").splitlines())
         console.send.assert_called_once_with("", loader=True)
+
+    def test_loader_lost_cr(self):
+        console = Mock()
+        console.process.poll.return_value = None
+        console.buffer = b"set bsdinstall.multicons_disable=YES"
+        console.expect.side_effect = [RuntimeError(), (b"OK ",)]
+        Console.loader_prompt(console, console.buffer.decode())
+        console.send.assert_called_once_with("", loader=True)
+
+    def test_loader_partial_command(self):
+        console = Mock()
+        console.process.poll.return_value = None
+        console.buffer = b"set boot_sing\x00"
+        console.expect.side_effect = RuntimeError()
+        with self.assertRaises(RuntimeError):
+            Console.loader_prompt(console, "set boot_single=YES")
+        console.send.assert_not_called()
 
     def test_loader_nul_mid_line(self):
         console = Mock()
         console.expect.return_value = (b"set boot_single\x00YES\r\nOK ",)
-        Console.loader_prompt(console)
+        Console.loader_prompt(console, "set boot_single=YES")
         console.send.assert_not_called()
 
 

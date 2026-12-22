@@ -454,8 +454,17 @@ def pipewire_command(args, negotiated, direction=None):
                                "--properties", json.dumps(properties), "-"]
 
 
+def read_graph():
+    # A graph rebuild can stall a read during endpoint removal. Retry one
+    # complete snapshot. Never replay a route change after a timeout.
+    try:
+        return json.loads(checked_command("pw-dump", timeout=5))
+    except subprocess.TimeoutExpired:
+        return json.loads(checked_command("pw-dump", timeout=2))
+
+
 def find_node(name, media_class):
-    graph = json.loads(checked_command("pw-dump", timeout=5))
+    graph = read_graph()
     matches = [entry["id"] for entry in graph if entry.get("type") == "PipeWire:Interface:Node" and
                entry.get("info", {}).get("props", {}).get("node.name") == name and
                entry.get("info", {}).get("props", {}).get("media.class") == media_class]
@@ -466,7 +475,7 @@ def find_node(name, media_class):
 
 def configured_route(key):
     """Read the user's configured preference, independent of the current fallback."""
-    graph = json.loads(checked_command("pw-dump", timeout=5))
+    graph = read_graph()
     defaults = [entry for entry in graph if entry.get("type") == "PipeWire:Interface:Metadata"
                 and entry.get("props", {}).get("metadata.name") == "default"]
     if len(defaults) != 1 or not isinstance(defaults[0].get("metadata"), list):

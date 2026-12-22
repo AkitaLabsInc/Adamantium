@@ -4,6 +4,42 @@ Checked items have an implementation in this source tree or an integrated
 Ports/base-system component. The validation lists track the hardware and guest
 results required before declaring the workstation production-ready.
 
+## December workstation acceptance batch
+
+These numbers follow the first 25 open entries at `80e4993ea7f8`, in
+order. They stay fixed as entries close. The detailed checkboxes below
+remain the source of truth. [Reproduction steps](../../../tools/regression/bsdinstall/README.md)
+use a CachyOS build host, disposable FreeBSD instances and isolated test
+services. Physical acceptance is still required before a beta release.
+
+| # | Area | Result or next evidence needed |
+| ---: | --- | --- |
+| 1 | Workstation install | Install on hardware and verify Plasma, native drivers and wake. |
+| 2 | Radios and hibernation | Exercise target radios and physical power interruption. |
+| 3 | Guest acceptance | Finish the installed OS, GPU, VR, latency and upgrade matrix. |
+| 4 | Networking | Implement supported zero-copy paths and measure physical CPU and tail latency. |
+| 5 | Posted interrupts | Validate hardware counters and implement IOMMU remapping. |
+| 6 | USB identity and reattachment | Serial selection passed after a virtual replug. Live reattachment, streams, timing and VR remain open. |
+| 7 | NVIDIA recovery | Run at least 100 physical crash and reset cycles. |
+| 8 | Venus | Validate Linux on FreeBSD DRM, GPU-only presentation and opaque allocations. |
+| 9 | Windows capture | Implement and verify shared capture, input, sound, HDR and physical display switching. |
+| 10 | Native radios and NICs | Benchmark whole-device passthrough and private management links. |
+| 11 | Gaming latency | Measure input-to-present, frame pacing and VR against native hardware. |
+| 12 | Integrated viewer | Complete cross-guest USB, evdev, Venus and recovery under load. |
+| 13 | Workload admission | **Passed** with competing launches, per-domain pressure, two live VMs and a jail. |
+| 14 | Host pressure | Measure physical swap, desktop contention and OOM recovery. |
+| 15 | ZFS storage | **Passed** four [two-guest comparisons](PERFORMANCE.md#two-linux-guests-on-one-zfs-pool), including interrupted writes. |
+| 16 | Sleep | Repeat S3 and suspend-to-idle on target firmware. |
+| 17 | Hibernation | Finish protected images, DMA quiescence and physical storage restoration. |
+| 18 | Workspace wake | Validate device and application recovery after successful and failed firmware transitions. |
+| 19 | 6 GHz | Verify physical H2E, enterprise, PMF, regulatory operation and 320 MHz. |
+| 20 | MLO | Implement association, per-link security, channel contexts and radio scheduling. |
+| 21 | HaLow | Complete S1G MAC, chip boot, calibration and physical SDIO transport. |
+| 22 | Wi-Fi management | Repeat roaming, portal and adapter selection on real NICs. |
+| 23 | Bluetooth | Private reconnect and route tests passed. Controller work and physical HID, bonding and audio remain open. |
+| 24 | Audio backends | **Passed** virtual USB playback, six-channel JACK and simultaneous desktop capture and duplex audio. |
+| 25 | LinuxBox | **Passed** signed Debian provisioning, VNET apt and private application state on Fedora and CachyOS. |
+
 ## Beta release readiness
 
 - [x] Synchronize the current source with FreeBSD upstream main. Cross-build
@@ -162,6 +198,9 @@ results required before declaring the workstation production-ready.
 - [ ] Extend physical USB coverage to bulk streams, precise physical/virtual
   microframe synchronization, physical reset and identity-safe automatic
   reattachment. Validate VR and advanced controller features on real hardware.
+  Managed launches now resolve an explicit serial on the same USB bus.
+  The virtual tablet moved from 0.2 to 0.5 while a replacement occupied
+  0.2. The selector rejected the replacement, absent and duplicate serials.
 - [x] NVIDIA-aware configuration readiness checks, bounded reset waits,
   verified PCI power transitions, recorded reset mechanism/error and
   multifunction link recovery.
@@ -279,9 +318,14 @@ results required before declaring the workstation production-ready.
   change budget, guest pressure overrides and manual target protection.
 - [x] Exercise NUMA policy using vm-bhyve placement for concurrent Fedora and
   Debian guests. Require each inflation decision to cite its assigned domain.
-- [ ] Host resource broker coordinating multiple VMs, jails and desktop
+- [x] Host resource broker coordinating multiple VMs, jails and desktop
   workloads. Track admission/reservations for concurrent starts, per-domain
   memory pressure, CPU ownership/topology, and I/O prioritization.
+  An opt-in [workload policy](README.md#shared-workload-admission)
+  separates foreground and background I/O cores. Two competing vm-bhyve
+  admissions produced one winner. A second VM on a disjoint core ran with
+  that VM and a pinned jail. Both reservations persisted after worker loss
+  until cleanup. The independent profile runner rejected a domain shortfall.
 - [x] Prefer local guest memory for automatic CPU placement. Rank eligible
   domains by free and inactive memory above the host target in vmprofile and
   vm-bhyve. Recheck pins in bhyve, preserve explicit policies and test both
@@ -321,7 +365,7 @@ results required before declaring the workstation production-ready.
   durable files after guest TRIM and block-driver rebind.
 - [x] Cut guest power with both ZFS disks mounted and active. Check journal
   recovery, durable data and pool health on the next boot.
-- [ ] Compare ZFS ARC pressure, guest cache behavior, zvol and image I/O,
+- [x] Compare ZFS ARC pressure, guest cache behavior, zvol and image I/O,
   discard, crash consistency, queue depth, and host responsiveness under
   multi-VM workloads. Determine defaults from benchmark results.
 
@@ -693,8 +737,13 @@ results required before declaring the workstation production-ready.
   stereo/duplex and broadcast audio, physical WirePlumber LE Audio routing with a supported
   peripheral, Bluetooth 7.0 HDT/encryption and ISO USB radio validation,
   DualSense full features and reliable reconnect on wake.
-- [ ] Audio backend testing and improvements for USB audio, multiple channels,
+- [x] Audio backend testing and improvements for USB audio, multiple channels,
   low-period real-time graphs, JACK, microphone, Bluetooth and screen capture.
+  FreeBSD played separate 375 and 750 Hz signals through virtual USB Audio.
+  The isolated PipeWire graph passed six-channel 64/128-frame JACK checks
+  at 48 kHz, captured 60 changing Weston frames per run and restored routes
+  after stereo and microphone traffic at 7.5 and 10 ms. The Bluetooth
+  transport was simulated. Physical device acceptance remains above.
 - [x] Back up supported GPT layouts and restore to idle disks with matching
   geometry and no partition table. Exercise the generated gpart input on a
   FreeBSD memory disk and reject existing tables.
@@ -724,9 +773,16 @@ results required before declaring the workstation production-ready.
   guests and SSH readiness checks.
 - [x] Configure loopback-only and bridged VNET for LinuxBox jails. Exercise
   routing, persistent peer MACs, restart and epair cleanup in a FreeBSD VM.
-- [ ] Exercise Debian bootstrap and package installation through VNET.
+- [x] Exercise Debian bootstrap and package installation through VNET.
   Provision Fedora and CachyOS VMs and application-specific Linux userlands
-  with storage and network isolation.
+  with storage and network isolation. A signed trixie bootstrap used the
+  FreeBSD host. Apt fetched `hello` via the jail's private bridge. The
+  application ran as UID 1200 after a restart. Each bhyve test VM used
+  a separate disposable root overlay and private TAP. LinuxBox provisioned
+  two application services per VM with loopback-only networking and
+  private, persistent state. Fedora exercised journal output under SELinux
+  and CachyOS used stream output. The checks ran the generated services
+  directly in the guests. They did not exercise the SSH login path.
 - [x] Root-restricted QEMU guest-agent management channel for lifecycle,
   operating system, vCPU and network address discovery. CachyOS setup includes
   the guest agent and available Sunshine package.

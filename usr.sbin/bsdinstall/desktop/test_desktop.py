@@ -261,6 +261,45 @@ class LinuxBoxTests(unittest.TestCase):
                         "manager": "dnf", "display": "x11", "start_profile": "fedora"}
         linuxbox.save_profile("fedora", self.profile)
 
+    def test_isolated_service(self):
+        argv = ["/usr/bin/example", "--help", "one two", "$HOME %s", "'; exit"]
+        with patch.object(linuxbox, "ensure_vm") as ensure, patch.object(subprocess, "run") as run:
+            linuxbox.run_isolated("fedora", "demo", argv)
+        ensure.assert_called_once_with(self.profile)
+        cmd = run.call_args.args[0]
+        self.assertIn("-x", cmd)
+        self.assertIn("ForwardAgent=no", cmd)
+        self.assertEqual(cmd[-2], "developer@fedora-dev")
+        remote = shlex.split(cmd[-1])
+        self.assertEqual(remote[:3], ["sudo", "--", "/usr/bin/systemd-run"])
+        self.assertEqual(remote[-len(argv)-1:], ["--", *argv])
+        for prop in ("StateDirectory=linuxbox-demo", "DynamicUser=yes", "PrivateNetwork=yes",
+                     "ProtectHome=yes", "ProtectSystem=strict", "NoNewPrivileges=yes"):
+            self.assertIn("--property=" + prop, remote)
+
+    def test_isolated_batch_uses_guest_journal(self):
+        argv = ["/usr/bin/id"]
+        interactive = linuxbox.isolated_command("print", argv)
+        batch = linuxbox.isolated_command("print", argv, journal=True)
+        self.assertIn("--pipe", interactive)
+        self.assertNotIn("--pipe", batch)
+        self.assertIn("--property=StandardOutput=journal", batch)
+        self.assertIn("--property=StandardError=journal", batch)
+        self.assertIn("--unit=linuxbox-print", batch)
+        self.assertEqual(batch[batch.index("--expand-environment=no"):],
+                         interactive[interactive.index("--expand-environment=no"):])
+
+    def test_invalid_isolation_does_not_start_a_vm(self):
+        with patch.object(linuxbox, "ensure_vm") as ensure, patch.object(subprocess, "run") as run:
+            for label, argv in (("copy", []), ("../home", ["/usr/bin/id"]), ("bad%u", ["/usr/bin/id"]),
+                                ("copy", ["--quiet"]), ("copy", ["/usr/bin/../sbin/worker"])):
+                with self.subTest(label=label, argv=argv), self.assertRaises(ValueError):
+                    linuxbox.run_isolated("fedora", label, argv)
+            with self.assertRaisesRegex(ValueError, "Linux VM"):
+                linuxbox.run_isolated("native", "copy", ["/usr/bin/id"])
+            ensure.assert_not_called()
+            run.assert_not_called()
+
     def test_registration_and_launcher(self):
         self.assertEqual(linuxbox.read_profile("fedora"), self.profile)
         with self.assertRaises(ValueError):

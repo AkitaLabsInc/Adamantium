@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: BSD-2-Clause
 import json
+import subprocess
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -125,6 +126,25 @@ class AudioRouteTests(unittest.TestCase):
         routes.restore()
         command.assert_called_with("pw-metadata", "-n", "default", "-d", "0",
                                    "default.configured.audio.sink", timeout=5)
+
+    @patch.object(leaudio, "checked_command")
+    def test_restore_after_snapshot_timeout(self, command):
+        key = "default.configured.audio.sink"
+        graph = [{"type": "PipeWire:Interface:Metadata", "props": {"metadata.name": "default"},
+                  "metadata": [{"subject": 0, "key": key, "value": {"name": "other"}}]}]
+        command.side_effect = [subprocess.TimeoutExpired("pw-dump", 5), json.dumps(graph)]
+        routes = leaudio.DefaultRoutes()
+        routes.saved[key] = "headset", None
+        routes.restore()
+        self.assertEqual(command.call_count, 2)
+        command.assert_called_with("pw-dump", timeout=2)
+        self.assertIn(key, routes.overridden)
+
+    @patch.object(leaudio, "checked_command", side_effect=subprocess.TimeoutExpired("pw-dump", 5))
+    def test_snapshot_retry_is_bounded(self, command):
+        with self.assertRaises(subprocess.TimeoutExpired):
+            leaudio.read_graph()
+        self.assertEqual(command.call_count, 2)
 
     def exercise_route(self, direction, wrong_qos=False):
         events = []

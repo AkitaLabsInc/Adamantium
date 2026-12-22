@@ -228,6 +228,41 @@ def command(profile, argv, *, root=False, gui=False, tty=False):
     return [str(app), *argv[1:]]
 
 
+def isolated_command(instance, argv, *, journal=False):
+    """Build a transient system service inside a dedicated Linux guest."""
+    if not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", instance):
+        raise ValueError("Use a lowercase application ID of up to 32 letters, digits and hyphens")
+    if not argv or not re.fullmatch(r"/usr/bin/[A-Za-z0-9_+][A-Za-z0-9_.+-]*", argv[0]):
+        raise ValueError("Choose an installed executable under /usr/bin")
+    state = "linuxbox-" + instance
+    home = "/var/lib/" + state
+    properties = [
+        "DynamicUser=yes", "StateDirectory=" + state, "StateDirectoryMode=0700",
+        "WorkingDirectory=" + home, "UMask=0077", "ProtectSystem=strict",
+        "ProtectHome=yes", "PrivateTmp=yes", "PrivateDevices=yes",
+        "TemporaryFileSystem=/run", "PrivateNetwork=yes", "RestrictAddressFamilies=AF_UNIX",
+        "NoNewPrivileges=yes", "RestrictNamespaces=yes", "ProtectProc=invisible",
+        "ProtectKernelTunables=yes", "ProtectControlGroups=yes", "CapabilityBoundingSet=",
+    ]
+    output = ["--property=StandardOutput=journal", "--property=StandardError=journal",
+              "--unit=" + state] if journal else ["--pipe"]
+    return ["/usr/bin/systemd-run", "--quiet", "--collect", "--wait", *output,
+            "--expand-environment=no", "--setenv=HOME=" + home,
+            *("--property=" + p for p in properties), "--", *argv]
+
+
+def run_isolated(name, instance, argv, *, journal=False):
+    profile = read_profile(name)
+    if profile["backend"] != "vm":
+        raise ValueError("Application isolation requires a Linux VM with systemd")
+    service = isolated_command(instance, argv, journal=journal)
+    ensure_vm(profile)
+    # Guest sudo starts the transient service. The application gets a
+    # dynamic unprivileged identity and no forwarded GUI or agent socket.
+    remote = command(profile, service, root=True, tty=sys.stdin.isatty())
+    subprocess.run([SSH, "-o", "ForwardAgent=no", *remote[1:]], check=True)
+
+
 def run_application(name, argv):
     if not argv:
         raise ValueError("Specify an application")
@@ -389,6 +424,12 @@ def main():
     create.add_argument("--bridge", help="attach VNET to an existing bridgeN")
     create.add_argument("--address", help="static jail IPv4 address/prefix")
     create.add_argument("--gateway", help="optional gateway on the same subnet")
+    isolated = commands.add_parser("isolated", help="run an offline CLI in a private guest service")
+    isolated.add_argument("--journal", action="store_true",
+                          help="batch job with output recorded in the guest journal instead of SSH")
+    isolated.add_argument("profile")
+    isolated.add_argument("instance", help="persistent per-application storage ID in this VM")
+    isolated.add_argument("command", nargs=argparse.REMAINDER)
     for action in ("run", "install"):
         sub = commands.add_parser(action)
         sub.add_argument("profile")
@@ -435,6 +476,8 @@ def main():
         ensure_jail(profile)
     elif args.action in ("send", "receive", "clipboard"):
         exchange(args)
+    elif args.action == "isolated":
+        run_isolated(args.profile, args.instance, args.command, journal=args.journal)
     elif args.action == "run":
         run_application(args.profile, args.command)
     elif args.action == "install":

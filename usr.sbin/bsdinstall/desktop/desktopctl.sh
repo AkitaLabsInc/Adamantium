@@ -19,7 +19,7 @@ root_required()
 
 usage()
 {
-	fail 'usage: desktopctl monitor identify iicN|monitor VM status,host,guest|jail start name|jail stop name jid|status|status-json|devices|radios|wifi status|wifi access-points interface|wifi roam interface|wifi nearby interface|wifi saved interface|wifi join interface|wifi connect interface|wifi forget interface|wifi capabilities interface|wifi scan interface|wifi scan6 interface|wifi reconnect interface|wifi recover interface|ble-status node|ble-link node handle|ble-scan node [auto|legacy|extended|coded [interval window [duplicates]]]|vm-cache|vm-pressure check,preview,run|audio|audio-stats|audio-latency [auto|frames]|graphics|updates|upgrade|sleep [--guests]|hibernate [--guests]|hibernate-storage [provider|off]|hibernate-test sector|image|sleep-status|sleep-recover|wake-report|wake-recover|vm profile|vm-start profile|vm-check profile|vm-log profile|vm-recover vm-name|vm-agent vm-name action'
+	fail 'usage: desktopctl monitor identify iicN|monitor VM status,host,guest|jail start name|jail stop name jid|status|status-json|devices|radios|wifi status|wifi access-points interface|wifi roam interface|wifi nearby interface|wifi saved interface|wifi join interface|wifi connect interface|wifi forget interface|wifi capabilities interface|wifi scan interface|wifi scan6 interface|wifi reconnect interface|wifi recover interface|ble-status node|ble-link node handle|ble-scan node [auto|legacy|extended|coded [interval window [duplicates]]]|vm-cache|workloads|vm-pressure check,preview,run|audio|audio-devices|audio-stats|audio-latency [auto|frames]|graphics|updates|upgrade|sleep [--guests]|hibernate [--guests]|hibernate-storage [provider|off]|hibernate-test sector|image|sleep-status|sleep-recover|wake-report|wake-recover|vm profile|vm-start profile|vm-check profile|vm-log profile|vm-recover vm-name|vm-agent vm-name action'
 }
 
 known_wlan()
@@ -97,6 +97,18 @@ audio)
 	LC_ALL=C pactl info
 	LC_ALL=C pactl info | grep -q 'Server Name: .*PipeWire' || fail 'the PulseAudio-compatible PipeWire server is unavailable'
 	;;
+audio-devices)
+	[ "$#" -eq 1 ] || usage
+	[ -r /dev/sndstat ] || fail 'the FreeBSD sound device is unavailable'
+	devices=$(cat /dev/sndstat)
+	printf '%s\n' "$devices"
+	sysctl -i hw.snd.default_unit hw.snd.latency hw.snd.latency_profile
+	for unit in $(printf '%s\n' "$devices" | sed -n 's/^pcm\([0-9][0-9]*\):.*/\1/p'); do
+		sysctl -i "dev.pcm.$unit.%parent" "dev.pcm.$unit.play.vchanrate" \
+		    "dev.pcm.$unit.rec.vchanrate"
+	done
+	mixer -a
+	;;
 audio-stats)
 	[ "$#" -eq 1 ] || usage
 	pw-metadata -n settings 0
@@ -112,8 +124,18 @@ audio-latency)
 	''|0*|*[!0-9]*) fail 'specify auto or a positive number of audio frames' ;;
 	*) quantum=$2 ;;
 	esac
-	[ "$quantum" -le 2147483647 ] 2>/dev/null || fail 'audio quantum is out of range'
-	exec pw-metadata -n settings 0 clock.force-quantum "$quantum"
+	if [ "$quantum" != 0 ]; then
+		settings=$(pw-metadata -n settings 0)
+		min=$(printf '%s\n' "$settings" | sed -n "s/.*key:'clock\.min-quantum' value:'\([0-9]*\)'.*/\1/p")
+		max=$(printf '%s\n' "$settings" | sed -n "s/.*key:'clock\.max-quantum' value:'\([0-9]*\)'.*/\1/p")
+		[ "$min" -gt 0 ] 2>/dev/null && [ "$max" -ge "$min" ] 2>/dev/null ||
+		    fail 'cannot determine the current PipeWire quantum bounds'
+		[ "$quantum" -ge "$min" ] 2>/dev/null && [ "$quantum" -le "$max" ] 2>/dev/null ||
+		    fail "use $min to $max audio frames or auto"
+	fi
+	pw-metadata -n settings 0 clock.force-quantum "$quantum"
+	pw-metadata -n settings 0 | grep -Fq "key:'clock.force-quantum' value:'$quantum'" ||
+	    fail 'PipeWire did not retain the requested quantum'
 	;;
 graphics)
 	vulkaninfo --summary
@@ -128,6 +150,11 @@ vm-cache)
 	[ "$#" -eq 1 ] || usage
 	[ -x /usr/local/sbin/vmcache ] || fail 'install the bhyve vmcache example'
 	exec /usr/local/sbin/vmcache status
+	;;
+workloads)
+	root_required
+	[ "$#" -eq 1 ] || usage
+	exec /usr/local/libexec/freebsd-desktop/hostbroker.py status
 	;;
 vm-pressure)
 	[ "$#" -eq 2 ] || usage
@@ -337,7 +364,17 @@ jail)
 	done
 	set -f
 	if [ "$2" = start ]; then
+		if jls -j "$3" jid 2>/dev/null; then exit 0; fi
+		broker=/usr/local/libexec/freebsd-desktop/hostbroker.py
+		if [ -e /etc/bhyve/workloads.json ]; then
+			"$broker" jail "$3"
+		fi
 		service jail onestart "$3" 9>&-
+		if [ -e /etc/bhyve/workloads.json ] && ! "$broker" bind "$3"; then
+			service jail onestop "$3" 9>&- ||
+			    fail 'CPU binding failed and jail needs manual recovery'
+			fail 'could not apply jail resource policy'
+		fi
 		jls -j "$3" jid
 	else
 		case "$4" in ''|0|*[!0-9]*) fail 'expected a jail ID' ;; esac

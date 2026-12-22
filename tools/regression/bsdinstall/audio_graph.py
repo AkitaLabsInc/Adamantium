@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause
 """Exercise LE stereo/duplex routing on a private, hardware-free PipeWire graph."""
+import argparse
+from contextlib import contextmanager
 import json
 import math
 import os
@@ -102,6 +104,59 @@ def cycle(routes, duration):
                 leaudio.stop_process(proc)
 
 
+def quantum(frames, *, reject=False):
+    ctl = Path(__file__).resolve().parents[3] / "usr.sbin/bsdinstall/desktop/desktopctl.sh"
+    result = subprocess.run(["sh", ctl, "audio-latency", str(frames)], timeout=5, capture_output=True)
+    if (result.returncode == 0) == reject:
+        raise RuntimeError(f"Unexpected quantum result for {frames}: {result.stderr!r}")
+
+
+@contextmanager
+def screen_capture():
+    if "TEST_SCREEN" not in os.environ:
+        yield
+        return
+    procs = []
+    runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+    frames = runtime / "frames.bgra"
+    try:
+        procs.append(subprocess.Popen([
+            "weston", "--no-config", "--backend=pipewire", "--renderer=pixman",
+            "--width=640", "--height=480", "--shell=kiosk-shell.so",
+            "--socket=screen-test", "--idle-time=0"]))
+        wait_for((runtime / "screen-test").is_socket)
+        procs.append(subprocess.Popen(["weston-simple-shm"], env=dict(os.environ, WAYLAND_DISPLAY="screen-test")))
+
+        def output():
+            for obj in json.loads(subprocess.check_output(["pw-dump"], timeout=4)):
+                if obj["type"].endswith(":Node"):
+                    props = obj["info"]["props"]
+                    if props.get("node.name") == "weston.pipewire":
+                        return props["object.serial"]
+
+        serial = wait_for(output)
+        record = subprocess.Popen([
+            "gst-launch-1.0", "-q", "pipewiresrc", f"target-object={serial}", "num-buffers=60",
+            "!", "videoconvert", "!", "videoscale", "!", "video/x-raw,format=BGRA,width=320,height=240",
+            "!", "filesink", f"location={frames}"])
+        procs.append(record)
+        wait_for(lambda: frames.exists() and frames.stat().st_size > 0)
+        if record.poll() is not None:
+            raise RuntimeError("Capture ended before audio started")
+        yield
+        size = 320 * 240 * 4
+        if record.wait(timeout=10) or frames.stat().st_size != size * 60:
+            raise RuntimeError("Screen capture frame count mismatch")
+        with frames.open("rb") as source:
+            first = source.read(size)
+            if not any(source.read(size) != first for _ in range(59)):
+                raise RuntimeError("No motion in the captured screen")
+        print("Verified 60 Wayland screen frames with motion during the audio test", flush=True)
+    finally:
+        for proc in reversed(procs):
+            leaudio.stop_process(proc)
+
+
 def private_graph():
     runtime = Path(os.environ["XDG_RUNTIME_DIR"])
     with subprocess.Popen(["pipewire"]) as daemon:
@@ -110,13 +165,26 @@ def private_graph():
             manager = subprocess.Popen(["wireplumber"])
             try:
                 time.sleep(1)
+                try:
+                    for frames in (64, 128):
+                        quantum(frames)
+                        quantum(1, reject=True)
+                        quantum(2147483647, reject=True)
+                        if os.environ.get("JACK_PROBE"):
+                            env = dict(os.environ, PIPEWIRE_QUANTUM=f"{frames}/48000",
+                                       DESKTOP_TEST_GRAPH="1", JACK_DEFAULT_SERVER="pipewire-0")
+                            subprocess.run([env["JACK_PROBE"], str(frames)], check=True, timeout=12, env=env)
+                finally:
+                    quantum("auto")
+                print("Quantum limits, readback and automatic selection passed", flush=True)
                 previous = {"name": "previous.offline.output"}
                 leaudio.checked_command("pw-metadata", "-n", "default", "0", SINK,
                                         json.dumps(previous), "Spa:String:JSON")
                 wait_for(lambda: leaudio.configured_route(SINK), previous)
                 routes = leaudio.DefaultRoutes()
                 for duration in (7500, 10000):
-                    cycle(routes, duration)
+                    with screen_capture():
+                        cycle(routes, duration)
                     if leaudio.configured_route(SINK) != previous or leaudio.configured_route(SOURCE) is not None:
                         raise RuntimeError("The previous preferences were not restored")
                     print(f"Stereo playback, mono capture and route restoration passed at {duration} us", flush=True)
@@ -127,9 +195,25 @@ def private_graph():
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--screen", action="store_true",
+                        help="capture a private Weston PipeWire output during each audio trial")
+    parser.add_argument("--jack-probe", type=Path,
+                        help="jack_graph executable linked to the PipeWire JACK implementation")
+    parser.add_argument("--jack-config", type=Path,
+                        help="use a separate PipeWire jack.conf inside the test session")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="desktop-pw-") as tmp:
         env = {"PATH": os.environ["PATH"], "HOME": tmp, "XDG_RUNTIME_DIR": tmp,
                "PIPEWIRE_QUANTUM": "128/48000"}
+        if args.screen:
+            env["TEST_SCREEN"] = "1"
+        if args.jack_probe:
+            env["JACK_PROBE"] = str(args.jack_probe.resolve(strict=True))
+        if args.jack_config:
+            jack = Path(tmp) / ".config/pipewire/jack.conf"
+            jack.parent.mkdir(parents=True)
+            jack.write_bytes(args.jack_config.read_bytes())
         config = Path(tmp) / ".config/wireplumber/wireplumber.conf.d"
         config.mkdir(parents=True)
         (config / "90-isolated.conf").write_text("""wireplumber.profiles = {

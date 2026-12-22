@@ -77,6 +77,9 @@ if ! systemctl is-active --quiet "$unit"; then
     echo AGENT_FAILURE service failed
     exit 1
 fi
+if test -f /mnt/seed/linuxbox_probe.py; then
+    python3 -IB /mnt/seed/linuxbox_probe.py "$(cat /mnt/seed/phase)"
+fi
 if test -f /mnt/seed/tap_latency.py; then
     python3 -IB /mnt/seed/tap_latency.py client
 fi
@@ -214,6 +217,12 @@ for mode in reboot shutdown; do
             grep '^vlapic fallback IPI requests' "$mode.$cpu.stats"
         done
     fi
+    if [ -f /mnt/linuxbox_probe.py ]; then
+        /usr/local/bin/python3 -IB /mnt/linuxbox_probe.py "$mode"
+    elif [ -f /mnt/linuxbox-cloud ]; then
+        grep -a "^LinuxBox /var/lib/linuxbox-writer private state .* loopback-only $mode" "$mode.log"
+        grep -a "^LinuxBox /var/lib/linuxbox-reader private state .* loopback-only $mode" "$mode.log"
+    fi
     if [ "$marker" = CACHY ]; then
         /usr/local/bin/python3 -IB /mnt/display_probe.py "$mode"
         for tick in $(jot 30); do
@@ -258,6 +267,8 @@ def main():
                         help="offline FreeBSD Python package in dependency order")
     parser.add_argument("--performance", action="store_true",
                         help="exercise adaptive multiqueue TAP and verify memory and vLAPIC counters")
+    parser.add_argument("--linuxbox", action="store_true",
+                        help="test private application state and networking in a disposable systemd VM")
     parser.add_argument("--dual-xhci", action="store_true",
                         help="cycle a second tablet controller in the disposable cloud guest")
     parser.add_argument("--tablet-serials", action="store_true",
@@ -282,6 +293,13 @@ def main():
     if args.dual_xhci and args.cachyos_desktop:
         parser.error("--dual-xhci needs the cloud-init probe")
     seed, payload = nested_guest.prepare(parser, args, HOST)
+    if args.linuxbox:
+        here = Path(__file__).resolve().parent
+        target = payload if args.cachyos_desktop else seed
+        if not args.cachyos_desktop:
+            (payload / "linuxbox-cloud").touch()
+        shutil.copyfile(here / "linuxbox_probe.py", target / "linuxbox_probe.py")
+        shutil.copyfile(here.parents[2] / "usr.sbin/bsdinstall/desktop/linuxbox.py", target / "linuxbox.py")
     if args.pin_vcpus:
         (payload / "pin-vcpus").touch()
     if args.fixed_two:
@@ -306,6 +324,8 @@ def main():
         if args.agent_dir:
             shutil.copytree(args.agent_dir, seed / "agent")
         for mode in ("reboot", "shutdown"):
+            if args.linuxbox:
+                (seed / "phase").write_text(mode)
             (seed / "meta-data").write_text(f"instance-id: console-{mode}\nlocal-hostname: console\n")
             (seed / "user-data").write_text(GUEST)
             nested_guest.make_iso(seed, payload / (mode + ".iso"), "cidata")

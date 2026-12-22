@@ -149,9 +149,16 @@ desktopctl graphics
 desktopctl status
 ```
 
+Before login, `desktopctl audio-devices` shows FreeBSD PCM devices, their
+parent drivers, available playback and recording rates, default unit,
+latency settings and mixer levels. Look for a `uaudio` parent to confirm
+which PCM unit belongs to a connected USB device. This command does not
+open an audio stream or change the mixer.
+
 Use `desktopctl audio-latency` to inspect the current PipeWire graph settings.
 For a low-latency workload, `desktopctl audio-latency 128` temporarily forces
-a 128-frame graph quantum. Observe audio timing and underruns with `pw-top`
+a 128-frame graph quantum. The command checks the current PipeWire minimum
+and maximum and verifies the saved setting. Observe underruns with `pw-top`
 and restore adaptive quantum selection using `desktopctl audio-latency auto`.
 Use `desktopctl audio-stats` to capture graph timing, quantum, rate and error
 counters. Emulated HDA streams accept a per-device `period_frames` and
@@ -274,7 +281,10 @@ To assign individual devices in a stopped vm-bhyve guest, configure consecutive
 `usb0_bus`, `usb0_address`, `usb0_vendor`, `usb0_product`, and optional
 `usb0_serial` settings, or `input0_path=/dev/input/event4` for a native evdev
 device. Inspect `usbconfig list` and the device descriptors for the actual
-IDs. The manager uses the same USB generation and host-driver recovery helper
+IDs. To follow an address change between launches on the same bus, set
+`usb0_address="auto"` and supply the serial. The selector refuses an absent
+or ambiguous identity. Replugging during a session requires a guest restart.
+The manager uses the same USB generation and host-driver recovery helper
 as vmprofile. A dedicated PCI USB controller remains available for full guest
 driver control and demanding VR devices.
 
@@ -312,6 +322,51 @@ allows aligned guest DMA runs to use larger leaves following the
 Leave the tunable off for general use pending physical AMD-Vi testing.
 Read per-vCPU interrupt post requests with
 `sudo bhyvectl --vm=NAME --cpu=0 --get-stats`.
+
+### Shared workload admission
+
+To coordinate vm-bhyve, vmprofile and desktopctl jail starts, create
+`/etc/bhyve/workloads.json` while all managed guests and jails are stopped.
+Use a root-owned file and directory without group or other write access.
+Omitting the file leaves existing launch behavior in place. Adjust these
+example CPU IDs to the physical topology first.
+
+```json
+{
+  "host_mib": 2048,
+  "desktop_cpus": [0, 1],
+  "io_cpus": {"foreground": [2], "background": [3]},
+  "domains": {},
+  "guests": {
+    "cachyos": {"memory_mib": 16384, "cpus": [4, 5], "io": "foreground"},
+    "debian": {"memory_mib": 2048, "cpus": [6], "io": "background"}
+  },
+  "jails": {"build": {"memory_mib": 1024, "cpus": [7]}}
+}
+```
+
+In this example set `vcpu.0.cpuset=4`, `vcpu.1.cpuset=5` and
+`io.cpuset=2` for a two-vCPU CachyOS VM. In vm-bhyve set the matching
+CPU and I/O affinities. Each managed VM needs a budget, explicit vCPU pins
+and the complete worker mask for its I/O pool. Sibling threads count as one
+physical core. Separate foreground and background pools keep background
+I/O workers off foreground cores. The policy leaves disk bandwidth and
+OS scheduler priorities unchanged. Desktop cores stay outside managed
+allocations. The host can still schedule its own work on other cores.
+
+For NUMA admission set, for example, `"domains": {"0": 512, "1": 768}`
+and add a numeric `"domain"` to every workload. Use CPUs on that domain.
+The broker checks physical capacity and free memory headroom for pending
+starts while the shared registry lock is held. Recovery journals retain
+claims. Jail starts bind and verify the CPU mask and request the configured
+memory domain. The MiB budgets govern admission. Use separate OS limits
+if hard enforcement is required. Processes launched outside these tools
+can still consume resources.
+
+Run `sudo desktopctl workloads` to inspect active and pending commitments.
+Use `vmprofile check` with the intended profile before launching it.
+Keep `memory.host_reserve` and any balloon policy consistent with the
+host and domain reserves.
 
 ### Automatic guest memory management
 
@@ -595,6 +650,14 @@ linuxbox install debian htop
 linuxbox run debian htop
 ```
 
+The creator requires a signed Debian Release. If the FreeBSD debootstrap
+package lacks Debian keys, the creator verifies the pinned archive keyring
+package before use. For a private lab, the root helper also accepts an
+HTTP(S) `LINUXBOX_MIRROR` containing the signed archive and keyring package.
+Bootstrap uses the host network. Use `--vnet` for a loopback-only jail, or
+`--bridge bridge0 --address 192.0.2.2/24` for a private network with a local
+mirror. Supply `--gateway` only if routed access is intended.
+
 The generated jail resides under `/var/db/linuxbox/jails`, uses the
 administrator-controlled configuration in `/etc/jail.conf.d`, restricted devfs,
 Linux proc/sys filesystems, and inherited IPv4 by default on the command line.
@@ -615,6 +678,34 @@ linuxbox install fedora /absolute/path/to/application.rpm
 linuxbox run fedora application --some-option
 linuxbox export fedora editor 'Linux Editor' application
 ```
+
+For a command-line application that should work offline, give it a
+storage ID inside its Linux VM. Use a dedicated, trusted guest with
+systemd, guest sudo access and an installed program under `/usr/bin`.
+
+```sh
+linuxbox isolated fedora renderer /usr/bin/id
+linuxbox isolated cachyos converter /usr/bin/pwd
+```
+
+SSH carries the program arguments and output with agent and GUI
+forwarding disabled. Guest sudo starts a transient service. Its application
+gets an unprivileged dynamic UID, a private network namespace and temporary
+directory, a read-only system tree, hidden login homes and a persistent
+mode-0700 state directory under `/var/lib/linuxbox-ID`. The same ID on the
+same guest reopens the same state. Choose different IDs for unrelated
+applications. The guest OS, installed libraries and publicly readable system
+files are shared. Give separate trust domains their own VM disks and private
+networks. Guest administrators can read all application state. An unsupported
+service configuration returns an error without falling back to a normal run.
+The guest account must already be authorized for administrative operations.
+Never grant unrestricted passwordless `systemd-run` access for this feature.
+
+A confined caller such as Fedora cloud-init may lack permission to send its
+pipes to the system bus. For a noninteractive job, use `linuxbox isolated
+--journal fedora renderer /usr/bin/id` and read `journalctl -b -u
+linuxbox-renderer` in the guest. This mode intentionally records output
+and errors in the guest log. Keep sensitive data out of those streams.
 
 `linuxbox install` accepts repository package names or local .deb, .rpm,
 and Pacman package archives appropriate to the guest package manager. Local

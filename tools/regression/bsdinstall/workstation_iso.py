@@ -107,7 +107,7 @@ class Console:
             self.process.stdin.write(data[start:start + size])
             time.sleep(0.065 if loader else 0.035)
 
-    def loader_prompt(self):
+    def loader_prompt(self, line):
         # Under CPU load OVMF can echo NUL in place of the final CR. Only
         # complete that input line for an idempotent loader set/show command.
         # Wait for the real prompt first. A dropped character in the
@@ -115,7 +115,10 @@ class Console:
         try:
             return self.expect(rb"(?s).*?OK ", 5)[0]
         except RuntimeError:
-            if self.process.poll() is not None or not self.buffer.endswith(b"\x00"):
+            # Firmware can also drop the CR entirely. Complete only the
+            # exact command we just sent, never arbitrary partial input.
+            if self.process.poll() is not None or self.buffer not in (
+                    line.encode(), line.encode() + b"\x00"):
                 raise
         self.send("", loader=True)
         return self.expect(rb"(?s).*?OK ")[0]
@@ -132,15 +135,15 @@ class Console:
         self.expect(rb"OK ")
         for line in ("set console=comconsole", "set bsdinstall.multicons_disable=YES"):
             self.send(line, loader=True)
-            self.loader_prompt()
+            self.loader_prompt(line)
         if not install:
             # A lost '-' in boot -s can silently boot to a login prompt.
             # Set the loader variable separately and confirm the round trip.
             for attempt in range(3):
                 self.send("set boot_single=YES", loader=True)
-                self.loader_prompt()
+                self.loader_prompt("set boot_single=YES")
                 self.send("show boot_single", loader=True)
-                if b"YES" in self.loader_prompt().splitlines():
+                if b"YES" in self.loader_prompt("show boot_single").splitlines():
                     break
             else:
                 raise RuntimeError("Could not confirm single-user mode in the loader")
@@ -181,7 +184,7 @@ def install_system(c):
     print("UEFI install and offline Intel firmware passed", flush=True)
 
 
-def check_system(c, roam_round_trips, viewer=False):
+def check_system(c, roam_round_trips, viewer=False, desktop_tools=False):
     assets = "/usr/share/bsdinstall/desktop"
     c.command("mount -uw / && test -f /root/workstation-iso-test && uname -a")
     c.command("pkg info -e wifi-firmware-iwlwifi-kmod-22000 && pkg info -e iwmbt-firmware && "
@@ -190,6 +193,13 @@ def check_system(c, roam_round_trips, viewer=False):
               "&& grep -q restore_input disks.py && tar tf vm-bhyve-source.tar.gz | grep -x lib/vm-native")
     c.command(f"cd {assets} && test -s linuxbox_exchange.py && grep -q linuxbox_exchange.py setup.sh "
               "&& grep -q exchange_profiles vmcenter.py && grep -q copy_verified disks.py")
+    if desktop_tools:
+        c.command(f"cd {assets} && test -s hostbroker.py && grep -q hostbroker.py setup.sh "
+                  "&& sh -n linuxbox-create.sh && grep -q isolated_command linuxbox.py "
+                  "&& tar xOf vm-bhyve-source.tar.gz lib/vm-native | grep -q hostbroker.py")
+        c.command("grep -q 'vmusb resolve' /usr/share/examples/bhyve/vmprofile.sh && "
+                  "vmusb 2>&1 | grep 'vmusb resolve'")
+        print("Installed workload broker, manager, USB selector and LinuxBox assets passed", flush=True)
     c.command("mount -t cd9660 /dev/cd0 /mnt && "
               "install -m 0555 /mnt/wtap /mnt/vis_map /mnt/pmf_test /mnt/att_test /tmp/")
     if viewer:
@@ -298,7 +308,7 @@ def run(args, install):
             if install:
                 install_system(console)
             else:
-                check_system(console, args.roam_round_trips, args.viewer)
+                check_system(console, args.roam_round_trips, args.viewer, args.desktop_tools)
                 if args.linux_image:
                     check_linux(console, args.network, args.balloon, args.numa, args.performance)
             console.send("sync; halt -p")
@@ -321,6 +331,8 @@ def main():
                         help="number of round trips between simulated access points (1 to 100)")
     parser.add_argument("--balloon", action="store_true",
                         help="verify guest memory reports using a BHYVE_BALLOON=1 Linux image")
+    parser.add_argument("--desktop-tools", action="store_true",
+                        help="check installed resource broker, companion, USB and LinuxBox assets")
     parser.add_argument("--viewer", action="store_true",
                         help="run the FreeBSD bhyve RFB and USB tablet regressions")
     parser.add_argument("--performance", action="store_true",

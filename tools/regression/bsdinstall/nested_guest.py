@@ -15,10 +15,13 @@ def make_iso(source, target, label):
                     "-o", target, source], check=True)
 
 
-def options(description):
+def options(description, *, linux=True):
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("freebsd", type=Path, help="workstation_iso.py installed qcow2 image")
-    parser.add_argument("linux", type=Path, help="trusted Linux guest raw disk")
+    if linux:
+        parser.add_argument("linux", type=Path, help="trusted Linux guest raw disk")
+    else:
+        parser.set_defaults(linux=None)
     parser.add_argument("output", type=Path, help="new output directory")
     parser.add_argument("--bhyve-uefi", type=Path, required=True)
     parser.add_argument("--cpu", default="host")
@@ -29,7 +32,7 @@ def options(description):
 
 def prepare(parser, args, script):
     out = args.output.absolute()
-    if any("," in str(p.absolute()) for p in (out, args.freebsd, args.linux, args.code)):
+    if any(p and "," in str(p.absolute()) for p in (out, args.freebsd, args.linux, args.code)):
         parser.error("QEMU drive paths cannot contain commas")
     out.mkdir(mode=0o700)
     payload = out / "payload"
@@ -69,11 +72,25 @@ def run(args, *, cycles=1):
 def _boot(args, out, iso):
     # Start each pair of guest boots with fresh firmware and disk overlays.
     shutil.copyfile(args.vars, out / "vars.fd")
-    command = ["qemu-system-x86_64", "-enable-kvm", "-cpu", args.cpu, "-smp", "4", "-m", "4096",
+    # Independent temporary overlays even when the two guest roots share
+    # the same read-only template.
+    peer = getattr(args, "zfs_peer", False)
+    command = ["qemu-system-x86_64", "-enable-kvm", "-cpu", args.cpu, "-smp", "4", "-m", "6144" if peer else "4096",
                "-machine", "q35", "-nic", "none", "-nographic", "-monitor", "none", "-serial", "stdio",
                "-drive", f"if=pflash,format=raw,readonly=on,file={args.code.absolute()}",
                "-drive", f"if=pflash,format=raw,file={out}/vars.fd"]
-    for path, fmt in ((args.freebsd, "qcow2"), (args.linux, "raw")):
+    if getattr(args, "workload_numa", False):
+        command[command.index("-smp") + 1] = "6,sockets=2,cores=3,threads=1"
+        for node in range(2):
+            command += ["-object", f"memory-backend-ram,id=ram{node},size=2048M",
+                        "-numa", f"node,nodeid={node},memdev=ram{node},cpus={node*3}-{node*3+2}"]
+    command += getattr(args, "test_devices", [])
+    drives = [(args.freebsd, "qcow2")]
+    if args.linux:
+        drives.append((args.linux, "raw"))
+    if peer:
+        drives.append((args.linux, "raw"))
+    for path, fmt in drives:
         command += ["-drive", f"if=virtio,format={fmt},file={path.absolute()},snapshot=on"]
     command += ["-drive", f"file={iso},format=raw,media=cdrom,readonly=on"]
     with (selectors.DefaultSelector() as selector, (out / "serial.log").open("wb") as log,
@@ -83,6 +100,8 @@ def _boot(args, out, iso):
             console = Console(process, selector, log)
             console.boot(False)
             console.command("mount -uw / && mount -t cd9660 /dev/cd0 /mnt && sh /mnt/test.sh", 900)
+            if hasattr(args, "after_setup"):
+                args.after_setup(console)
             console.send("sync; halt -p")
             if process.wait(timeout=60):
                 raise RuntimeError("QEMU exited abnormally")

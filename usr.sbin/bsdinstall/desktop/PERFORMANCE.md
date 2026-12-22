@@ -256,7 +256,43 @@ Both advertised 16 MiB maximum discard requests and passed TRIM, driver
 rebind, interrupted guest writes, journal recovery and checksum checks.
 The host remained powered. ARC statistics cover the whole pool, workloads
 share the same VM and the working set fits in memory. Retain the current
-storage defaults pending multi-VM contention and physical storage tests.
+storage defaults for this single-guest case.
+
+### Two Linux guests on one ZFS pool
+
+Four fresh FreeBSD snapshots ran two Debian 13 bhyve VMs at once. Each
+guest had its own root overlay, 192 MiB ZFS image and 192 MiB zvol. All
+four scratch devices used two VirtIO queues. The pool used a file-backed
+vdev, 16 KiB blocks, no compression and no atime. Both guests ran both
+backends concurrently. Each read pass used an 8 MiB working set and
+16 KiB random reads. The buffered passes retained the guest page cache.
+
+The ARC settings in run order were 128 MiB, automatic, automatic, 128 MiB.
+Each cell shows the **median of four individual guest p99 completion
+latencies** in microseconds, across two runs and two guests per setting.
+
+| ARC | Backend | Direct QD1 | Direct QD8 | Buffered | Buffered repeat |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Automatic | Image | 651 | 6,193 | 531 | 554 |
+| Automatic | zvol | 676 | 10,813 | 542 | 631 |
+| 128 MiB | Image | 639 | 5,866 | 598 | 537 |
+| 128 MiB | zvol | 659 | 17,203 | 582 | 548 |
+
+By recovery the automatic runs had 0 and 0 ARC misses. The capped runs
+had 9,872 and 13,576. Host loopback ping p99 during the workload was
+0.147 and 0.170 ms on automatic, 0.176 and 0.166 ms when capped. These
+times measure a host scheduling and network response proxy. They cannot
+establish desktop input latency. All disks passed discard, VirtIO rebind,
+guest power interruption during concurrent writes, filesystem recovery
+and verification of previously synchronized files. The host stayed on.
+
+Keep automatic ARC sizing. Start latency-sensitive tests with a file
+image and shallow queues. At automatic sizing the image median increased
+from 1,456 to 1,600 IOPS at depth eight while its p99 rose roughly
+ninefold. Retain zvol as an option, preserve sync and flush behavior and
+measure again on physical storage before changing host-wide policy.
+The guest working sets fit in memory and these small nested runs cannot
+predict sustained NVMe throughput.
 
 ### Installed guest retests
 

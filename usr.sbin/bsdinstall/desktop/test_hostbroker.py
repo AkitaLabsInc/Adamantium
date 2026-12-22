@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: BSD-2-Clause
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+import hostbroker as broker
+
+
+class Workloads(unittest.TestCase):
+    def setUp(self):
+        self.cfg = {
+            "host_mib": 512, "desktop_cpus": [0], "io_cpus": {"foreground": [1], "background": [4]},
+            "domains": {"0": 128, "1": 128},
+            "guests": {"game": {"memory_mib": 1536, "cpus": [2], "domain": 1, "io": "foreground"}},
+            "jails": {"build": {"memory_mib": 256, "cpus": [3], "domain": 1}},
+        }
+        self.active = {("guests", "game"), ("jails", "build")}
+        self.topo = {0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 2}
+        self.dump = "name=game\ncpus=1\nvcpu.0.cpuset=2\nmemory.size=1G\nio.cpuset=1"
+
+    def plan(self, live=frozenset(), available=3000, local=2048, total=4096):
+        return broker.plan(broker.parse(json.dumps(self.cfg)), self.active, live, self.topo, total,
+                           available, {0: ({0, 1, 4}, 1024), 1: ({2, 3, 5}, local)})
+
+    def test_reserve_before_start(self):
+        self.assertEqual(self.plan()["pending_mib"], 1792)
+        with self.assertRaisesRegex(ValueError, "host memory"):
+            self.plan(available=2303)
+        with self.assertRaisesRegex(ValueError, "domain 1"):
+            self.plan(local=1919)
+
+    def test_running_and_capacity(self):
+        report = self.plan({("guests", "game")}, available=768, local=384)
+        self.assertEqual((report["reserved_mib"], report["pending_mib"]), (1792, 256))
+        with self.assertRaisesRegex(ValueError, "physical RAM"):
+            self.plan(self.active, total=2303)
+
+    def test_sibling_and_domain(self):
+        self.cfg["jails"]["build"]["cpus"] = [5]
+        with self.assertRaisesRegex(ValueError, "physical core"):
+            self.plan()
+        self.cfg["jails"]["build"].update(cpus=[3], domain=0)
+        with self.assertRaisesRegex(ValueError, "outside NUMA"):
+            self.plan()
+
+    def test_io_and_vm_constraints(self):
+        broker.check_vm(self.cfg, "game", self.dump)
+        for value in ("memory.size=4G", "cpus=2", "vcpu.0.cpuset=3", "io.cpuset=4", "name=bad"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                broker.check_vm(self.cfg, "game", self.dump + "\n" + value)
+        self.cfg["io_cpus"]["background"] = [1]
+        with self.assertRaisesRegex(ValueError, "physical core"):
+            self.plan()
+
+    def test_topology(self):
+        xml = """<groups><group><cpu>0,1,2</cpu><children>
+        <group><cpu>0, 2</cpu><flags><flag name="THREAD"/></flags></group>
+        <group><cpu>1</cpu></group></children></group></groups>"""
+        self.assertEqual(broker.topology(xml, 2, 3), {0: 0, 2: 0, 1: 1})
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            broker.topology(xml, 3, 3)
+
+    def test_invalid_policy(self):
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            broker.parse('{"host_mib": 1, "host_mib": 2}')
+        for value in ([], [-1], [False], [1, 1], ["2"], [999999]):
+            self.cfg["desktop_cpus"] = value
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.plan()
+
+    def test_recovery_journals(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            journal = root / "guests/game/active"
+            journal.mkdir(parents=True)
+            (journal / "vm").write_text("game\n")
+            (journal / "jails").write_text("build\n")
+            resources = root / "vm-bhyve-resources"
+            resources.mkdir()
+            (resources / "other").touch()
+            self.assertEqual(broker.registry(root), self.active | {("guests", "other")})

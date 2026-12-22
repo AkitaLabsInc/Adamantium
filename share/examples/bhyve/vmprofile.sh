@@ -889,6 +889,12 @@ prepare_usb()
 		bus=$1 address=$2 vendor=$3 product=$4
 		serial=$(printf '%s\n' "$config_dump" |
 		    awk -F= -v key="$slot.serial" '$1 == key { print substr($0,index($0,"=")+1) }')
+		if [ "$address" = auto ]; then
+			[ -n "$serial" ] || die "automatic USB addressing needs a serial for $slot"
+			address=$(vmusb resolve "$bus" "$vendor" "$product" "$serial") ||
+			    die "cannot uniquely identify USB device for $slot"
+			say "$slot.address=$address"
+		fi
 		if [ -n "$existing" ]; then
 			generation=$(awk -v slot="$slot" -v bus="$bus" -v addr="$address" '
 			    $1==slot && $2==bus && $3==addr {print $6; found++}
@@ -1208,6 +1214,10 @@ start_jails()
 		touch "$active/jail-$name" || die "cannot record jail"
 		service jail onestart "$name" 8>&- 9>&- || die "cannot start jail $name"
 		jls -j "$name" jid >/dev/null 2>&1 || die "jail $name did not start"
+		if [ -e /etc/bhyve/workloads.json ]; then
+			/usr/local/libexec/freebsd-desktop/hostbroker.py bind "$name" ||
+			    die "cannot bind jail $name"
+		fi
 	done
 }
 
@@ -1484,6 +1494,11 @@ wire=
 [ -z "$devices" ] || wire=-S
 preflight
 check_conflicts
+if [ -e /etc/bhyve/workloads.json ]; then
+	printf '%s\n' "$config_dump" |
+	    /usr/local/libexec/freebsd-desktop/hostbroker.py guest "$vm_name" $jails ||
+	    die "workload admission failed"
+fi
 say "Profile $vm_name passed preflight"
 [ "$action" = run ] || exit 0
 

@@ -459,7 +459,14 @@ For example, after finding a device with usbconfig:
     pci.0.8.0.slot.1.product=0x5678
     #pci.0.8.0.slot.1.serial=actual-device-serial
 
-Substitute the actual device identity. The managed profile reserves the
+Substitute the actual device identity. To follow an address change on the
+same bus between launches, use .address=auto with an explicit .serial.
+The managed profile uses vmusb resolve to find one device matching the
+bus, vendor, product and serial before reserving its numeric address.
+Missing and ambiguous identities fail preflight. Raw bhyve still needs a
+numeric address. Reconnect during a running session requires a restart.
+
+The managed profile reserves the
 USB address, records its plug generation and original driver mask using
 vmusb, records the original configuration and alternate settings, detaches
 the selected device's interface drivers, and exclusively claims it in the

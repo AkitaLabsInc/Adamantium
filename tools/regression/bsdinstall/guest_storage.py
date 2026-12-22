@@ -165,7 +165,7 @@ sleep 2
 kill -0 "${writers[0]}"
 kill -0 "${writers[1]}"
 printf '\nSTORAGE_CUT_NOW\n'
-sleep 30
+sleep 100
 false
 """
 
@@ -176,86 +176,151 @@ kldload -n vmm
 mkdir /tmp/block-regression
 cd /tmp/block-regression
 media="@MEDIA@"
+guests="@GUESTS@"
+cap=@ARC@
 arc()
 {
     [ "$media" = "image zvol" ] || return 0
     echo "STORAGE_ARC $1"
-    sysctl kstat.zfs.misc.arcstats.size kstat.zfs.misc.arcstats.hits kstat.zfs.misc.arcstats.misses
+    sysctl kstat.zfs.misc.arcstats.size kstat.zfs.misc.arcstats.hits kstat.zfs.misc.arcstats.misses \
+        kstat.zfs.misc.arcstats.c_max vm.stats.vm.v_free_count
     zpool iostat -p "$pool"
 }
+latency()
+{
+    # Raw loopback round trips include the virtual host's network stack.
+    # Avoid any external network and report this separately from disk I/O.
+    awk '/time=/{split($0,t,"time="); print t[2]+0}' "$1.ping" | sort -n |
+        awk -v phase="$1" '{a[NR]=$1}
+            END {if (NR < 40) exit 1
+            print "STORAGE_HOST_RTT_MS",phase,NR,a[int((NR*50+99)/100)],
+                a[int((NR*95+99)/100)],a[int((NR*99+99)/100)]}'
+}
+ifconfig lo0 inet 127.0.0.1 up
+sysctl net.link.tap.up_on_open=1
 if [ "$media" = "image zvol" ]; then
     kldload -n zfs
+    if [ "$cap" -gt 0 ]; then
+        bytes=$((cap*1024*1024))
+        sysctl vfs.zfs.arc.min=33554432 vfs.zfs.arc.max="$bytes"
+        test "$(sysctl -n kstat.zfs.misc.arcstats.c_max)" -eq "$bytes"
+    fi
     pool=probe$$
     truncate -s 1536m backing.raw
     zpool create -o cachefile=none -O compression=off -O atime=off -O recordsize=16k \
         -m "$PWD/fs" "$pool" "$PWD/backing.raw"
-    zfs create -V 192m -b 16k "$pool/disk"
-    truncate -s 192m fs/image.raw
-    first=$PWD/fs/image.raw,modern=true,num_queues=2,serial=smoke-image
-    second=/dev/zvol/$pool/disk,modern=true,num_queues=2,serial=smoke-zvol
-    arc start
-else
-    truncate -s 192m legacy.raw modern.raw
-    first=$PWD/legacy.raw,modern=false,serial=smoke-legacy
-    second=$PWD/modern.raw,modern=true,num_queues=2,serial=smoke-modern
+    ping -n -i 0.05 -c 60 127.0.0.1 > idle.ping
+    latency idle
 fi
-ifconfig lo0 inet 127.0.0.1 up
-ifconfig tap0 create
-ifconfig tap0 up
-sysctl net.link.tap.up_on_open=1
-for phase in write recover; do
-    cp /mnt/$phase.iso seed.iso
+for guest in $guests; do
+    ifconfig "tap$guest" create
+    ifconfig "tap$guest" up
+    if [ "$media" = "image zvol" ]; then
+        zfs create -V 192m -b 16k "$pool/disk$guest"
+        truncate -s 192m "fs/image$guest.raw"
+    else
+        truncate -s 192m legacy.raw modern.raw
+    fi
+done
+arc start
+start()
+{
+    guest=$1
+    disk=/dev/vtbd$((guest+1))
+    port=$((3031+guest))
+    log=$phase.$guest
+    if [ "$media" = "image zvol" ]; then
+        first=$PWD/fs/image$guest.raw,modern=true,num_queues=2,serial=smoke-image
+        second=/dev/zvol/$pool/disk$guest,modern=true,num_queues=2,serial=smoke-zvol
+    else
+        first=$PWD/legacy.raw,modern=false,serial=smoke-legacy
+        second=$PWD/modern.raw,modern=true,num_queues=2,serial=smoke-modern
+    fi
+    cp "/mnt/$phase.iso" "$guest.iso"
+    : > "$log.log"
     (
         rc=0
         bhyve -c 2 -m 1536M -AHP -s 0,hostbridge -s 1,lpc \
-          -s 2,virtio-blk,/dev/vtbd1,modern=true,num_queues=2 \
-          -s 3,virtio-blk,"$first" \
-          -s 4,virtio-blk,"$second" \
-          -s 5,virtio-net,tap0,modern=true,mac=02:00:00:00:02:02 \
-          -s 7,ahci-cd,$PWD/seed.iso -l com1,tcp=127.0.0.1:3031 \
-          -l bootrom,/mnt/BHYVE_UEFI.fd storage >$phase.bhyve 2>&1 || rc=$?
-        echo "$rc" >$phase.exit
+          -s 2,virtio-blk,"$disk",modern=true,num_queues=2 \
+          -s 3,virtio-blk,"$first" -s 4,virtio-blk,"$second" \
+          -s 5,virtio-net,tap"$guest",modern=true,mac=02:00:00:00:02:02 \
+          -s 7,ahci-cd,"$PWD/$guest.iso" -l com1,tcp=127.0.0.1:"$port" \
+          -l bootrom,/mnt/BHYVE_UEFI.fd "storage$guest" >"$log.bhyve" 2>&1 || rc=$?
+        echo "$rc" >"$log.exit"
     ) &
-    (for n in $(jot 40); do
-        nc -d 127.0.0.1 3031 >$phase.log && exit 0
+    (for n in $(jot 80); do
+        nc -d 127.0.0.1 "$port" >"$log.log" && exit 0
         sleep 0.2
-    done) &
+    done; exit 1) &
+    echo "$!" >"$log.reader"
+}
+for phase in write recover; do
+    if [ "$media" = "image zvol" ]; then
+        ping -n -i 0.05 127.0.0.1 >"$phase.ping" &
+        monitor=$!
+    fi
+    for guest in $guests; do start "$guest"; done
     cut=no
     for tick in $(jot 400); do
-        [ ! -s "$phase.exit" ] || break
-        if [ $((tick % 15)) -eq 0 ]; then
-            echo "Waiting for $phase at $tick seconds"
-            tail -c 320 "$phase.log"
-        fi
-        if [ "$phase" = write ] && [ "$cut" = no ] && grep -aq '^STORAGE_CUT_NOW' "$phase.log"; then
-            bhyvectl --vm=storage --force-poweroff
+        done_all=yes
+        ready=yes
+        for guest in $guests; do
+            log=$phase.$guest
+            [ -s "$log.exit" ] || done_all=no
+            if [ $((tick % 20)) -eq 0 ]; then
+                echo "Waiting for $log at $tick seconds"
+                tail -c 320 "$log.log"
+            fi
+            if grep -aqE '^STORAGE_FAIL|Kernel panic - not syncing|^\(initramfs\)' "$log.log"; then
+                tail -c 1500 "$log.log"
+                exit 1
+            fi
+            if [ "$phase" = write ] && [ "$cut" = no ] && [ -s "$log.exit" ]; then
+                tail -c 800 "$log.bhyve"
+                tail -c 1200 "$log.log"
+                exit 1
+            fi
+            grep -aq '^STORAGE_CUT_NOW' "$log.log" || ready=no
+        done
+        [ "$done_all" = no ] || break
+        if [ "$phase" = write ] && [ "$cut" = no ] && [ "$ready" = yes ]; then
+            for guest in $guests; do bhyvectl --vm="storage$guest" --force-poweroff; done
             cut=yes
         fi
         sleep 1
     done
-    tail -c 900 "$phase.bhyve"
-    grep -aE '^(PRETTY_NAME|fio-|STORAGE_|proof\.|.*recovering journal)' "$phase.log" || :
-    tail -c 500 "$phase.log"
-    test -s "$phase.exit" && test "$(cat "$phase.exit")" = 1 || exit 1
-    bhyvectl --vm=storage --destroy
-    if grep -aq '^STORAGE_FAIL' "$phase.log"; then exit 1; fi
-    for mode in $media; do
-        if [ "$phase" = write ]; then
-            test "$cut" = yes
-            grep -aq "^STORAGE_FIO_PASS $mode" "$phase.log"
-            grep -aq "^STORAGE_RESET_PASS $mode" "$phase.log"
-            if [ "$media" = "image zvol" ]; then
-                for pass in qd1 qd8 buffered repeat; do
-                    grep -aq "^STORAGE_READ $mode $pass " "$phase.log"
-                done
-                grep -aq "^STORAGE_DISCARD $mode [0-9]" "$phase.log"
-                if grep -aq "^STORAGE_DISCARD $mode [1-9]" "$phase.log"; then
-                    grep -aq "^STORAGE_TRIM_PASS $mode" "$phase.log"
+    if [ "$media" = "image zvol" ]; then
+        kill -INT "$monitor"
+        wait "$monitor"
+        latency "$phase"
+    fi
+    for guest in $guests; do
+        log=$phase.$guest
+        echo "STORAGE_GUEST $guest $phase"
+        tail -c 900 "$log.bhyve"
+        test -s "$log.exit" && test "$(cat "$log.exit")" = 1 || exit 1
+        wait "$(cat "$log.reader")"
+        grep -aE '^(PRETTY_NAME|fio-|STORAGE_|proof\.|.*recovering journal)' "$log.log" || :
+        bhyvectl --vm="storage$guest" --destroy
+        if grep -aq '^STORAGE_FAIL' "$log.log"; then exit 1; fi
+        for mode in $media; do
+            if [ "$phase" = write ]; then
+                test "$cut" = yes
+                grep -aq "^STORAGE_FIO_PASS $mode" "$log.log"
+                grep -aq "^STORAGE_RESET_PASS $mode" "$log.log"
+                if [ "$media" = "image zvol" ]; then
+                    for pass in qd1 qd8 buffered repeat; do
+                        grep -aq "^STORAGE_READ $mode $pass " "$log.log"
+                    done
+                    grep -aq "^STORAGE_DISCARD $mode [0-9]" "$log.log"
+                    if grep -aq "^STORAGE_DISCARD $mode [1-9]" "$log.log"; then
+                        grep -aq "^STORAGE_TRIM_PASS $mode" "$log.log"
+                    fi
                 fi
+            else
+                grep -aq "^STORAGE_RECOVERY_PASS $mode" "$log.log"
             fi
-        else
-            grep -aq "^STORAGE_RECOVERY_PASS $mode" "$phase.log"
-        fi
+        done
     done
     arc "$phase"
     echo "$phase verified"
@@ -264,7 +329,7 @@ if [ "$media" = "image zvol" ]; then
     zpool status -x "$pool" | grep 'is healthy'
     zpool destroy "$pool"
 fi
-ifconfig tap0 destroy
+for guest in $guests; do ifconfig "tap$guest" destroy; done
 """
 
 
@@ -273,9 +338,19 @@ def main():
     parser.add_argument("--fio-dir", type=Path, help="optional self-contained guest fio directory")
     parser.add_argument("--zfs", action="store_true",
                         help="compare a ZFS file and zvol on identical two-queue transports")
+    parser.add_argument("--zfs-peer", action="store_true",
+                        help="use two independent overlays of the Linux guest on one ZFS pool")
+    parser.add_argument("--arc-mib", type=int, default=0,
+                        help="limit ARC in the isolated FreeBSD host to 128-1024 MiB")
     args = parser.parse_args()
+    if (args.zfs_peer or args.arc_mib) and not args.zfs:
+        parser.error("--zfs-peer and --arc-mib require --zfs")
+    if args.arc_mib and not 128 <= args.arc_mib <= 1024:
+        parser.error("expected an ARC limit of 128-1024 MiB")
     media = "image zvol" if args.zfs else "legacy modern"
-    seed, payload = nested_guest.prepare(parser, args, HOST.replace("@MEDIA@", media))
+    host = HOST.replace("@MEDIA@", media).replace("@ARC@", str(args.arc_mib))
+    host = host.replace("@GUESTS@", "0 1" if args.zfs_peer else "0")
+    seed, payload = nested_guest.prepare(parser, args, host)
     if args.fio_dir:
         shutil.copytree(args.fio_dir, seed / "bin")
     for phase in ("write", "recover"):
@@ -283,7 +358,7 @@ def main():
         (seed / "user-data").write_text(GUEST.replace("@PHASE@", phase).replace("@MEDIA@", media))
         nested_guest.make_iso(seed, payload / (phase + ".iso"), "cidata")
     nested_guest.run(args)
-    print("Both disks passed fio verification, queue reinitialization and power-loss recovery")
+    print("All guest disks passed fio verification, queue reinitialization and power-loss recovery")
 
 
 if __name__ == "__main__":

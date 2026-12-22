@@ -34,6 +34,7 @@ DESKTOP=	desktop/setup.sh \
 		desktop/sharedframe.py \
 		desktop/vmagent.py \
 		desktop/vmpressure.py \
+		desktop/hostbroker.py \
 		desktop/vmsleep.py \
 		desktop/hoststate.py \
 		desktop/hostsettings.py \
