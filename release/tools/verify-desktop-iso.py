@@ -16,6 +16,7 @@ EXPECTED = {
     "base.txz": ("usr/bin/cc", "usr/bin/clang", "usr/bin/ld.lld",
                  "libexec/ld-elf32.so.1",
                  "usr/sbin/bhyve", "usr/libexec/bsdinstall/script",
+                 "usr/libexec/bsdinstall/desktop",
                  ASSETS + "/setup.sh", ASSETS + "/desktop-packages",
                  ASSETS + "/vm-bhyve-source.tar.gz"),
     "kernel.txz": ("boot/kernel/kernel", "boot/kernel/vmm.ko",
@@ -75,6 +76,9 @@ def verify_distsets(root, source=None, manager=None, full=True):
                                     for folder in (".desktop-release", ".codex", ".agents", ".aws", ".git")),
                             f"Private workspace data in source archive: {key}")
                 if key in expected:
+                    if key.startswith("usr/libexec/bsdinstall/"):
+                        require(member.isfile() and member.mode & 0o111,
+                                f"{key} is not an executable installer command")
                     seen.add(key)
                 if name == "base.txz" and source and key.startswith(ASSETS + "/") and member.isfile():
                     filename = Path(key).name

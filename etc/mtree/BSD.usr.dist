@@ -180,8 +180,6 @@
             ..
         ..
         bsdinstall
-            desktop
-            ..
         ..
         dwatch
         ..
@@ -231,6 +229,10 @@
             timezone
             ..
             usermgmt
+            ..
+        ..
+        bsdinstall
+            desktop
             ..
         ..
         calendar

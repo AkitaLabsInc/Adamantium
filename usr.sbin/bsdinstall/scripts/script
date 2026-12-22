@@ -61,19 +61,27 @@ msg_installation_error="Installation Error!"
 
 error()
 {
-	local file
-	f_getvar "$VAR_DEBUG_FILE#+" file
-	if [ "$file" ]; then
-		f_dialog_title "$msg_installation_error"
-		f_dialog_textbox "$file"
-		# No need to restore title, pining for the fjords
+	local file altroot
+	trap - EXIT
+	f_getvar "$VAR_DEBUG_FILE#+" file || file=
+	if [ -n "$file" ] && [ -r "$file" ]; then
+		if [ -t 0 ] && f_interactive; then
+			f_dialog_title "$msg_installation_error"
+			f_dialog_textbox "$file"
+		else
+			printf '%s\n' "$msg_installation_error"
+			tail -n 100 "$file" || :
+		fi
 	fi
 
-	[ -f "$PATH_FSTAB" ] || exit
-	if [ "$ZFSBOOT_DISKS" ]; then
-		zpool export $ZFSBOOT_POOL_NAME
-	else
-		bsdinstall umount
+	if [ -f "$PATH_FSTAB" ]; then
+		bsdinstall umount || :
+		if [ "$ZFSBOOT_DISKS" ]; then
+			altroot=$(zpool get -H -o value altroot "$ZFSBOOT_POOL_NAME" 2>/dev/null) || altroot=
+			if [ "$altroot" = "$BSDINSTALL_CHROOT" ]; then
+				zpool export "$ZFSBOOT_POOL_NAME" || :
+			fi
+		fi
 	fi
 
 	exit 1

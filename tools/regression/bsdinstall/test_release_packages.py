@@ -5,6 +5,7 @@ import importlib.util
 import hashlib
 import json
 from pathlib import Path
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -22,6 +23,7 @@ def module(name, file):
 
 fetch = module("fetch_desktop", "fetch-desktop-firmware.py")
 stage = module("stage_desktop", "stage-desktop-firmware.py")
+verify = module("verify_desktop", "verify-desktop-iso.py")
 
 
 class ReleasePackages(unittest.TestCase):
@@ -68,6 +70,21 @@ class ReleasePackages(unittest.TestCase):
             catalogue["krusader"]["deps"] = {"plasma6-desktop": {"version": "1"}}
             with self.assertRaisesRegex(ValueError, "Plasma lts profile"):
                 fetch.desktop_selection(catalogue)
+
+    def test_installer_command_cannot_be_a_directory(self):
+        command = "usr/libexec/bsdinstall/desktop"
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "base.txz"
+            member = tarfile.TarInfo(command)
+            member.type = tarfile.DIRTYPE
+            member.mode = 0o755
+            with tarfile.open(path, "w:xz") as archive:
+                archive.addfile(member)
+            (root / "MANIFEST").write_text(f"base.txz {verify.digest(path)} 1\n")
+            with patch.object(verify, "EXPECTED", {"base.txz": (command,)}):
+                with self.assertRaisesRegex(ValueError, "not an executable installer"):
+                    verify.verify_distsets(root)
 
     def test_offline_catalogue_staging_rejects_invalid_payload(self):
         with tempfile.TemporaryDirectory() as folder:

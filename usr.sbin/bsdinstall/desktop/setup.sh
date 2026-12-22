@@ -424,13 +424,20 @@ if [ ! -L "$kdeglobals" ] && { [ ! -e "$kdeglobals" ] ||
     cmp -s "$assets/kdeglobals" "$kdeglobals"; }; then
 	palette="$localbase/share/color-schemes/BreezeDark.colors"
 	[ -r "$palette" ] || fail 'Breeze Dark color scheme is unavailable'
-	install -m 0644 "$palette" "$kdeglobals"
-	in_target /usr/local/bin/kwriteconfig6 --file "${kdeglobals#"$target"}" \
-	    --group General --key ColorScheme BreezeDark
-	in_target /usr/local/bin/kwriteconfig6 --file "${kdeglobals#"$target"}" \
-	    --group KDE --key LookAndFeelPackage org.kde.breezedark.desktop
-	in_target /usr/local/bin/kwriteconfig6 --file "${kdeglobals#"$target"}" \
-	    --group Icons --key Theme breeze-dark
+	candidate=$(mktemp "$localbase/etc/xdg/.desktop-kdeglobals.XXXXXX")
+	if install -m 0644 "$palette" "$candidate" &&
+	    in_target /usr/local/bin/kwriteconfig6 --file "${candidate#"$target"}" \
+		--group General --key ColorScheme BreezeDark &&
+	    in_target /usr/local/bin/kwriteconfig6 --file "${candidate#"$target"}" \
+		--group KDE --key LookAndFeelPackage org.kde.breezedark.desktop &&
+	    in_target /usr/local/bin/kwriteconfig6 --file "${candidate#"$target"}" \
+		--group Icons --key Theme breeze-dark &&
+	    chmod 0644 "$candidate" && mv -f "$candidate" "$kdeglobals"; then
+		:
+	else
+		rm -f "$candidate"
+		fail 'unable to install the desktop color scheme'
+	fi
 fi
 for toolkit in gtk-3.0 gtk-4.0; do
 	install -d -m 0755 "$localbase/etc/$toolkit"

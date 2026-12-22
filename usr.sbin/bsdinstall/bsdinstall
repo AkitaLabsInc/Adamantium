@@ -61,6 +61,12 @@ shift $(( $OPTIND - 1 ))
 
 # What are we here to do?
 VERB="${1:-auto}"; shift
+action="/usr/libexec/bsdinstall/$VERB"
+# Older workstation images installed the desktop command inside a directory
+# of the same name. Accommodate that layout when upgrading those systems.
+if [ "$VERB" = desktop ] && [ -d "$action" ] && [ -x "$action/desktop" ]; then
+	action="$action/desktop"
+fi
 
 [ -d "$BSDINSTALL_TMPETC" ] || mkdir -p "$BSDINSTALL_TMPETC"
 [ -d "$BSDINSTALL_TMPBOOT" ] || mkdir -p "$BSDINSTALL_TMPBOOT"
@@ -73,15 +79,16 @@ f_dprintf "Running installation step: %s %s" "$VERB" "$*"
 if [ "$debug" ]; then
 	case "$debugFile" in
 	# If NULL, send errors to the bit-bucket
-	"") exec "/usr/libexec/bsdinstall/$VERB" "$@" 2> /dev/null ;;
+	"") exec "$action" "$@" 2> /dev/null ;;
 	# If begins with `+', send errors to both terminal and file (no `+')
-	+*) exec "/usr/libexec/bsdinstall/$VERB" "$@" \
-		2>&1 >&$TERMINAL_STDOUT_PASSTHRU | tee "${debugFile#+}" ;;
+	+*) set -o pipefail
+	    exec "$action" "$@" \
+		2>&1 >&$TERMINAL_STDOUT_PASSTHRU | tee -a "${debugFile#+}" ;;
 	# Otherwise, just send errors to the file specified
-	*) exec "/usr/libexec/bsdinstall/$VERB" "$@" 2>> "$debugFile"
+	*) exec "$action" "$@" 2>> "$debugFile"
 	esac
 else
-	exec "/usr/libexec/bsdinstall/$VERB" "$@" 2> /dev/null
+	exec "$action" "$@" 2> /dev/null
 fi
 
 ################################################################################

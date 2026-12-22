@@ -107,6 +107,14 @@ services. Physical acceptance is still required before a beta release.
   The graphical preflight exposed audio devices restricted to the audio
   group and a missing first-login KDE defaults directory. Require
   actual OSS playback and capture nodes in the login regression.
+- [x] Correct the system hierarchy so the desktop installer is an
+  executable command. Support the previous directory layout during
+  upgrades, propagate failures when logging through tee, and return
+  diagnostic output from unattended installations without opening a
+  terminal dialog. Verify the command's archive type and permissions.
+- [x] Preserve the complete primary and backup GPT on amd64 hybrid
+  installation media. Retain both El Torito boot entries and place the
+  backup partition table after the ISO filesystem.
 - [ ] Verify the full offline test ISO, including all distribution
   checksums and the original signed desktop package repository. Exercise
   a fresh ZFS desktop installation, authenticated SDDM login, PipeWire
