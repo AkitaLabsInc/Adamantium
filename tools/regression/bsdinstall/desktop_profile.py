@@ -26,6 +26,7 @@ trap 'echo "DESKTOP_SESSION_STATUS=$?"' EXIT
 set -x
 test "$(id -u)" -ne 0
 case "$XDG_CURRENT_DESKTOP" in *KDE*) ;; *) exit 1 ;; esac
+test -w "${XDG_CONFIG_HOME:-$HOME/.config}"
 test -n "$XDG_RUNTIME_DIR"
 test "$(stat -f '%u:%Lp' "$XDG_RUNTIME_DIR")" = "$(id -u):700"
 test -r /dev/sndstat
@@ -69,6 +70,12 @@ done
 cat "$HOME/vm-state.log"
 grep -Eq '"ready"[[:space:]]*:[[:space:]]*true' "$HOME/vm-state.log"
 test -s /usr/local/share/plasma/plasmoids/org.freebsd.vmbhyve/metadata.json
+applets="${XDG_CONFIG_HOME:-$HOME/.config}/plasma-org.kde.plasma.desktop-appletsrc"
+for attempt in $(jot 60); do
+    grep -qsx 'plugin=org.freebsd.vmbhyve' "$applets" && break
+    sleep 1
+done
+grep -x 'plugin=org.freebsd.vmbhyve' "$applets"
 echo DESKTOP_SESSION_PASSED
 """
 
@@ -109,7 +116,7 @@ printf '%s\\n' {shlex.quote(password_hash)} | pw useradd -n {USER} \\
 printf '%s\\n' 'PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin' \\
     'export PATH' 'stty rows 25 cols 80' 'PS1="# "' > /root/.profile
 install -m 0555 /mnt/profile-session /usr/local/libexec/desktop-profile-test
-install -d -o {USER} -g {USER} -m 0700 {HOME_DIR}/.config/autostart
+install -d -o {USER} -g {USER} -m 0700 {HOME_DIR}/.config {HOME_DIR}/.config/autostart
 install -m 0600 -o {USER} -g {USER} /mnt/probe.desktop {HOME_DIR}/.config/autostart/
 """)
     (stage / "profile-session").write_text(SESSION_PROBE)
@@ -263,10 +270,10 @@ def check_login(args, disk, password):
             c.command(f"for i in $(jot 180); do if pgrep -U {USER} -x plasmashell >/dev/null; "
                       f"then break; fi; sleep 1; done; pgrep -U {USER} -x plasmashell", 300)
             c.command("ck-list-sessions")
-            c.command(f"for i in $(jot 180); do grep -qs '^DESKTOP_SESSION_STATUS=' "
+            c.command(f"for i in $(jot 240); do grep -qs '^DESKTOP_SESSION_STATUS=' "
                       f"{HOME_DIR}/desktop-profile.log && break; sleep 1; done; "
                       f"cat {HOME_DIR}/desktop-profile.log && "
-                      f"grep -x DESKTOP_SESSION_PASSED {HOME_DIR}/desktop-profile.log", 300)
+                      f"grep -x DESKTOP_SESSION_PASSED {HOME_DIR}/desktop-profile.log", 330)
             snapshot(reader, args.output / "plasma.png")
         finally:
             reader.stop()
