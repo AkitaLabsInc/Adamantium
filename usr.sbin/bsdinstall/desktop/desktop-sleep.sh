@@ -109,6 +109,7 @@ desktop_resume()
 {
 	# Driver recovery and guest restart can take time after the kernel has
 	# resumed. Do not delay other rc.resume services.
+	install -d -m 0700 "$sleep_log" || return 1
 	/usr/sbin/daemon -f -o "$sleep_log/vm-resume.log" \
 	    /usr/local/etc/rc.d/desktop_sleep recover
 }

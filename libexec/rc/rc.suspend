@@ -36,21 +36,33 @@ fi
 subsystem=$1
 state=$2
 
-if [ -r /var/run/rc.suspend.pid ]; then
-	exit 1
-fi
+# Hold a lock on the pidfile through preparation. A leftover file from
+# an interrupted suspend must not prevent another request.
+saved_umask=$(umask)
+umask 077
+pidfile=/var/run/rc.suspend.pid
+exec 9<> "$pidfile"
+lockf -s -t 0 9 || exit 1
+printf '%s\n' "$$" > "$pidfile"
 
-echo $$ 2> /dev/null > /var/run/rc.suspend.pid
+finish_prepare()
+{
+	trap - EXIT HUP INT TERM
+	[ -z "${RC_SUSPEND_VETO:-}" ] || /bin/rm -f "$RC_SUSPEND_VETO"
+	: > "$pidfile"
+	exec 9>&-
+}
+trap finish_prepare EXIT
+trap '/usr/sbin/acpiconf -k 16; exit 1' HUP INT TERM
 
 # An enabled suspend hook may veto a pending transition by writing its
 # reason here. Acknowledge exactly once, with an error, in that case.
 RC_SUSPEND_VETO=$(umask 077; mktemp /var/run/rc.suspend.veto.XXXXXX) || {
-	/bin/rm -f /var/run/rc.suspend.pid
 	/usr/sbin/acpiconf -k 16
 	exit 1
 }
 export RC_SUSPEND_VETO
-trap '/bin/rm -f "$RC_SUSPEND_VETO"' EXIT
+umask "$saved_umask"
 
 # If a device driver has problems suspending, try unloading it before
 # suspend and reloading it on resume.  Example:
@@ -71,10 +83,10 @@ files=`rcorder ${rcorder_opts} /etc/rc.d/* ${local_rc} 2>/dev/null`
 
 for _rc_elem in $files; do
 	debug "run_rc_script $_rc_elem suspend"
-	run_rc_script $_rc_elem suspend
+	run_rc_script $_rc_elem suspend 9>&-
 	if [ -s "$RC_SUSPEND_VETO" ]; then
 		/usr/bin/logger -t "$subsystem" "suspend vetoed: $(cat "$RC_SUSPEND_VETO")"
-		/bin/rm -f /var/run/rc.suspend.pid
+		finish_prepare
 		/usr/sbin/acpiconf -k 16
 		exit 1
 	fi
@@ -84,7 +96,7 @@ done
 /bin/sync && /bin/sync && /bin/sync
 /bin/sleep 3
 
-/bin/rm -f /var/run/rc.suspend.pid
+finish_prepare
 
 # Notify the kernel to continue the suspend process
 /usr/sbin/acpiconf -k 0

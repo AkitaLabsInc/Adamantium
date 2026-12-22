@@ -97,6 +97,9 @@ struct acpi_softc {
     vm_paddr_t		acpi_wakephys;
 
     enum power_stype	acpi_next_stype;	/* Next suspend sleep type. */
+    bool		acpi_suspend_waiting;	/* Awaiting userland ack. */
+    int			acpi_suspend_require_ack;
+    sbintime_t		acpi_suspend_deadline;
     struct callout	susp_force_to;		/* Force suspend if no acks. */
 
     /* System Resources */

@@ -167,6 +167,15 @@ if not.
 Wait this number of seconds between preparing the system to suspend and
 actually entering the suspend state.
 Default is 1 second.
+.It Va hw.acpi.suspend_require_ack
+When set to 1 in
+.Xr loader.conf 5 ,
+sleep and hibernation requests require a userland acknowledgement.
+If
+.Xr devd 8
+is unavailable or the acknowledgement times out, the system cancels the
+request.
+The default of 0 retains the usual automatic sleep fallback.
 .It Va hw.acpi.supported_sleep_state
 ACPI S-states
 .Pq Li S1 Ns \[en] Ns Li S5

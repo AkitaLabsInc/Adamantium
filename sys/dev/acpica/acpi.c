@@ -760,6 +760,8 @@ acpi_attach(device_t dev)
     sc->acpi_stype = POWER_STYPE_AWAKE;
     sc->acpi_next_stype = POWER_STYPE_AWAKE;
     sc->acpi_sleep_disabled = TRUE;
+    TUNABLE_INT_FETCH("hw.acpi.suspend_require_ack",
+	&sc->acpi_suspend_require_ack);
 
     /* Create the control device */
     sc->acpi_dev_t = make_dev(&acpi_cdevsw, 0, UID_ROOT, GID_OPERATOR, 0664,
@@ -785,6 +787,10 @@ acpi_attach(device_t dev)
 	CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_MPSAFE,
 	sc, 0, acpi_pending_stype_sysctl, "A",
 	"Pending sleep type, or awake when no transition is pending.");
+    SYSCTL_ADD_INT(&sc->acpi_sysctl_ctx, SYSCTL_CHILDREN(sc->acpi_sysctl_tree),
+	OID_AUTO, "suspend_require_ack", CTLFLAG_RD,
+	&sc->acpi_suspend_require_ack, 0,
+	"Cancel sleep if the userland suspend acknowledgement is missing.");
     SYSCTL_ADD_U64(&sc->acpi_sysctl_ctx, SYSCTL_CHILDREN(sc->acpi_sysctl_tree),
 	OID_AUTO, "sleep_successes", CTLFLAG_RD, &sc->acpi_sleep_successes, 0,
 	"Completed sleep/resume transitions.");
@@ -3445,14 +3451,47 @@ acpi_SetSleepState(struct acpi_softc *sc, int state)
 }
 
 #if defined(__amd64__)
+static void acpi_sleep_force(void *arg);
+
 static void
 acpi_sleep_force_task(void *context)
 {
     struct acpi_softc *sc = (struct acpi_softc *)context;
+    enum power_stype stype;
 
-    if (ACPI_FAILURE(acpi_EnterSleepState(sc, sc->acpi_next_stype)))
+    ACPI_LOCK(acpi);
+    if (!sc->acpi_suspend_waiting) {
+	ACPI_UNLOCK(acpi);
+	return;
+    }
+    /*
+     * A delayed task belonging to an earlier request must not consume a
+     * newer request before that request's own acknowledgement deadline.
+     */
+    if (sbinuptime() < sc->acpi_suspend_deadline) {
+	callout_reset_sbt(&sc->susp_force_to, sc->acpi_suspend_deadline, 0,
+	    acpi_sleep_force, sc, C_ABSOLUTE);
+	ACPI_UNLOCK(acpi);
+	return;
+    }
+    sc->acpi_suspend_waiting = false;
+    stype = sc->acpi_next_stype;
+    if (sc->acpi_suspend_require_ack) {
+	sc->acpi_next_stype = POWER_STYPE_AWAKE;
+	sc->acpi_sleep_failures++;
+	ACPI_UNLOCK(acpi);
+	device_printf(sc->acpi_dev,
+	    "suspend request timed out, cancelling sleep\n");
+	/* Undo any completed userland preparation. */
+	acpi_UserNotify("Resume", ACPI_ROOT_OBJECT, stype);
+	return;
+    }
+    ACPI_UNLOCK(acpi);
+    device_printf(sc->acpi_dev,
+	"suspend request timed out, forcing sleep now\n");
+    if (ACPI_FAILURE(acpi_EnterSleepState(sc, stype)))
 	device_printf(sc->acpi_dev, "force sleep state %s failed\n",
-	    power_stype_to_name(sc->acpi_next_stype));
+	    power_stype_to_name(stype));
 }
 
 static void
@@ -3460,15 +3499,22 @@ acpi_sleep_force(void *arg)
 {
     struct acpi_softc *sc = (struct acpi_softc *)arg;
 
-    device_printf(sc->acpi_dev,
-	"suspend request timed out, forcing sleep now\n");
     /*
      * XXX Suspending from callout causes freezes in DEVICE_SUSPEND().
      * Suspend from acpi_task thread instead.
      */
     if (ACPI_FAILURE(AcpiOsExecute(OSL_NOTIFY_HANDLER,
-	acpi_sleep_force_task, sc)))
+	acpi_sleep_force_task, sc))) {
+	ACPI_LOCK(acpi);
+	if (sc->acpi_suspend_waiting &&
+	    sbinuptime() >= sc->acpi_suspend_deadline) {
+	    sc->acpi_suspend_waiting = false;
+	    sc->acpi_next_stype = POWER_STYPE_AWAKE;
+	    sc->acpi_sleep_failures++;
+	}
+	ACPI_UNLOCK(acpi);
 	device_printf(sc->acpi_dev, "AcpiOsExecute() for sleeping failed\n");
+    }
 }
 #endif
 
@@ -3517,6 +3563,12 @@ acpi_ReqSleepState(struct acpi_softc *sc, enum power_stype stype)
 
     /* If devd(8) is not running, immediately enter the sleep state. */
     if (!devctl_process_running()) {
+	if (sc->acpi_suspend_require_ack) {
+	    sc->acpi_next_stype = POWER_STYPE_AWAKE;
+	    sc->acpi_sleep_failures++;
+	    ACPI_UNLOCK(acpi);
+	    return (EBUSY);
+	}
 	ACPI_UNLOCK(acpi);
 	status = acpi_EnterSleepState(sc, stype);
 	return (ACPI_SUCCESS(status) ? 0 : ENXIO);
@@ -3529,7 +3581,11 @@ acpi_ReqSleepState(struct acpi_softc *sc, enum power_stype stype)
      * We cancel this timeout once userland acks or the suspend request
      * is aborted.
      */
-    callout_reset(&sc->susp_force_to, 10 * hz, acpi_sleep_force, sc);
+    sc->acpi_suspend_waiting = true;
+    sc->acpi_suspend_deadline = sbinuptime() +
+	(sc->acpi_suspend_require_ack ? 30 : 10) * SBT_1S;
+    callout_reset_sbt(&sc->susp_force_to, sc->acpi_suspend_deadline, 0,
+	acpi_sleep_force, sc, C_ABSOLUTE);
     ACPI_UNLOCK(acpi);
 
     /* Now notify devd(8). */
@@ -3553,28 +3609,32 @@ static int
 acpi_AckSleepState(struct acpi_softc *sc, int error)
 {
 #if defined(__amd64__)
+    enum power_stype stype;
     int ret;
 
     /* If no pending sleep type, return an error. */
     ACPI_LOCK(acpi);
-    if (sc->acpi_next_stype == POWER_STYPE_AWAKE) {
+    if (!sc->acpi_suspend_waiting) {
     	ACPI_UNLOCK(acpi);
 	return (ENXIO);
     }
+    sc->acpi_suspend_waiting = false;
+    stype = sc->acpi_next_stype;
+    callout_stop(&sc->susp_force_to);
 
     /* Caller wants to abort suspend process. */
     if (error) {
 	sc->acpi_next_stype = POWER_STYPE_AWAKE;
-	callout_stop(&sc->susp_force_to);
 	device_printf(sc->acpi_dev, "pending suspend cancelled\n");
     	ACPI_UNLOCK(acpi);
+	if (sc->acpi_suspend_require_ack)
+	    acpi_UserNotify("Resume", ACPI_ROOT_OBJECT, stype);
 	return (0);
     }
 
-    callout_stop(&sc->susp_force_to);
     ACPI_UNLOCK(acpi);
     ret = 0;
-    if (ACPI_FAILURE(acpi_EnterSleepState(sc, sc->acpi_next_stype)))
+    if (ACPI_FAILURE(acpi_EnterSleepState(sc, stype)))
 	    ret = ENODEV;
     return (ret);
 #else

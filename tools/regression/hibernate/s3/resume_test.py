@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import selectors
+import shlex
 import shutil
 import socket
 import subprocess
@@ -16,8 +17,11 @@ import sys
 import tempfile
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bsdinstall"))
+from workstation_iso import Console
 
-class Guest:
+
+class Guest(Console):
     def __init__(self, process, monitor, log):
         self.process = process
         self.monitor = monitor
@@ -51,25 +55,9 @@ class Guest:
             self.process.stdin.write(data[start:start + size])
             time.sleep(0.065 if loader else 0.035)
 
-    def boot(self):
-        self.expect(rb"Autoboot in [0-9]+ seconds")
-        self.process.stdin.write(b"3")
-        self.process.stdin.flush()
-        self.expect(b"OK ")
-        self.send("set console=comconsole", loader=True)
-        self.expect(b"OK ")
-        for _ in range(3):
-            self.send("set boot_single=YES", loader=True)
-            self.expect(b"OK ")
-            self.send("show boot_single", loader=True)
-            if b"YES" in self.expect(rb"(?s).*?OK ")[0].splitlines():
-                break
-        else:
-            raise RuntimeError("Could not confirm single-user mode")
-        self.send("boot", loader=True)
-        self.expect(b"Enter full pathname of shell", 180)
-        self.send("")
-        self.expect(b"# ")
+    def boot(self, require_ack=False):
+        settings = ("set hw.acpi.suspend_require_ack=1",) if require_ack else ()
+        super().boot(False, loader_settings=settings)
         self.command("mount -uw /")
 
     def command(self, command):
@@ -89,14 +77,24 @@ class Guest:
             if "error" in response:
                 raise RuntimeError(response)
 
-    def veto(self):
+    def request_sleep(self, require_ack):
+        if require_ack:
+            # Keep the control shell inside the real rc hook until the
+            # kernel returns from sleep. The devd fixture does not ack.
+            self.command("acpiconf -s 3 && "
+                         'test "$(sysctl -n hw.acpi.pending_sleep_type)" = fw_suspend')
+            self.send("/etc/rc.suspend acpi 3; echo __S3_HOOK_RETURN__$?")
+        else:
+            self.send("acpiconf -s 3")
+
+    def veto(self, initial_failures=0, require_ack=False):
         self.command("kldload /mnt/s3veto.ko && sysctl debug.s3veto_arm=1")
-        self.send("acpiconf -s 3")
+        self.request_sleep(require_ack)
         self.expect(b"s3veto0: refusing test suspend", 30)
         self.expect(b"# ")
         self.command('test "$(sysctl -n debug.s3veto_arm)" = 0 && '
                      'test "$(sysctl -n debug.s3veto_resumes)" = 1 && '
-                     'test "$(sysctl -n hw.acpi.sleep_failures)" = 1 && '
+                     f'test "$(sysctl -n hw.acpi.sleep_failures)" = {initial_failures + 1} && '
                      'test "$(sysctl -n hw.acpi.sleep_successes)" = 0 && '
                      'test "$(sysctl -n hw.acpi.resume_pending)" = 0')
         print("Device veto rolled back the suspended sibling", flush=True)
@@ -109,23 +107,68 @@ class Guest:
         self.qmp("set_link", name="wake-net", up=True)
         self.command("ping -n -o -c 5 10.0.2.2")
 
-    def sleep_cycle(self, cycle, veto):
-        self.send("acpiconf -s 3")
+    def require_ack(self):
+        self.command('test "$(sysctl -n hw.acpi.suspend_require_ack)" = 1 && '
+                     'if acpiconf -s 3; then false; else true; fi && '
+                     'test "$(sysctl -n hw.acpi.pending_sleep_type)" = awake')
+        self.command("mount -t cd9660 /dev/cd0 /mnt && "
+                     "install -m 0555 /mnt/rc.suspend /mnt/rc.resume /etc/ && umount /mnt")
+        config = ('options { pid-file "/var/run/devd-ack-test.pid"; }; '
+                  'notify 10 { match "system" "ACPI"; match "subsystem" "Suspend"; '
+                  'action "/usr/bin/touch /tmp/suspend-notified"; }; '
+                  'notify 10 { match "system" "ACPI"; match "subsystem" "Resume"; '
+                  'action "/usr/bin/touch /tmp/cancel-notified"; };')
+        self.command(f"printf '%s\\n' {shlex.quote(config)} >/tmp/devd-ack.conf && "
+                     "devd -f /tmp/devd-ack.conf && sleep 1")
+        self.command("acpiconf -s 3 && "
+                     "for n in $(jot 45); do test -f /tmp/cancel-notified && break; sleep 1; done; "
+                     "test -f /tmp/suspend-notified && test -f /tmp/cancel-notified && "
+                     'test "$(sysctl -n hw.acpi.pending_sleep_type)" = awake && '
+                     'test "$(sysctl -n hw.acpi.sleep_successes)" = 0 && '
+                     'test "$(sysctl -n hw.acpi.sleep_failures)" = 2')
+        if self.qmp("query-status")["status"] != "running":
+            raise RuntimeError("Unacknowledged sleep changed the VM power state")
+        self.command('sleep 60 & stale=$!; printf "%s\\n" "$stale" >/var/run/rc.suspend.pid; '
+                     '/etc/rc.resume acpi 3 && kill -0 "$stale" && kill "$stale"')
+        print("Missing suspend acknowledgement cancelled both requests; stale PID survived", flush=True)
+        return 2
+
+    def sleep_cycle(self, cycle, veto, failures, require_ack=False):
+        self.request_sleep(require_ack)
         until = time.monotonic() + 30
         while time.monotonic() < until:
             if self.qmp("query-status")["status"] == "suspended":
                 break
+            # Retain serial output while polling QMP, especially if the
+            # requested sleep was rejected before reaching the firmware.
+            if self.selector.select(0):
+                data = os.read(self.process.stdout.fileno(), 65536)
+                if not data:
+                    raise RuntimeError("Guest exited while entering S3")
+                if self.log:
+                    self.log.write(data)
+                    self.log.flush()
+                self.buffer = self.buffer[-65536:] + data
+                if re.search(rb"__S3_HOOK_RETURN__\d+\r?\n", self.buffer):
+                    raise RuntimeError("Suspend hook returned before entering S3")
             time.sleep(0.2)
         else:
             raise RuntimeError(f"S3 entry failed in cycle {cycle}")
         self.qmp("system_wakeup")
+        if require_ack:
+            match = self.expect(rb"__S3_HOOK_RETURN__(\d+)\r?\n")
+            if match.group(1) != b"0":
+                raise RuntimeError("Suspend hook returned an error after wake")
         self.expect(b"# ")
         resumed = time.monotonic()
-        self.command(f'test "$(sysctl -n hw.acpi.sleep_successes)" = {cycle}')
-        self.command(f'test "$(sysctl -n hw.acpi.sleep_failures)" = {int(veto)}')
+        self.command(f'for step in $(jot 15); do test "$(sysctl -n hw.acpi.sleep_successes)" = {cycle} '
+                     f'&& break; sleep 1; done; test "$(sysctl -n hw.acpi.sleep_successes)" = {cycle}')
+        self.command(f'test "$(sysctl -n hw.acpi.sleep_failures)" = {failures}')
         if veto:
             self.command(f'test "$(sysctl -n debug.s3veto_resumes)" = {cycle + 1}')
         self.command('test "$(sysctl -n hw.acpi.resume_pending)" = 0')
+        if require_ack:
+            self.command("/etc/rc.resume acpi 3 && test ! -s /var/run/rc.suspend.pid")
         self.command('printf "wake test\\n" >/tmp/s3-test && sync && '
                      'test "$(cat /tmp/s3-test)" = "wake test" && rm /tmp/s3-test')
         print(f"S3 wake {cycle} and disk I/O passed", flush=True)
@@ -143,6 +186,8 @@ def main():
     parser.add_argument("--qemu", default="qemu-system-x86_64")
     parser.add_argument("--cpu", default="host")
     parser.add_argument("--veto", type=Path, help="test module built from s3/veto")
+    parser.add_argument("--require-ack", action="store_true",
+                        help="test the desktop suspend acknowledgement policy and rc hooks")
     parser.add_argument("--network", action="store_true", help="cycle an isolated VirtIO link after wake")
     parser.add_argument("--linux-image", type=Path, help="boot a nested linux-smoke guest after wake")
     parser.add_argument("--bhyve-uefi", type=Path, help="matching bhyve UEFI firmware")
@@ -166,6 +211,10 @@ def main():
         payload = directory / "payload"
         payload.mkdir()
         shutil.copyfile(args.kernel, payload / "kernel")
+        if args.require_ack:
+            rc = Path(__file__).resolve().parents[4] / "libexec/rc"
+            for script in ("rc.suspend", "rc.resume"):
+                shutil.copyfile(rc / script, payload / script)
         for i, package in enumerate(args.workspace_python_pkg):
             shutil.copyfile(package, payload / f"pkg{i:03}.pkg")
         if args.veto:
@@ -218,8 +267,9 @@ def main():
                     guest.command("mkdir -p /boot/s3test && cp /mnt/kernel /boot/s3test/")
                     guest.command("nextboot -k s3test")
                     guest.send("reboot")
-                    guest.boot()
+                    guest.boot(require_ack=args.require_ack)
                     guest.command('test "$(sysctl -n kern.bootfile)" = /boot/s3test/kernel')
+                    failures = guest.require_ack() if args.require_ack else 0
                     if args.veto or args.linux_image or args.workspace_python_pkg:
                         guest.command("mount -t cd9660 /dev/cd0 /mnt")
                     if args.linux_image or args.workspace_python_pkg:
@@ -245,14 +295,16 @@ def main():
                                       "mount /dev/$WAKE_DISK /tmp/s3data")
                     guest.command("sync; sleep 6")
                     if args.veto:
-                        guest.veto()
+                        guest.veto(failures, args.require_ack)
+                        failures += 1
                         if args.network:
                             guest.reconnect()
                     for cycle in range(1, args.cycles + 1):
                         if args.workspace_python_pkg:
                             guest.command("hooks preflight && test -f /var/run/bhyve-profile/sleep.guard "
                                           "&& hooks status | grep -q suspending && sync")
-                        resumed = guest.sleep_cycle(cycle, bool(args.veto))
+                        resumed = guest.sleep_cycle(cycle, bool(args.veto), failures,
+                                                    args.require_ack)
                         if args.workspace_python_pkg:
                             guest.command("hooks resume && hooks resume && hooks status | grep -q idle && "
                                           "test ! -e /var/run/bhyve-profile/sleep.guard && "

@@ -24,6 +24,7 @@ import disks
 INSTALL = """PARTITIONS="vtbd0 GPT { auto freebsd-ufs / }"
 DISTRIBUTIONS="base.txz kernel.txz"
 export BSDINSTALL_DESKTOP_PROFILE=desktop
+export BSDINSTALL_SKIP_DESKTOP=yes
 #!/bin/sh
 set -e
 sysrc hostname=workstation-test
@@ -132,11 +133,12 @@ class Console:
             raise RuntimeError(f"FreeBSD command failed: {line}")
         self.expect(rb"# ")
 
-    def boot(self, install):
+    def boot(self, install, loader_settings=()):
         self.expect(rb"Autoboot in [0-9]+ seconds", 120)
         self.process.stdin.write(b"3")
         self.expect(rb"OK ")
-        for line in ("set console=comconsole", "set bsdinstall.multicons_disable=YES"):
+        for line in ("set console=comconsole", "set bsdinstall.multicons_disable=YES",
+                     *loader_settings):
             self.send(line, loader=True)
             self.loader_prompt(line)
         if not install:
