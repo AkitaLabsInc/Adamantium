@@ -78,7 +78,8 @@ def make_payload(args, password_hash):
     stage = out / "payload"
     stage.mkdir()
     if args.filesystem == "zfs":
-        partition = """export ZFSBOOT_DISKS=vtbd0
+        partition = """export nonInteractive=YES
+export ZFSBOOT_DISKS=vtbd0
 export ZFSBOOT_VDEV_TYPE=stripe
 export ZFSBOOT_CONFIRM_LAYOUT=
 export ZFSBOOT_POOL_NAME=zroot
