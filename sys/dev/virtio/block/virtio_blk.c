@@ -1237,7 +1237,7 @@ vtblk_request_execute_cb(void * callback_arg, bus_dma_segment_t * segs,
 	struct vtblk_request *req;
 	struct vtblk_softc *sc;
 	struct virtqueue *vq;
-	struct sglist *sg;
+	struct sglist *sg, data;
 	struct bio *bp;
 	int ordered, readable, writable, i;
 
@@ -1287,9 +1287,16 @@ vtblk_request_execute_cb(void * callback_arg, bus_dma_segment_t * segs,
 	bus_dmamap_sync(sc->vtblk_hdr_dmat, req->vbr_hdr_mapp,
 	    BUS_DMASYNC_PREWRITE);
 
-	sglist_reset(sg);
-	sglist_append_phys(sg, req->vbr_hdr_paddr,
-	    sizeof(struct virtio_blk_outhdr));
+	/*
+	 * sglist coalesces adjacent physical ranges.  The device must always
+	 * read the header and write the status byte, even when the two DMA
+	 * allocations are adjacent and a flush has no data.  Allow merging
+	 * only within the payload and reserve both framing descriptors.
+	 */
+	sglist_init(&data, sg->sg_maxseg - VTBLK_MIN_SEGMENTS,
+	    &sg->sg_segs[1]);
+	sg->sg_segs[0].ss_paddr = req->vbr_hdr_paddr;
+	sg->sg_segs[0].ss_len = sizeof(*req->vbr_hdr);
 
 	if (bp->bio_cmd == BIO_READ || bp->bio_cmd == BIO_WRITE) {
 		/*
@@ -1297,9 +1304,9 @@ vtblk_request_execute_cb(void * callback_arg, bus_dma_segment_t * segs,
 		 * iommu mapping (see vtblk_attach) this should be safe.
 		 */
 		for (i = 0; i < nseg; i++) {
-			error = sglist_append_phys(sg,
+			error = sglist_append_phys(&data,
 			    (vm_paddr_t)segs[i].ds_addr, segs[i].ds_len);
-			if (error || sg->sg_nseg == sg->sg_maxseg) {
+			if (error) {
 				panic("%s: bio %p data buffer too big %d",
 				    __func__, bp, error);
 			}
@@ -1307,8 +1314,8 @@ vtblk_request_execute_cb(void * callback_arg, bus_dma_segment_t * segs,
 
 		/* Special handling for dump, which bypasses busdma. */
 		if (req->vbr_mapp == NULL) {
-			error = sglist_append_bio(sg, bp);
-			if (error || sg->sg_nseg == sg->sg_maxseg) {
+			error = sglist_append_bio(&data, bp);
+			if (error) {
 				panic("%s: bio %p data buffer too big %d",
 				    __func__, bp, error);
 			}
@@ -1316,7 +1323,7 @@ vtblk_request_execute_cb(void * callback_arg, bus_dma_segment_t * segs,
 
 		/* BIO_READ means the host writes into our buffer. */
 		if (bp->bio_cmd == BIO_READ)
-			writable = sg->sg_nseg - 1;
+			writable = data.sg_nseg;
 	} else if (bp->bio_cmd == BIO_DELETE) {
 		struct virtio_blk_discard_write_zeroes *discard;
 
@@ -1329,8 +1336,8 @@ vtblk_request_execute_cb(void * callback_arg, bus_dma_segment_t * segs,
 		bp->bio_driver1 = discard;
 		discard->sector = vtblk_gtoh64(sc, bp->bio_offset / VTBLK_BSIZE);
 		discard->num_sectors = vtblk_gtoh32(sc, bp->bio_bcount / VTBLK_BSIZE);
-		error = sglist_append(sg, discard, sizeof(*discard));
-		if (error || sg->sg_nseg == sg->sg_maxseg) {
+		error = sglist_append(&data, discard, sizeof(*discard));
+		if (error) {
 			panic("%s: bio %p data buffer too big %d",
 			    __func__, bp, error);
 		}
@@ -1340,7 +1347,9 @@ vtblk_request_execute_cb(void * callback_arg, bus_dma_segment_t * segs,
 	    BUS_DMASYNC_PREREAD);
 
 	writable++;
-	sglist_append_phys(sg, req->vbr_ack_paddr, sizeof(uint8_t));
+	sg->sg_nseg = data.sg_nseg + VTBLK_MIN_SEGMENTS;
+	sg->sg_segs[sg->sg_nseg - 1].ss_paddr = req->vbr_ack_paddr;
+	sg->sg_segs[sg->sg_nseg - 1].ss_len = sizeof(*req->vbr_ack);
 	readable = sg->sg_nseg - writable;
 
 	if (req->vbr_mapp != NULL) {
