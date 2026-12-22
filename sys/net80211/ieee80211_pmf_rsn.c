@@ -166,3 +166,45 @@ ieee80211_pmf_6ghz_match(const struct ieee80211_pmf_rsn *local,
 	    local->group_management_cipher == peer->group_management_cipher &&
 	    ieee80211_bip_keylen(local->group_management_cipher) != 0);
 }
+
+/* Always pass the selected station suites first, even in hostap mode. */
+bool
+ieee80211_pmf_negotiate(const struct ieee80211_pmf_rsn *sta,
+    const struct ieee80211_pmf_rsn *ap, bool six_ghz, bool *enabled)
+{
+
+	*enabled = false;
+	if (six_ghz && !ieee80211_pmf_6ghz_match(sta, ap))
+		return (false);
+	if ((sta->caps & ap->caps & RSN_CAP_MFP_CAPABLE) == 0)
+		return (((sta->caps | ap->caps) & RSN_CAP_MFP_REQUIRED) == 0);
+	if (!sta->secure_pairwise ||
+	    sta->group_management_cipher != ap->group_management_cipher ||
+	    ieee80211_bip_keylen(sta->group_management_cipher) == 0)
+		return (false);
+	*enabled = true;
+	return (true);
+}
+
+/* Only pass the RSN and OWE parameter elements through the reply ioctl.
+ * hostapd and wpa_supplicant perform the group-specific validation. */
+bool
+ieee80211_owe_ies(const uint8_t *ies, size_t len)
+{
+	struct ieee80211_pmf_rsn rsn;
+	size_t n;
+
+	if (ies == NULL || len < 2 || len > IEEE80211_OWE_MAX_IES)
+		return (false);
+	n = 2 + ies[1];
+	if (n > len || !ieee80211_pmf_parse_rsn(ies, n, &rsn) ||
+	    rsn.akm_mask != (1U << (RSN_ASE_OWE - 1)) || !rsn.secure_pairwise ||
+	    (rsn.caps & RSN_CAP_MFP_CAPABLE) == 0)
+		return (false);
+	ies += n;
+	len -= n;
+	if (len == 0)
+		return (rsn.pmkid_count == 1);
+	return (len >= 6 && ies[0] == IEEE80211_ELEMID_EXTFIELD &&
+	    ies[1] + 2 == len && ies[2] == IEEE80211_ELEMID_EXT_OWE_DH_PARAM);
+}

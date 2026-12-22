@@ -32,6 +32,9 @@
  */
 void	ieee80211_hostap_attach(struct ieee80211com *);
 void	ieee80211_hostap_detach(struct ieee80211com *);
+struct ieee80211req_owe;
+int	ieee80211_hostap_owe_reply(struct ieee80211vap *,
+	    const struct ieee80211req_owe *);
 
 /*
  * This method can be overridden

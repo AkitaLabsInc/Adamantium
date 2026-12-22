@@ -68,12 +68,16 @@ struct bsd_driver_data {
 	int	if_removed;		/* has the interface been removed? */
 	struct wpa_driver_capa capa;	/* driver capability */
 	int	is_ap;			/* Access point mode */
+	const u8 *leaving;		/* peer removed before RTM_IEEE80211_LEAVE */
 	int	prev_roaming;	/* roaming state to restore on deinit */
 	int	prev_privacy;	/* privacy state to restore on deinit */
 	int	prev_wpa;	/* wpa state to restore on deinit */
 	enum ieee80211_opmode opmode;	/* operation mode */
 #ifdef IEEE80211_IOC_STA_SAE
 	u32 sae_generation;
+#if defined(HOSTAPD) && defined(CONFIG_OWE) && defined(IEEE80211_IOC_AP_OWE)
+	const struct ieee80211req_owe *owe_request;
+#endif
 	unsigned int sae_freq;
 	u8 sae_bssid[ETH_ALEN];
 #endif
@@ -273,8 +277,13 @@ bsd_set_mediaopt(void *priv, uint32_t mask, uint32_t mode)
 static int
 bsd_del_key(void *priv, const u8 *addr, int key_idx)
 {
+	struct bsd_driver_data *drv = priv;
 	struct ieee80211req_del_key wk;
 
+	/* The node and PTK have already gone. Do not delete a later
+	 * association's key while processing this leave notification. */
+	if (addr && drv->leaving && ether_addr_equal(addr, drv->leaving))
+		return 0;
 	os_memset(&wk, 0, sizeof(wk));
 	if (addr == NULL) {
 		wpa_printf(MSG_DEBUG, "%s: key_idx=%d", __func__, key_idx);
@@ -292,8 +301,13 @@ bsd_del_key(void *priv, const u8 *addr, int key_idx)
 static int
 bsd_send_mlme_param(void *priv, const u8 op, const u16 reason, const u8 *addr)
 {
+	struct bsd_driver_data *drv = priv;
 	struct ieee80211req_mlme mlme;
 
+	if (drv->leaving && ether_addr_equal(addr, drv->leaving) &&
+	    (op == IEEE80211_MLME_UNAUTHORIZE || op == IEEE80211_MLME_DISASSOC ||
+	     op == IEEE80211_MLME_DEAUTH))
+		return 0;
 	os_memset(&mlme, 0, sizeof(mlme));
 	mlme.im_op = op;
 	mlme.im_reason = reason;
@@ -842,15 +856,22 @@ bsd_sae_event(struct bsd_driver_data *drv, const void *data, size_t len)
 }
 
 static void
-bsd_sae_rx(struct bsd_driver_data *drv, const void *data, size_t len)
+bsd_sae_rx(struct bsd_driver_data *drv, const void *data, size_t len, int ap)
 {
 	const struct ieee80211_sae_rx_event *ev = data;
 	union wpa_event_data event;
 
-	if (drv->is_ap || len < sizeof(*ev) || ev->length != len - sizeof(*ev) ||
-	    ev->length < 30 || ev->generation != drv->sae_generation ||
-	    ev->freq != drv->sae_freq || drv->sae_generation == 0)
+	if (drv->is_ap != ap || len < sizeof(*ev) ||
+	    ev->length != len - sizeof(*ev) || ev->length < 30 ||
+	    ev->generation == 0)
 		return;
+	if (ap) {
+		drv->sae_generation = ev->generation;
+		drv->sae_freq = ev->freq;
+	} else if (ev->generation != drv->sae_generation ||
+		   ev->freq != drv->sae_freq) {
+		return;
+	}
 	os_memset(&event, 0, sizeof(event));
 	event.rx_mgmt.frame = ev->frame;
 	event.rx_mgmt.frame_len = ev->length;
@@ -925,8 +946,34 @@ bsd_wireless_event_receive(int sock, void *ctx, void *sock_ctx)
 			bsd_sae_event(drv, &ifan[1], rtm->rtm_msglen - sizeof(*ifan));
 			break;
 		case RTM_IEEE80211_STA_SAE_RX:
-			bsd_sae_rx(drv, &ifan[1], rtm->rtm_msglen - sizeof(*ifan));
+			bsd_sae_rx(drv, &ifan[1], rtm->rtm_msglen - sizeof(*ifan), 0);
 			break;
+#endif
+#ifdef RTM_IEEE80211_AP_SAE_RX
+		case RTM_IEEE80211_AP_SAE_RX:
+			bsd_sae_rx(drv, &ifan[1], rtm->rtm_msglen - sizeof(*ifan), 1);
+			break;
+#endif
+#if defined(HOSTAPD) && defined(CONFIG_OWE) && defined(IEEE80211_IOC_AP_OWE)
+		case RTM_IEEE80211_AP_OWE: {
+			const struct ieee80211req_owe *req = (const void *) &ifan[1];
+			size_t len = rtm->rtm_msglen - sizeof(*ifan);
+
+			if (!drv->is_ap || len < offsetof(struct ieee80211req_owe, ies) ||
+			    req->length != len - offsetof(struct ieee80211req_owe, ies) ||
+			    req->token == 0 || req->status != 0 || req->length == 0 ||
+			    is_multicast_ether_addr(req->peer))
+				break;
+			event.update_dh.peer = req->peer;
+			event.update_dh.ie = req->ies;
+			event.update_dh.ie_len = req->length;
+			event.update_dh.assoc_link_id = -1;
+			/* hostapd calls update_dh_ie synchronously for this peer. */
+			drv->owe_request = req;
+			wpa_supplicant_event(drv->ctx, EVENT_UPDATE_DH, &event);
+			drv->owe_request = NULL;
+			break;
+		}
 #endif
 		case RTM_IEEE80211_ASSOC:
 		case RTM_IEEE80211_REASSOC:
@@ -1001,12 +1048,31 @@ bsd_wireless_event_receive(int sock, void *ctx, void *sock_ctx)
 					     NULL);
 			break;
 		case RTM_IEEE80211_LEAVE:
+			if (!drv->is_ap || rtm->rtm_msglen < sizeof(*ifan) + sizeof(*leave))
+				break;
 			leave = (struct ieee80211_leave_event *) &ifan[1];
+			drv->leaving = leave->iev_addr;
 			drv_event_disassoc(drv->ctx, leave->iev_addr);
+			drv->leaving = NULL;
 			break;
 		case RTM_IEEE80211_JOIN:
 #ifdef RTM_IEEE80211_REJOIN
 		case RTM_IEEE80211_REJOIN:
+#endif
+			if (!drv->is_ap || rtm->rtm_msglen < sizeof(*ifan) + sizeof(*join))
+				break;
+#ifdef RTM_IEEE80211_AP_SAE_RX
+			if (rtm->rtm_msglen >= sizeof(*ifan) +
+			    sizeof(struct ieee80211_assoc_event)) {
+				struct ieee80211_assoc_event *assoc = (void *) &ifan[1];
+				size_t len = rtm->rtm_msglen - sizeof(*ifan) - sizeof(*assoc);
+
+				if (len && assoc->iev_ies_len == len)
+					drv_event_assoc(drv->ctx, assoc->iev_addr,
+							assoc->iev_ies, len, NULL, 0, NULL,
+							-1, ifan->ifan_what == RTM_IEEE80211_REJOIN);
+				break;
+			}
 #endif
 			join = (struct ieee80211_join_event *) &ifan[1];
 			bsd_new_sta(drv, drv->ctx, join->iev_addr);
@@ -1098,6 +1164,63 @@ bsd_wireless_event_receive(int sock, void *ctx, void *sock_ctx)
 	}
 }
 
+#ifdef IEEE80211_IOC_STA_SAE
+static int
+wpa_driver_bsd_send_mlme(void *priv, const u8 *data, size_t data_len,
+    int noack, unsigned int freq, const u16 *csa_offs, size_t csa_offs_len,
+    int no_encrypt, unsigned int wait, int link_id)
+{
+	struct bsd_driver_data *drv = priv;
+	struct ieee80211req_sae_frame *request;
+	size_t len;
+	int ret;
+
+	if (drv->sae_generation == 0 || data_len > IEEE80211_SAE_MAX_FRAME ||
+	    (freq != 0 && freq != drv->sae_freq) || csa_offs_len != 0)
+		return -1;
+	len = offsetof(struct ieee80211req_sae_frame, frame) + data_len;
+	request = os_zalloc(len);
+	if (request == NULL)
+		return -1;
+	request->generation = drv->sae_generation;
+	request->length = data_len;
+	os_memcpy(request->frame, data, data_len);
+#ifdef IEEE80211_IOC_AP_SAE_TX
+	if (drv->is_ap)
+		ret = set80211var(drv, IEEE80211_IOC_AP_SAE_TX, request, len);
+	else
+#endif
+		ret = set80211var(drv, IEEE80211_IOC_STA_SAE_TX, request, len);
+	os_free(request);
+	return ret;
+}
+
+static int
+wpa_driver_bsd_external_auth_status(void *priv, struct external_auth *params)
+{
+	struct bsd_driver_data *drv = priv;
+	struct ieee80211req_sae_status result;
+	int ret;
+
+	if (drv->sae_generation == 0 || params->bssid == NULL ||
+	    (!drv->is_ap && os_memcmp(params->bssid, drv->sae_bssid, ETH_ALEN) != 0))
+		return -1;
+	os_memset(&result, 0, sizeof(result));
+	result.generation = drv->sae_generation;
+	result.status = params->status;
+	os_memcpy(result.bssid, params->bssid, ETH_ALEN);
+#ifdef IEEE80211_IOC_AP_SAE_STATUS
+	if (drv->is_ap)
+		return set80211var(drv, IEEE80211_IOC_AP_SAE_STATUS,
+				   &result, sizeof(result));
+#endif
+	ret = set80211var(drv, IEEE80211_IOC_STA_SAE_STATUS, &result, sizeof(result));
+	if (ret == 0)
+		drv->sae_generation = 0;
+	return ret;
+}
+#endif
+
 #ifdef HOSTAPD
 
 /*
@@ -1107,6 +1230,39 @@ bsd_wireless_event_receive(int sock, void *ctx, void *sock_ctx)
 #undef RSN_VERSION
 #undef WPA_VERSION
 #undef WPA_OUI_TYPE
+
+#if defined(CONFIG_OWE) && defined(IEEE80211_IOC_AP_OWE)
+static int
+bsd_update_dh_ie(void *priv, const u8 *peer, u16 status,
+		 const u8 *ie, size_t len)
+{
+	struct bsd_driver_data *drv = priv;
+	struct ieee80211req_owe *reply;
+	size_t total;
+	int ret;
+
+	if (!drv->owe_request || !peer ||
+	    os_memcmp(peer, drv->owe_request->peer, ETH_ALEN) != 0)
+		return -1;
+	if (status)
+		len = 0;
+	else if (!ie || !len || len > 2 * 257)
+		return -1;
+	total = offsetof(struct ieee80211req_owe, ies) + len;
+	reply = os_zalloc(total);
+	if (!reply)
+		return -1;
+	reply->token = drv->owe_request->token;
+	reply->status = status;
+	reply->length = len;
+	os_memcpy(reply->peer, peer, ETH_ALEN);
+	if (len)
+		os_memcpy(reply->ies, ie, len);
+	ret = set80211var(drv, IEEE80211_IOC_AP_OWE, reply, total);
+	os_free(reply);
+	return ret;
+}
+#endif
 
 static int bsd_sta_deauth(void *priv, const u8 *own_addr, const u8 *addr,
 			  u16 reason_code, int link_id);
@@ -1418,53 +1574,6 @@ wpa_driver_bsd_set_auth_alg(void *priv, int auth_alg)
 
 	return set80211param(priv, IEEE80211_IOC_AUTHMODE, authmode);
 }
-
-#ifdef IEEE80211_IOC_STA_SAE
-static int
-wpa_driver_bsd_send_mlme(void *priv, const u8 *data, size_t data_len,
-    int noack, unsigned int freq, const u16 *csa_offs, size_t csa_offs_len,
-    int no_encrypt, unsigned int wait, int link_id)
-{
-	struct bsd_driver_data *drv = priv;
-	struct ieee80211req_sae_frame *request;
-	size_t len;
-	int ret;
-
-	if (drv->sae_generation == 0 || data_len > IEEE80211_SAE_MAX_FRAME ||
-	    (freq != 0 && freq != drv->sae_freq) || csa_offs_len != 0)
-		return -1;
-	len = offsetof(struct ieee80211req_sae_frame, frame) + data_len;
-	request = os_zalloc(len);
-	if (request == NULL)
-		return -1;
-	request->generation = drv->sae_generation;
-	request->length = data_len;
-	os_memcpy(request->frame, data, data_len);
-	ret = set80211var(drv, IEEE80211_IOC_STA_SAE_TX, request, len);
-	os_free(request);
-	return ret;
-}
-
-static int
-wpa_driver_bsd_external_auth_status(void *priv, struct external_auth *params)
-{
-	struct bsd_driver_data *drv = priv;
-	struct ieee80211req_sae_status result;
-	int ret;
-
-	if (drv->sae_generation == 0 || params->bssid == NULL ||
-	    os_memcmp(params->bssid, drv->sae_bssid, ETH_ALEN) != 0)
-		return -1;
-	os_memset(&result, 0, sizeof(result));
-	result.generation = drv->sae_generation;
-	result.status = params->status;
-	os_memcpy(result.bssid, params->bssid, ETH_ALEN);
-	ret = set80211var(drv, IEEE80211_IOC_STA_SAE_STATUS, &result, sizeof(result));
-	if (ret == 0)
-		drv->sae_generation = 0;
-	return ret;
-}
-#endif
 
 static void
 handle_read(void *ctx, const u8 *src_addr, const u8 *buf, size_t len)
@@ -2200,6 +2309,13 @@ const struct wpa_driver_ops wpa_driver_bsd_ops = {
 	.sta_disassoc		= bsd_sta_disassoc,
 	.sta_deauth		= bsd_sta_deauth,
 	.sta_set_flags		= bsd_set_sta_authorized,
+#if defined(CONFIG_OWE) && defined(IEEE80211_IOC_AP_OWE)
+	.update_dh_ie		= bsd_update_dh_ie,
+#endif
+#ifdef IEEE80211_IOC_AP_SAE_TX
+	.send_mlme		= wpa_driver_bsd_send_mlme,
+	.send_external_auth_status = wpa_driver_bsd_external_auth_status,
+#endif
 #else /* HOSTAPD */
 	.init2			= wpa_driver_bsd_init,
 	.deinit			= wpa_driver_bsd_deinit,

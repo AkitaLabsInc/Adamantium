@@ -509,6 +509,11 @@ wtap_raw_xmit(struct ieee80211_node *ni, struct mbuf *m,
 	struct ieee80211vap	*vap = ni->ni_vap;
 	struct wtap_vap 	*avp = WTAP_VAP(vap);
 
+	if (params != NULL && (params->ibp_flags & IEEE80211_BPF_CRYPTO) &&
+	    ieee80211_crypto_encap(ni, m) == NULL) {
+		m_freem(m);
+		return (ENOBUFS);
+	}
 	if (ieee80211_radiotap_active_vap(vap)) {
 		wtap_tx_tap(sc);
 		ieee80211_radiotap_tx(vap, m);
@@ -724,11 +729,9 @@ wtap_attach(struct wtap_softc *sc, const uint8_t *macaddr)
 		| IEEE80211_C_MONITOR		/* Enable monitor mode */
 		;
 
-	ic->ic_cryptocaps =
-		  IEEE80211_CRYPTO_WEP
-		| IEEE80211_CRYPTO_AES_CCM
-		| IEEE80211_CRYPTO_TKIP
-		| IEEE80211_CRYPTO_TKIPMIC;
+	/* The simulated medium performs no encryption or authentication. */
+	ic->ic_cryptocaps = 0;
+	ic->ic_sta_sae = true;		/* raw management frames via net80211 */
 
 	ic->ic_max_keyix = 128; /* A value read from Atheros ATH_KEYMAX */
 

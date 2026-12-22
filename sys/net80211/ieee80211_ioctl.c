@@ -58,6 +58,7 @@
 #include <net80211/ieee80211_ioctl.h>
 #include <net80211/ieee80211_regdomain.h>
 #include <net80211/ieee80211_input.h>
+#include <net80211/ieee80211_hostap.h>
 
 #define	IS_UP_AUTO(_vap) \
 	(IFNET_IS_UP_RUNNING((_vap)->iv_ifp) && \
@@ -2776,6 +2777,8 @@ ieee80211_ioctl_setappie_locked(struct ieee80211vap *vap,
 					    appie->ie_len - (2 + data[1]));
 				}
 			}
+			if (vap->iv_opmode == IEEE80211_M_HOSTAP)
+				ieee80211_pmf_ap_config(vap);
 			if (vap->iv_opmode == IEEE80211_M_HOSTAP ||
 			    vap->iv_opmode == IEEE80211_M_IBSS) {
 				/*
@@ -3069,6 +3072,27 @@ ieee80211_ioctl_setdefault(struct ieee80211vap *vap, struct ieee80211req *ireq)
 }
 
 static int
+ieee80211_ioctl_ap_owe(struct ieee80211vap *vap, struct ieee80211req *ireq)
+{
+	const size_t hdrlen = offsetof(struct ieee80211req_owe, ies);
+	struct ieee80211req_owe *reply;
+	int error;
+
+	if (ireq->i_len < hdrlen || ireq->i_len > hdrlen + IEEE80211_OWE_MAX_IES)
+		return (EINVAL);
+	reply = IEEE80211_MALLOC(ireq->i_len, M_TEMP, IEEE80211_M_WAITOK);
+	error = copyin(ireq->i_data, reply, ireq->i_len);
+	if (error == 0) {
+		if (reply->length != ireq->i_len - hdrlen)
+			error = EINVAL;
+		else
+			error = ieee80211_hostap_owe_reply(vap, reply);
+	}
+	IEEE80211_FREE(reply, M_TEMP);
+	return (error);
+}
+
+static int
 ieee80211_ioctl_sae_tx(struct ieee80211vap *vap, struct ieee80211req *ireq)
 {
 	struct ieee80211com *ic = vap->iv_ic;
@@ -3078,6 +3102,7 @@ ieee80211_ioctl_sae_tx(struct ieee80211vap *vap, struct ieee80211req *ireq)
 	struct ieee80211_node *ni;
 	struct mbuf *m;
 	uint8_t *body, *dst;
+	bool ap = ireq->i_type == IEEE80211_IOC_AP_SAE_TX;
 	size_t len;
 	int error;
 
@@ -3103,10 +3128,14 @@ ieee80211_ioctl_sae_tx(struct ieee80211vap *vap, struct ieee80211req *ireq)
 	}
 	IEEE80211_LOCK(ic);
 	ni = vap->iv_bss;
-	if (!ic->ic_sta_sae || vap->iv_opmode != IEEE80211_M_STA ||
+	if ((ap && (vap->iv_opmode != IEEE80211_M_HOSTAP ||
+	    vap->iv_state != IEEE80211_S_RUN || !vap->iv_sae_auth ||
+	    IEEE80211_IS_MULTICAST(wh->i_addr1) ||
+	    IEEE80211_ADDR_EQ(wh->i_addr1, vap->iv_myaddr))) ||
+	    (!ap && (!ic->ic_sta_sae || vap->iv_opmode != IEEE80211_M_STA ||
 	    vap->iv_state != IEEE80211_S_AUTH || !vap->iv_sae_pending ||
+	    !IEEE80211_ADDR_EQ(wh->i_addr1, ni->ni_bssid))) ||
 	    request->generation != vap->iv_sae_generation ||
-	    !IEEE80211_ADDR_EQ(wh->i_addr1, ni->ni_bssid) ||
 	    !IEEE80211_ADDR_EQ(wh->i_addr2, vap->iv_myaddr) ||
 	    !IEEE80211_ADDR_EQ(wh->i_addr3, ni->ni_bssid)) {
 		error = EINVAL;
@@ -3133,13 +3162,54 @@ ieee80211_ioctl_sae_tx(struct ieee80211vap *vap, struct ieee80211req *ireq)
 	params.ibp_rate0 = ni->ni_txparms->mgmtrate;
 	params.ibp_try0 = ni->ni_txparms->maxretry;
 	params.ibp_power = ni->ni_txpower;
-	error = ieee80211_mgmt_output(ieee80211_ref_node(ni), m,
-	    IEEE80211_FC0_SUBTYPE_AUTH, &params);
+	/* Only a separate successful SAE result creates a station entry. */
+	ni = ap ? ieee80211_tmp_node(vap, wh->i_addr1) : ieee80211_ref_node(ni);
+	if (ni == NULL) {
+		m_freem(m);
+		error = ENOMEM;
+		goto unlock;
+	}
+	error = ieee80211_mgmt_output(ni, m, IEEE80211_FC0_SUBTYPE_AUTH, &params);
 unlock:
 	IEEE80211_UNLOCK(ic);
 out:
 	IEEE80211_FREE(request, M_TEMP);
 	return (error);
+}
+
+static int
+ieee80211_ap_sae_status(struct ieee80211vap *vap,
+    const struct ieee80211req_sae_status *result)
+{
+	struct ieee80211_node *ni;
+
+	IEEE80211_LOCK_ASSERT(vap->iv_ic);
+	if (vap->iv_opmode != IEEE80211_M_HOSTAP ||
+	    vap->iv_state != IEEE80211_S_RUN || !vap->iv_sae_auth ||
+	    result->generation != vap->iv_sae_generation ||
+	    IEEE80211_IS_MULTICAST(result->bssid) ||
+	    IEEE80211_ADDR_EQ(result->bssid, vap->iv_myaddr))
+		return (EINVAL);
+	if (result->status != IEEE80211_STATUS_SUCCESS)
+		return (0);
+	ni = ieee80211_find_vap_node(&vap->iv_ic->ic_sta, vap, result->bssid);
+	if (ni != NULL) {
+		if (ni->ni_associd != 0) {
+			ieee80211_free_node(ni);
+			return (EBUSY);
+		}
+	} else {
+		ni = ieee80211_dup_bss(vap, result->bssid);
+		if (ni == NULL)
+			return (ENOMEM);
+	}
+	/* Keep one authentication reference, as in hostap_auth_open(). */
+	ni->ni_flags |= IEEE80211_NODE_ASSOCID | IEEE80211_NODE_SAE;
+	if ((ni->ni_flags & IEEE80211_NODE_AREF) == 0)
+		ni->ni_flags |= IEEE80211_NODE_AREF;
+	else
+		ieee80211_free_node(ni);
+	return (0);
 }
 
 static int
@@ -3155,6 +3225,11 @@ ieee80211_ioctl_sae_status(struct ieee80211vap *vap, struct ieee80211req *ireq)
 	if (error != 0)
 		return (error);
 	IEEE80211_LOCK(ic);
+	if (ireq->i_type == IEEE80211_IOC_AP_SAE_STATUS) {
+		error = ieee80211_ap_sae_status(vap, &result);
+		IEEE80211_UNLOCK(ic);
+		return (error);
+	}
 	if (!ic->ic_sta_sae || vap->iv_opmode != IEEE80211_M_STA ||
 	    vap->iv_state != IEEE80211_S_AUTH || !vap->iv_sae_pending ||
 	    result.generation != vap->iv_sae_generation ||
@@ -3167,6 +3242,9 @@ ieee80211_ioctl_sae_status(struct ieee80211vap *vap, struct ieee80211req *ireq)
 		else
 			error = ieee80211_new_state_locked(vap, IEEE80211_S_SCAN,
 			    IEEE80211_SCAN_FAIL_STATUS);
+		/* The result has been consumed once the transition is queued. */
+		if (error == EINPROGRESS)
+			error = 0;
 	}
 	IEEE80211_UNLOCK(ic);
 	return (error);
@@ -3407,8 +3485,12 @@ skip:
 		vap->iv_sae_auth = ireq->i_val != 0;
 		IEEE80211_UNLOCK(ic);
 		break;
+	case IEEE80211_IOC_AP_OWE:
+		return (ieee80211_ioctl_ap_owe(vap, ireq));
+	case IEEE80211_IOC_AP_SAE_TX:
 	case IEEE80211_IOC_STA_SAE_TX:
 		return (ieee80211_ioctl_sae_tx(vap, ireq));
+	case IEEE80211_IOC_AP_SAE_STATUS:
 	case IEEE80211_IOC_STA_SAE_STATUS:
 		return (ieee80211_ioctl_sae_status(vap, ireq));
 	case IEEE80211_IOC_COUNTERMEASURES:

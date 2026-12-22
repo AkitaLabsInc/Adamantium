@@ -180,6 +180,9 @@ hostap_newstate(struct ieee80211vap *vap, enum ieee80211_state nstate, int arg)
 		default:
 			break;
 		}
+		if (++vap->iv_sae_generation == 0)
+			vap->iv_sae_generation++;
+		ieee80211_pmf_reset(vap);
 		if (ostate != IEEE80211_S_INIT) {
 			/* NB: optimize INIT -> INIT case */
 			ieee80211_reset_bss(vap);
@@ -477,6 +480,7 @@ hostap_input(struct ieee80211_node *ni, struct mbuf *m,
 	int hdrspace, need_tap = 1;	/* mbuf need to be tapped. */
 	uint8_t dir, type, subtype, qos;
 	uint8_t *bssid;
+	bool pmf;
 	int is_hw_decrypted = 0;
 	int has_decrypted = 0;
 
@@ -842,8 +846,23 @@ hostap_input(struct ieee80211_node *ni, struct mbuf *m,
 			    ether_sprintf(wh->i_addr2), rssi);
 		}
 #endif
-		if (IEEE80211_IS_PROTECTED(wh)) {
-			if (subtype != IEEE80211_FC0_SUBTYPE_AUTH) {
+		pmf = ieee80211_pmf_active(ni) && ieee80211_pmf_robust_mbuf(m);
+		if (pmf) {
+			if (!IEEE80211_ADDR_EQ(wh->i_addr1, vap->iv_myaddr) ||
+			    !IEEE80211_ADDR_EQ(wh->i_addr2, ni->ni_macaddr) ||
+			    !IEEE80211_ADDR_EQ(wh->i_addr3, ni->ni_bssid))
+				goto out;
+			if (!IEEE80211_IS_PROTECTED(wh) &&
+			    (!is_hw_decrypted || (rxs->c_pktflags &
+			    IEEE80211_RX_F_IV_STRIP) == 0))
+				goto out;
+			if (rxs != NULL &&
+			    (rxs->c_pktflags & IEEE80211_RX_F_IV_STRIP) != 0 &&
+			    (rxs->c_pktflags & IEEE80211_RX_F_PN_VALIDATED) == 0)
+				goto out;
+		}
+		if (IEEE80211_IS_PROTECTED(wh) || pmf) {
+			if (subtype != IEEE80211_FC0_SUBTYPE_AUTH && !pmf) {
 				/*
 				 * Only shared key auth frames with a challenge
 				 * should be encrypted, discard all others.
@@ -867,6 +886,11 @@ hostap_input(struct ieee80211_node *ni, struct mbuf *m,
 			if (ieee80211_crypto_decap(ni, m, hdrspace, &key) == 0) {
 				/* NB: stats+msgs handled in crypto_decap */
 				goto out;
+			}
+			if (pmf) {
+				if (key != NULL && key != &ni->ni_ucastkey)
+					goto out;
+				m->m_flags |= M_PMF_VERIFIED;
 			}
 			wh = mtod(m, struct ieee80211_frame *);
 			wh->i_fc[1] &= ~IEEE80211_FC1_PROTECTED;
@@ -1799,6 +1823,15 @@ hostap_recv_mgmt(struct ieee80211_node *ni, struct mbuf *m0,
 	wh = mtod(m0, struct ieee80211_frame *);
 	frm = (uint8_t *)&wh[1];
 	efrm = mtod(m0, uint8_t *) + m0->m_len;
+	if (ieee80211_pmf_active(ni) && ((ieee80211_pmf_robust_mbuf(m0) &&
+	    (m0->m_flags & M_PMF_VERIFIED) == 0) ||
+	    subtype == IEEE80211_FC0_SUBTYPE_AUTH ||
+	    subtype == IEEE80211_FC0_SUBTYPE_ASSOC_REQ ||
+	    subtype == IEEE80211_FC0_SUBTYPE_REASSOC_REQ)) {
+		/* Never replace a live protected association on a plain request. */
+		vap->iv_stats.is_rx_mgtdiscard++;
+		return;
+	}
 	switch (subtype) {
 	case IEEE80211_FC0_SUBTYPE_PROBE_RESP:
 		/*
@@ -2021,7 +2054,12 @@ hostap_recv_mgmt(struct ieee80211_node *ni, struct mbuf *m0,
 			    seq, status);
 		else if (algo == IEEE80211_AUTH_ALG_OPEN)
 			hostap_auth_open(ni, wh, rssi, nf, seq, status);
-		else if (algo == IEEE80211_AUTH_ALG_LEAP) {
+		else if (algo == IEEE80211_AUTH_ALG_SAE &&
+		    vap->iv_sae_auth && (seq == 1 || seq == 2) &&
+		    (ni == vap->iv_bss || ni->ni_associd == 0)) {
+			ieee80211_notify_sae_rx(ni, m0);
+			return;
+		} else if (algo == IEEE80211_AUTH_ALG_LEAP) {
 			authalgreject(ni, wh, algo,
 			    seq+1, IEEE80211_STATUS_ALG);
 			return;
@@ -2046,6 +2084,8 @@ hostap_recv_mgmt(struct ieee80211_node *ni, struct mbuf *m0,
 	case IEEE80211_FC0_SUBTYPE_REASSOC_REQ: {
 		uint16_t capinfo, lintval;
 		struct ieee80211_rsnparms rsnparms;
+		const uint8_t *dh = NULL;
+		bool pmf = false, owe = false;
 
 		if (vap->iv_state != IEEE80211_S_RUN) {
 			vap->iv_stats.is_rx_mgtdiscard++;
@@ -2075,6 +2115,9 @@ hostap_recv_mgmt(struct ieee80211_node *ni, struct mbuf *m0,
 			return;
 		}
 
+		IEEE80211_LOCK(ic);
+		ni->ni_owe.token = 0;
+		IEEE80211_UNLOCK(ic);
 		/*
 		 * asreq frame format
 		 *	[2] capability information
@@ -2107,7 +2150,17 @@ hostap_recv_mgmt(struct ieee80211_node *ni, struct mbuf *m0,
 			case IEEE80211_ELEMID_XRATES:
 				xrates = frm;
 				break;
+			case IEEE80211_ELEMID_EXTFIELD:
+				if (frm[1] != 0 &&
+				    frm[2] == IEEE80211_ELEMID_EXT_OWE_DH_PARAM) {
+					if (dh != NULL)
+						return;
+					dh = frm;
+				}
+				break;
 			case IEEE80211_ELEMID_RSN:
+				if (rsn != NULL)
+					return;
 				rsn = frm;
 				break;
 			case IEEE80211_ELEMID_HTCAP:
@@ -2165,6 +2218,13 @@ hostap_recv_mgmt(struct ieee80211_node *ni, struct mbuf *m0,
 		if ((vap->iv_flags & IEEE80211_F_WPA) &&
 		    !wpa_assocreq(ni, &rsnparms, wh, wpa, rsn, capinfo))
 			return;
+		if ((vap->iv_flags & IEEE80211_F_WPA) &&
+		    !ieee80211_pmf_ap_accept(ni, wpa == NULL ? rsn : NULL,
+		    &pmf, &owe)) {
+			vap->iv_stats.is_rx_assoc_badwpaie++;
+			ieee80211_node_deauth(ni, IEEE80211_REASON_IE_INVALID);
+			return;
+		}
 		/* discard challenge after association */
 		if (ni->ni_challenge != NULL) {
 			IEEE80211_FREE(ni->ni_challenge, M_80211_NODE);
@@ -2330,6 +2390,16 @@ hostap_recv_mgmt(struct ieee80211_node *ni, struct mbuf *m0,
 			ni->ni_flags &= ~IEEE80211_NODE_UAPSD;
 			ni->ni_ath_flags = 0;
 		}
+		if (pmf && ni->ni_ies.rsn_ie == NULL)
+			return;
+		if (pmf)
+			ni->ni_flags |= IEEE80211_NODE_PMF;
+		else
+			ni->ni_flags &= ~IEEE80211_NODE_PMF;
+		if (owe) {
+			ieee80211_notify_owe(ni, rsn, dh, resp);
+			return;
+		}
 		ieee80211_node_join(ni, resp);
 		ieee80211_deliver_l2uf(ni);
 		break;
@@ -2387,6 +2457,13 @@ hostap_recv_mgmt(struct ieee80211_node *ni, struct mbuf *m0,
 			    wh, NULL, "wrong state %s",
 			    ieee80211_state_name[vap->iv_state]);
 			vap->iv_stats.is_rx_mgtdiscard++;
+		} else if (efrm > frm && frm[0] == IEEE80211_ACTION_CAT_SA_QUERY) {
+			if (subtype == IEEE80211_FC0_SUBTYPE_ACTION &&
+			    efrm - frm == 4 && frm[1] == 0 &&
+			    (m0->m_flags & M_PMF_VERIFIED) != 0 &&
+			    ieee80211_pmf_active(ni))
+				(void)ieee80211_pmf_sa_query_send(ni, true,
+				    le16dec(frm + 2));
 		} else {
 			if (ieee80211_parse_action(ni, m0) == 0)
 				(void)ic->ic_recv_action(ni, wh, frm, efrm);
@@ -2408,6 +2485,63 @@ hostap_recv_mgmt(struct ieee80211_node *ni, struct mbuf *m0,
 		vap->iv_stats.is_rx_badsubtype++;
 		break;
 	}
+}
+
+int
+ieee80211_hostap_owe_reply(struct ieee80211vap *vap,
+    const struct ieee80211req_owe *reply)
+{
+	struct ieee80211com *ic = vap->iv_ic;
+	struct ieee80211_assoc_event *event = NULL;
+	struct ieee80211_node *ni;
+	struct epoch_tracker et;
+	int error = 0, subtype;
+	bool joined = false;
+
+	if (vap->iv_opmode != IEEE80211_M_HOSTAP || reply->token == 0 ||
+	    IEEE80211_IS_MULTICAST(reply->peer) ||
+	    (reply->status == IEEE80211_STATUS_SUCCESS ?
+	    !ieee80211_owe_ies(reply->ies, reply->length) : reply->length != 0))
+		return (EINVAL);
+	ni = ieee80211_find_vap_node(&ic->ic_sta, vap, reply->peer);
+	if (ni == NULL)
+		return (ENOENT);
+	if (reply->length != 0) {
+		event = IEEE80211_MALLOC(sizeof(*event) + reply->length,
+		    M_80211_NODE_IE, IEEE80211_M_WAITOK);
+		IEEE80211_ADDR_COPY(event->iev_addr, reply->peer);
+		event->iev_ies_len = reply->length;
+		memcpy(event->iev_ies, reply->ies, reply->length);
+	}
+	NET_EPOCH_ENTER(et);
+	IEEE80211_LOCK(ic);
+	if (vap->iv_state != IEEE80211_S_RUN || ni == vap->iv_bss ||
+	    ni->ni_associd != 0 || ni->ni_assoc_event != NULL ||
+	    (ni->ni_flags & (IEEE80211_NODE_PMF | IEEE80211_NODE_AREF)) !=
+	    (IEEE80211_NODE_PMF | IEEE80211_NODE_AREF) ||
+	    ni->ni_owe.token != reply->token ||
+	    ni->ni_owe.generation != vap->iv_sae_generation ||
+	    (int32_t)(ni->ni_owe.deadline - (uint32_t)time_uptime) <= 0) {
+		error = ESTALE;
+	} else {
+		subtype = ni->ni_owe.subtype;
+		ni->ni_owe.token = 0;
+		if (event != NULL) {
+			ni->ni_assoc_event = event;
+			event = NULL;
+			ieee80211_node_join(ni, subtype);
+			joined = ni->ni_associd != 0;
+		} else {
+			IEEE80211_SEND_MGMT(ni, subtype, reply->status);
+		}
+	}
+	IEEE80211_UNLOCK(ic);
+	if (joined)
+		ieee80211_deliver_l2uf(ni);
+	NET_EPOCH_EXIT(et);
+	IEEE80211_FREE(event, M_80211_NODE_IE);
+	ieee80211_free_node(ni);
+	return (error);
 }
 
 static void

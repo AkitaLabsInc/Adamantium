@@ -1023,14 +1023,22 @@ ieee80211_mgmt_output(struct ieee80211_node *ni, struct mbuf *m, int type,
 	ieee80211_send_setup(ni, m,
 	     IEEE80211_FC0_TYPE_MGT | type, IEEE80211_NONQOS_TID,
 	     vap->iv_myaddr, ni->ni_macaddr, ni->ni_bssid);
-	if (ieee80211_pmf_active(ni) && ieee80211_pmf_robust_mbuf(m)) {
+	if (ieee80211_pmf_robust_mbuf(m)) {
+		ret = 0;
 		if (IEEE80211_IS_MULTICAST(wh->i_addr1)) {
+			if (vap->iv_opmode == IEEE80211_M_HOSTAP)
+				ret = ieee80211_pmf_group_tx(vap, m);
+			else if (ieee80211_pmf_active(ni))
+				ret = EINVAL;
+		} else if (ieee80211_pmf_active(ni)) {
+			params->ibp_flags |= IEEE80211_BPF_CRYPTO;
+		}
+		if (ret != 0) {
 			IEEE80211_TX_UNLOCK(ic);
 			ieee80211_free_node(ni);
 			m_freem(m);
-			return (EINVAL);
+			return (ret);
 		}
-		params->ibp_flags |= IEEE80211_BPF_CRYPTO;
 	}
 	if (params->ibp_flags & IEEE80211_BPF_CRYPTO) {
 		IEEE80211_NOTE_MAC(vap, IEEE80211_MSG_AUTH, wh->i_addr1,
@@ -2425,6 +2433,31 @@ ieee80211_add_rsn(uint8_t *frm, const struct ieee80211vap *vap)
 	}
 }
 
+/* hostapd supplies RSNXE alongside the RSN element. The low nibble
+ * encodes a capability field length of one to sixteen octets. */
+#define	RSNXE_MAX_LEN	(2 + 16)
+static uint8_t *
+add_ap_rsnxe(uint8_t *frm, const struct ieee80211vap *vap)
+{
+	const struct ieee80211_appie *app = vap->iv_appie_wpa;
+	const uint8_t *ie;
+	size_t left, len;
+
+	if (vap->iv_opmode != IEEE80211_M_HOSTAP || app == NULL ||
+	    (vap->iv_flags & IEEE80211_F_WPA2) == 0 || vap->iv_rsn_ie == NULL)
+		return (frm);
+	for (ie = app->ie_data, left = app->ie_len; left >= 2;
+	    left -= len, ie += len) {
+		len = 2 + ie[1];
+		if (len > left)
+			break;
+		if (ie[0] == IEEE80211_ELEMID_RSN_EXT && len >= 3 &&
+		    len <= RSNXE_MAX_LEN && (ie[2] & 0xf) + 1 == ie[1])
+			return (add_ie(frm, ie));
+	}
+	return (frm);
+}
+
 uint8_t *
 ieee80211_add_qos(uint8_t *frm, const struct ieee80211_node *ni)
 {
@@ -2715,6 +2748,7 @@ ieee80211_send_mgmt(struct ieee80211_node *ni, int type, int arg)
 	size_t he_len, eht_len;
 	uint16_t capinfo;
 	int has_challenge, is_shared_key, ret, status;
+	const struct ieee80211_assoc_event *owe;
 
 	KASSERT(ni != NULL, ("null node"));
 
@@ -2968,6 +3002,8 @@ ieee80211_send_mgmt(struct ieee80211_node *ni, int type, int arg)
 
 	case IEEE80211_FC0_SUBTYPE_ASSOC_RESP:
 	case IEEE80211_FC0_SUBTYPE_REASSOC_RESP:
+		owe = vap->iv_opmode == IEEE80211_M_HOSTAP &&
+		    arg == IEEE80211_STATUS_SUCCESS ? ni->ni_assoc_event : NULL;
 		/*
 		 * asresp frame format
 		 *	[2] capability information
@@ -3000,6 +3036,7 @@ ieee80211_send_mgmt(struct ieee80211_node *ni, int type, int arg)
 #ifdef IEEE80211_SUPPORT_SUPERG
 		       + sizeof(struct ieee80211_ath_ie)
 #endif
+		       + (owe != NULL ? owe->iev_ies_len : 0)
 		       + (vap->iv_appie_assocresp != NULL ?
 				vap->iv_appie_assocresp->ie_len : 0)
 		);
@@ -3047,6 +3084,10 @@ ieee80211_send_mgmt(struct ieee80211_node *ni, int type, int arg)
 				 ni->ni_authmode != IEEE80211_AUTH_8021X) ?
 				vap->iv_def_txkey : IEEE80211_KEYIX_NONE);
 #endif /* IEEE80211_SUPPORT_SUPERG */
+		if (owe != NULL) {
+			memcpy(frm, owe->iev_ies, owe->iev_ies_len);
+			frm += owe->iev_ies_len;
+		}
 		if (vap->iv_appie_assocresp != NULL)
 			frm = add_appie(frm, vap->iv_appie_assocresp);
 		m->m_pkthdr.len = m->m_len = frm - mtod(m, uint8_t *);
@@ -3171,6 +3212,7 @@ ieee80211_alloc_proberesp(struct ieee80211_node *bss, int legacy)
 	       + 2 + IEEE80211_MESHID_LEN
 	       + sizeof(struct ieee80211_meshconf_ie)
 #endif
+	       + RSNXE_MAX_LEN
 	       + (vap->iv_appie_proberesp != NULL ?
 			vap->iv_appie_proberesp->ie_len : 0)
 	);
@@ -3263,6 +3305,7 @@ ieee80211_alloc_proberesp(struct ieee80211_node *bss, int legacy)
 	    legacy != IEEE80211_SEND_LEGACY_11B)
 		frm = ieee80211_add_athcaps(frm, bss);
 #endif
+	frm = add_ap_rsnxe(frm, vap);
 	if (vap->iv_appie_proberesp != NULL)
 		frm = add_appie(frm, vap->iv_appie_proberesp);
 #ifdef IEEE80211_SUPPORT_MESH
@@ -3682,6 +3725,7 @@ ieee80211_beacon_construct(struct mbuf *m, uint8_t *frm,
 		frm = ieee80211_add_tdma(frm, vap);
 	}
 #endif
+	frm = add_ap_rsnxe(frm, vap);
 	if (vap->iv_appie_beacon != NULL) {
 		bo->bo_appie = frm;
 		bo->bo_appie_len = vap->iv_appie_beacon->ie_len;
@@ -3791,6 +3835,7 @@ ieee80211_beacon_alloc(struct ieee80211_node *ni)
 		 + 2 + ni->ni_meshidlen
 		 + sizeof(struct ieee80211_meshconf_ie)
 #endif
+		 + RSNXE_MAX_LEN
 		 + IEEE80211_MAX_APPIE
 		 ;
 	m = ieee80211_getmgtframe(&frm,

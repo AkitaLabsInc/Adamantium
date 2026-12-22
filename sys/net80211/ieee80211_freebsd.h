@@ -583,7 +583,7 @@ struct ieee80211_join_event {
 	uint8_t		iev_addr[6];
 };
 
-/* RTM_IEEE80211_ASSOC/REASSOC may append response IEs after the MAC. */
+/* ASSOC/REASSOC carry response IEs, JOIN/REJOIN may carry request IEs. */
 struct ieee80211_assoc_event {
 	uint8_t		iev_addr[6];
 	uint16_t	iev_ies_len;
@@ -681,6 +681,8 @@ struct ieee80211_radio_event {
 #define	RTM_IEEE80211_STA_SAE	117	/* external station SAE authentication */
 #define	RTM_IEEE80211_STA_SAE_RX	118	/* authentication frame for supplicant */
 #define	RTM_IEEE80211_ASSOC_REJECT	119	/* station association rejected */
+#define	RTM_IEEE80211_AP_SAE_RX	120	/* authentication frame for hostapd */
+#define	RTM_IEEE80211_AP_OWE	121	/* OWE request for hostapd */
 
 struct ieee80211_sae_event {
 	uint32_t generation;

@@ -466,6 +466,8 @@ void	ieee80211_notify_node_deauth(struct ieee80211_node *);
 void	ieee80211_notify_node_auth(struct ieee80211_node *);
 void	ieee80211_notify_sae(struct ieee80211vap *, bool);
 void	ieee80211_notify_sae_rx(struct ieee80211_node *, struct mbuf *);
+void	ieee80211_notify_owe(struct ieee80211_node *, const uint8_t *,
+	    const uint8_t *, int);
 void	ieee80211_notify_assoc_reject(struct ieee80211_node *, uint16_t,
 	    const uint8_t *, size_t);
 void	ieee80211_notify_country(struct ieee80211vap *,

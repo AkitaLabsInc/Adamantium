@@ -1342,6 +1342,10 @@ node_cleanup(struct ieee80211_node *ni)
 	ieee80211_he_node_cleanup(ni);
 	IEEE80211_FREE(ni->ni_assoc_event, M_80211_NODE_IE);
 	ni->ni_assoc_event = NULL;
+	if (vap->iv_opmode == IEEE80211_M_HOSTAP) {
+		ni->ni_owe.token = 0;
+		ni->ni_flags &= ~(IEEE80211_NODE_SAE | IEEE80211_NODE_PMF);
+	}
 	/* Advertised HE data must not survive a node's association cleanup. */
 	ni->ni_ies.hecap_ie = NULL;
 	ni->ni_ies.heoper_ie = NULL;

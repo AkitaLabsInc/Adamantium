@@ -490,8 +490,11 @@ ieee80211_getmgtframe(uint8_t **frm, int headroom, int pktlen)
 	 * NB: we know the mbuf routines will align the data area
 	 *     so we don't need to do anything special.
 	 */
+	/* A per-station response may coexist with user-supplied AP IEs. */
+	if (headroom < 0 || headroom > MCLBYTES ||
+	    pktlen < 0 || pktlen > MCLBYTES - headroom)
+		return (NULL);
 	len = roundup2(headroom + pktlen, 4);
-	KASSERT(len <= MCLBYTES, ("802.11 mgt frame too large: %u", len));
 	if (len < MINCLSIZE) {
 		m = m_gethdr(IEEE80211_M_NOWAIT, MT_DATA);
 		/*
@@ -849,6 +852,25 @@ ieee80211_notify_node_join(struct ieee80211_node *ni, int newassoc)
 			notify_macaddr(ifp, op, ni->ni_bssid);
 		}
 		if_link_state_change(ifp, LINK_STATE_UP);
+	} else if (vap->iv_opmode == IEEE80211_M_HOSTAP &&
+	    (ni->ni_flags & IEEE80211_NODE_PMF) != 0) {
+		struct ieee80211_assoc_event *event;
+		size_t len = ni->ni_ies.len;
+
+		/* The legacy WPAIE ioctl returns only one element. hostapd
+		 * needs the original request including the station's RSNXE. */
+		if (len != 0 && len <= IEEE80211_MAX_LEN &&
+		    ni->ni_ies.data != NULL) {
+			event = malloc(sizeof(*event) + len, M_TEMP, M_NOWAIT);
+			if (event != NULL) {
+				IEEE80211_ADDR_COPY(event->iev_addr, ni->ni_macaddr);
+				event->iev_ies_len = len;
+				memcpy(event->iev_ies, ni->ni_ies.data, len);
+				rt_ieee80211msg(ifp, newassoc ? RTM_IEEE80211_JOIN :
+				    RTM_IEEE80211_REJOIN, event, sizeof(*event) + len);
+				free(event, M_TEMP);
+			}
+		}
 	} else {
 		notify_macaddr(ifp, newassoc ?
 		    RTM_IEEE80211_JOIN : RTM_IEEE80211_REJOIN, ni->ni_macaddr);
@@ -1040,6 +1062,48 @@ ieee80211_notify_node_auth(struct ieee80211_node *ni)
 	notify_macaddr(ifp, RTM_IEEE80211_AUTH, ni->ni_macaddr);
 }
 
+/* Keep at most one outstanding OWE exchange per station. A retry gets
+ * a fresh token, so delayed responses cannot finish another association. */
+void
+ieee80211_notify_owe(struct ieee80211_node *ni, const uint8_t *rsn,
+    const uint8_t *dh, int subtype)
+{
+	struct ieee80211vap *vap = ni->ni_vap;
+	struct ifnet *ifp = vap->iv_ifp;
+	struct ieee80211req_owe *ev;
+	size_t len, total;
+
+	len = 2 + rsn[1] + (dh == NULL ? 0 : 2 + dh[1]);
+	total = offsetof(struct ieee80211req_owe, ies) + len;
+	ev = malloc(total, M_TEMP, M_NOWAIT | M_ZERO);
+	if (ev == NULL)
+		return;
+	memcpy(ev->ies, rsn, 2 + rsn[1]);
+	if (dh != NULL)
+		memcpy(ev->ies + 2 + rsn[1], dh, 2 + dh[1]);
+	if (!ieee80211_owe_ies(ev->ies, len))
+		goto out;
+	ev->length = len;
+	IEEE80211_ADDR_COPY(ev->peer, ni->ni_macaddr);
+	ev->token = arc4random_uniform(UINT32_MAX) + 1;
+	IEEE80211_LOCK(vap->iv_ic);
+	if (vap->iv_state != IEEE80211_S_RUN || ni->ni_associd != 0 ||
+	    ni->ni_assoc_event != NULL) {
+		IEEE80211_UNLOCK(vap->iv_ic);
+		goto out;
+	}
+	ni->ni_owe.token = ev->token;
+	ni->ni_owe.generation = vap->iv_sae_generation;
+	ni->ni_owe.deadline = time_uptime + 3;
+	ni->ni_owe.subtype = subtype;
+	IEEE80211_UNLOCK(vap->iv_ic);
+	CURVNET_SET_QUIET(ifp->if_vnet);
+	rt_ieee80211msg(ifp, RTM_IEEE80211_AP_OWE, ev, total);
+	CURVNET_RESTORE();
+out:
+	free(ev, M_TEMP);
+}
+
 void
 ieee80211_notify_sae(struct ieee80211vap *vap, bool abort)
 {
@@ -1067,17 +1131,21 @@ ieee80211_notify_sae_rx(struct ieee80211_node *ni, struct mbuf *m)
 	struct ieee80211_frame *wh = mtod(m, struct ieee80211_frame *);
 	struct ifnet *ifp = vap->iv_ifp;
 	size_t len = m->m_pkthdr.len;
+	bool ap = vap->iv_opmode == IEEE80211_M_HOSTAP;
 
 	if (len < sizeof(*wh) + 6 || len > IEEE80211_SAE_MAX_FRAME ||
 	    !IEEE80211_ADDR_EQ(wh->i_addr1, vap->iv_myaddr) ||
-	    !IEEE80211_ADDR_EQ(wh->i_addr2, ni->ni_bssid) ||
+	    (ap ? IEEE80211_IS_MULTICAST(wh->i_addr2) ||
+	    IEEE80211_ADDR_EQ(wh->i_addr2, vap->iv_myaddr) :
+	    !IEEE80211_ADDR_EQ(wh->i_addr2, ni->ni_bssid)) ||
 	    !IEEE80211_ADDR_EQ(wh->i_addr3, ni->ni_bssid))
 		return;
 	event = malloc(sizeof(*event) + len, M_TEMP, M_NOWAIT | M_ZERO);
 	if (event == NULL)
 		return;
 	IEEE80211_LOCK(vap->iv_ic);
-	if (vap->iv_bss != ni || vap->iv_state != IEEE80211_S_AUTH ||
+	if (ap ? vap->iv_state != IEEE80211_S_RUN || !vap->iv_sae_auth :
+	    vap->iv_bss != ni || vap->iv_state != IEEE80211_S_AUTH ||
 	    !vap->iv_sae_pending) {
 		IEEE80211_UNLOCK(vap->iv_ic);
 		free(event, M_TEMP);
@@ -1089,7 +1157,8 @@ ieee80211_notify_sae_rx(struct ieee80211_node *ni, struct mbuf *m)
 	event->length = len;
 	m_copydata(m, 0, len, event->frame);
 	CURVNET_SET_QUIET(ifp->if_vnet);
-	rt_ieee80211msg(ifp, RTM_IEEE80211_STA_SAE_RX, event, sizeof(*event) + len);
+	rt_ieee80211msg(ifp, ap ? RTM_IEEE80211_AP_SAE_RX :
+	    RTM_IEEE80211_STA_SAE_RX, event, sizeof(*event) + len);
 	CURVNET_RESTORE();
 	free(event, M_TEMP);
 }

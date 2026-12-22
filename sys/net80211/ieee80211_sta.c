@@ -1467,31 +1467,6 @@ compare_quiet_ie(const struct ieee80211_quiet_ie *q1,
 }
 #endif
 
-static int
-sta_sa_query_send(struct ieee80211_node *ni, bool response, uint16_t id)
-{
-	struct ieee80211_bpf_params params = {0};
-	struct mbuf *m;
-	uint8_t *frm;
-
-	m = ieee80211_getmgtframe(&frm, ni->ni_ic->ic_headroom +
-	    sizeof(struct ieee80211_frame), 4);
-	if (m == NULL)
-		return (ENOMEM);
-	frm[0] = IEEE80211_ACTION_CAT_SA_QUERY;
-	frm[1] = response ? 1 : 0;
-	le16enc(frm + 2, id);
-	m->m_len = m->m_pkthdr.len = 4;
-	params.ibp_flags = IEEE80211_BPF_CRYPTO;
-	params.ibp_pri = WME_AC_VO;
-	params.ibp_rate0 = ni->ni_txparms->mgmtrate;
-	params.ibp_try0 = ni->ni_txparms->maxretry;
-	params.ibp_power = ni->ni_txpower;
-	ieee80211_ref_node(ni);
-	return (ieee80211_mgmt_output(ni, m, IEEE80211_FC0_SUBTYPE_ACTION,
-	    &params));
-}
-
 static void
 sta_sa_query_tick(void *arg)
 {
@@ -1518,7 +1493,7 @@ sta_sa_query_tick(void *arg)
 	}
 	id = arc4random();
 	if (ieee80211_saq_request(q, now, id)) {
-		if (sta_sa_query_send(ni, false, id) == 0)
+		if (ieee80211_pmf_sa_query_send(ni, false, id) == 0)
 			q->sent = true;
 		else
 			q->count--;
@@ -2324,7 +2299,7 @@ sta_recv_mgmt(struct ieee80211_node *ni, struct mbuf *m0, int subtype,
 			if (vap->iv_bss == ni && vap->iv_state == IEEE80211_S_RUN &&
 			    ieee80211_pmf_active(ni)) {
 				if (frm[1] == 0)
-					(void)sta_sa_query_send(ni, true, le16dec(frm + 2));
+					(void)ieee80211_pmf_sa_query_send(ni, true, le16dec(frm + 2));
 				else if (frm[1] == 1 && ieee80211_saq_response(
 				    &vap->iv_saq.query, sbttous(sbinuptime()), le16dec(frm + 2)))
 					callout_stop(&vap->iv_saq.timer);

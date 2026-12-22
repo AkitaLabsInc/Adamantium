@@ -51,7 +51,7 @@ cleanup()
 	    /var/run/desktop-wifi/wlan2.lock
 	rmdir /etc/desktop-wifi /var/run/desktop-wifi
 	rm -f "$work/ap2.pid" "$work/ap2.conf"
-	rm -f "$work/ap.pid" "$work/ap.conf" "$work/primary" "$work/known"
+	rm -f "$work/ap.pid" "$work/ap.conf" "$work/rekey.log" "$work/primary" "$work/known"
 	rm -f "$work/ca.key" "$work/ca.pem" "$work/ap.key" "$work/ap.csr" \
 	    "$work/ap.pem" "$work/extensions" "$work/users"
 	rmdir "$work"
@@ -59,6 +59,20 @@ cleanup()
 wifi()
 {
 	sh "$profiles" "$1" "${2:-wlan1}"
+}
+
+# A first scan can overlap the AP's initial beacon or a change of mode.
+expect_network()
+{
+	local mode=$1 attempt
+
+	for attempt in 1 2 3; do
+		if wifi nearby | grep -q "^$ssid $mode 2412 "; then
+			return 0
+		fi
+	done
+	echo "Missing $mode on channel 1" >&2
+	return 1
 }
 
 kldload -n wlan_xauth
@@ -92,7 +106,7 @@ wpa_passphrase=testpass123
 EOF
 hostapd -B -P "$work/ap.pid" "$work/ap.conf"
 ifconfig wlan1 up
-wifi nearby | grep -q "^$ssid psk 2412 "
+expect_network psk
 printf '%s psk 0\ntestpass123\n' "$ssid" | wifi join
 [ "$(wifi saved)" = "$ssid psk" ]
 [ "$(stat -f %Lp "$saved")" = 600 ]
@@ -225,14 +239,7 @@ private_key=$work/ap.key
 EOF
 hostapd -B -P "$work/ap.pid" "$work/ap.conf"
 ifconfig wlan1 up
-found=no
-for attempt in 1 2 3; do
-	if wifi nearby | grep -q "^$ssid enterprise 2412 "; then
-		found=yes
-		break
-	fi
-done
-[ "$found" = yes ]
+expect_network enterprise
 enterprise_join()
 {
 	printf '%s enterprise 0\ntestpass123\ntester\n%s\n%s\n%s\n' "$ssid" "$1" "$2" "$certificate" | wifi join
@@ -262,3 +269,71 @@ echo "$ssid" | wifi forget
 [ ! -s "$saved" ] && [ ! -s "$live" ] || exit 1
 cmp "$primary" "$work/primary"
 echo 'Enterprise TTLS, certificate rejection, PEAP and reconnect passed'
+
+# Require PMF on the AP, including during group rekey and station restart.
+# Recreate both interfaces so an old BSS or PMKSA cannot satisfy a new mode.
+protected_join()
+{
+	local mode=$1 secret= status attempt
+	service wpa_supplicant onestop wlan1
+	kill "$(cat "$work/ap.pid")"
+	sleep 1
+	rm -f "$work/ap.pid" "$work/rekey.log"
+	ifconfig wlan1 destroy
+	ifconfig wlan0 destroy
+	ifconfig wlan0 create wlandev wtap0 wlanmode hostap
+	ifconfig wlan0 ssid beta-assoc channel 1 up
+	ifconfig wlan1 create wlandev wtap1 wlanmode sta
+	cat > "$work/ap.conf" <<EOF
+interface=wlan0
+driver=bsd
+ssid=beta-assoc
+wpa=2
+rsn_pairwise=CCMP
+ieee80211w=2
+wpa_group_rekey=4
+EOF
+	case "$mode" in
+	psk)
+		secret=testpass123
+		printf 'wpa_key_mgmt=WPA-PSK\nwpa_passphrase=%s\n' "$secret" >> "$work/ap.conf" ;;
+	sae)
+		secret=testpass123
+		printf 'wpa_key_mgmt=SAE\nsae_password=%s\nsae_pwe=1\n' "$secret" >> "$work/ap.conf" ;;
+	owe)
+		echo wpa_key_mgmt=OWE >> "$work/ap.conf" ;;
+	esac
+	hostapd -d -B -f "$work/rekey.log" -P "$work/ap.pid" "$work/ap.conf"
+	ifconfig wlan1 up
+	expect_network "$mode"
+	printf '%s %s 0\n%s\n' "$ssid" "$mode" "$secret" | wifi join
+	[ "$(wifi saved)" = "$ssid $mode" ]
+	status=$(wpa_cli -i wlan1 status)
+	wlan_connection_matches "$ssid" "$mode" "$status"
+	echo "$status" | grep -qx 'pmf=2'
+	echo "$status" | grep -qx 'pairwise_cipher=CCMP'
+	if [ "$mode" = sae ]; then
+		echo "$status" | grep -qx 'sae_h2e=1'
+	fi
+	for attempt in $(jot 15); do
+		grep -q 'group key handshake completed (RSN)' "$work/rekey.log" && break
+		sleep 1
+	done
+	grep -q 'group key handshake completed (RSN)' "$work/rekey.log"
+	service wpa_supplicant restart wlan1
+	for attempt in $(jot 30); do
+		status=$(wpa_cli -i wlan1 status || :)
+		wlan_connection_matches "$ssid" "$mode" "$status" && break
+		sleep 1
+	done
+	wlan_connection_matches "$ssid" "$mode" "$status"
+	echo "$status" | grep -qx 'pmf=2'
+	cmp "$saved" "$live"
+	echo "$ssid" | wifi forget
+	[ ! -s "$saved" ] && [ ! -s "$live" ] || exit 1
+	cmp "$primary" "$work/primary"
+	echo "Protected $mode association, group rekey and reconnect passed"
+}
+protected_join psk
+protected_join sae
+protected_join owe

@@ -213,6 +213,7 @@ struct ieee80211_node {
 #define	IEEE80211_NODE_HE	0x800000	/* HE negotiated */
 #define	IEEE80211_NODE_EHT	0x1000000	/* EHT negotiated */
 #define	IEEE80211_NODE_SAE	0x2000000	/* external SAE required */
+#define	IEEE80211_NODE_PMF	0x4000000	/* station negotiated PMF with us */
 	uint16_t		ni_associd;	/* association ID */
 	uint16_t		ni_vlan;	/* vlan tag */
 	uint16_t		ni_txpower;	/* current transmit power */
@@ -230,7 +231,7 @@ struct ieee80211_node {
 	uint32_t		ni_jointime;	/* time of join (secs) */
 	uint32_t		*ni_challenge;	/* shared-key challenge */
 	struct ieee80211_ies	ni_ies;		/* captured ie's */
-	struct ieee80211_assoc_event *ni_assoc_event; /* pending STA response */
+	struct ieee80211_assoc_event *ni_assoc_event; /* station or OWE response */
 						/* tx seq per-tid */
 	ieee80211_seq		ni_txseqs[IEEE80211_TID_SIZE];
 						/* rx seq previous per-tid*/
@@ -333,7 +334,15 @@ struct ieee80211_node {
 		struct ieee80211_he_state *ni_he;
 		uint64_t	ni_he_spare;
 	};
-	uint64_t		ni_spare[2];
+	union {
+		uint64_t	ni_spare[2];
+		struct {
+			uint32_t token;		/* outstanding hostapd request */
+			uint32_t generation;	/* AP configuration */
+			uint32_t deadline;	/* uptime in seconds */
+			uint8_t subtype;	/* (re)association response */
+		} ni_owe;
+	};
 };
 MALLOC_DECLARE(M_80211_NODE);
 MALLOC_DECLARE(M_80211_NODE_IE);

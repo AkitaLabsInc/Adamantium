@@ -49,13 +49,20 @@ struct ieee80211_bip_key {
 	uint8_t key[32];
 	uint8_t cipher;
 	size_t keylen;
-	uint64_t rx_ipn;
+	union {
+		uint64_t rx_ipn;	/* station */
+		uint64_t tx_ipn;	/* access point */
+	};
 };
 
 /* Strict RSN IE parsing, including the optional group management cipher. */
 bool ieee80211_pmf_parse_rsn(const uint8_t *, size_t, struct ieee80211_pmf_rsn *);
 bool ieee80211_pmf_6ghz_match(const struct ieee80211_pmf_rsn *,
     const struct ieee80211_pmf_rsn *);
+bool ieee80211_pmf_negotiate(const struct ieee80211_pmf_rsn *,
+    const struct ieee80211_pmf_rsn *, bool, bool *);
+#define IEEE80211_OWE_MAX_IES	(2 * 257)
+bool ieee80211_owe_ies(const uint8_t *, size_t);
 bool ieee80211_pmf_robust(const uint8_t *, size_t);
 /* Sign or verify a complete, unencrypted group-addressed robust frame. */
 bool ieee80211_bip_sign(const uint8_t *, size_t, uint16_t, uint64_t,
@@ -80,7 +87,13 @@ struct mbuf;
 struct ieee80211_pmf_state {
 	struct mtx lock;
 	struct ieee80211_bip_key igtk[IEEE80211_IGTK_COUNT];
-	uint8_t peer[6];
+	union {
+		uint8_t peer[6];	/* station BSSID */
+		struct {
+			uint8_t cipher;
+			uint8_t tx_keyid;
+		} ap;
+	};
 	bool negotiated;
 };
 
@@ -88,6 +101,11 @@ void ieee80211_pmf_vattach(struct ieee80211vap *);
 void ieee80211_pmf_vdetach(struct ieee80211vap *);
 void ieee80211_pmf_reset(struct ieee80211vap *);
 bool ieee80211_pmf_associate(struct ieee80211_node *);
+void ieee80211_pmf_ap_config(struct ieee80211vap *);
+bool ieee80211_pmf_ap_accept(struct ieee80211_node *, const uint8_t *, bool *,
+    bool *);
+int ieee80211_pmf_sa_query_send(struct ieee80211_node *, bool, uint16_t);
+int ieee80211_pmf_group_tx(struct ieee80211vap *, struct mbuf *);
 bool ieee80211_pmf_active(struct ieee80211_node *);
 bool ieee80211_pmf_robust_mbuf(struct mbuf *);
 int ieee80211_pmf_setkey(struct ieee80211vap *, const struct ieee80211req_key *);

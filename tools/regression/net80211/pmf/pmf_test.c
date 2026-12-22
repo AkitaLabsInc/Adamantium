@@ -50,6 +50,42 @@ test_sa_query(void)
 	puts("Station SA Query reason, retry, response and deadline tests passed");
 }
 
+static void
+test_negotiation(void)
+{
+	struct ieee80211_pmf_rsn ap, sta, legacy = {0};
+	uint8_t owe[] = {
+		48,20,1,0, 0,0x0f,0xac,4, 1,0,0,0x0f,0xac,4,
+		1,0,0,0x0f,0xac,18, 0xc0,0,
+		255,4,32,19,0,1
+	};
+	bool enabled;
+
+	assert(ieee80211_pmf_parse_rsn(owe, 22, &ap));
+	sta = ap;
+	assert(ieee80211_pmf_negotiate(&sta, &ap, true, &enabled) && enabled);
+	assert(!ieee80211_pmf_negotiate(&legacy, &ap, false, &enabled) && !enabled);
+	assert(!ieee80211_pmf_negotiate(&sta, &legacy, false, &enabled) && !enabled);
+	ap.caps = RSN_CAP_MFP_CAPABLE;
+	assert(ieee80211_pmf_negotiate(&legacy, &ap, false, &enabled) && !enabled);
+	assert(ieee80211_pmf_negotiate(&sta, &ap, false, &enabled) && enabled);
+	sta.secure_pairwise = false;
+	assert(!ieee80211_pmf_negotiate(&sta, &ap, false, &enabled) && !enabled);
+	sta = ap;
+	sta.group_management_cipher = RSN_CSE_BIP_GMAC_128;
+	assert(!ieee80211_pmf_negotiate(&sta, &ap, false, &enabled) && !enabled);
+	/* Validate the IE envelope only. hostapd validates the group data. */
+	assert(ieee80211_owe_ies(owe, sizeof(owe)));
+	for (size_t len = 0; len < sizeof(owe); len++)
+		assert(!ieee80211_owe_ies(owe, len));
+	owe[24] = 33;
+	assert(!ieee80211_owe_ies(owe, sizeof(owe)));
+	owe[24] = 32;
+	owe[19] = RSN_ASE_SAE_UNSPEC;
+	assert(!ieee80211_owe_ies(owe, sizeof(owe)));
+	puts("PMF negotiation and OWE association envelope tests passed");
+}
+
 int
 main(void)
 {
@@ -87,6 +123,7 @@ main(void)
 	uint64_t ipn = UINT64_C(0x060504030201);
 
 	test_sa_query();
+	test_negotiation();
 	for (size_t i = 0; i < sizeof(data); i++)
 		data[i] = i;
 	for (size_t size = 16; size <= 32; size += 16) {

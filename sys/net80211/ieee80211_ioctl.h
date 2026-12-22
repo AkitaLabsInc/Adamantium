@@ -779,6 +779,18 @@ struct ieee80211req {
 #define	IEEE80211_IOC_STA_6GHZ		214	/* secure managed 6 GHz STA */
 #define	IEEE80211_IOC_STA_ASSOC_INFO	215	/* association response IEs */
 #define	IEEE80211_IOC_SCAN_RESULTS_V2	216	/* scan results with TSF and age */
+#define	IEEE80211_IOC_AP_SAE_TX		217	/* hostapd SAE reply */
+#define	IEEE80211_IOC_AP_SAE_STATUS	218	/* hostapd SAE result */
+#define	IEEE80211_IOC_AP_OWE		219	/* OWE association response */
+
+/* Same envelope for RTM_IEEE80211_AP_OWE and the privileged reply. */
+struct ieee80211req_owe {
+	uint32_t token;
+	uint16_t status;
+	uint16_t length;
+	uint8_t peer[IEEE80211_ADDR_LEN];
+	uint8_t ies[];
+};
 
 #define IEEE80211_SAE_MAX_FRAME 2048
 struct ieee80211req_sae_frame {
