@@ -443,11 +443,38 @@ recover_manager_ppt()
 	done
 }
 
+# A snapshot for ranking only. The VM subsystem can reclaim inactive pages
+# or fall back to another domain. Leave the free page target for the host.
+numa_domains()
+{
+	local count dom mask available
+	count=$(sysctl -n vm.ndomains 2>/dev/null) || return 1
+	case "$count" in ''|*[!0-9]*) return 1 ;; esac
+	[ "$count" -gt 1 ] && [ "$count" -le 256 ] || return 1
+	dom=0
+	while [ "$dom" -lt "$count" ]; do
+		mask=$(cpuset -g -d "$dom" 2>/dev/null | awk '/ mask: / {
+		    sub(/^.* mask: /, ""); gsub(/[[:space:]]/, ""); print; exit }')
+		[ -n "$mask" ] || return 1
+		available=$(sysctl -n "vm.domain.$dom.stats.free_count" \
+		    "vm.domain.$dom.stats.inactive" "vm.domain.$dom.stats.free_target" \
+		    2>/dev/null | awk '
+		    !/^[0-9]+$/ { bad = 1 }
+		    { pages += (NR == 3 ? -$1 : $1) }
+		    END {
+		        if (bad || NR != 3) exit 1;
+		        printf "%.0f", (pages > 0 ? pages : 0);
+		    }') || return 1
+		printf 'domain %s %s %s\n' "$dom" "$mask" "$available"
+		dom=$((dom + 1))
+	done
+}
+
 # Use the kernel's scheduling topology to keep SMT siblings together.
 # Refuse incomplete or inconsistent topology information and manual pins.
 plan_cpus()
 {
-	local guest topology allowed physical logical pins pinned journal
+	local guest topology allowed physical logical pins pinned journal domains
 	[ -n "$host_cores" ] || return 0
 	guest=$(printf '%s\n' "$config_dump" | awk -F= '
 	    /^vcpu\.[0-9]+\.cpuset=/ { manual = 1 }
@@ -457,8 +484,7 @@ plan_cpus()
 	            if (cfg[key] !~ /^[1-9][0-9]*$/ || cfg[key] > 65535) exit 1;
 	        cores = cfg["cores"] ? cfg["cores"] : 1;
 	        threads = cfg["threads"] ? cfg["threads"] : 1;
-	        sockets = cfg["sockets"] ? cfg["sockets"] :
-	            (cfg["cpus"] ? cfg["cpus"] : 1);
+	        sockets = cfg["sockets"] ? cfg["sockets"] : (cfg["cpus"] ? cfg["cpus"] : 1);
 	        cpus = cores * sockets * threads;
 	        if (manual || cpus > 65535 || (cfg["cpus"] && cfg["cpus"] != cpus)) exit 1;
 	        print cpus, threads;
@@ -483,7 +509,12 @@ plan_cpus()
 	') || die "invalid vm-bhyve CPU reservation"
 	pinned=$(printf '%s\n' "$pinned" | sort -nu | paste -sd, -)
 	set -f
-	pins=$(printf '%s\n' "$topology" | awk -v allowed="$allowed" \
+	domains=
+	if ! printf '%s\n' "$config_dump" | grep -Eiq '^(domains\.|memory\.numa_local=(false|no|off|0)$)' &&
+	    bhyve -o help 2>/dev/null | grep -Fxq memory.numa_local; then
+		domains=$(numa_domains) || domains=
+	fi
+	pins=$(printf '%s\n' "$domains" "$topology" | awk -v allowed="$allowed" \
 	    -v physical="$physical" -v logical="$logical" -v reserve="$host_cores" \
 	    -v cpus="$1" -v threads="$2" -v pinned="$pinned" '
 	    function addcore(list,    n, i, ids, complete) {
@@ -491,16 +522,30 @@ plan_cpus()
 	        for (i = 1; i <= n; i++) {
 	            if (ids[i] !~ /^(0|[1-9][0-9]*)$/ || seen[ids[i]]++) bad = 1;
 	            if (!(ids[i] in allowed_cpu) || (ids[i] in pinned_cpu)) complete = 0;
+	            if (!(ids[i] in node) || node[ids[i]] != node[ids[1]]) invalid_nodes = 1;
 	            found_cpus++;
 	        }
 	        found_cores++;
-	        if (complete) { groups[++eligible] = list; widths[eligible] = n; }
+	        if (complete) {
+	            groups[++eligible] = list; widths[eligible] = n;
+	            locality[eligible] = node[ids[1]];
+	        }
 	    }
 	    BEGIN {
 	        n = split(allowed, ids, ",");
 	        for (i = 1; i <= n; i++) allowed_cpu[ids[i]] = 1;
 	        n = split(pinned, ids, ",");
 	        for (i = 1; i <= n; i++) pinned_cpu[ids[i]] = 1;
+	    }
+	    /^domain / {
+	        if (NF != 4 || $2 != nd + 0) invalid_nodes = 1;
+	        available[nd++] = $4 + 0;
+	        n = split($3, ids, ",");
+	        for (i = 1; i <= n; i++) {
+	            if (ids[i] !~ /^[0-9]+$/ || ids[i] in node) invalid_nodes = 1;
+	            node[ids[i]] = $2;
+	        }
+	        next;
 	    }
 	    /<group[[:space:]]/ {
 	        if (depth) children[depth] = 1;
@@ -527,10 +572,20 @@ plan_cpus()
 	            eligible < reserve + cpus / threads) exit 1;
 	        printf "io.cpuset=";
 	        for (g = 1; g <= reserve; g++)
-	            printf "%s%s", g == 1 ? "" : ",", groups[g];
+	            printf "%s%s", (g == 1 ? "" : ","), groups[g];
 	        printf "\n";
+	        selected = -1;
+	        if (!invalid_nodes && nd > 1) {
+	            for (g = reserve + 1; g <= eligible; g++)
+	                if (widths[g] >= threads) capacity[locality[g]] += threads;
+	            for (d = 0; d < nd; d++)
+	                if (capacity[d] >= cpus &&
+	                    (selected < 0 || available[d] > available[selected])) selected = d;
+	            if (selected >= 0) print "memory.numa_local=true";
+	        }
 	        vcpu = 0;
 	        for (g = reserve + 1; g <= eligible && vcpu < cpus; g++) {
+	            if (selected >= 0 && locality[g] != selected) continue;
 	            if (widths[g] < threads) continue;
 	            split(groups[g], ids, ",");
 	            for (i = 1; i <= threads; i++) print "vcpu." vcpu++ ".cpuset=" ids[i];
@@ -540,6 +595,9 @@ plan_cpus()
 	# A manually configured I/O affinity takes precedence over the default.
 	if printf '%s\n' "$config_dump" | grep -q '^io\.cpuset='; then
 		pins=$(printf '%s\n' "$pins" | sed '/^io\.cpuset=/d')
+	fi
+	if printf '%s\n' "$config_dump" | grep -q '^memory\.numa_local='; then
+		pins=$(printf '%s\n' "$pins" | sed '/^memory\.numa_local=/d')
 	fi
 	config_dump="$config_dump
 $pins"

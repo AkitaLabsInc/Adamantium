@@ -87,6 +87,16 @@ The selected host CPUs become the default io.cpuset for bhyve's event loop and
 device workers. An explicit io.cpuset overrides that selection. The normal
 host scheduler may schedule other work on guest CPUs. Omit host_cores to
 configure vcpu.N.cpuset manually.
+
+On a multi-domain host, host_cores prefers the domain with the most
+estimated memory headroom among those with enough eligible physical cores.
+The estimate uses free and inactive pages above the domain's free target.
+When a complete placement fits, memory.numa_local=true asks bhyve to
+prefer that domain for guest RAM. The kernel may use another domain under
+pressure. Explicit domains.* settings or memory.numa_local=false retain
+the original CPU order. Missing topology counters and older bhyve versions
+also retain that order. Use check to see the proposed CPU assignments.
+
 The sample configuration also requests 4 GiB of host memory headroom and uses
 modern VirtIO block with eight request queues.  memory.host_reserve checks
 free, inactive and evictable ZFS ARC memory at guest startup, helping reject a

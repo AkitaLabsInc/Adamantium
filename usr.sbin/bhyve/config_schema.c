@@ -46,6 +46,7 @@ static const struct config_option config_options[] = {
 	{ "memory.guest_in_core", CONFIG_OPTION_BOOL },
 	{ "memory.size", CONFIG_OPTION_STRING },
 	{ "memory.host_reserve", CONFIG_OPTION_STRING },
+	{ "memory.numa_local", CONFIG_OPTION_BOOL },
 	{ "memory.wired", CONFIG_OPTION_BOOL },
 	{ "bootrom", CONFIG_OPTION_STRING },
 	{ "destroy_on_poweroff", CONFIG_OPTION_BOOL },

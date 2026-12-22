@@ -134,6 +134,19 @@ Wired guests complete their physical memory allocation before releasing the
 lock.
 This is an estimate of headroom at startup, with subsequent allocations
 managed by the kernel.
+.It Va memory.numa_local Ta bool Ta false Ta
+Prefer the host memory domain containing all pinned vCPUs for guest RAM.
+Other domains may supply pages under pressure.
+Requires a single common domain, affinity for every vCPU, and the default
+unrestricted first-touch memory policy.
+An explicit
+.Va domains
+configuration takes precedence.
+Use
+.Va config.validate
+with
+.Va config.dump
+to inspect the derived policy before launch.
 .It Va bootrom Ta path Ta Ta
 Path to a boot ROM.
 During initialization of the guest, the contents of this file are copied into

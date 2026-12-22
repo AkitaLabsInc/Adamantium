@@ -75,7 +75,7 @@ check_o_list_body()
 
 	# Check the base schema, a linker-set extension,
 	# and an option-set inheritance
-	for option in memory.size memory.host_reserve config.validate \
+	for option in memory.size memory.host_reserve memory.numa_local config.validate \
 	    pci.B.S.F.maxq pci.B.S.F.path pci.B.S.F.modern \
 	    pci.B.S.F.num_queues pci.B.S.F.io_threads; do
 		atf_check grep -Fxq "${option}" options
@@ -137,9 +137,13 @@ check_config_validate_body()
 {
 	atf_check -s exit:1 -o save:config \
 	    bhyve -o config.dump=true -o config.validate=true \
-	    -o memory.size=128M -o memory.host_reserve=0 \
+	    -o memory.size=128M -o memory.host_reserve=0 -o memory.numa_local=true \
 	    -c sockets=1,cores=2,threads=1 test-validate
 	atf_check grep -Fxq "name=test-validate" config
+	atf_check -s exit:1 grep -q '^domains\.' config
+	atf_check -s exit:4 -e match:"Invalid value" \
+	    bhyve -o config.dump=true -o config.validate=true \
+	    -o memory.numa_local=invalid test-validate
 	atf_check -s exit:64 -e match:"Invalid host memory reserve" \
 	    bhyve -o config.dump=true -o config.validate=true \
 	    -o memory.host_reserve=invalid test-validate

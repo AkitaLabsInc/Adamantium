@@ -281,6 +281,67 @@ bhyve_cfg_warn(const char *old, const char *new)
 	}
 }
 
+/*
+ * Attach a preference to the RAM object itself.  Wired allocations can
+ * otherwise follow the bootstrap thread, and a first fault can originate
+ * on an I/O thread that was deliberately placed away from the vCPUs.
+ */
+static void
+local_mem_affinity(size_t memsize)
+{
+	domainset_t allowed;
+	cpuset_t pins, cpus;
+	char value[64];
+	size_t len;
+	int dom, ndomains, policy;
+
+	if (!get_config_bool_default("memory.numa_local", false) ||
+	    find_config_node("domains") != NULL)
+		return;
+
+	len = sizeof(ndomains);
+	if (sysctlbyname("vm.ndomains", &ndomains, &len, NULL, 0) != 0 ||
+	    len != sizeof(ndomains) || ndomains < 2 ||
+	    ndomains > DOMAINSET_SETSIZE)
+		return;
+
+	/* Never expand a restricted domain set or replace a process policy. */
+	if (cpuset_getdomain(CPU_LEVEL_WHICH, CPU_WHICH_TID, -1,
+	    sizeof(allowed), &allowed, &policy) != 0 ||
+	    policy != DOMAINSET_POLICY_FIRSTTOUCH ||
+	    DOMAINSET_COUNT(&allowed) != ndomains)
+		return;
+
+	CPU_ZERO(&pins);
+	for (int i = 0; i < guest_ncpus; i++) {
+		if (vcpumap[i] == NULL)
+			return;
+		CPU_OR(&pins, &pins, vcpumap[i]);
+	}
+	if (CPU_EMPTY(&pins) || cpuset_getaffinity(CPU_LEVEL_WHICH,
+	    CPU_WHICH_TID, -1, sizeof(cpus), &cpus) != 0 ||
+	    !CPU_SUBSET(&cpus, &pins))
+		return;
+
+	for (dom = 0; dom < ndomains; dom++) {
+		if (cpuset_getaffinity(CPU_LEVEL_WHICH, CPU_WHICH_DOMAIN,
+		    dom, sizeof(cpus), &cpus) != 0)
+			return;
+		if (CPU_SUBSET(&cpus, &pins))
+			break;
+	}
+	if (dom == ndomains || !DOMAINSET_ISSET(dom, &allowed))
+		return;
+
+	/* Reuse the normal policy parser and expose the result in a dump. */
+	snprintf(value, sizeof(value), "prefer:%d", dom);
+	set_config_value("domains.0.domain_policy", value);
+	snprintf(value, sizeof(value), "0-%d", guest_ncpus - 1);
+	set_config_value("domains.0.cpus", value);
+	snprintf(value, sizeof(value), "%zuB", memsize);
+	set_config_value("domains.0.size", value);
+}
+
 static void
 calc_mem_affinity(size_t vm_memsize)
 {
@@ -584,11 +645,13 @@ parse_cpuset(int vcpu, const char *list, cpuset_t *set)
 static void
 build_vcpumaps(void)
 {
-	char key[16];
+	char key[32];
 	const char *value;
 	int vcpu;
 
 	vcpumap = calloc(guest_ncpus, sizeof(*vcpumap));
+	if (vcpumap == NULL)
+		err(EX_OSERR, "Failed to allocate vCPU map");
 	for (vcpu = 0; vcpu < guest_ncpus; vcpu++) {
 		snprintf(key, sizeof(key), "vcpu.%d.cpuset", vcpu);
 		value = get_config_value(key);
@@ -1027,7 +1090,6 @@ main(int argc, char *argv[])
 	}
 
 	calc_topology();
-	build_vcpumaps();
 	parse_io_cpuset();
 
 	value = get_config_value("memory.size");
@@ -1048,6 +1110,8 @@ main(int argc, char *argv[])
 	}
 #endif
 
+	build_vcpumaps();
+	local_mem_affinity(memsize);
 	calc_mem_affinity(memsize);
 	shared_size = pci_ivshmem_configure() + pci_virtio_gpu_configure();
 	balloon = pci_virtio_balloon_configure(memsize);
