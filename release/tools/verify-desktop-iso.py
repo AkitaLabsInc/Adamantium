@@ -12,6 +12,17 @@ import tempfile
 
 
 ASSETS = "usr/share/bsdinstall/desktop"
+RELEASE_SOURCES = {
+    "etc/mtree/BSD.usr.dist",
+    "release/amd64/mkisoimages.sh",
+    "release/tools/verify-desktop-iso.py",
+    "sys/dev/acpica/acpi.c",
+    "sys/kern/sys_generic.c",
+    "sys/sys/errno.h",
+    "tools/regression/bsdinstall/desktop_profile.py",
+    "usr.sbin/bsdinstall/bsdinstall",
+    "usr.sbin/bsdinstall/scripts/script",
+}
 EXPECTED = {
     "base.txz": ("usr/bin/cc", "usr/bin/clang", "usr/bin/ld.lld",
                  "libexec/ld-elf32.so.1",
@@ -75,6 +86,12 @@ def verify_distsets(root, source=None, manager=None, full=True):
                                     key == "usr/src/" + folder
                                     for folder in (".desktop-release", ".codex", ".agents", ".aws", ".git")),
                             f"Private workspace data in source archive: {key}")
+                    if source and member.isfile() and key.startswith("usr/src/"):
+                        relative = key.removeprefix("usr/src/")
+                        if relative in RELEASE_SOURCES or relative.startswith("usr.sbin/bsdinstall/desktop/"):
+                            require(archive.extractfile(member).read() ==
+                                    (source / relative).read_bytes(),
+                                    f"Release source mismatch: {relative}")
                 if key in expected:
                     if key.startswith("usr/libexec/bsdinstall/"):
                         require(member.isfile() and member.mode & 0o111,
