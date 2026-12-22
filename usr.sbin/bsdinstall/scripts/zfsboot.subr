@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# Record only pools created by this installation. Hidden files stay out
+# of the configuration copied into the installed system's /etc.
+
+zfsboot_record_pool()
+{
+	local guid
+	guid=$(zpool get -H -o value guid "$2") || return 1
+	case "$guid" in ''|*[!0-9]*) return 1 ;; esac
+	(set -C; printf '%s %s\n' "$2" "$guid" > "$BSDINSTALL_TMPETC/.zfs-$1")
+}
+
+zfsboot_export_pools()
+{
+	local file pool guid current altroot
+
+	# A separate boot pool is mounted inside the root pool.
+	for file in "$BSDINSTALL_TMPETC/.zfs-boot" "$BSDINSTALL_TMPETC/.zfs-root"; do
+		[ -f "$file" ] || continue
+		read -r pool guid < "$file" || return 1
+		current=$(zpool get -H -o value guid "$pool") || return 1
+		altroot=$(zpool get -H -o value altroot "$pool") || return 1
+		if [ "$current" != "$guid" ] || [ "$altroot" != "$BSDINSTALL_CHROOT" ]; then
+			echo "Refusing to export changed installation pool $pool" >&2
+			return 1
+		fi
+		zpool export "$pool" || return 1
+		rm -f "$file" || return 1
+	done
+}

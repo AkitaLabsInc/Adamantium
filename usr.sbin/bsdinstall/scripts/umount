@@ -45,6 +45,11 @@ cat $PATH_FSTAB | awk -v BSDINSTALL_CHROOT=$BSDINSTALL_CHROOT '{
 }' > $TMP_FSTAB
 
 umount $BSDINSTALL_CHROOT/dev 2>/dev/null
-if [ -n "$TMP_FSTAB" ]; then
-	umount -F $TMP_FSTAB -a 2>/dev/null
+if [ -s "$TMP_FSTAB" ]; then
+	umount -F "$TMP_FSTAB" -a 2>/dev/null || exit 1
+fi
+
+if [ -f "$BSDINSTALL_TMPETC/.zfs-root" ] || [ -f "$BSDINSTALL_TMPETC/.zfs-boot" ]; then
+	. "$(dirname "$0")/zfsboot.subr" || exit 1
+	zfsboot_export_pools || exit 1
 fi

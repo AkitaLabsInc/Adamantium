@@ -12,6 +12,13 @@ import tempfile
 
 
 ASSETS = "usr/share/bsdinstall/desktop"
+INSTALLER = {"usr/sbin/bsdinstall": "usr.sbin/bsdinstall/bsdinstall"}
+INSTALLER.update({
+    "usr/libexec/bsdinstall/" + name: "usr.sbin/bsdinstall/scripts/" + name
+    for name in ("auto", "bootconfig", "checksum", "config", "desktop",
+                 "fetchmissingdists", "firmware", "mount", "offline-firmware.subr",
+                 "script", "umount", "zfsboot", "zfsboot.subr")
+})
 RELEASE_SOURCES = {
     "etc/mtree/BSD.usr.dist",
     "release/amd64/mkisoimages.sh",
@@ -20,21 +27,23 @@ RELEASE_SOURCES = {
     "sys/kern/sys_generic.c",
     "sys/sys/errno.h",
     "tools/regression/bsdinstall/desktop_profile.py",
-    "usr.sbin/bsdinstall/bsdinstall",
-    "usr.sbin/bsdinstall/scripts/script",
+    "tools/regression/bsdinstall/workstation_iso.py",
+    "usr.sbin/bsdinstall/desktop/setup.sh",
+    "usr.sbin/bsdinstall/scripts/Makefile",
+    *INSTALLER.values(),
 }
 EXPECTED = {
     "base.txz": ("usr/bin/cc", "usr/bin/clang", "usr/bin/ld.lld",
                  "libexec/ld-elf32.so.1",
-                 "usr/sbin/bhyve", "usr/libexec/bsdinstall/script",
-                 "usr/libexec/bsdinstall/desktop",
+                 "usr/sbin/bhyve", *INSTALLER,
                  ASSETS + "/setup.sh", ASSETS + "/desktop-packages",
                  ASSETS + "/vm-bhyve-source.tar.gz"),
     "kernel.txz": ("boot/kernel/kernel", "boot/kernel/vmm.ko",
                    "boot/kernel/linux64.ko", "boot/kernel/linux.ko"),
     "lib32.txz": ("usr/lib32/libc.so.7",
                   "usr/lib32/libc++.so.1"),
-    "src.txz": ("usr/src/Makefile", "usr/src/sys/conf/newvers.sh"),
+    "src.txz": ("usr/src/Makefile", "usr/src/sys/conf/newvers.sh",
+                *("usr/src/" + path for path in sorted(RELEASE_SOURCES))),
     "tests.txz": ("usr/tests/usr.sbin/bhyve/virtio_pci_test",),
 }
 
@@ -66,7 +75,15 @@ def verify_packages(root):
     return len(names) - 3
 
 
-def verify_distsets(root, source=None, manager=None, full=True):
+def verify_live(live, key, data, executable=False):
+    path = live / key
+    require(path.is_file() and not path.is_symlink() and path.read_bytes() == data,
+            f"Live installer mismatch: {key}")
+    if executable:
+        require(path.stat().st_mode & 0o111, f"Live installer is not executable: {key}")
+
+
+def verify_distsets(root, source=None, manager=None, full=True, live=None):
     seen_distsets = {}
     for entry in (root / "MANIFEST").read_text().splitlines():
         name, sha, count = entry.split()[:3]
@@ -81,6 +98,21 @@ def verify_distsets(root, source=None, manager=None, full=True):
             for member in archive:
                 total += 1
                 key = member.name.removeprefix("./").rstrip("/")
+                if key in expected:
+                    require(key not in seen, f"Duplicate archive entry: {key}")
+                    seen.add(key)
+                    if key in INSTALLER:
+                        executable = not key.endswith(".subr")
+                        require(member.isfile() and (not executable or member.mode & 0o111),
+                                f"{key} is not an executable installer command or regular library")
+                        data = archive.extractfile(member).read()
+                        if source:
+                            require(data == (source / INSTALLER[key]).read_bytes(),
+                                    f"Installer source mismatch: {key}")
+                        if live:
+                            verify_live(live, key, data, executable)
+                    elif name == "src.txz" or key.startswith(ASSETS + "/"):
+                        require(member.isfile(), f"Expected a regular file: {key}")
                 if name == "src.txz":
                     require(not any(key.startswith("usr/src/" + folder + "/") or
                                     key == "usr/src/" + folder
@@ -92,14 +124,11 @@ def verify_distsets(root, source=None, manager=None, full=True):
                             require(archive.extractfile(member).read() ==
                                     (source / relative).read_bytes(),
                                     f"Release source mismatch: {relative}")
-                if key in expected:
-                    if key.startswith("usr/libexec/bsdinstall/"):
-                        require(member.isfile() and member.mode & 0o111,
-                                f"{key} is not an executable installer command")
-                    seen.add(key)
-                if name == "base.txz" and source and key.startswith(ASSETS + "/") and member.isfile():
+                if name == "base.txz" and key.startswith(ASSETS + "/") and member.isfile():
                     filename = Path(key).name
                     data = archive.extractfile(member).read()
+                    if live:
+                        verify_live(live, key, data)
                     if filename == "vm-bhyve-source.tar.gz":
                         if manager:
                             import io
@@ -112,7 +141,7 @@ def verify_distsets(root, source=None, manager=None, full=True):
                                                 f"Manager source mismatch: {item.name}")
                                         sources += 1
                                 require(sources > 0, "Empty manager archive")
-                    else:
+                    elif source:
                         expected_file = source / "usr.sbin/bsdinstall/desktop" / filename
                         require(data == expected_file.read_bytes(),
                                 f"Desktop source mismatch: {filename}")
@@ -143,8 +172,15 @@ def main():
     with tempfile.TemporaryDirectory(prefix="verify-desktop-") as folder:
         root = Path(folder)
         sections = ["freebsd-dist", "freebsd-firmware"]
+        live = None
         if not args.firmware_only:
             sections.append("freebsd-desktop")
+            live = root / "live"
+            extract = ["xorriso", "-osirrox", "on", "-indev", iso]
+            for key in ("usr/sbin/bsdinstall", "usr/libexec/bsdinstall", ASSETS):
+                (live / key).parent.mkdir(parents=True, exist_ok=True)
+                extract.extend(["-extract", "/" + key, live / key])
+            subprocess.run(extract, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for section in sections:
             subprocess.run(["xorriso", "-osirrox", "on", "-indev", iso,
                             "-extract", "/usr/" + section, root / section],
@@ -161,7 +197,8 @@ def main():
             "sha256": digest(iso),
             "sha512": digest(iso, "sha512"),
             "distsets": verify_distsets(root / "freebsd-dist", args.source, args.manager,
-                                        full=not args.firmware_only),
+                                        full=not args.firmware_only, live=live),
+            "live_installer_verified": live is not None,
             "firmware_archives": len(firmware),
             "desktop_archives": 0 if args.firmware_only else verify_packages(root / "freebsd-desktop"),
             "bios_uefi_hybrid": True,

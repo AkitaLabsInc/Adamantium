@@ -68,6 +68,15 @@ directory, the dark theme, WirePlumber, the PipeWire PulseAudio server,
 Python Qt bindings, VM manager D-Bus and sudo. The output directory retains
 serial logs and graphical screenshots.
 
+The ZFS run first checks that missing media, a duplicate target and an
+imported pool name collision fail before the empty test disk receives a
+partition table. It keeps a second pool, a GELI provider and a conflicting
+`efiboot0` label attached through installation. It checks the original
+pool GUID and marker, GELI attachment, unrelated ESP checksum, and both
+EFI loaders on the new primary partition. All devices are disposable
+and created inside the VM. The verifier also compares the live installation
+commands, supporting shell libraries and desktop files with `base.txz`.
+
 ## Booting a Linux kernel under the installed bhyve
 
 On a host with nested virtualization, build the [Linux smoke

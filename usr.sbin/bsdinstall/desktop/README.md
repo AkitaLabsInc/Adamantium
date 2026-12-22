@@ -43,17 +43,26 @@ tests for full workstation media. Python 3 and libarchive's bsdtar are
 required for the optional firmware and desktop package bundle. The test
 media uses traditional base and kernel distribution sets together with
 the optional source and compatibility sets.
-The December 22 R9 amd64 test image was verified against the source and
-companion manager revisions before release. Bootable BIOS and UEFI hybrid
-media, removable USB boot, offline UFS and ZFS installation, native C and
-32-bit execution, and an authenticated Plasma LTS desktop passed under KVM.
-The ZFS installation used the signed offline repository and created the
-VM dataset and boot environment. The desktop exposed OSS playback and
-capture through PipeWire, the full Breeze Dark palette, password-protected
-sudo, and the VM manager's session service and panel widget. GENERIC retains
-WITNESS for test diagnostics. A ZFS installation emitted a lock order
-warning involving the ISO and ZFS filesystems, then completed successfully.
-Physical device validation remains open in the project checklist.
+
+**Do not install R9.** The multi-disk regression exposed destructive
+handling of imported pools, unrelated GELI devices and conflicting EFI
+partition labels. Use R10 on disposable hardware. Verify both the ISO
+digest and the target drive identity before installing. Disconnect any
+disks you need to preserve. The selected target will be erased.
+
+The default offline path verifies the selected distribution sets before
+partitioning. A conflicting imported ZFS pool name stops the install.
+Choose a distinct name and check the device list before proceeding.
+The installer records the GUID of each pool it creates and checks it
+and the alternate root before export. Redundant EFI partitions belong
+to the current installation. Failure to mount one or copy a loader
+stops installation.
+
+The offline installer runs `pkg-static --rootdir` with a temporary
+repository configuration and the signed catalogue on the medium. This
+avoids mounting the ISO inside the ZFS target. GENERIC retains WITNESS
+for test diagnostics. Physical device validation remains open in the
+project checklist.
 
 The live installation environment loads the available firmware and
 enables modern Wi-Fi modes. The firmware installation step installs the

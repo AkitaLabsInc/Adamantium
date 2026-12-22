@@ -203,8 +203,8 @@ def install_system(c):
     c.command("kenv -q desktop.wifi.mode | grep -x modern && test -r /etc/ssl/cert.pem")
     c.command('cd /usr/freebsd-dist && test -s MANIFEST && while read -r file hash rest; do '
               'test "$(sha256 -q "$file")" = "$hash" || exit 1; done < MANIFEST')
-    c.command("mkdir /tmp/payload && mount -t cd9660 /dev/iso9660/WORKSTATION_TEST /tmp/payload")
-    c.command("cp /tmp/payload/install.conf /tmp/install.conf && umount /tmp/payload")
+    c.command("mount -t cd9660 /dev/iso9660/WORKSTATION_TEST /mnt && "
+              "cp /mnt/install.conf /tmp/install.conf && umount /mnt")
     # Match the installer's default runtime selection on full amd64 images.
     c.command("if grep -q '^lib32[.]txz[[:space:]]' /usr/freebsd-dist/MANIFEST; then "
               "sed -i '' 's/kernel.txz\"/kernel.txz lib32.txz\"/' /tmp/install.conf; fi")

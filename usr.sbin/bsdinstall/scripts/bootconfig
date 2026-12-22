@@ -74,8 +74,8 @@ uefi_copy_loader()
     local default_dir=$3
     local dest=$4
 
-    mkdir -p "${freebsd_dir}" "${default_dir}"
-    cp "${ldr}" "${freebsd_dir}"
+    mkdir -p "${freebsd_dir}" "${default_dir}" || return 1
+    cp "${ldr}" "${freebsd_dir}" || return 1
     if [ ! -f "${default_dir}/${dest}" ]; then
 	cp "${ldr}" "${default_dir}/${dest}"
     fi
@@ -143,25 +143,34 @@ if [ -n "$(awk '{if ($2=="/boot/efi") printf("%s\n",$1);}' $PATH_FSTAB)" ]; then
 
 	# Copy the boot loader
 	mntpt="$BSDINSTALL_CHROOT/boot/efi"
+	mount -p | awk -v dir="$mntpt" \
+	    '$2 == dir && $3 == "msdosfs" { found=1 } END { exit !found }' ||
+	    die "EFI system partition is not mounted at $mntpt"
 	f_dprintf "Installing ${file} onto ESP"
 	uefi_copy_loader "$BSDINSTALL_CHROOT/boot/${file}" \
 		"${mntpt}/efi/freebsd" "${mntpt}/efi/boot" \
-		boot${ARCHBOOTNAME}.efi
+		boot${ARCHBOOTNAME}.efi || die "Failed to install the EFI loader on $mntpt"
 
-	# zfsboot records the extra esp partitions it creates to -esps.  These
-	# are newfs'd at the time of creation. We don't support installing ufs
-	# over gmirror, so we only do this for ZFS.
-	esps=${TMPDIR:-"/tmp"}/bsdinstall-esps
-	if [ -f "$esps" ]; then
-		tmpmnt=$(mktemp -d -t bsdinstall-esp)
-		for dev in $(cat $esps); do
+	# Only use redundant ESPs recorded by this run of zfsboot.
+	esps="$BSDINSTALL_TMPETC/.esps"
+	if [ -s "$esps" ]; then
+		tmpmnt=$(mktemp -d -t bsdinstall-esp) || exit 1
+		while read -r dev; do
 			f_dprintf "Installing ${file} onto redundant ESP ${dev}"
-			mount -t msdos "$dev" "$tmpmnt"
+			if ! mount -t msdos "$dev" "$tmpmnt"; then
+				rmdir "$tmpmnt"
+				die "Failed to mount redundant ESP $dev"
+			fi
 			uefi_copy_loader "$BSDINSTALL_CHROOT/boot/${file}" \
 				"${tmpmnt}/efi/freebsd" "${tmpmnt}/efi/boot" \
 				boot${ARCHBOOTNAME}.efi
-			umount "$tmpmnt"
-		done
+			result=$?
+			umount "$tmpmnt" || die "Failed to unmount redundant ESP $dev"
+			if [ "$result" -ne 0 ]; then
+				rmdir "$tmpmnt"
+				die "Failed to install the EFI loader on $dev"
+			fi
+		done < "$esps"
 		rmdir "${tmpmnt}"
 	fi
 

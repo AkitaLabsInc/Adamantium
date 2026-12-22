@@ -26,6 +26,14 @@
 # SUCH DAMAGE.
 #
 
+strict=no
+if [ "${1:-}" = --strict ]; then
+	strict=yes
+	if [ ! -s "$BSDINSTALL_DISTDIR/MANIFEST" ] || [ -z "$DISTRIBUTIONS" ]; then
+		echo "Missing distribution manifest or empty selection" >&2
+		exit 1
+	fi
+fi
 test -f "$BSDINSTALL_DISTDIR/MANIFEST" || exit 0
 
 BSDCFG_SHARE=/usr/share/bsdconfig
@@ -65,31 +73,38 @@ for dist in $DISTRIBUTIONS; do
 		items="$items $i $itemstatus"
 	done
 	percentage=$(( $n * 100 / $NDISTRIBUTIONS ))
-	bsddialog --backtitle "$OSNAME Installer" --title "Checksum Verification" \
-	    --mixedgauge "\nVerifying checksums of selected distributions.\n" \
-	    0 0 $percentage  -- $items
+	if [ -t 0 ] && [ -z "$nonInteractive" ]; then
+		bsddialog --backtitle "$OSNAME Installer" --title "Checksum Verification" \
+		    --mixedgauge "\nVerifying checksums of selected distributions.\n" \
+		    0 0 $percentage  -- $items
+	fi
 
-	CK=$( sha256 -q "$BSDINSTALL_DISTDIR/$dist" )
+	CK=$( sha256 -q "$BSDINSTALL_DISTDIR/$dist" ) || exit 1
 	awk -v checksum="$CK" -v dist="$dist" '
-		function str(x) { return x "" }
 		$1 == dist {
-			found = 1
-			# NB: force non-numerical comparison
-			exit(str(checksum) == $2 ? 0 : 2)
+			found++
+			match_hash = ("x" checksum == "x" $2)
 		}
-		END { if (!found) exit(1) }
+		END {
+			if (!found) exit 1
+			if (found != 1 || !match_hash) exit 2
+		}
 	' "$BSDINSTALL_DISTDIR/MANIFEST"
 	CK_VALID=$?
 
 	if [ $CK_VALID -eq 0 ]; then
 		# Checksum matched
 		setvar $statusvar -3 # passed
-	elif [ $CK_VALID -eq 1 ]; then
+	elif [ $CK_VALID -eq 1 ] && [ "$strict" = no ]; then
 		# dist not found in MANIFEST
 		setvar $statusvar -7 # skipped
 	else
 		# Checksum mismatch or error reading MANIFEST
 		setvar $statusvar -2 # failed
+		if [ ! -t 0 ] || [ -n "$nonInteractive" ]; then
+			echo "Missing, duplicate or incorrect checksum for $dist" >&2
+			exit 1
+		fi
 		case $(/bin/freebsd-version -u) in
 		*-ALPHA*|*-CURRENT|*-STABLE|*-PRERELEASE)
 			bsddialog --backtitle "$OSNAME Installer" --title "Error" \

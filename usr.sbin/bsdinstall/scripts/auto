@@ -83,7 +83,7 @@ error()
 	local prompt="${1:+$1\n\n}$msg_an_installation_step_has_been_aborted"
 	local hline="$hline_arrows_tab_space_enter"
 
-	[ -f "$PATH_FSTAB" ] && bsdinstall umount
+	[ "$mount_started" = yes ] && bsdinstall umount
 
 	local height width
 	f_dialog_buttonbox_size height width \
@@ -174,12 +174,13 @@ environment_save()
 f_dprintf "Began Installation at %s" "$( date )"
 
 environment_save
+mount_started=no
 
-rm -rf $BSDINSTALL_TMPETC
-mkdir $BSDINSTALL_TMPETC
-
-# Reset the ESP list
-: > ${TMPDIR:-"/tmp"}/bsdinstall-esps
+if [ -e "$BSDINSTALL_TMPETC/.zfs-root" ] || [ -e "$BSDINSTALL_TMPETC/.zfs-boot" ]; then
+	error "An earlier installation still owns ZFS pools. Run bsdinstall umount first."
+fi
+rm -rf "$BSDINSTALL_TMPETC" && mkdir "$BSDINSTALL_TMPETC" ||
+    error "Could not initialize installer state"
 
 # With pkgbase, pkg OOM has been observed with QEMU-default 128 MiB memory size.
 # Ensure we have at least about 256 MiB (with an allowance for rounding etc.).
@@ -237,6 +238,12 @@ else
 	unset PKGBASE_DEFAULT_BUTTON
 fi
 
+verified_media=no
+if [ -r /usr/freebsd-desktop/bundle.json ] && [ "$HAVE_BASE_PACKAGES" != yes ] &&
+    [ "$BSDINSTALL_DISTDIR" = /usr/freebsd-dist ] && [ -z "$BSDINSTALL_DISTSITE" ] &&
+    [ ! -s "$BSDINSTALL_DISTDIR/MANIFEST" ]; then
+	error "Missing workstation distribution manifest"
+fi
 if [ -r /usr/freebsd-desktop/bundle.json ] &&
     [ -f "$BSDINSTALL_DISTDIR/MANIFEST" ] && [ "$HAVE_BASE_PACKAGES" != yes ]; then
 	# The workstation media's kernel and base sets contain matching
@@ -298,6 +305,12 @@ else
 		fi
 	done
 
+	# Check the read-only workstation sets before offering to erase a disk.
+	if [ -r /usr/freebsd-desktop/bundle.json ] &&
+	    [ "$BSDINSTALL_DISTDIR" = /usr/freebsd-dist ] && [ -z "$BSDINSTALL_DISTSITE" ]; then
+		bsdinstall checksum --strict || error "Workstation media verification failed"
+		verified_media=yes
+	fi
 	if [ -n "$FETCH_DISTRIBUTIONS" -a -n "$BSDINSTALL_CONFIGCURRENT" ]; then
 		bsddialog --backtitle "$OSNAME Installer" --title "Network Installation" --msgbox "Some installation files were not found on the boot volume. The next few screens will allow you to configure networking so that they can be downloaded from the Internet." 0 0
 		bsdinstall netconfig || error
@@ -432,16 +445,19 @@ exec 5>&-
 case "$PARTMODE" in
 "$msg_auto_zfs")	# ZFS
 	bsdinstall zfsboot || error "ZFS setup failed"
+	mount_started=yes
 	bsdinstall mount || error "Failed to mount filesystem"
 	;;
 "$msg_auto_ufs")	# Guided UFS
 	bsdinstall autopart || error "Partitioning error"
+	mount_started=yes
 	bsdinstall mount || error "Failed to mount filesystem"
 	;;
 "$msg_shell")		# Shell
 	clear
 	echo "Use this shell to set up partitions for the new system. When finished, mount the system at $BSDINSTALL_CHROOT and place an fstab file for the new system at $PATH_FSTAB. Then type 'exit'. You can also enter the partition editor at any time by entering 'bsdinstall partedit'."
 	sh 2>&1
+	mount_started=yes
 	bsdinstall mount_aux || error "Failed to mount auxiliary filesystems"
 	;;
 "$msg_manual")		# Manual
@@ -451,6 +467,7 @@ case "$PARTMODE" in
 	else
 		bsdinstall partedit || error "Partitioning error"
 	fi
+	mount_started=yes
 	bsdinstall mount || error "Failed to mount filesystem"
 	;;
 *)
@@ -465,13 +482,13 @@ if [ "$PKGBASE" == yes ]; then
 else
 	if [ -n "$FETCH_DISTRIBUTIONS" ]; then
 		exec 5>&1
-		export BSDINSTALL_DISTDIR=$(`dirname $0`/fetchmissingdists 2>&1 1>&5)
-		FETCH_RESULT=$?
+		BSDINSTALL_DISTDIR=$("$(dirname "$0")/fetchmissingdists" 2>&1 1>&5) ||
+		    error "Could not fetch remote distributions"
 		exec 5>&-
-
-		[ $FETCH_RESULT -ne 0 ] && error "Could not fetch remote distributions"
 	fi
-	bsdinstall checksum || error "Distribution checksum failed"
+	if [ "$verified_media" != yes ]; then
+		bsdinstall checksum || error "Distribution checksum failed"
+	fi
 	bsdinstall distextract || error "Distribution extract failed"
 fi
 
@@ -549,7 +566,7 @@ if [ -z "$BSDINSTALL_SKIP_MANUAL" ]; then
 fi
 
 bsdinstall entropy
-bsdinstall umount
+bsdinstall umount || error "Failed to unmount the installed system"
 
 f_dprintf "Installation Completed at %s" "$( date )"
 

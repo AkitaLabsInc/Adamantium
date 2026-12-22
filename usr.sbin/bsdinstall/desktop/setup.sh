@@ -51,27 +51,19 @@ for node in /dev/dri/card*; do
 	fi
 done
 
-repo_work=
-repo_mounted=no
 repo_config=
 
 cleanup_repo()
 {
-	[ -n "$repo_work" ] || return 0
-	if [ "$repo_mounted" = yes ]; then
-		umount "$repo_work/repo" || return 1
-	fi
-	if [ -f "$repo_work/conf/desktop.conf" ]; then
-		unlink "$repo_work/conf/desktop.conf"
-	fi
-	rmdir "$repo_work/repo" "$repo_work/conf" "$repo_work"
+	rm -f "$repo_config/desktop.conf" "$repo_config/repo" && rmdir "$repo_config"
 }
 
 in_target()
 {
 	if [ "$1" = /usr/sbin/pkg ] && [ -n "$repo_config" ]; then
 		shift
-		chroot "${target:-/}" /usr/sbin/pkg -o "REPOS_DIR=$repo_config" \
+		TMPDIR="$target/tmp" "$target/usr/local/sbin/pkg-static" \
+		    --rootdir "${target:-/}" --repo-conf-dir "$repo_config" \
 		    -o REPO_AUTOUPDATE=no "$@"
 		return $?
 	fi
@@ -123,11 +115,16 @@ install_sudo()
 }
 
 # A full workstation ISO carries the original, signed Ports catalogues and
-# the package closure for both desktop profiles. Give the chroot read-only
-# access without adding an offline repository to its permanent configuration.
+# the package closure for both desktop profiles. As in pkgbase, use pkg's
+# rootdir for the target and a temporary host-side repository directory.
+# Mounting the ISO back inside ZFS inverts vnode lock order at teardown.
 repo_source=${BSDINSTALL_DESKTOP_REPOSITORY:-/usr/freebsd-desktop}
 if [ "$repo_source" != online ] && { [ -e "$repo_source" ] ||
     [ -n "${BSDINSTALL_DESKTOP_REPOSITORY:-}" ]; }; then
+	case "$repo_source" in
+	/*) ;;
+	*) fail 'offline desktop repository must be an absolute path' ;;
+	esac
 	[ -r "$repo_source/bundle.json" ] && [ -r "$repo_source/meta.conf" ] ||
 	    fail 'offline desktop package repository is unavailable'
 	if ! in_target /usr/sbin/pkg -N >/dev/null 2>&1; then
@@ -137,16 +134,15 @@ if [ "$repo_source" != online ] && { [ -e "$repo_source" ] ||
 		offline_firmware_available && offline_firmware_bootstrap "${target:-/}" ||
 		    fail 'offline package installer could not be initialized'
 	fi
-	repo_work=$(mktemp -d "$target/var/tmp/desktop-ports.XXXXXXXX")
+	[ -x "$target/usr/local/sbin/pkg-static" ] || fail 'pkg-static is unavailable'
+	repo_config=$(mktemp -d "/tmp/desktop-ports.XXXXXXXX")
 	trap 'cleanup_repo || { echo "Unable to remove temporary desktop repository" >&2; exit 1; }' EXIT
 	trap 'exit 1' HUP INT TERM
-	mkdir "$repo_work/repo" "$repo_work/conf"
-	mount -t nullfs -o ro "$repo_source" "$repo_work/repo"
-	repo_mounted=yes
-	repo_config="${repo_work#"$target"}/conf"
-	cat > "$repo_work/conf/desktop.conf" <<EOF
+	# Keep user-specified paths out of the repository configuration syntax.
+	ln -s "$repo_source" "$repo_config/repo"
+	cat > "$repo_config/desktop.conf" <<EOF
 FreeBSD-desktop: {
-    url: "file://${repo_work#"$target"}/repo",
+    url: "file://$repo_config/repo",
     enabled: yes,
     mirror_type: "none",
     signature_type: "fingerprints",

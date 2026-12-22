@@ -3,6 +3,7 @@
 
 import importlib.util
 import hashlib
+import io
 import json
 from pathlib import Path
 import tarfile
@@ -85,6 +86,36 @@ class ReleasePackages(unittest.TestCase):
             with patch.object(verify, "EXPECTED", {"base.txz": (command,)}):
                 with self.assertRaisesRegex(ValueError, "not an executable installer"):
                     verify.verify_distsets(root)
+
+    def test_installer_library_required_and_matches_live_source(self):
+        key = "usr/libexec/bsdinstall/zfsboot.subr"
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(verify, "EXPECTED", {"base.txz": (key,)}):
+            root = Path(folder)
+            archive_path = root / "base.txz"
+            source = root / verify.INSTALLER[key]
+            live = root / "live" / key
+            for path in (source, live):
+                path.parent.mkdir(parents=True)
+                path.write_bytes(b"lib")
+            for present in (False, True):
+                with tarfile.open(archive_path, "w:xz") as archive:
+                    if present:
+                        member = tarfile.TarInfo(key)
+                        member.size, member.mode = 3, 0o444
+                        archive.addfile(member, io.BytesIO(b"lib"))
+                (root / "MANIFEST").write_text(
+                    f"base.txz {verify.digest(archive_path)} {int(present)}\n")
+                if not present:
+                    with self.assertRaisesRegex(ValueError, "is missing"):
+                        verify.verify_distsets(root)
+            verify.verify_distsets(root, root, live=root / "live")
+            live.write_bytes(b"stale")
+            with self.assertRaisesRegex(ValueError, "Live installer mismatch"):
+                verify.verify_distsets(root, root, live=root / "live")
+            source.write_bytes(b"new")
+            with self.assertRaisesRegex(ValueError, "Installer source mismatch"):
+                verify.verify_distsets(root, root)
 
     def test_offline_catalogue_staging_rejects_invalid_payload(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -35,6 +35,7 @@ f_include $BSDCFG_SHARE/device.subr
 f_include $BSDCFG_SHARE/dialog.subr
 f_include $BSDCFG_SHARE/password/password.subr
 f_include $BSDCFG_SHARE/variable.subr
+. "$(dirname "$0")/zfsboot.subr" || exit 1
 
 ############################################################ CONFIGURATION
 
@@ -197,7 +198,6 @@ ECHO_APPEND='echo "%s" >> "%s"'
 ECHO_OVERWRITE='echo "%s" > "%s"'
 GELI_ATTACH='geli attach -j - -k "%s" "%s"'
 GELI_ATTACH_NOKEY='geli attach -j - "%s"'
-GELI_DETACH_F='geli detach -f "%s"'
 GELI_PASSWORD_INIT='geli init -b -B "%s" -e %s -J - -K "%s" -l 256 -s 4096 "%s"'
 GELI_PASSWORD_GELIBOOT_INIT='geli init -bg -e %s -J - -l 256 -s 4096 "%s"'
 GPART_ADD_ALIGN='gpart add %s -t %s "%s"'
@@ -229,9 +229,6 @@ ZFS_MOUNT='zfs mount "%s"'
 ZFS_SET='zfs set "%s" "%s"'
 ZFS_UNMOUNT='zfs unmount "%s"'
 ZPOOL_CREATE_WITH_OPTIONS='zpool create %s "%s" %s %s'
-ZPOOL_DESTROY='zpool destroy "%s"'
-ZPOOL_EXPORT='zpool export "%s"'
-ZPOOL_EXPORT_F='zpool export -f "%s"'
 ZPOOL_IMPORT_WITH_OPTIONS='zpool import %s "%s"'
 ZPOOL_LABELCLEAR_F='zpool labelclear -f "%s"'
 ZPOOL_SET='zpool set %s "%s"'
@@ -275,7 +272,7 @@ msg_last_chance_are_you_sure_color='\\ZrLast Chance!\\ZR Are you \\Z1sure\\Zn yo
 msg_mirror_desc="Mirror - n-Way Mirroring"
 msg_mirror_help="[2+ Disks] Mirroring provides the best performance, but the least storage"
 msg_missing_disk_arguments="missing disk arguments"
-msg_missing_one_or_more_scripted_disks="Missing one or more scripted disks!"
+msg_missing_one_or_more_scripted_disks="One or more selected disks are missing, repeated or in use."
 msg_no="NO"
 msg_no_disks_present_to_configure="No disk(s) present to configure"
 msg_no_disks_selected="No disks selected."
@@ -482,6 +479,29 @@ dialog_last_chance()
 		--yesno "$prompt" $height $width
 }
 
+# Query the provider by name so this also works for md and RAID devices.
+# Treat an unsuccessful query or an unknown access mode as unavailable.
+disk_available()
+{
+	local info
+	info=$(geom -p "$1" 2>/dev/null) || return 1
+	printf '%s\n' "$info" | awk -v name="$1" '
+	    /^Consumers:/ { exit }
+	    $2 == "Name:" { selected = ($3 == name) }
+	    selected && $1 == "Mode:" { idle = ($2 == "r0w0e0"); exit }
+	    END { exit !idle }'
+}
+
+layout_error()
+{
+	if f_interactive; then
+		f_show_err "$@"
+	else
+		printf "$@" >&2
+		printf '\n' >&2
+	fi
+}
+
 # dialog_menu_layout
 #
 # Configure Virtual Device type and disks to use for the ZFS boot pool. User
@@ -512,7 +532,7 @@ dialog_menu_layout()
 	*)
 		f_dprintf "%s: Invalid virtual device type \`%s'" \
 			  $funcname "$ZFSBOOT_VDEV_TYPE"
-		f_show_err "$msg_invalid_virtual_device_type" \
+		layout_error "$msg_invalid_virtual_device_type" \
 			   "$ZFSBOOT_VDEV_TYPE"
 		f_interactive || return $FAILURE
 	esac
@@ -542,8 +562,7 @@ dialog_menu_layout()
 	local avail_disks=
 	for disk in $disks; do
 		debug= $disk get name name
-		geom disk list $name | awk '$1 == "Mode:" && $2 != "r0w0e0" { exit 1 }'
-		[ $? -eq 0 ] && avail_disks="$avail_disks $disk"
+		disk_available "$name" && avail_disks="$avail_disks $disk"
 	done
 	disks="${avail_disks# }"
 
@@ -559,7 +578,7 @@ dialog_menu_layout()
 
 	if [ ! "$disks" ]; then
 		f_dprintf "No disk(s) present to configure"
-		f_show_err "$msg_no_disks_present_to_configure"
+		layout_error "$msg_no_disks_present_to_configure"
 		return $FAILURE
 	fi
 
@@ -615,23 +634,30 @@ dialog_menu_layout()
 		#
 		valid_disks= all_valid=${ZFSBOOT_DISKS:+1} # optimism
 		for disk in $ZFSBOOT_DISKS; do
+			case " $valid_disks " in
+			*" $disk "*) all_valid=; continue ;;
+			esac
 			if debug= f_device_find -1 \
-				$disk $DEVICE_TYPE_DISK device
+				"$disk" $DEVICE_TYPE_DISK device
 			then
-				valid_disks="$valid_disks $disk"
-				continue
+				case " $avail_disks " in
+				*" $device "*)
+					valid_disks="$valid_disks $disk"
+					continue
+					;;
+				esac
 			fi
-			f_dprintf "$funcname: \`%s' is not a real disk" "$disk"
+			f_dprintf "$funcname: \`%s' is missing or in use" "$disk"
 			all_valid=
 		done
 		if [ ! "$all_valid" ]; then
 			if [ "$ZFSBOOT_DISKS" ]; then
-				f_show_err \
+				layout_error \
 				    "$msg_missing_one_or_more_scripted_disks"
 			else
 				f_dprintf "No disks selected."
 				f_interactive ||
-					f_show_err "$msg_no_disks_selected"
+					layout_error "$msg_no_disks_selected"
 			fi
 			f_interactive || return $FAILURE
 		fi
@@ -642,7 +668,13 @@ dialog_menu_layout()
 		#
 		if ! f_interactive || [ ! "$ZFSBOOT_CONFIRM_LAYOUT" ]; then
 			f_count ndisks $ZFSBOOT_DISKS
-			[ $ndisks -ge $want_disks ] && break # to success
+			if [ $ndisks -ge $want_disks ]; then
+				if [ "$ZFSBOOT_VDEV_TYPE" = raid10 ] && [ $(( ndisks % 2 )) -ne 0 ]; then
+					layout_error "$msg_odd_disk_selected" "$ndisks"
+					return $FAILURE
+				fi
+				break
+			fi
 
 			# Not enough disks selected
 			f_dprintf "$funcname: %s: %s (%u < %u minimum)" \
@@ -808,14 +840,7 @@ zfs_create_diskpart()
 	# NOTE: `-F' required to destroy if partitions still exist.
 	# NOTE: Failure is ok here, blank disk will have nothing to destroy.
 	#
-	f_dprintf "$funcname: Exporting ZFS pools..."
-	zpool list -Ho name | while read z_name; do
-		f_eval_catch -d $funcname zpool "$ZPOOL_EXPORT_F" $z_name
-	done
-	f_dprintf "$funcname: Detaching all GELI providers..."
-	geli status | tail -n +2 | while read g_name g_status g_component; do
-		f_eval_catch -d $funcname geli "$GELI_DETACH_F" $g_name
-	done
+	disk_available "$disk" || return $FAILURE
 	f_dprintf "$funcname: Destroying all data/layouts on \`%s'..." "$disk"
 	f_eval_catch -d $funcname gpart "$GPART_DESTROY_F" $disk
 	f_eval_catch -d $funcname graid "$GRAID_DELETE" $disk
@@ -896,14 +921,17 @@ zfs_create_diskpart()
 			f_eval_catch $funcname newfs_msdos "$NEWFS_ESP"\
 			             "$efibootpart" \
 			             || return $FAILURE
-			if [ $index -eq 0 ]; then
+			# The first selected disk owns the primary ESP even if a
+			# label on another disk forced us to advance the GPT index.
+			if [ "$2" -eq 0 ]; then
 				f_eval_catch $funcname printf "$PRINTF_FSTAB" \
 					$efibootpart /boot/efi msdosfs \
 					rw 2 2 "$BSDINSTALL_TMPETC/fstab" \
 					|| return $FAILURE
 			else
 				# Record the extra ones
-				echo "${efibootpart}" >> ${TMPDIR:-"/tmp"}/bsdinstall-esps
+				echo "$efibootpart" >> "$BSDINSTALL_TMPETC/.esps" ||
+				    return $FAILURE
 			fi
 		fi
 
@@ -959,12 +987,6 @@ zfs_create_diskpart()
 			# Pedantically nuke any old labels
 			f_eval_catch -d $funcname zpool "$ZPOOL_LABELCLEAR_F" \
 			                /dev/$disk$bootpart
-			if [ "$ZFSBOOT_GELI_ENCRYPTION" ]; then
-				# Pedantically detach targetpart for later
-				f_eval_catch -d $funcname geli \
-				                "$GELI_DETACH_F" \
-				                /dev/$disk$targetpart
-			fi
 		fi
 
 		#
@@ -1088,13 +1110,13 @@ zfs_create_boot()
 	if ! f_expand_number "$ZFSBOOT_SWAP_SIZE" swapsize; then
 		f_dprintf "$funcname: Invalid swap size \`%s'" \
 		          "$ZFSBOOT_SWAP_SIZE"
-		f_show_err "$msg_invalid_swap_size" "$ZFSBOOT_SWAP_SIZE"
+		layout_error "$msg_invalid_swap_size" "$ZFSBOOT_SWAP_SIZE"
 		return $FAILURE
 	fi
 	if ! f_expand_number "$ZFSBOOT_BOOT_POOL_SIZE" bootsize; then
 		f_dprintf "$funcname: Invalid boot pool size \`%s'" \
 		          "$ZFSBOOT_BOOT_POOL_SIZE"
-		f_show_err "$msg_invalid_boot_pool_size" \
+		layout_error "$msg_invalid_boot_pool_size" \
 		           "$ZFSBOOT_BOOT_POOL_SIZE"
 		return $FAILURE
 	fi
@@ -1102,8 +1124,9 @@ zfs_create_boot()
 		if ! f_expand_number "$ZFSBOOT_POOL_SIZE" poolsize; then
 			f_dprintf "$funcname: Invalid pool size \`%s'" \
 				  "$ZFSBOOT_POOL_SIZE"
-			f_show_err "$msg_invalid_pool_size" \
+			layout_error "$msg_invalid_pool_size" \
 				   "$ZFSBOOT_POOL_SIZE"
+			return $FAILURE
 		fi
 		f_dprintf "$funcname: ZFSBOOT_POOL_SIZE=[%s] poolsize=[%s]" \
 			  "$ZFSBOOT_POOL_SIZE" "$poolsize"
@@ -1113,15 +1136,47 @@ zfs_create_boot()
 	f_dprintf "$funcname: ZFSBOOT_BOOT_POOL_SIZE=[%s] bootsize=[%s]" \
 	          "$ZFSBOOT_BOOT_POOL_SIZE" "$bootsize"
 
-	#
-	# Destroy the pool in-case this is our second time 'round (case of
-	# failure and installer presented ``Retry'' option to come back).
-	#
-	# NB: If we don't destroy the pool, later gpart(8) destroy commands
-	# that try to clear existing partitions (see zfs_create_diskpart())
-	# will fail with a `Device Busy' error, leading to `GEOM exists'.
-	#
-	f_eval_catch -d $funcname zpool "$ZPOOL_DESTROY" "$zroot_name"
+	# A matching name is never evidence that a pool belongs to this
+	# installation. Check both names and all disks before the first write.
+	local pools pool mounts
+	pools=$(zpool list -H -o name) || return $FAILURE
+	if [ "$ZFSBOOT_BOOT_POOL" ] && [ "$zroot_name" = "$ZFSBOOT_BOOT_POOL_NAME" ]; then
+		layout_error 'Choose different names for the root and boot pools.'
+		return $FAILURE
+	fi
+	for pool in "$zroot_name" ${ZFSBOOT_BOOT_POOL:+"$ZFSBOOT_BOOT_POOL_NAME"}; do
+		# Match pool_namecheck() and the reserved vdev names in libzfs.
+		case "$pool" in
+		[!a-zA-Z]*|*[!a-zA-Z0-9_.:-]*|''|mirror*|raidz*|draid*|spare*|log|anymirror*|anyraid)
+			layout_error 'Invalid ZFS pool name: %s' "$pool"
+			return $FAILURE ;;
+		esac
+		if [ "${#pool}" -ge 240 ]; then
+			layout_error 'ZFS pool name is too long.'
+			return $FAILURE
+		fi
+		if printf '%s\n' "$pools" | grep -Fxq "$pool"; then
+			layout_error 'Pool %s is already imported. Choose another pool name.' "$pool"
+			return $FAILURE
+		fi
+	done
+	for disk in $disks; do
+		if ! disk_available "$disk"; then
+			layout_error 'Disk %s is unavailable or in use.' "$disk"
+			return $FAILURE
+		fi
+	done
+	mounts=$(mount -p) || return $FAILURE
+	if printf '%s\n' "$mounts" | awk -v dir="$BSDINSTALL_CHROOT" \
+	    '$2 == dir || index($2, dir "/") == 1 { found=1 } END { exit !found }'; then
+		layout_error 'The installation directory %s is already in use.' "$BSDINSTALL_CHROOT"
+		return $FAILURE
+	fi
+	if [ "$ZFSBOOT_SWAP_MIRROR" ] && [ "$swapsize" -gt 0 ] && [ -e /dev/mirror/swap ]; then
+		layout_error 'The swap mirror already exists.'
+		return $FAILURE
+	fi
+	: > "$BSDINSTALL_TMPETC/.esps" || return $FAILURE
 
 	#
 	# Prepare the disks and build pool device list(s)
@@ -1165,9 +1220,9 @@ zfs_create_boot()
 			f_dprintf "$funcname: For encrypted root disk..."
 
 		# Create parent directory for boot pool
-		f_eval_catch -d $funcname umount "$UMOUNT" "$BSDINSTALL_CHROOT"
 		f_eval_catch $funcname mount "$MOUNT_TYPE" tmpfs none \
 		             $BSDINSTALL_CHROOT || return $FAILURE
+		boot_tmpfs=1
 
 		# Create mirror across the boot partition on all disks
 		local nvdevs
@@ -1182,6 +1237,7 @@ zfs_create_boot()
 		             "$bootpool_options" "$bootpool_name" \
 		             "$bootpool_vdevtype" "$boot_vdevs" ||
 		             return $FAILURE
+		zfsboot_record_pool boot "$bootpool_name" || return $FAILURE
 
 		f_eval_catch $funcname mkdir "$MKDIR_P" "$bootpool/boot" ||
 		             return $FAILURE
@@ -1226,7 +1282,6 @@ zfs_create_boot()
 					AES-XTS "$bootpool/$zroot_key" \
 					$disk$targetpart
 				then
-					f_interactive || f_die
 					unset pw_password # Sensitive info
 					return $FAILURE
 				fi
@@ -1234,7 +1289,6 @@ zfs_create_boot()
 					$funcname geli "$GELI_ATTACH" \
 					"$bootpool/$zroot_key" $disk$targetpart
 				then
-					f_interactive || f_die
 					unset pw_password # Sensitive info
 					return $FAILURE
 				fi
@@ -1246,7 +1300,6 @@ zfs_create_boot()
 					"$GELI_PASSWORD_GELIBOOT_INIT" \
 					AES-XTS $disk$targetpart
 				then
-					f_interactive || f_die
 					unset pw_password # Sensitive info
 					return $FAILURE
 				fi
@@ -1254,11 +1307,11 @@ zfs_create_boot()
 					$funcname geli "$GELI_ATTACH_NOKEY" \
 					$disk$targetpart
 				then
-					f_interactive || f_die
 					unset pw_password # Sensitive info
 					return $FAILURE
 				fi
 			fi
+			attached_geli="$attached_geli $disk$targetpart"
 		done
 		unset pw_password # Sensitive info
 	fi
@@ -1268,7 +1321,9 @@ zfs_create_boot()
 		f_eval_catch $funcname zfs "$ZFS_UNMOUNT" "$bootpool_name" ||
 			return $FAILURE
 		# tmpfs
-		f_eval_catch -d $funcname umount "$UMOUNT" "$BSDINSTALL_CHROOT"
+		f_eval_catch $funcname umount "$UMOUNT" "$BSDINSTALL_CHROOT" ||
+			return $FAILURE
+		boot_tmpfs=
 	fi
 
 	#
@@ -1305,6 +1360,7 @@ zfs_create_boot()
 			"$zroot_name" "$zroot_vdevtype" "$zroot_vdevs" ||
 			return $FAILURE
 	fi
+	zfsboot_record_pool root "$zroot_name" || return $FAILURE
 
 	#
 	# Create ZFS dataset layout within the new root pool
@@ -1329,7 +1385,7 @@ zfs_create_boot()
 		f_eval_catch $funcname zfs "$ZFS_CREATE_WITH_OPTIONS" \
 		             "${options:+-o $options}" "$zroot_name$dataset" ||
 		             return $FAILURE
-	done
+	done || return $FAILURE
 
 	#
 	# Set a mountpoint for the root of the pool so newly created datasets
@@ -1541,7 +1597,10 @@ f_dprintf "BSDINSTALL_CHROOT=[%s]" "$BSDINSTALL_CHROOT"
 f_dprintf "BSDINSTALL_TMPETC=[%s]" "$BSDINSTALL_TMPETC"
 f_dprintf "FSTAB_FMT=[%s]" "$FSTAB_FMT"
 
-pools=$(zpool import | awk '$1 == "pool:" { print $2}')
+pools=
+if f_interactive; then
+	pools=$(zpool import | awk '$1 == "pool:" { print $2}')
+fi
 for pool in ${pools}; do
 	f_dprintf "Checking ${pool} against ${ZFSBOOT_POOL_NAME}"
 	if [ "${pool}" = "${ZFSBOOT_POOL_NAME}" ]; then
@@ -1599,14 +1658,18 @@ while :; do
 		# Make sure they gave us a name for the pool
 		if [ ! "$ZFSBOOT_POOL_NAME" ]; then
 			f_dprintf "Pool name cannot be empty."
-			f_show_err "$msg_pool_name_cannot_be_empty"
+			layout_error "$msg_pool_name_cannot_be_empty"
+			f_interactive || exit $FAILURE
 			continue
 		fi
 
 		# Validate vdev type against number of disks selected/scripted
 		# (also validates that ZFSBOOT_DISKS are real [probed] disks)
 		# NB: dialog_menu_layout supports running non-interactively
-		dialog_menu_layout || continue
+		if ! dialog_menu_layout; then
+			f_interactive || exit $FAILURE
+			continue
+		fi
 
 		# Make sure each disk will have room for ZFS
 		if f_expand_number "$ZFSBOOT_SWAP_SIZE" swapsize &&
@@ -1635,10 +1698,11 @@ while :; do
 				          "minsize=[$minsize]"
 				f_dprintf "These disks are too small: %s" \
 				          "$teeny_disks"
-				f_show_err "$msg_these_disks_are_too_small" \
+				layout_error "$msg_these_disks_are_too_small" \
 				           "$ZFSBOOT_SWAP_SIZE" \
 				           "$ZFSBOOT_BOOT_POOL_SIZE" \
 				           "$teeny_disks"
+				f_interactive || exit $FAILURE
 				continue
 			fi
 		fi
@@ -1659,11 +1723,22 @@ while :; do
 		# Blank the vdev type for the default layout
 		[ "$vdev_type" = "stripe" ] && vdev_type=
 
-		zfs_create_boot "$ZFSBOOT_POOL_NAME" \
-		                "$vdev_type" $ZFSBOOT_DISKS || continue
-
-		# To be reused by bootconfig
-		echo "$ZFSBOOT_DISKS" > ${TMPDIR:-"/tmp"}/bsdinstall-zfsboot
+		attached_geli= boot_tmpfs=
+		if [ -e "$BSDINSTALL_TMPETC/.zfs-root" ] || [ -e "$BSDINSTALL_TMPETC/.zfs-boot" ]; then
+			layout_error 'An earlier installation still owns ZFS pools. Run bsdinstall umount first.'
+			exit $FAILURE
+		fi
+		if ! zfs_create_boot "$ZFSBOOT_POOL_NAME" "$vdev_type" $ZFSBOOT_DISKS; then
+			zfsboot_export_pools || exit $FAILURE
+			for provider in $attached_geli; do
+				geli detach "$provider" || exit $FAILURE
+			done
+			if [ "$boot_tmpfs" ]; then
+				umount "$BSDINSTALL_CHROOT" || exit $FAILURE
+			fi
+			f_interactive || exit $FAILURE
+			continue
+		fi
 
 		break # to success
 		;;

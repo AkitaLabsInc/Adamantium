@@ -110,8 +110,13 @@ touch /root/workstation-iso-test
 set -eu
 test -f /root/workstation-iso-test
 printf '%s\\n' {shlex.quote(password_hash)} | pw usermod root -H 0
-printf '%s\\n' {shlex.quote(password_hash)} | pw useradd -n {USER} \\
-    -d {HOME_DIR} -m -s /bin/sh -G wheel,video,audio,dialer -H 0
+if pw usershow {USER} >/dev/null 2>&1; then
+    printf '%s\\n' {shlex.quote(password_hash)} | pw usermod {USER} -H 0
+    rm -f {HOME_DIR}/desktop-profile.log
+else
+    printf '%s\\n' {shlex.quote(password_hash)} | pw useradd -n {USER} \\
+        -d {HOME_DIR} -m -s /bin/sh -G wheel,video,audio,dialer -H 0
+fi
 # Use a fixed serial terminal size on the disposable root account.
 printf '%s\\n' 'PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin' \\
     'export PATH' 'stty rows 25 cols 80' 'PS1="# "' > /root/.profile
@@ -212,6 +217,49 @@ def keys(reader, symbols):
         time.sleep(0.04)
 
 
+def prepare_other_disks(c):
+    c.command("printf '%s\\n' 'export nonInteractive=YES' 'DISTRIBUTIONS=missing.txz' "
+              "'export ZFSBOOT_DISKS=vtbd0' >/tmp/missing.conf")
+    c.command("timeout 45 env BSDINSTALL_LOG=/tmp/missing.log bsdinstall script "
+              "/tmp/missing.conf </dev/null >/tmp/missing.out 2>&1; "
+              "test $? -eq 1 && grep -F 'Workstation media verification failed' "
+              "/tmp/missing.log /tmp/missing.out && ! gpart show vtbd0")
+    c.command("timeout 45 env nonInteractive=YES ZFSBOOT_DISKS='vtbd0 vtbd0' "
+              "BSDINSTALL_LOG=/tmp/duplicate.log bsdinstall zfsboot "
+              "</dev/null >/tmp/duplicate.out 2>&1; test $? -eq 1 && "
+              "grep -F 'missing, repeated or in use' /tmp/duplicate.log && ! gpart show vtbd0")
+    # Exercise multi-disk installation inside the disposable VM. Keep a
+    # mounted pool, an encrypted provider and a conflicting GPT label.
+    c.command("disk=$(mdconfig -a -t swap -s 192m) && mkdir /tmp/owner && "
+              "zpool create -R /tmp/owner keeper $disk && touch /tmp/owner/keeper/marker && "
+              "zpool get -H -o value guid keeper >/tmp/keeper.guid")
+    c.command("disk=$(mdconfig -a -t swap -s 64m) && geli onetime $disk && "
+              "echo $disk >/tmp/crypt && test -c /dev/$disk.eli")
+    c.command("disk=$(mdconfig -a -t swap -s 64m) && gpart create -s gpt $disk && "
+              "gpart add -t efi -l efiboot0 -s 32m $disk && "
+              "sha256 -q /dev/gpt/efiboot0 >/tmp/other-esp.sha256 && "
+              "echo /dev/gpt/efiboot0 >/tmp/bsdinstall-esps")
+    c.command("timeout 45 env nonInteractive=YES ZFSBOOT_DISKS=vtbd0 "
+              "ZFSBOOT_POOL_NAME=keeper BSDINSTALL_LOG=/tmp/conflict.log "
+              "bsdinstall zfsboot </dev/null >/tmp/conflict.out 2>&1; "
+              "test $? -eq 1 && grep -F 'already imported' /tmp/conflict.log && "
+              "test -f /tmp/owner/keeper/marker && ! gpart show vtbd0")
+    print("Missing distribution, repeated disk and imported pool rejected before partitioning",
+          flush=True)
+
+
+def check_other_disks(c):
+    c.command('test "$(zpool get -H -o value guid keeper)" = "$(cat /tmp/keeper.guid)" && '
+              'test -f /tmp/owner/keeper/marker && test -c /dev/$(cat /tmp/crypt).eli && '
+              'test "$(sha256 -q /dev/gpt/efiboot0)" = "$(cat /tmp/other-esp.sha256)" && '
+              '! zpool list -H zroot')
+    c.command("grep -E '^/dev/gpt/efiboot1[[:space:]]+/boot/efi[[:space:]]' "
+              "/tmp/bsdinstall_etc/fstab && mount -t msdosfs /dev/gpt/efiboot1 /mnt && "
+              "test -s /mnt/efi/boot/bootx64.efi && test -s /mnt/efi/freebsd/loader.efi && "
+              "umount /mnt && zpool export keeper && geli detach $(cat /tmp/crypt)")
+    print("Unrelated pool, GELI and ESP preserved, primary EFI loaders installed", flush=True)
+
+
 def check_login(args, disk, password):
     with machine(args, disk) as c:
         c.command("mount -uw / && test -f /root/workstation-iso-test")
@@ -278,8 +326,12 @@ def check_login(args, disk, password):
         finally:
             reader.stop()
             reader.join(timeout=10)
-        c.command(f"printf '%s\\n' {shlex.quote(password)} | su - {USER} -c "
-                  "'sudo -S /usr/bin/id -u' | grep -x 0")
+        # Supply the password with echo off, never in a logged shell command.
+        c.send(f"su - {USER} -c 'sudo -k -p %p-authenticate: /usr/bin/id -u'")
+        c.expect(rb"desktoptest-authenticate:")
+        c.send(password)
+        c.expect(rb"\r?\n0\r?\n")
+        c.expect(rb"# ")
         print("Password-authenticated Plasma session, audio, sudo and VM D-Bus passed", flush=True)
 
 
@@ -309,13 +361,16 @@ def main():
     else:
         subprocess.run(["qemu-img", "create", "-f", "qcow2", disk, "48G"], check=True)
         with machine(args, disk, True) as c:
-            c.command("mkdir /tmp/profile && "
-                      "mount -t cd9660 /dev/iso9660/DESKTOP_PROFILE_TEST /tmp/profile && "
-                      "cp /tmp/profile/install.conf /tmp/install.conf && umount /tmp/profile")
+            if args.filesystem == "zfs":
+                prepare_other_disks(c)
+            c.command("mount -t cd9660 /dev/iso9660/DESKTOP_PROFILE_TEST /mnt && "
+                      "cp /mnt/install.conf /tmp/install.conf && umount /mnt")
             c.command("BSDINSTALL_LOG=/tmp/desktop-install.log bsdinstall script "
                       "/tmp/install.conf </dev/null >/tmp/profile.log 2>&1 || "
                       "{ tail -100 /tmp/profile.log; exit 1; }", 3600)
             c.command("tail -20 /tmp/profile.log")
+            if args.filesystem == "zfs":
+                check_other_disks(c)
         print("Full desktop profile was installed", flush=True)
     check_login(args, disk, password)
 

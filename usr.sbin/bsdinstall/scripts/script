@@ -61,8 +61,9 @@ msg_installation_error="Installation Error!"
 
 error()
 {
-	local file altroot
+	local file
 	trap - EXIT
+	[ -z "$1" ] || printf '%s\n' "$1" >&2
 	f_getvar "$VAR_DEBUG_FILE#+" file || file=
 	if [ -n "$file" ] && [ -r "$file" ]; then
 		if [ -t 0 ] && f_interactive; then
@@ -74,14 +75,8 @@ error()
 		fi
 	fi
 
-	if [ -f "$PATH_FSTAB" ]; then
+	if [ "$mount_started" = yes ]; then
 		bsdinstall umount || :
-		if [ "$ZFSBOOT_DISKS" ]; then
-			altroot=$(zpool get -H -o value altroot "$ZFSBOOT_POOL_NAME" 2>/dev/null) || altroot=
-			if [ "$altroot" = "$BSDINSTALL_CHROOT" ]; then
-				zpool export "$ZFSBOOT_POOL_NAME" || :
-			fi
-		fi
 	fi
 
 	exit 1
@@ -90,14 +85,18 @@ error()
 ############################################################ MAIN
 
 set -e
+mount_started=no
 trap error EXIT
 
 SCRIPT="$1"
 shift
 
 f_dprintf "Began Installation at %s" "$( date )"
-rm -rf $BSDINSTALL_TMPETC
-mkdir $BSDINSTALL_TMPETC
+if [ -e "$BSDINSTALL_TMPETC/.zfs-root" ] || [ -e "$BSDINSTALL_TMPETC/.zfs-boot" ]; then
+	error "An earlier installation still owns ZFS pools. Run bsdinstall umount first."
+fi
+rm -rf "$BSDINSTALL_TMPETC"
+mkdir "$BSDINSTALL_TMPETC"
 rm -f $TMPDIR/bsdinstall-installscript-setup
 
 # split script into preamble and setup script at first shebang
@@ -135,6 +134,19 @@ if [ "$BSDINSTALL_LOG" != "${debugFile#+}" ]; then
 	f_dprintf "Began Installation at %s" "$( date )"
 fi
 
+# Reject contradictory instructions before modifying the selected disk.
+if [ -n "$COMPONENTS" ] && [ -n "$DISTRIBUTIONS" ]; then
+	error "Cannot set both COMPONENTS and DISTRIBUTIONS"
+fi
+
+# Check the read-only workstation sets before touching the selected disk.
+verified_media=no
+if [ -r /usr/freebsd-desktop/bundle.json ] && [ -z "$COMPONENTS" ] &&
+    [ "$BSDINSTALL_DISTDIR" = /usr/freebsd-dist ] && [ -z "$BSDINSTALL_DISTSITE" ]; then
+	bsdinstall checksum --strict || error "Workstation media verification failed"
+	verified_media=yes
+fi
+
 # Make partitions
 rm -f $PATH_FSTAB
 touch $PATH_FSTAB
@@ -143,25 +155,23 @@ if [ "$ZFSBOOT_DISKS" ]; then
 else
 	bsdinstall scriptedpart "$PARTITIONS"
 fi
+mount_started=yes
 bsdinstall mount
 
-if [ -n "$COMPONENTS" -a -n "$DISTRIBUTIONS" ]; then
-	error "Cannot set both COMPONENTS and DISTRIBUTIONS"
-elif [ -z "$DISTRIBUTIONS" ]; then
+if [ -z "$DISTRIBUTIONS" ]; then
 	# If COMPONENTS is set, or neither is, install with pkgbase
 	bsdinstall pkgbase --non-interactive
 else
 	# Otherwise, unpack distsets
 
-	# Fetch missing distribution files, if any
-	exec 5>&1
-	export BSDINSTALL_DISTDIR=$(`dirname $0`/fetchmissingdists 2>&1 1>&5)
-	FETCH_RESULT=$?
-	exec 5>&-
-
-	[ $FETCH_RESULT -ne 0 ] && error "Could not fetch remote distributions"
-
-	bsdinstall checksum
+	if [ "$verified_media" != yes ]; then
+		# Fetch missing distribution files, if any
+		exec 5>&1
+		BSDINSTALL_DISTDIR=$("$(dirname "$0")/fetchmissingdists" 2>&1 1>&5) ||
+		    error "Could not fetch remote distributions"
+		exec 5>&-
+		bsdinstall checksum
+	fi
 	if [ -t 0 ]; then
 		# If install is a tty, use distextract as normal
 		bsdinstall distextract
@@ -241,9 +251,7 @@ fi
 
 bsdinstall entropy
 bsdinstall umount
-if [ "$ZFSBOOT_DISKS" ]; then
-	zpool export $ZFSBOOT_POOL_NAME
-fi
+mount_started=no
 
 f_dprintf "Installation Completed at %s" "$( date )"
 

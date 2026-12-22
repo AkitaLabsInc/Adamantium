@@ -126,10 +126,20 @@ services. Physical acceptance is still required before a beta release.
   exposed real OSS playback and capture nodes, persisted the VM panel
   widget and passed password-authenticated sudo. The separate fresh UFS
   installation passed the nested CachyOS kernel, network and balloon tests.
-- [ ] Investigate the WITNESS isofs/ZFS vnode lock order reversal observed
-  while installing the signed offline desktop profile on ZFS. The preflight
-  and final R9 installations completed successfully. Preserve the diagnostic
-  kernel checks during investigation and repeat installation and unmount tests.
+- [x] Withdraw R9 after reproducing unrelated pool replacement, forced GELI
+  detach and a missing primary ESP with a conflicting GPT label. Reject
+  collisions and busy disks before partitioning. Track the created pool
+  GUID and alternate root and fail on an EFI loader copy or mount error.
+- [x] Verify selected local workstation sets before partitioning. Exercise
+  missing, corrupt and duplicate manifest entries, a failed dataset creation
+  and a retry in a disposable FreeBSD guest. Check the live installer, base
+  archive and corresponding sources in the release verifier.
+- [x] Remove the nested ISO mount that triggered the WITNESS isofs/ZFS
+  lock order reversal. Exercise signed, offline package installation with
+  `pkg-static --rootdir` and check ZFS export with WITNESS enabled.
+- [ ] Investigate the NVIDIA kernel module's duplicate `os.rwlock_sx` lock
+  diagnostic during virtual driver loading. Repeat with a physical GPU and
+  retain WITNESS logs through driver load, display startup and recovery.
 - [x] Synchronize the current source with FreeBSD upstream main. Cross-build
   amd64 world with external Clang and the bundled toolchain disabled, plus
   GENERIC and the VMM, wireless, SDIO, USB and Bluetooth modules. Verify both
