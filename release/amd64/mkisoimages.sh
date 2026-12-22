@@ -108,8 +108,12 @@ if [ "$bootable" != "" ]; then
 	else
 		imgsize=`stat -f %z "$NAME"`
 	fi
-	$MKIMG -s gpt \
-	    --capacity $imgsize \
+	# Reserve the backup GPT's 32 table sectors and one header sector
+	# after the ISO filesystem. Round the trailer to an ISO sector.
+	trailersectors=36
+	hybridcapacity=$((imgsize + trailersectors * 512))
+	$MKIMG -s gpt -H 1 -T 1 -S 512 -P 512 \
+	    --capacity "$hybridcapacity" \
 	    -b "$BASEBITSDIR/boot/pmbr" \
 	    -p freebsd-boot:="$BASEBITSDIR/boot/isoboot" \
 	    $espparam \
@@ -117,5 +121,9 @@ if [ "$bootable" != "" ]; then
 
 	# Drop the PMBR, GPT, and boot code into the System Area of the ISO.
 	dd if=$hybridfilename of="$NAME" bs=32k count=1 conv=notrunc
+	# Preserve the backup GPT at the actual end of the hybrid image.
+	# The ISO9660 volume still ends at its original size.
+	dd if=$hybridfilename of="$NAME" bs=512 skip=$((imgsize / 512)) \
+	    seek=$((imgsize / 512)) count=$trailersectors conv=notrunc
 	rm -f $hybridfilename
 fi

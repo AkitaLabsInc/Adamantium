@@ -117,6 +117,8 @@ def main():
          "-report_system_area", "plain"], text=True, stderr=subprocess.DEVNULL)
     require("BIOS" in boot and "UEFI" in boot and "GPT" in boot,
             "ISO lacks expected BIOS, UEFI or hybrid boot metadata")
+    if not args.firmware_only:
+        require("GPT backup problems:" not in boot, "Invalid hybrid backup GPT")
     with tempfile.TemporaryDirectory(prefix="verify-desktop-") as folder:
         root = Path(folder)
         sections = ["freebsd-dist", "freebsd-firmware"]
