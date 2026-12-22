@@ -22,6 +22,7 @@ esac
 [ -x "$target/bin/sh" ] && [ -f "$target/etc/passwd" ] || fail 'target is not an installed system'
 assets=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 graphics=${2:-auto}
+graphics_request=$graphics
 case "$graphics" in
 auto|nvidia|intel|amd|radeon|none) ;;
 *) fail 'invalid graphics driver choice' ;;
@@ -42,20 +43,46 @@ if [ "$graphics" = auto ]; then
 	          if (nvidia) print "nvidia"; }')
 	graphics=${graphics:-none}
 fi
-drm_expected=yes
-if [ "$graphics" = none ]; then
-	drm_expected=no
-	for node in /dev/dri/card*; do
-		if [ -c "$node" ]; then
-			drm_expected=yes
-			break
-		fi
-	done
-fi
+drm_expected=no
+for node in /dev/dri/card*; do
+	if [ -c "$node" ]; then
+		drm_expected=yes
+		break
+	fi
+done
+
+repo_work=
+repo_mounted=no
+repo_config=
+
+cleanup_repo()
+{
+	[ -n "$repo_work" ] || return 0
+	if [ "$repo_mounted" = yes ]; then
+		umount "$repo_work/repo" || return 1
+	fi
+	if [ -f "$repo_work/conf/desktop.conf" ]; then
+		unlink "$repo_work/conf/desktop.conf"
+	fi
+	rmdir "$repo_work/repo" "$repo_work/conf" "$repo_work"
+}
 
 in_target()
 {
+	if [ "$1" = /usr/sbin/pkg ] && [ -n "$repo_config" ]; then
+		shift
+		chroot "${target:-/}" /usr/sbin/pkg -o "REPOS_DIR=$repo_config" \
+		    -o REPO_AUTOUPDATE=no "$@"
+		return $?
+	fi
 	chroot "${target:-/}" "$@"
+}
+
+packages_for()
+{
+	awk -v group="$1" -v prefix="${2:-}" '$1 == group {
+	    for (i = 2; i <= NF; i++) print prefix $i
+	}' "$assets/desktop-packages"
 }
 
 install_packages()
@@ -67,7 +94,7 @@ install_packages()
 # local policy and validate the complete sudoers configuration.
 install_sudo()
 {
-	install_packages sudo
+	install_packages sudo python3
 	in_target /etc/rc.d/ldconfig start
 	sudoers="$target/usr/local/etc/sudoers"
 	dir="$target/usr/local/etc/sudoers.d"
@@ -95,7 +122,40 @@ install_sudo()
 	fi
 }
 
-if ! in_target /usr/sbin/pkg -N >/dev/null 2>&1; then
+# A full workstation ISO carries the original, signed Ports catalogues and
+# the package closure for both desktop profiles. Give the chroot read-only
+# access without adding an offline repository to its permanent configuration.
+repo_source=${BSDINSTALL_DESKTOP_REPOSITORY:-/usr/freebsd-desktop}
+if [ "$repo_source" != online ] && { [ -e "$repo_source" ] ||
+    [ -n "${BSDINSTALL_DESKTOP_REPOSITORY:-}" ]; }; then
+	[ -r "$repo_source/bundle.json" ] && [ -r "$repo_source/meta.conf" ] ||
+	    fail 'offline desktop package repository is unavailable'
+	if ! in_target /usr/sbin/pkg -N >/dev/null 2>&1; then
+		. /usr/libexec/bsdinstall/offline-firmware.subr
+		BSDINSTALL_OFFLINE_FIRMWARE="$(dirname "$repo_source")/freebsd-firmware"
+		BSDINSTALL_PKG_STATIC="$(dirname "$repo_source")/local/sbin/pkg-static"
+		offline_firmware_available && offline_firmware_bootstrap "${target:-/}" ||
+		    fail 'offline package installer could not be initialized'
+	fi
+	repo_work=$(mktemp -d "$target/var/tmp/desktop-ports.XXXXXXXX")
+	trap 'cleanup_repo || { echo "Unable to remove temporary desktop repository" >&2; exit 1; }' EXIT
+	trap 'exit 1' HUP INT TERM
+	mkdir "$repo_work/repo" "$repo_work/conf"
+	mount -t nullfs -o ro "$repo_source" "$repo_work/repo"
+	repo_mounted=yes
+	repo_config="${repo_work#"$target"}/conf"
+	cat > "$repo_work/conf/desktop.conf" <<EOF
+FreeBSD-desktop: {
+    url: "file://${repo_work#"$target"}/repo",
+    enabled: yes,
+    mirror_type: "none",
+    signature_type: "fingerprints",
+    fingerprints: "/usr/share/keys/pkg"
+}
+EOF
+	in_target /usr/sbin/pkg update -f -r FreeBSD-desktop ||
+	    fail 'offline desktop repository signature or catalogue verification failed'
+elif ! in_target /usr/sbin/pkg -N >/dev/null 2>&1; then
 	ASSUME_ALWAYS_YES=yes in_target /usr/sbin/pkg bootstrap -y
 fi
 install_sudo
@@ -103,35 +163,108 @@ install_sudo
 # Select the current packages from the configured ports repositories.  The
 # default repository on CURRENT already tracks Latest.
 arch=$(in_target /usr/bin/uname -m)
+case "$arch" in
+amd64|aarch64)
+	# Linux userland packages validate the running kernel at install time.
+	if [ "$(sysctl -n kern.features.linux64 2>/dev/null || :)" != 1 ]; then
+		kldload linux64 || fail 'unable to load the Linux compatibility kernel module'
+	fi
+	;;
+esac
+extra_failed=0
+driver_failed=0
+graphics_packages=
+for driver in $graphics; do
+	case "$driver" in
+	nvidia)
+		if ! install_packages nvidia-drm-kmod; then
+			driver_failed=1
+			continue
+		fi
+		in_target /usr/sbin/sysrc 'kld_list+=nvidia-drm'
+		graphics_packages="$graphics_packages nvidia-drm-kmod"
+		if [ "$arch" = amd64 ]; then
+			if install_packages linux-nvidia-libs; then
+				graphics_packages="$graphics_packages linux-nvidia-libs"
+			else
+				extra_failed=1
+			fi
+		fi
+		install -d -m 0755 "$target/boot/loader.conf.d"
+		install -m 0644 "$assets/nvidia.conf" "$target/boot/loader.conf.d/desktop-nvidia.conf"
+		drm_expected=yes
+		;;
+	intel|amd|radeon)
+		if ! install_packages drm-kmod; then
+			driver_failed=1
+			continue
+		fi
+		case "$driver" in
+		intel) module=i915kms ;;
+		amd) module=amdgpu ;;
+		radeon) module=radeonkms ;;
+		esac
+		in_target /usr/sbin/sysrc "kld_list+=$module"
+		graphics_packages="$graphics_packages drm-kmod"
+		drm_expected=yes
+		;;
+	none) ;;
+	esac
+done
+if [ "$driver_failed" -ne 0 ]; then
+	[ "$graphics_request" = auto ] || fail 'requested graphics driver could not be installed'
+	echo 'Graphics driver package unavailable. Selecting a session using the remaining graphics devices.' >&2
+	extra_failed=1
+fi
 . "$assets/plasma-select.sh"
 selection=$(select_plasma "$flavor" "$session" "$drm_expected" "$arch")
 plasma=${selection%% *}
 session=${selection#* }
-set -- "$plasma-plasma" konsole dolphin sddm xorg xwayland dbus "$plasma-ksshaskpass" \
-    pipewire wireplumber pulseaudio wifimgr vulkan-loader vulkan-tools mesa-dri python3 \
-    debootstrap xauth consolekit2 polkit "$plasma-polkit-kde-agent-1" "$plasma-xdg-desktop-portal-kde"
-if [ "$session" = x11 ]; then
-	set -- "$@" "$plasma-kwin-x11"
+if [ "$plasma" = plasma6lts ]; then
+	set -- $(packages_for desktop) $(packages_for lts)
+else
+	set -- $(packages_for desktop) $(packages_for latest)
 fi
 if ! in_target /usr/sbin/pkg info -e pipewire-spa-oss >/dev/null 2>&1; then
-	set -- "$@" pipewire-spa-oss-ng
+	set -- "$@" $(packages_for oss)
 fi
 case "$arch" in
 amd64|aarch64)
-	# The Linux base package validates the running kernel at install time.
-	if [ "$(sysctl -n kern.features.linux64 2>/dev/null || :)" != 1 ]; then
-		kldload linux64 || fail 'unable to load the Linux compatibility kernel module'
-	fi
 	if ! in_target /usr/sbin/pkg info -g -e 'linux_base-*' >/dev/null 2>&1; then
-		set -- "$@" linux_base-rl9
+		set -- "$@" $(packages_for linux)
 	fi
 	;;
 esac
-install_packages "$@"
 # Use the default Python flavor from the installed interpreter.
 python_flavor=$(in_target /usr/local/bin/python3 -c \
     'import sys; print("py%d%d" % sys.version_info[:2])')
-install_packages "$python_flavor-qt6-pyqt"
+set -- "$@" sudo "$python_flavor-qt6-pyqt" $graphics_packages
+if [ -n "${BSDINSTALL_VM_BHYVE_SOURCE:-}" ] || [ -r "$assets/vm-bhyve-source.tar.gz" ]; then
+	set -- "$@" "$python_flavor-pyside6"
+fi
+if [ "$arch" = amd64 ]; then
+	set -- "$@" $(packages_for guest)
+fi
+required_packages="$*"
+extra_packages="$(packages_for extra) $(packages_for python-extra "$python_flavor-")"
+if [ "$arch" = amd64 ]; then
+	extra_packages="$extra_packages $(packages_for amd64)"
+fi
+# Resolve the complete profile in one transaction. Subsequent optional
+# package requests must retain all of the required desktop packages.
+if ! install_packages $required_packages $extra_packages; then
+	install_packages $required_packages
+	for package in $extra_packages; do
+		install_packages $required_packages "$package" || extra_failed=1
+	done
+fi
+for package in $required_packages; do
+	in_target /usr/sbin/pkg info -e "$package" >/dev/null ||
+	    fail "required desktop package $package is missing after installation"
+done
+for package in $extra_packages; do
+	in_target /usr/sbin/pkg info -e "$package" >/dev/null || extra_failed=1
+done
 in_target /usr/local/bin/python3 -c 'from PyQt6 import QtWidgets'
 
 # Build the manager from the local source bundle provided with this release.
@@ -141,7 +274,6 @@ install_vm_manager()
 	source=${BSDINSTALL_VM_BHYVE_SOURCE:-}
 	bundle="$assets/vm-bhyve-source.tar.gz"
 	[ -n "$source" ] || [ -r "$bundle" ] || exit 0
-	install_packages "$python_flavor-pyside6" || exit 1
 	in_target /usr/local/bin/python3 -c 'from PySide6 import QtWidgets' || exit 1
 	install -d -m 0755 "$target/var/tmp" || exit 1
 	staging=$(mktemp -d "$target/var/tmp/desktop-vm-bhyve.XXXXXX") || exit 1
@@ -157,7 +289,19 @@ install_vm_manager()
 	else
 		tar -C "$staging" -xf "$bundle" || exit 1
 	fi
-	in_target /usr/bin/make -C "${staging#"$target"}" install || exit 1
+	# A source-minimal installation can still use the clang installed
+	# with its Mesa/PipeWire package dependencies. Full base images ship cc.
+	if in_target /usr/bin/test -x /usr/bin/cc; then
+		in_target /usr/bin/make -C "${staging#"$target"}" install || exit 1
+	else
+		compiler=
+		for path in "$target"/usr/local/llvm*/bin/clang; do
+			[ -x "$path" ] && compiler=${path#"$target"}
+		done
+		[ -n "$compiler" ] || fail 'a native FreeBSD C compiler is needed to install vm-bhyve'
+		in_target /usr/bin/make -C "${staging#"$target"}" CC="$compiler" \
+		    LDFLAGS=-fuse-ld=lld install || exit 1
+	fi
 	existing=$(in_target /usr/sbin/sysrc -n vm_dir 2>/dev/null) || existing=
 	if [ -z "$existing" ]; then
 		dataset=$(mount -p | awk -v dir="${target:-/}" '$2 == dir && $3 == "zfs" {print $1;exit}')
@@ -181,59 +325,30 @@ install_vm_manager()
 
 install_vm_manager || fail 'vm-bhyve desktop manager installation failed'
 
-extra_failed=0
 # An installed system has no separate firmware selection step.
 if [ -z "$target" ]; then
-	in_target /usr/sbin/fwget -q pci usb || extra_failed=1
+	if [ -z "$repo_config" ]; then
+		in_target /usr/sbin/fwget -q pci usb || extra_failed=1
+	else
+		. /usr/libexec/bsdinstall/offline-firmware.subr
+		BSDINSTALL_OFFLINE_FIRMWARE="$(dirname "$repo_source")/freebsd-firmware"
+		BSDINSTALL_PKG_STATIC="$(dirname "$repo_source")/local/sbin/pkg-static"
+		firmware=$(in_target /usr/sbin/fwget -q -n pci usb) || extra_failed=1
+		for package in $firmware; do
+			in_target /usr/sbin/pkg info -e "$package" >/dev/null && continue
+			offline_firmware_install / "$package" || extra_failed=1
+		done
+	fi
 fi
-for package in e2fsprogs-core waypipe wl-clipboard xclip wireshark reticulum socat "$python_flavor-pyserial" \
-    "$python_flavor-meshcore_cli" "$python_flavor-pipx"; do
-	install_packages "$package" || extra_failed=1
-done
 case "$arch" in
 amd64)
 	# The guest owns its gaming runtime and graphics stack.
-	install_packages bhyve-firmware || extra_failed=1
-	install_packages moonlight-qt || extra_failed=1
-	install_packages virglrenderer || extra_failed=1
 	if [ -f "$target/boot/kernel/vmm.ko" ]; then
 		install -d -m 0755 "$target/boot/loader.conf.d"
 		printf 'vmm_load="YES"\n' > "$target/boot/loader.conf.d/desktop-vmm.conf"
 	fi
 	;;
 esac
-
-# Driver packages use the normal ports/kmods ABI selection. An administrator
-# may select an older supported driver manually on older hardware.
-for driver in $graphics; do
-	case "$driver" in
-	nvidia)
-		if ! install_packages nvidia-drm-kmod; then
-			extra_failed=1
-			continue
-		fi
-		in_target /usr/sbin/sysrc 'kld_list+=nvidia-drm'
-		if [ "$arch" = amd64 ]; then
-			install_packages linux-nvidia-libs || extra_failed=1
-		fi
-		install -d -m 0755 "$target/boot/loader.conf.d"
-		install -m 0644 "$assets/nvidia.conf" "$target/boot/loader.conf.d/desktop-nvidia.conf"
-		;;
-	intel|amd|radeon)
-		if ! install_packages drm-kmod; then
-			extra_failed=1
-			continue
-		fi
-		case "$driver" in
-		intel) module=i915kms ;;
-		amd) module=amdgpu ;;
-		radeon) module=radeonkms ;;
-		esac
-		in_target /usr/sbin/sysrc "kld_list+=$module"
-		;;
-	none) ;;
-	esac
-done
 
 # The tools are local desktop components managed by this install profile.
 localbase="$target/usr/local"
@@ -332,6 +447,10 @@ if [ ! -e "$target/etc/bluetooth/bthidd.conf" ] && [ ! -L "$target/etc/bluetooth
 fi
 in_target /usr/sbin/sysrc dbus_enable=YES linux_enable=YES \
     hcsecd_enable=YES sdpd_enable=YES bthidd_enable=YES desktop_sleep_enable=YES
+install -d -m 0755 "$target/boot/loader.conf.d"
+if [ ! -e "$target/boot/loader.conf.d/desktop-power.conf" ]; then
+	printf 'hw.acpi.suspend_require_ack="1"\n' > "$target/boot/loader.conf.d/desktop-power.conf"
+fi
 # On bare metal, set up login only after all required packages and tools exist.
 in_target /usr/local/libexec/freebsd-desktop/plasma-login "$session"
 in_target /usr/sbin/sysrc sddm_enable=YES

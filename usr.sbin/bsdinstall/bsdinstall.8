@@ -290,7 +290,8 @@ to install any needed and available firmware for the new system.
 .It Cm desktop Op Fl -installed Op Ar graphics
 Install the desktop profile into
 .Ev BSDINSTALL_CHROOT
-using its configured package repositories.
+using the signed offline desktop repository if present, or its configured
+online package repositories.
 The profile installs Plasma, SDDM, sudo, PipeWire, desktop applications,
 and Linux and virtual machine integration tools.
 The optional graphics selection is one of
@@ -418,11 +419,31 @@ or
 .Cm base
 for the
 .Cm auto
-target.
+and
+.Cm script
+targets.
 When unset, interactive amd64 and aarch64 installations offer the desktop
 profile as the default selection.
 Installations skipping final configuration use the base profile unless this
 variable is explicitly set.
+.It Ev BSDINSTALL_DESKTOP_GRAPHICS
+Select the host graphics driver for unattended desktop setup.
+The values match the graphics argument of the
+.Cm desktop
+target.
+.It Ev BSDINSTALL_DESKTOP_REPOSITORY
+Absolute path to a mounted offline desktop package repository.
+By default,
+.Pa /usr/freebsd-desktop
+is used if present.
+Set to
+.Cm online
+to use the configured online repositories.
+.It Ev BSDINSTALL_SKIP_DESKTOP
+If nonempty, the
+.Cm script
+target applies the selected base configuration without installing desktop
+packages.
 .It Ev BSDINSTALL_PLASMA_FLAVOR
 Select
 .Cm auto , latest ,

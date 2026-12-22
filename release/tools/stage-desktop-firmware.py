@@ -3,13 +3,20 @@
 """Add verified offline firmware and package archives to a release disc tree."""
 
 import argparse
+import filecmp
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
+import re
 import shutil
 import stat
 import subprocess
 import tempfile
+
+
+def file_sha256(path):
+    with path.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
 
 
 class Disc:
@@ -49,7 +56,7 @@ class Disc:
         elif source.is_file():
             mode = mode if mode is not None else stat.S_IMODE(source.stat().st_mode)
             if target.exists() or target.is_symlink():
-                if target.is_symlink() or target.read_bytes() != source.read_bytes():
+                if target.is_symlink() or not filecmp.cmp(target, source, shallow=False):
                     raise ValueError(f"Conflicting firmware file {relative}")
             else:
                 shutil.copyfile(source, target)
@@ -59,6 +66,33 @@ class Disc:
     def finish(self):
         with self.metalog.open("a") as log:
             log.writelines(self.pending)
+
+
+def stage_desktop(disc, source, abi):
+    manifest = source / "bundle.json"
+    if not source.exists():
+        return
+    bundle = json.loads(manifest.read_text())
+    if bundle["abi"] != abi or bundle["version"] != 1:
+        raise ValueError("Desktop package bundle uses a different ABI or format")
+    seen = set()
+    root = Path("usr/freebsd-desktop")
+    for entry in bundle["files"]:
+        name = entry["file"]
+        if (name not in ("meta.conf", "data.pkg", "packagesite.pkg") and
+                not re.fullmatch(r"All/(?:Hashed/)?[A-Za-z0-9_.+,~$-]+\.pkg", name)):
+            raise ValueError(f"Invalid desktop bundle filename {name}")
+        if name in seen:
+            raise ValueError(f"Duplicate desktop bundle filename {name}")
+        path = source / name
+        if not path.is_file() or path.is_symlink() or file_sha256(path) != entry["sha256"]:
+            raise ValueError(f"Desktop package checksum failed for {name}")
+        disc.copy(path, root / name, 0o644)
+        seen.add(name)
+    if not {"meta.conf", "data.pkg", "packagesite.pkg"} <= seen:
+        raise ValueError("Desktop package bundle is missing signed catalogue files")
+    disc.copy(manifest, root / "bundle.json", 0o644)
+    print(f"Staged {len(seen) - 3} desktop package archives on {disc.root}")
 
 
 def stage(root, packages):
@@ -71,8 +105,10 @@ def stage(root, packages):
              "usr/local/share/iwmbt-firmware", "usr/local/share/certs",
              "usr/local/share/licenses", "usr/local/sbin/pkg-static", "usr/local/sbin/pkg")
     for entry in bundle["packages"]:
+        if not re.fullmatch(r"[A-Za-z0-9_.+,~-]+\.pkg", entry["file"]):
+            raise ValueError("Invalid firmware package filename")
         archive = packages / entry["file"]
-        if hashlib.sha256(archive.read_bytes()).hexdigest() != entry["sha256"]:
+        if not archive.is_file() or archive.is_symlink() or file_sha256(archive) != entry["sha256"]:
             raise ValueError(f"Package checksum failed for {archive.name}")
         manifest.append(f"{entry['name']}\t{archive.name}\t{entry['sha256']}\n")
         disc.copy(archive, destination / archive.name, 0o644)
@@ -107,6 +143,7 @@ def stage(root, packages):
         certificate.symlink_to("/usr/local/share/certs/ca-root-nss.crt")
         disc.metadata(Path("etc/ssl/cert.pem"), "link", 0o755,
                       " link=/usr/local/share/certs/ca-root-nss.crt")
+    stage_desktop(disc, packages / "desktop-ports", bundle["abi"])
     disc.finish()
     print(f"Staged {len(manifest)} verified packages and wireless firmware on {root}")
 

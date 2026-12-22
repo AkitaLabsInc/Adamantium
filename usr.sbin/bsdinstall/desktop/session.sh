@@ -61,6 +61,12 @@ runtime_alive()
 	[ "$(stat -f '%u:%Lp:%d:%i' "$XDG_RUNTIME_DIR" 2>/dev/null)" = "$runtime_identity" ]
 }
 
+pulse_ready()
+{
+	LC_ALL=C timeout 2 pactl info 2>/dev/null |
+	    grep -q 'Server Name: .*PipeWire'
+}
+
 start_audio()
 {
 	local attempt=0
@@ -82,12 +88,16 @@ start_audio()
 			owned_pids="$! $owned_pids"
 		fi
 	fi
-	if ! timeout 2 pactl info >/dev/null 2>&1; then
+	if ! pulse_ready; then
+		if timeout 2 pactl info >/dev/null 2>&1; then
+			echo 'An existing PulseAudio server is using the session socket.' >> "$state/session.log"
+			return 1
+		fi
 		pipewire-pulse 9>&- >> "$state/pipewire-pulse.log" 2>&1 &
 		owned_pids="$! $owned_pids"
 	fi
 	attempt=0
-	while ! timeout 1 pactl info >/dev/null 2>&1; do
+	while ! pulse_ready; do
 		attempt=$((attempt + 1))
 		[ "$attempt" -lt 10 ] || return 1
 		sleep 0.2

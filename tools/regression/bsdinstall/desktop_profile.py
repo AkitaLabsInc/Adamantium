@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause
+"""Install the offline Plasma profile and exercise its real SDDM session."""
+
+import argparse
+from contextlib import contextmanager
+from pathlib import Path
+import secrets
+import selectors
+import shlex
+import shutil
+import subprocess
+import time
+
+from workstation_iso import Console
+from rfbclient import ConsoleSession
+
+
+USER = "desktoptest"
+HOME_DIR = "/home/" + USER
+
+SESSION_PROBE = """#!/bin/sh
+set -eu
+exec >"$HOME/desktop-profile.log" 2>&1
+test "$(id -u)" -ne 0
+case "$XDG_CURRENT_DESKTOP" in *KDE*) ;; *) exit 1 ;; esac
+test -n "$XDG_RUNTIME_DIR"
+test "$(stat -f '%u:%Lp' "$XDG_RUNTIME_DIR")" = "$(id -u):700"
+for attempt in $(jot 90); do
+    if timeout 2 pw-cli info 0 >/dev/null 2>&1 &&
+        timeout 2 wpctl status >"$HOME/wpctl.log" &&
+        timeout 2 pactl info | grep -q 'Server Name: .*PipeWire'; then
+        break
+    fi
+    sleep 1
+done
+timeout 2 pw-cli info 0
+timeout 3 wpctl status
+timeout 3 pactl info | grep 'Server Name: .*PipeWire'
+python3 -I -c 'from PyQt6 import QtWidgets; from PySide6 import QtDBus'
+kreadconfig6 --group General --key ColorScheme | grep -x BreezeDark
+for attempt in $(jot 90); do
+    if timeout 3 dbus-send --session --print-reply --dest=org.vm_bhyve.Plasma \\
+        /org/vm_bhyve/Plasma org.vm_bhyve.Plasma.GetState >"$HOME/vm-state.log" &&
+        grep -Eq '"ready"[[:space:]]*:[[:space:]]*true' "$HOME/vm-state.log"; then
+        break
+    fi
+    sleep 1
+done
+cat "$HOME/vm-state.log"
+grep -Eq '"ready"[[:space:]]*:[[:space:]]*true' "$HOME/vm-state.log"
+test -s /usr/local/share/plasma/plasmoids/org.freebsd.vmbhyve/metadata.json
+echo DESKTOP_SESSION_PASSED
+"""
+
+
+def make_payload(args, password_hash):
+    out = args.output
+    stage = out / "payload"
+    stage.mkdir()
+    if args.filesystem == "zfs":
+        partition = """export ZFSBOOT_DISKS=vtbd0
+export ZFSBOOT_VDEV_TYPE=stripe
+export ZFSBOOT_CONFIRM_LAYOUT=
+export ZFSBOOT_POOL_NAME=zroot
+export ZFSBOOT_SWAP_SIZE=2g
+"""
+    else:
+        partition = 'PARTITIONS="vtbd0 GPT { auto freebsd-ufs / }"\n'
+    (stage / "install.conf").write_text(partition + """DISTRIBUTIONS="base.txz kernel.txz lib32.txz"
+export BSDINSTALL_DESKTOP_PROFILE=desktop-lts
+export BSDINSTALL_DESKTOP_GRAPHICS=none
+export BSDINSTALL_PLASMA_SESSION=x11
+#!/bin/sh
+set -eu
+sysrc hostname=desktop-profile-test
+sysrc dumpdev=NO
+test -x /usr/local/bin/vm-bhyve-plasma
+test -x /usr/local/bin/vmcenter
+touch /root/workstation-iso-test
+""")
+    (stage / "account.sh").write_text(f"""#!/bin/sh
+set -eu
+test -f /root/workstation-iso-test
+printf '%s\\n' {shlex.quote(password_hash)} | pw usermod root -H 0
+printf '%s\\n' {shlex.quote(password_hash)} | pw useradd -n {USER} \\
+    -d {HOME_DIR} -m -s /bin/sh -G wheel,video,dialer -H 0
+install -m 0555 /mnt/profile-session /usr/local/libexec/desktop-profile-test
+install -d -o {USER} -g {USER} -m 0700 {HOME_DIR}/.config/autostart
+install -m 0600 -o {USER} -g {USER} /mnt/probe.desktop {HOME_DIR}/.config/autostart/
+""")
+    (stage / "profile-session").write_text(SESSION_PROBE)
+    (stage / "probe.desktop").write_text("""[Desktop Entry]
+Type=Application
+Name=Desktop profile regression
+Exec=/usr/local/libexec/desktop-profile-test
+OnlyShowIn=KDE;
+Terminal=false
+""")
+    subprocess.run(["xorriso", "-as", "mkisofs", "-quiet", "-R",
+                    "-V", "DESKTOP_PROFILE_TEST", "-o",
+                    out / "payload.iso", stage], check=True)
+
+
+@contextmanager
+def machine(args, disk, install=False):
+    out = args.output
+    stage = "installer" if install else "installed"
+    firmware = out / (stage + ".fd")
+    shutil.copyfile(args.vars, firmware)
+    cmd = ["qemu-system-x86_64", "-enable-kvm", "-cpu", args.cpu,
+           "-smp", "4", "-m", "8192", "-machine", "q35",
+           "-nic", "none", "-display", "none", "-monitor", "none",
+           "-serial", "stdio", "-vga", "std",
+           "-device", "qemu-xhci", "-device", "usb-tablet",
+           "-device", "ich9-intel-hda", "-device", "hda-duplex,audiodev=noaudio",
+           "-audiodev", "none,id=noaudio",
+           "-drive", f"if=pflash,format=raw,readonly=on,file={args.code}",
+           "-drive", f"if=pflash,format=raw,file={firmware}",
+           "-drive", f"if=virtio,format=qcow2,file={disk}"]
+    if install:
+        cmd += ["-drive", f"file={args.iso},format=raw,media=cdrom,readonly=on",
+                "-boot", "order=d"]
+    else:
+        cmd += ["-vnc", f"unix:{out / 'vnc.sock'}"]
+    cmd += ["-drive", f"file={out / 'payload.iso'},format=raw,media=cdrom,readonly=on"]
+    with (selectors.DefaultSelector() as selector,
+          (out / (stage + ".log")).open("wb") as log,
+          subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, bufsize=0) as process):
+        try:
+            console = Console(process, selector, log)
+            console.boot(install)
+            yield console
+            console.send("sync; halt -p")
+            if process.wait(timeout=90):
+                raise RuntimeError("QEMU did not shut down cleanly")
+        except Exception:
+            # Preserve diagnostic logs and the package database when the
+            # test shell is still responsive after an assertion failure.
+            if process.poll() is None:
+                try:
+                    console.send("sync; halt -p")
+                    process.wait(timeout=20)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+            raise
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+
+
+def snapshot(reader, target, timeout=20):
+    from PIL import Image
+
+    deadline = time.monotonic() + timeout
+    reader.resume_display()
+    while time.monotonic() < deadline:
+        result = reader.snapshot()
+        if result.frame:
+            frame = result.frame
+            Image.frombytes("RGB", (frame.width, frame.height),
+                            bytes(frame.pixels), "raw", "BGRX").save(target)
+            return
+        if not reader.is_alive():
+            raise RuntimeError(result.message)
+        time.sleep(0.2)
+    raise TimeoutError("No graphical console frame")
+
+
+def keys(reader, symbols):
+    for symbol in symbols:
+        reader.key(symbol, True)
+        reader.key(symbol, False)
+        time.sleep(0.04)
+
+
+def check_login(args, disk, password):
+    with machine(args, disk) as c:
+        c.command("mount -uw / && test -f /root/workstation-iso-test")
+        if args.filesystem == "zfs":
+            c.command("zfs mount -a && mount -t zfs | grep ' on / '", 90)
+        c.command("mount -t cd9660 /dev/iso9660/DESKTOP_PROFILE_TEST /mnt && "
+                  "sh /mnt/account.sh && umount /mnt")
+        c.command("pkg info -e plasma6lts-plasma && pkg info -e pipewire && "
+                  "pkg info -e sudo && /usr/local/sbin/visudo -c")
+        c.command("test -x /usr/local/lib/vm-bhyve/vm-lockfd && "
+                  "test -x /usr/local/lib/vm-bhyve/vm-waitchange && "
+                  "/usr/local/sbin/vm desktop features -T")
+        c.send("exit")
+        c.expect(rb"login: ", 240)
+        c.send("root")
+        c.expect(rb"[Pp]assword:")
+        c.send(password)
+        c.expect(rb"# ")
+        c.command("for i in $(jot 90); do test -S /tmp/.X11-unix/X0 && "
+                  "pgrep -f '^/usr/local/bin/sddm-greeter' >/dev/null && break; sleep 1; done; "
+                  "test -S /tmp/.X11-unix/X0 && pgrep -f '^/usr/local/bin/sddm-greeter'", 120)
+        reader = ConsoleSession(args.output / "vnc.sock")
+        reader.start()
+        try:
+            time.sleep(3)
+            snapshot(reader, args.output / "sddm.png")
+            keys(reader, [ord(letter) for letter in password] + [0xff0d])
+            c.command(f"for i in $(jot 120); do if pgrep -U {USER} -x plasmashell >/dev/null; "
+                      f"then break; fi; sleep 1; done; pgrep -U {USER} -x plasmashell", 150)
+            c.command(f"for i in $(jot 180); do grep -qs '^DESKTOP_SESSION_PASSED' "
+                      f"{HOME_DIR}/desktop-profile.log && break; sleep 1; done; "
+                      f"cat {HOME_DIR}/desktop-profile.log && "
+                      f"grep -x DESKTOP_SESSION_PASSED {HOME_DIR}/desktop-profile.log", 210)
+            snapshot(reader, args.output / "plasma.png")
+        finally:
+            reader.stop()
+            reader.join(timeout=10)
+        c.command(f"printf '%s\\n' {shlex.quote(password)} | su - {USER} -c "
+                  "'sudo -S -p "" /usr/bin/id -u' | grep -x 0")
+        print("Password-authenticated Plasma session, audio, sudo and VM D-Bus passed", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("iso", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--filesystem", default="zfs", choices=("zfs", "ufs"))
+    parser.add_argument("--installed-disk", type=Path,
+                        help="test login on a temporary overlay of an existing regression disk")
+    parser.add_argument("--cpu", default="host")
+    parser.add_argument("--code", type=Path, default=Path("/usr/share/OVMF/x64/OVMF_CODE.4m.fd"))
+    parser.add_argument("--vars", type=Path, default=Path("/usr/share/OVMF/x64/OVMF_VARS.4m.fd"))
+    args = parser.parse_args()
+    args.output = args.output.absolute()
+    if any("," in str(p) for p in (args.output, args.iso, args.code, args.vars)):
+        parser.error("QEMU paths must not contain commas")
+    args.output.mkdir(mode=0o700)
+    password = secrets.token_hex(10)
+    hashed = subprocess.check_output(["openssl", "passwd", "-6", "-stdin"],
+                                     input=password + "\n", text=True).strip()
+    make_payload(args, hashed)
+    disk = args.output / "disk.qcow2"
+    if args.installed_disk:
+        subprocess.run(["qemu-img", "create", "-f", "qcow2", "-F", "qcow2",
+                        "-b", args.installed_disk.absolute(), disk], check=True)
+    else:
+        subprocess.run(["qemu-img", "create", "-f", "qcow2", disk, "48G"], check=True)
+        with machine(args, disk, True) as c:
+            c.command("mkdir /tmp/profile && "
+                      "mount -t cd9660 /dev/iso9660/DESKTOP_PROFILE_TEST /tmp/profile && "
+                      "cp /tmp/profile/install.conf /tmp/install.conf && umount /tmp/profile")
+            c.command("BSDINSTALL_LOG=/tmp/desktop-install.log bsdinstall script "
+                      "/tmp/install.conf </dev/null >/tmp/profile.log 2>&1 || "
+                      "{ tail -100 /tmp/profile.log; exit 1; }", 3600)
+            c.command("tail -20 /tmp/profile.log")
+        print("Full desktop profile was installed", flush=True)
+    check_login(args, disk, password)
+
+
+if __name__ == "__main__":
+    main()

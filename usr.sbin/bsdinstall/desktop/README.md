@@ -11,27 +11,36 @@ work for this configuration.
 Build and install this source tree using the usual FreeBSD buildworld,
 buildkernel and release procedures. On amd64 and aarch64, interactive
 `bsdinstall auto` offers the current Plasma desktop by default, a Plasma LTS
-desktop, and the base profile in the installation menu. A working package repository and
-network connection are required for desktop setup.
+desktop, and the base profile in the installation menu. Choose the FreeBSD
+desktop graphics driver separately so a second adapter can be reserved
+for guest assignment. A full amd64 workstation ISO carries the desktop
+package repository. Images without that repository need a working network
+connection for desktop setup.
 
 ### Workstation test installation media
 
-An amd64 release can carry current wireless firmware and the package
-bootstrap for installation without a wired connection. Fetch the package
-bundle from the matching official FreeBSD Ports ABI before producing the
-release. Package downloads are verified against the HTTPS repository
-metadata, and the installation medium records SHA-256 checksums.
+An amd64 release can carry current wireless firmware, the package
+bootstrap, and both Plasma package sets for installation without a network
+connection. Fetch the package bundle from the matching official FreeBSD
+Ports ABI before producing the release. The fetcher resolves the installer
+package list, verifies package digests and retains the original signed
+Ports catalogues. Native pkg checks the catalogue signatures with the
+installed FreeBSD Ports fingerprints when setup opens the read-only
+repository. The installation medium also records SHA-256 checksums.
 
 ```sh
 python3 release/tools/fetch-desktop-firmware.py /path/to/firmware \
-    --abi FreeBSD:16:amd64 --branch latest
-make -C release NOPKGBASE=yes NOPKG=yes NOPORTS=yes NOSRC=yes \
+    --abi FreeBSD:16:amd64 --branch latest --desktop
+make -C release NOPKGBASE=yes NOPKG=yes NOPORTS=yes \
     DESKTOP_FIRMWARE_DIR=/path/to/firmware disc1.iso
 ```
 
 Build world and GENERIC first using the standard release prerequisites.
-Python 3 and libarchive's bsdtar are required for the optional firmware
-bundle. The test media uses traditional base and kernel distribution sets.
+Include the native compiler and linker, amd64 lib32, manual pages and
+tests for full workstation media. Python 3 and libarchive's bsdtar are
+required for the optional firmware and desktop package bundle. The test
+media uses traditional base and kernel distribution sets together with
+the optional source and compatibility sets.
 The live installation environment loads the available firmware and
 enables modern Wi-Fi modes. The firmware installation step installs the
 detected packages from local archives before attempting a network fetch.
@@ -53,8 +62,8 @@ associate successfully. WPA3 SAE, WPA2/WPA3 transition mode, OWE and
 certificate-validated enterprise Wi-Fi are supported by the configuration
 workflow. Hidden networks can be entered manually. Change the regulatory
 region if necessary or select compatibility mode for an adapter or access
-point that encounters HE/EHT problems. Desktop packages require access to
-the package repository after wireless setup.
+point that encounters HE/EHT problems. With the full ISO, network
+configuration can also be deferred and completed from Plasma after boot.
 
 On an installed system built from this tree, run the desktop installer as an
 administrator.
@@ -62,6 +71,19 @@ administrator.
 ```
 bsdinstall desktop --installed
 ```
+
+To install from a mounted workstation ISO on an existing machine, supply
+its desktop repository location. The normal FreeBSD Ports repositories
+remain selected for later upgrades.
+
+```sh
+BSDINSTALL_DESKTOP_REPOSITORY=/mnt/usr/freebsd-desktop bsdinstall desktop --installed
+```
+
+Use `BSDINSTALL_DESKTOP_REPOSITORY=online` to select the configured online
+repositories explicitly. Scripted installations can select the same profile
+with `BSDINSTALL_DESKTOP_PROFILE=desktop` or `desktop-lts` and
+`BSDINSTALL_DESKTOP_GRAPHICS` in the installation preamble.
 
 The optional argument `nvidia`, `intel`, `amd`, `radeon` or `none` overrides
 automatic graphics-vendor detection. For example, a modern NVIDIA desktop
@@ -819,6 +841,12 @@ restart intent, requests graceful shutdown in reverse launch order, waits for
 VM destruction and device restoration, and prevents other managed launches
 until host resume. The resume service starts the profiles again in launch
 order. Direct power requests are also checked by the suspend hook.
+The desktop profile sets `hw.acpi.suspend_require_ack=1` in its loader
+configuration. The kernel cancels a sleep request if devd is unavailable
+or the userland preparation fails to acknowledge it within 30 seconds.
+Cancelled requests notify the recovery hooks so stopped managed guests
+can restart. The suspend scripts use a locked PID file to avoid blocking
+later requests or signaling unrelated processes after an interruption.
 `sudo desktopctl sleep-status` reports the journal and
 `sudo desktopctl sleep-recover` retries an interrupted workspace restoration.
 The restart intent is synchronized to `/var/db/freebsd-desktop/sleep.json`.

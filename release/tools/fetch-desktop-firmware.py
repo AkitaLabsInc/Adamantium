@@ -4,42 +4,179 @@
 
 import argparse
 import concurrent.futures
+import datetime
+import email.utils
 import hashlib
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
+import threading
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
 
-def package_digest(data, expected):
-    if re.fullmatch(r"[0-9a-f]{64}", expected):
-        return hashlib.sha256(data).hexdigest()
-    # pkg's type 2 is BLAKE2b with its little-endian z-base-32 encoding.
-    if expected.startswith("2$"):
-        alphabet = "ybndrfg8ejkmcpqxot1uwisza345h769"
-        value = int.from_bytes(hashlib.blake2b(data).digest(), "little")
-        return "2$" + "".join(alphabet[(value >> shift) & 31] for shift in range(0, 512, 5))
+REQUEST_LOCK = threading.Lock()
+NEXT_REQUEST = 0.0
+
+
+def request_slot():
+    global NEXT_REQUEST
+    while True:
+        with REQUEST_LOCK:
+            remaining = NEXT_REQUEST - time.monotonic()
+            if remaining <= 0:
+                NEXT_REQUEST = time.monotonic() + 0.15
+                return
+        time.sleep(remaining)
+
+
+def retry_after(error, attempt):
+    delay = 2 ** attempt
+    if isinstance(error, urllib.error.HTTPError):
+        if error.code not in (429, 500, 502, 503, 504):
+            raise error
+        header = error.headers.get("Retry-After")
+        if header:
+            try:
+                seconds = (int(header) if header.isdecimal() else
+                           (email.utils.parsedate_to_datetime(header) -
+                            datetime.datetime.now(datetime.timezone.utc)).total_seconds())
+                delay = max(delay, seconds)
+            except (ValueError, TypeError):
+                pass
+        if error.code == 429:
+            delay = max(delay, 30)
+            print(f"Repository rate limit, waiting {delay:.0f} seconds", flush=True)
+            global NEXT_REQUEST
+            with REQUEST_LOCK:
+                NEXT_REQUEST = max(NEXT_REQUEST, time.monotonic() + delay)
+    time.sleep(delay)
+
+
+def archive_matches(target, expected):
+    if not target.is_file():
+        return False
+    with target.open("rb") as file:
+        if re.fullmatch(r"[0-9a-f]{64}", expected):
+            return hashlib.file_digest(file, "sha256").hexdigest() == expected
+        # pkg's type 2 is BLAKE2b with little-endian z-base-32 encoding.
+        if expected.startswith("2$"):
+            alphabet = "ybndrfg8ejkmcpqxot1uwisza345h769"
+            value = int.from_bytes(hashlib.file_digest(file, "blake2b").digest(), "little")
+            return expected == "2$" + "".join(
+                alphabet[(value >> shift) & 31] for shift in range(0, 512, 5))
     raise ValueError("Unsupported repository package digest")
 
 
 def download(url, target, expected=None):
-    if expected and target.is_file() and package_digest(target.read_bytes(), expected) == expected:
+    if expected and archive_matches(target, expected):
         return
-    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as temporary:
-        path = Path(temporary.name)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    for attempt in range(4):
         try:
-            with urllib.request.urlopen(url, timeout=90) as response:
-                while chunk := response.read(1024 * 1024):
-                    temporary.write(chunk)
-            temporary.close()
-            if expected and package_digest(path.read_bytes(), expected) != expected:
-                raise ValueError(f"Package checksum failed for {target.name}")
-            path.replace(target)
-        finally:
-            path.unlink(missing_ok=True)
+            with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as temporary:
+                path = Path(temporary.name)
+                try:
+                    request_slot()
+                    with urllib.request.urlopen(url, timeout=90) as response:
+                        shutil.copyfileobj(response, temporary, length=1024 * 1024)
+                    temporary.close()
+                    if expected and not archive_matches(path, expected):
+                        raise ValueError(f"Package checksum failed for {target.name}")
+                    path.replace(target)
+                    return
+                finally:
+                    path.unlink(missing_ok=True)
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+            if attempt == 3:
+                raise
+            retry_after(error, attempt)
+
+
+def dependency_closure(packages, selected):
+    selected = set(selected)
+    pending = list(selected)
+    while pending:
+        name = pending.pop()
+        if name not in packages:
+            raise ValueError(f"Required package {name} is missing from the repository")
+        for dependency, info in packages[name].get("deps", {}).items():
+            if dependency not in packages or packages[dependency]["version"] != info["version"]:
+                raise ValueError(f"Unresolved dependency {dependency} for {name}")
+            if dependency not in selected:
+                selected.add(dependency)
+                pending.append(dependency)
+    return selected
+
+
+def desktop_selection(packages):
+    path = (Path(__file__).resolve().parents[2] /
+            "usr.sbin/bsdinstall/desktop/desktop-packages")
+    groups = {}
+    for line in path.read_text().splitlines():
+        if line.strip() and not line.startswith("#"):
+            group, *names = line.split()
+            groups[group] = names
+    python = [name for name in packages["python3"].get("deps", {})
+              if re.fullmatch(r"python\d+", name)]
+    if len(python) != 1:
+        raise ValueError("Cannot determine default Python flavor")
+    selected = []
+    for group, names in groups.items():
+        if group in ("python", "python-extra"):
+            names = [python[0].replace("python", "py", 1) + "-" + name for name in names]
+        selected.extend(names)
+    return dependency_closure(packages, selected)
+
+
+def package_path(entry):
+    relative = entry["path"]
+    if not re.fullmatch(r"All/(?:Hashed/)?[A-Za-z0-9_.+,~$-]+\.pkg", relative):
+        raise ValueError(f"Invalid package path {relative}")
+    return relative
+
+
+def fetch_desktop(args, repository, packages, metadata):
+    selected = desktop_selection(packages)
+    root = args.directory / "desktop-ports"
+    root.mkdir(exist_ok=True)
+    # Preserve the original signed catalogues. pkg verifies their signatures
+    # against the base system's trusted Ports fingerprints during installation.
+    for name in ("meta.conf", "data.pkg"):
+        if not args.cached_metadata or not (root / name).is_file():
+            download(repository + name, root / name)
+    shutil.copyfile(metadata, root / "packagesite.pkg")
+    data = subprocess.check_output(["bsdtar", "-xOf", root / "data.pkg", "data"])
+    catalogue = {entry["name"]: entry for entry in json.loads(data)["packages"]}
+    for name in selected:
+        if any(catalogue.get(name, {}).get(key) != packages[name][key]
+               for key in ("version", "sum", "path")):
+            raise ValueError(f"Repository catalogues changed while fetching {name}")
+
+    def one(name):
+        entry = packages[name]
+        relative = package_path(entry)
+        target = root / relative
+        download(repository + urllib.parse.quote(relative, safe="/:~$"), target, entry["sum"])
+        with target.open("rb") as file:
+            digest = hashlib.file_digest(file, "sha256").hexdigest()
+        print(f"desktop {name} {entry['version']} verified", flush=True)
+        return {"name": name, "version": entry["version"], "file": relative,
+                "sha256": digest}
+
+    print(f"Fetching {len(selected)} desktop packages", flush=True)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        records = list(pool.map(one, sorted(selected)))
+    for name in ("meta.conf", "data.pkg", "packagesite.pkg"):
+        with (root / name).open("rb") as file:
+            records.append({"file": name, "sha256": hashlib.file_digest(file, "sha256").hexdigest()})
+    (root / "bundle.json").write_text(json.dumps(
+        {"version": 1, "repository": repository, "abi": args.abi, "files": records}, indent=2) + "\n")
 
 
 def fetch(args):
@@ -59,22 +196,14 @@ def fetch(args):
     selected = {"pkg", "ca_root_nss", "iwmbt-firmware", "wifi-firmware-kmod-release"}
     selected.update(name for name in firmware if not packages[name].get("deps") and
                     not any(other.startswith(name + "-") for other in firmware))
-    pending = list(selected)
-    while pending:
-        name = pending.pop()
-        for dependency in packages[name].get("deps", {}):
-            if dependency not in selected:
-                selected.add(dependency)
-                pending.append(dependency)
+    selected = dependency_closure(packages, selected)
 
     def one(name):
         entry = packages[name]
         filename = f"{name}-{entry['version']}.pkg"
         if not re.fullmatch(r"[A-Za-z0-9_.+,~-]+\.pkg", filename):
             raise ValueError(f"Invalid package name {filename}")
-        relative = entry["path"]
-        if not relative.startswith("All/") or ".." in Path(relative).parts:
-            raise ValueError(f"Invalid package path {relative}")
+        relative = package_path(entry)
         target = args.directory / filename
         download(repository + urllib.parse.quote(relative, safe="/:~$"), target, entry["sum"])
         print(f"{name} {entry['version']} verified", flush=True)
@@ -86,6 +215,8 @@ def fetch(args):
         records = list(pool.map(one, sorted(selected)))
     (args.directory / "packages.json").write_text(json.dumps(
         {"version": 1, "repository": repository, "abi": args.abi, "packages": records}, indent=2) + "\n")
+    if args.desktop:
+        fetch_desktop(args, repository, packages, metadata)
 
 
 def main():
@@ -94,6 +225,8 @@ def main():
     parser.add_argument("--abi", required=True, help="e.g. FreeBSD:16:amd64")
     parser.add_argument("--branch", choices=("latest", "quarterly"), default="latest")
     parser.add_argument("--cached-metadata", action="store_true")
+    parser.add_argument("--desktop", action="store_true",
+                        help="also download the full Plasma and desktop dependency sets")
     fetch(parser.parse_args())
 
 

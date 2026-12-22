@@ -29,7 +29,8 @@
 #  PORTSDIR: location of ports tree to distribute (default: /usr/ports)
 #  XTRADIR:  xtra-bits-dir argument for <arch>/mkisoimages.sh
 #  DESKTOP_FIRMWARE_DIR: optional verified package bundle produced by
-#            tools/fetch-desktop-firmware.py for offline wireless setup.
+#            tools/fetch-desktop-firmware.py. With --desktop the bundle also
+#            includes the signed offline Ports repository.
 #  NOPKG:    if set, do not distribute third-party packages
 #  NOPORTS:  if set, do not distribute ports tree
 #  NOSRC:    if set, do not distribute source tree
@@ -192,6 +193,8 @@ src.txz:
 	( cd ${DISTDIR} && ${TAR_XZ_CMD} -cLvf ${.OBJDIR}/src.txz \
 	    --exclude .svn --exclude .zfs \
 	    --exclude .git --exclude .got --exclude @ --exclude usr/src/release/dist \
+	    --exclude usr/src/.desktop-release --exclude usr/src/.codex \
+	    --exclude usr/src/.agents --exclude usr/src/.aws \
 	    --exclude usr/src/release/obj usr/src )
 
 ports.txz:

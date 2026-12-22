@@ -1,0 +1,14 @@
+# The installer and offline release builder use the same package groups.
+bootstrap pkg ca_root_nss sudo
+desktop konsole dolphin sddm xorg xwayland dbus pipewire wireplumber pulseaudio wifimgr vulkan-loader vulkan-tools mesa-dri python3 debootstrap xauth consolekit2 polkit
+latest plasma6-plasma plasma6-ksshaskpass plasma6-polkit-kde-agent-1 plasma6-xdg-desktop-portal-kde
+lts plasma6lts-plasma plasma6lts-ksshaskpass plasma6lts-polkit-kde-agent-1 plasma6lts-xdg-desktop-portal-kde plasma6lts-kwin-x11
+oss pipewire-spa-oss-ng
+linux linux_base-rl9
+python qt6-pyqt pyside6
+python-extra pyserial meshcore_cli pipx
+extra e2fsprogs-core waypipe wl-clipboard xclip wireshark reticulum socat
+guest bhyve-firmware
+amd64 moonlight-qt virglrenderer
+drm drm-kmod
+nvidia nvidia-drm-kmod linux-nvidia-libs

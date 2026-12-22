@@ -17,6 +17,7 @@ FILES=		FreeBSD-base.conf
 FILESGROUPS=	FILES DESKTOP
 DESKTOPDIR=	${SHAREDIR}/bsdinstall/desktop
 DESKTOP=	desktop/setup.sh \
+		desktop/desktop-packages \
 		desktop/desktopctl.sh \
 		desktop/desktop-net.sh \
 		desktop/meshtastic.sh \

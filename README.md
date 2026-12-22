@@ -152,10 +152,13 @@ reprogrammed RSS. Both missed some 1 kHz shared-memory deadlines. Tests on
 two virtual NUMA nodes verified physical page placement for pinned, wired
 guests and the manager's response to changes in available host memory. See
 [guest measurements and limits](usr.sbin/bsdinstall/desktop/PERFORMANCE.md#nested-linux-guest-results).
-The local test release omits the bundled compiler toolchain,
-32-bit compatibility libraries, manual pages, test distributions and
-debug files. Desktop applications and GPU packages are selected by the
-installer and downloaded through pkg.
+Full workstation test media can include the native compiler and linker,
+32-bit compatibility libraries, manual pages, test and source distributions,
+and a signed offline Ports repository containing both Plasma desktop
+profiles and their application and driver dependencies. The installer
+uses the bundled repository when present and retains the normal online
+configuration for subsequent package upgrades. Earlier engineering
+images used smaller base and kernel sets.
 
 ## Beta readiness and hardware validation
 

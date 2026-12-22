@@ -101,6 +101,23 @@ awk 'BEGIN {pathb=ARGV[2]; ARGV[2]=""} /^#!/{b=1} {
 : ${BSDINSTALL_LOG="${debugFile#+}"}
 . $TMPDIR/bsdinstall-installscript-preamble
 export BSDINSTALL_DISTDIR
+case "${BSDINSTALL_DESKTOP_PROFILE:-base}" in
+desktop-lts)
+	BSDINSTALL_DESKTOP_PROFILE=desktop
+	BSDINSTALL_PLASMA_FLAVOR=lts
+	;;
+desktop|base) ;;
+*) error "Invalid BSDINSTALL_DESKTOP_PROFILE" ;;
+esac
+export BSDINSTALL_DESKTOP_PROFILE BSDINSTALL_PLASMA_FLAVOR
+
+if [ -r /usr/freebsd-desktop/bundle.json ] && [ -z "$DISTRIBUTIONS" ] &&
+    [ -z "$COMPONENTS" ] && [ -f "$BSDINSTALL_DISTDIR/MANIFEST" ]; then
+	DISTRIBUTIONS="base.txz kernel.txz"
+	if grep -q '^lib32[.]txz[[:space:]]' "$BSDINSTALL_DISTDIR/MANIFEST"; then
+		DISTRIBUTIONS="$DISTRIBUTIONS lib32.txz"
+	fi
+fi
 
 # Re-initialize a new log if preamble changed BSDINSTALL_LOG
 if [ "$BSDINSTALL_LOG" != "${debugFile#+}" ]; then
@@ -192,6 +209,18 @@ bsdinstall config
 if [ ! -f $BSDINSTALL_CHROOT/etc/resolv.conf -a -f /etc/resolv.conf ]; then
 	cp /etc/resolv.conf $BSDINSTALL_CHROOT/etc/resolv.conf
 fi
+
+# Scripted desktop installations must use the same package/setup path as
+# the interactive installer. A base-only regression can explicitly skip it.
+case "${BSDINSTALL_DESKTOP_PROFILE:-base}" in
+desktop)
+	if [ -z "${BSDINSTALL_SKIP_DESKTOP:-}" ]; then
+		bsdinstall desktop "${BSDINSTALL_DESKTOP_GRAPHICS:-auto}"
+	fi
+	;;
+base) ;;
+*) error "Invalid BSDINSTALL_DESKTOP_PROFILE" ;;
+esac
 
 # Run post-install script
 if [ -f $TMPDIR/bsdinstall-installscript-setup ]; then
