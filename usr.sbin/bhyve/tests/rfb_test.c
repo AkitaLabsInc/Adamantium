@@ -118,14 +118,25 @@ test_delta_and_resize(void)
 	assert(value == 0x102030);
 	assert(rfb_send_screen(&rc, fd, false) == 0);
 
+	/* A shared display needs coordinate changes but no firmware pixels. */
+	rc.options.input_only = true;
+	image.data[0] = 0xabcd;
+	assert(rfb_send_screen(&rc, fd, true) == 0);
+	assert(lseek(fd, 0, SEEK_CUR) == offset);
+	assert(*(uint32_t *)rc.framebuf != image.data[0]);
 	image.width = 64;
 	image.height = 32;
 	assert(rfb_send_screen(&rc, fd, false) == 1);
 	read_header(fd, &offset, 1);
 	read_rect(fd, &offset, 0, 0, 64, 32, RFB_ENCODING_RESIZE);
+	assert(rfb_send_screen(&rc, fd, false) == 0);
+	assert(lseek(fd, 0, SEEK_CUR) == offset);
+	rc.options.input_only = false;
 	assert(rfb_send_screen(&rc, fd, false) == 1);
 	read_header(fd, &offset, 1);
 	read_rect(fd, &offset, 0, 0, 64, 32, RFB_ENCODING_RAW);
+	read_bytes(fd, &offset, &value, sizeof(value));
+	assert(value == image.data[0]);
 
 	free(image.data);
 	free(pixels);
@@ -134,6 +145,31 @@ test_delta_and_resize(void)
 	free(rc.framebuf);
 	free(rc.rectbuf);
 	fclose(file);
+}
+
+static void
+test_local_hint(void)
+{
+	struct rfb_softc rc = {0};
+	struct rfb_enc_msg msg = { .numencs = htons(2) };
+	uint32_t flags[2];
+	int pipes[2];
+
+	assert(pthread_mutex_init(&rc.mtx, NULL) == 0);
+	assert(pipe(pipes) == 0);
+	for (int i = 0; i < 4; i++) {
+		rc.family = i == 0 ? AF_INET : AF_UNIX;
+		flags[0] = htonl(i == 1 ? RFB_ENCODING_RAW : RFB_ENCODING_RESIZE);
+		flags[1] = htonl(i == 3 ? RFB_ENCODING_RAW : RFB_ENCODING_INPUT_ONLY);
+		assert(write(pipes[1], (uint8_t *)&msg + 1, sizeof(msg) - 1) ==
+		    sizeof(msg) - 1);
+		assert(write(pipes[1], flags, sizeof(flags)) == sizeof(flags));
+		assert(rfb_recv_set_encodings_msg(&rc, pipes[0]) == 0);
+		assert(rc.requested.input_only == (i == 2));
+	}
+	close(pipes[0]);
+	close(pipes[1]);
+	pthread_mutex_destroy(&rc.mtx);
 }
 
 static void
@@ -254,6 +290,7 @@ int
 main(void)
 {
 	test_delta_and_resize();
+	test_local_hint();
 	test_zlib();
 	test_invalid_messages();
 	puts("RFB framing, delta updates, 4K zlib, resizing and validation passed");

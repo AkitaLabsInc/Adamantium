@@ -21,6 +21,7 @@ IO_TIMEOUT = 5
 RAW = 0
 ZLIB = 6
 DESKTOP_SIZE = -223
+INPUT_ONLY = 0x42485649  # BHVI, a local bhyve SetEncodings hint.
 
 
 class ProtocolError(Exception):
@@ -67,6 +68,7 @@ class ConsoleSession(threading.Thread):
         self._input = deque()
         self._connected = False
         self._display_enabled = display
+        self._sent_display = None
         self._full_refresh = False
         self._message = "Connecting to console…"
         self._latest = None
@@ -90,6 +92,7 @@ class ConsoleSession(threading.Thread):
             self._display_enabled = False
             self._latest = None
             self._full_refresh = False
+        self._wake()
 
     def resume_display(self):
         """Request the current firmware image on the existing console connection."""
@@ -173,18 +176,26 @@ class ConsoleSession(threading.Thread):
     def _send_input(self):
         # This worker owns all wire writes, including console requests.
         with self._lock:
+            if not self._connected:
+                return
+            display = self._display_enabled
+            refresh = self._full_refresh
+            if not self._input and not refresh and display == self._sent_display:
+                return
             pending = b"".join(item[2] for item in self._input)
             self._input.clear()
-            refresh = self._connected and self._full_refresh
-            if refresh:
-                self._full_refresh = False
+            self._full_refresh = False
+        if display != self._sent_display:
+            self._set_encodings(display)
         if pending:
             self._send(pending)
-            with self._lock:
-                if self._input:
-                    self._wake()
         if refresh:
             self._request(False)
+        # A write may have consumed the wake byte for another transition.
+        with self._lock:
+            if self._connected and (self._input or self._full_refresh
+                                    or self._display_enabled != self._sent_display):
+                self._wake()
 
     def _receive_into(self, target, timeout=IO_TIMEOUT):
         view = memoryview(target)
@@ -247,13 +258,23 @@ class ConsoleSession(threading.Thread):
 
         self._send(struct.pack(">B3xBBBBHHHBBB3x", 0, 32, 24, 0, 1,
                                255, 255, 255, 16, 8, 0))
-        encodings = (ZLIB, RAW, DESKTOP_SIZE) if self.compressed else (RAW, DESKTOP_SIZE)
-        self._send(struct.pack(">BBH", 2, 0, len(encodings)) +
-                   struct.pack(">" + "i" * len(encodings), *encodings))
+        with self._lock:
+            display = self._display_enabled
+        self._set_encodings(display)
         with self._lock:
             self._connected = True
             self._message = "Connected"
         self._request(False)
+
+    def _set_encodings(self, display):
+        # Older servers ignore the hint. Keep decoding any updates from
+        # them so that their persistent zlib stream stays synchronized.
+        encodings = (ZLIB, RAW, DESKTOP_SIZE) if self.compressed else (RAW, DESKTOP_SIZE)
+        if not display:
+            encodings += (INPUT_ONLY,)
+        self._send(struct.pack(">BBH", 2, 0, len(encodings)) +
+                   struct.pack(">" + "i" * len(encodings), *encodings))
+        self._sent_display = display
 
     def _request(self, incremental):
         self._send(struct.pack(">BBHHHH", 3, int(incremental), 0, 0,
@@ -304,7 +325,9 @@ class ConsoleSession(threading.Thread):
                 self._rectangle(x, y, width, height, encoding)
         if count:
             with self._lock:
-                display = self._display_enabled
+                # DesktopSize allocates a blank buffer. Wait for its first
+                # pixel update before publishing the new dimensions.
+                display = self._display_enabled and not resized
             frame = Frame(self._width, self._height, bytes(self._pixels)) if display else None
             with self._lock:
                 if self._display_enabled:

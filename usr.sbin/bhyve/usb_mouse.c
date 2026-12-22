@@ -27,6 +27,7 @@
  */
 
 #include <sys/cdefs.h>
+#include <sys/param.h>
 #include <sys/time.h>
 
 #include <machine/vmm_snapshot.h>
@@ -198,14 +199,14 @@ static struct umouse_config_desc umouse_confd = {
 		.bEndpointAddress = UE_DIR_IN | UMOUSE_INTR_ENDPT,
 		.bmAttributes = UE_INTERRUPT,
 		.wMaxPacketSize[0] = 8,
-		.bInterval = 0xA,
+		.bInterval = 4,		/* 8 microframes, 1 ms */
 	},
 	.sscompd = {
 		.bLength = sizeof(umouse_confd.sscompd),
 		.bDescriptorType = UDESC_ENDPOINT_SS_COMP,
 		.bMaxBurst = 0,
 		.bmAttributes = 0,
-		MSETW(.wBytesPerInterval, 0),
+		MSETW(.wBytesPerInterval, sizeof(struct umouse_report)),
 	},
 };
 
@@ -236,11 +237,17 @@ static struct umouse_bos_desc umouse_bosd = {
 };
 
 
+#define	UMOUSE_HISTORY	31
+
 struct umouse_softc {
 	struct usb_hci *hci;
 
 	struct umouse_report um_report;
 	int	newdata;
+	/* Keep the newest absolute position separately from pending edges. */
+	struct umouse_report history[UMOUSE_HISTORY];
+	unsigned int head, count;
+	bool	preserve;
 	struct {
 		uint8_t	idle;
 		uint8_t	protocol;
@@ -253,11 +260,46 @@ struct umouse_softc {
 	struct timeval	prev_evt;
 };
 
+static int16_t
+umouse_scale(int pos, int extent, int range)
+{
+	if (pos <= 0)
+		return (0);
+	if (pos >= extent)
+		return (range - 1);
+	return ((int64_t)pos * range / extent);
+}
+
+/*
+ * Called with mtx held. Coalesce only intermediate motion. On overflow
+ * retain the most recent transitions, including the final button state.
+ */
+static void
+umouse_enqueue(struct umouse_softc *sc, const struct umouse_report *next)
+{
+	unsigned int tail;
+
+	if (sc->newdata && sc->preserve) {
+		if (sc->count == UMOUSE_HISTORY) {
+			sc->head = (sc->head + 1) % UMOUSE_HISTORY;
+			sc->count--;
+		}
+		tail = (sc->head + sc->count) % UMOUSE_HISTORY;
+		sc->history[tail] = sc->um_report;
+		sc->count++;
+	}
+	sc->preserve = sc->um_report.buttons != next->buttons || next->z != 0;
+	sc->um_report = *next;
+	sc->newdata = 1;
+}
+
 static void
 umouse_event(uint8_t button, int x, int y, void *arg)
 {
 	struct umouse_softc *sc;
 	struct bhyvegc_image *gc;
+	struct umouse_report report = {0};
+	int width, height;
 
 	gc = console_get_image();
 	if (gc == NULL) {
@@ -265,28 +307,27 @@ umouse_event(uint8_t button, int x, int y, void *arg)
 		return;
 	}
 
-	sc = arg;
-
-	pthread_mutex_lock(&sc->mtx);
-
-	sc->um_report.buttons = 0;
-	sc->um_report.z = 0;
+	width = gc->width;
+	height = gc->height;
+	if (width <= 0 || height <= 0)
+		return;
 
 	if (button & 0x01)
-		sc->um_report.buttons |= 0x01;	/* left */
+		report.buttons |= 0x01;	/* left */
 	if (button & 0x02)
-		sc->um_report.buttons |= 0x04;	/* middle */
+		report.buttons |= 0x04;	/* middle */
 	if (button & 0x04)
-		sc->um_report.buttons |= 0x02;	/* right */
+		report.buttons |= 0x02;	/* right */
 	if (button & 0x8)
-		sc->um_report.z = 1;
+		report.z = 1;
 	if (button & 0x10)
-		sc->um_report.z = -1;
+		report.z = -1;
 
-	/* scale coords to mouse resolution */
-	sc->um_report.x = MOUSE_MAX_X * x / gc->width;
-	sc->um_report.y = MOUSE_MAX_Y * y / gc->height;
-	sc->newdata = 1;
+	report.x = umouse_scale(x, width, MOUSE_MAX_X);
+	report.y = umouse_scale(y, height, MOUSE_MAX_Y);
+	sc = arg;
+	pthread_mutex_lock(&sc->mtx);
+	umouse_enqueue(sc, &report);
 	pthread_mutex_unlock(&sc->mtx);
 
 	pthread_mutex_lock(&sc->ev_mtx);
@@ -300,6 +341,8 @@ umouse_probe(struct usb_hci *hci, const nvlist_t *nvl __unused)
 	struct umouse_softc *sc;
 
 	sc = calloc(1, sizeof(struct umouse_softc));
+	if (sc == NULL)
+		return (NULL);
 	sc->hci = hci;
 
 	return (sc);
@@ -617,15 +660,15 @@ umouse_request(void *scarg, struct usb_data_xfer *xfer)
 			break;
 
 		if ((value >> 8) == 0x01 && len >= sizeof(sc->um_report)) {
-			/* TODO read from backend */
-
 			if (len > sizeof(sc->um_report)) {
 				data->blen = len - sizeof(sc->um_report);
 				len = sizeof(sc->um_report);
 			} else
 				data->blen = 0;
 
+			pthread_mutex_lock(&sc->mtx);
 			memcpy(data->buf, &sc->um_report, len);
+			pthread_mutex_unlock(&sc->mtx);
 			data->bdone += len;
 		} else {
 			err = USB_ERR_STALLED;
@@ -756,13 +799,22 @@ umouse_data_handler(void *scarg, struct usb_data_xfer *xfer, int dir,
 		sc->polling = 1;
 
 		if (len > 0) {
-			sc->newdata = 0;
+			const struct umouse_report *report;
+			int transferred;
 
+			if (sc->count != 0) {
+				report = &sc->history[sc->head];
+				sc->head = (sc->head + 1) % UMOUSE_HISTORY;
+				sc->count--;
+			} else {
+				report = &sc->um_report;
+				sc->newdata = 0;
+			}
 			data->processed = 1;
-			int transferred = len < 6 ? len : 6;
+			transferred = MIN(len, (int)sizeof(*report));
 
 			data->bdone += transferred;
-			memcpy(udata, &sc->um_report, transferred);
+			memcpy(udata, report, transferred);
 			data->blen = len - transferred;
 			if (data->blen > 0)
 				err = USB_ERR_SHORT_XFER;
@@ -786,7 +838,12 @@ umouse_reset(void *scarg)
 
 	sc = scarg;
 
+	pthread_mutex_lock(&sc->mtx);
+	memset(&sc->um_report, 0, sizeof(sc->um_report));
+	sc->head = sc->count = 0;
+	sc->preserve = false;
 	sc->newdata = 0;
+	pthread_mutex_unlock(&sc->mtx);
 
 	return (0);
 }
@@ -812,8 +869,17 @@ umouse_snapshot(void *scarg, struct vm_snapshot_meta *meta)
 
 	sc = scarg;
 
+	pthread_mutex_lock(&sc->mtx);
+	/*
+	 * Preserve the snapshot ABI. Restore only the final tablet state
+	 * and deliver it before any new motion can overwrite it.
+	 */
 	SNAPSHOT_VAR_OR_LEAVE(sc->um_report, meta, ret, done);
 	SNAPSHOT_VAR_OR_LEAVE(sc->newdata, meta, ret, done);
+	if (meta->op == VM_SNAPSHOT_RESTORE) {
+		sc->head = sc->count = 0;
+		sc->preserve = sc->newdata != 0;
+	}
 	SNAPSHOT_VAR_OR_LEAVE(sc->hid.idle, meta, ret, done);
 	SNAPSHOT_VAR_OR_LEAVE(sc->hid.protocol, meta, ret, done);
 	SNAPSHOT_VAR_OR_LEAVE(sc->hid.feature, meta, ret, done);
@@ -823,6 +889,7 @@ umouse_snapshot(void *scarg, struct vm_snapshot_meta *meta)
 	SNAPSHOT_VAR_OR_LEAVE(sc->prev_evt.tv_usec, meta, ret, done);
 
 done:
+	pthread_mutex_unlock(&sc->mtx);
 	return (ret);
 }
 #endif

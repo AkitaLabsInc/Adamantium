@@ -118,6 +118,7 @@ struct rfb_options {
 	bool		zlib;
 	bool		resize;
 	bool		extkeyevent;
+	bool		input_only;
 };
 
 struct rfb_pressed_key {
@@ -200,6 +201,8 @@ struct rfb_pixfmt_msg {
 #define	RFB_ENCODING_ZLIB		6
 #define	RFB_ENCODING_RESIZE		-223
 #define	RFB_ENCODING_EXT_KEYEVENT	-258
+/* Private SetEncodings hint for the local VM Center console. */
+#define	RFB_ENCODING_INPUT_ONLY		0x42485649	/* BHVI */
 
 #define	RFB_CLIENTMSG_EXT_KEYEVENT	0
 
@@ -426,13 +429,13 @@ rfb_recv_set_encodings_msg(struct rfb_softc *rc, int cfd)
 {
 	struct rfb_enc_msg msg;
 	uint32_t encoding;
-	bool selected, zlib, resize, extkeyevent;
+	bool selected, zlib, resize, extkeyevent, input_only;
 	int i;
 
 	if (rfb_read(cfd, (uint8_t *)&msg + 1, sizeof(msg) - 1) < 0)
 		return (-1);
 
-	selected = zlib = resize = extkeyevent = false;
+	selected = zlib = resize = extkeyevent = input_only = false;
 	for (i = 0; i < ntohs(msg.numencs); i++) {
 		if (rfb_read(cfd, &encoding, sizeof(encoding)) < 0)
 			return (-1);
@@ -452,6 +455,9 @@ rfb_recv_set_encodings_msg(struct rfb_softc *rc, int cfd)
 		case RFB_ENCODING_EXT_KEYEVENT:
 			extkeyevent = true;
 			break;
+		case RFB_ENCODING_INPUT_ONLY:
+			input_only = true;
+			break;
 		}
 	}
 
@@ -459,6 +465,7 @@ rfb_recv_set_encodings_msg(struct rfb_softc *rc, int cfd)
 	rc->requested.zlib = zlib;
 	rc->requested.resize = resize;
 	rc->requested.extkeyevent = extkeyevent;
+	rc->requested.input_only = input_only && resize && rc->family == AF_UNIX;
 	pthread_mutex_unlock(&rc->mtx);
 	return (0);
 }
@@ -626,6 +633,16 @@ rfb_send_screen(struct rfb_softc *rc, int cfd, bool full)
 		if (rfb_send_resize_update_msg(rc, cfd) < 0)
 			return (-1);
 		return (1);
+	}
+	/*
+	 * Input still uses the firmware coordinate space while a separate
+	 * GPU supplies the display. Track resizes above, but avoid copying
+	 * or checksumming a hidden framebuffer. Allow one in-flight frame
+	 * during handoff and always restore a complete image on return.
+	 */
+	if (rc->options.input_only) {
+		rc->force_full = true;
+		return (0);
 	}
 	announce_ext = rc->options.extkeyevent && !rc->extkeyevent_sent;
 
@@ -860,7 +877,7 @@ rfb_wr_thr(void *arg)
 		} else if (result == 0) {
 			/* Preserve any newer request from the reader. */
 			rc->pending = true;
-			rc->update_all |= full;
+			rc->update_all |= full && !rc->options.input_only;
 			if (idle < RFB_IDLE_SCANS)
 				idle++;
 		} else

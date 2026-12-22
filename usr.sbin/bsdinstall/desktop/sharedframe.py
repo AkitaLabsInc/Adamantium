@@ -50,8 +50,9 @@ def shared_endpoint(vm, source="ivshmem"):
     path = VMM_IO / (vm + "." + source)
     try:
         info = path.lstat()
-        if (stat.S_ISCHR(info.st_mode) and info.st_uid == 0 and
-                not info.st_mode & 0o037):
+        # display_mem_viewer_access grants read-only access to wheel.
+        if (stat.S_ISCHR(info.st_mode) and info.st_uid == info.st_gid == 0
+                and stat.S_IMODE(info.st_mode) in (0o600, 0o640)):
             return path
     except OSError:
         pass

@@ -26,7 +26,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd December 20, 2026
+.Dd December 21, 2026
 .Dt BHYVE 8
 .Os
 .Sh NAME
@@ -1147,6 +1147,14 @@ UNIX domain console socket permissions, either
 Use an administrator-owned directory to control group access.
 Existing socket paths must be available before binding.
 Monitor mode removes its own socket on exit and reboot.
+.Pp
+On UNIX domain sockets, clients advertising DesktopSize can include
+the private pseudo-encoding
+.Dv 0x42485649
+in SetEncodings to pause pixel updates while viewing another display.
+Keyboard, pointer and resize events remain active.
+Omit the hint from the next SetEncodings and request an update to
+receive the entire framebuffer again.
 .It Cm vga= Ns Ar vgaconf
 Possible values for this option are
 .Cm io
@@ -1207,6 +1215,10 @@ the session over an encrypted channel provided by IPsec or SSH.
 .Pp
 A USB tablet device that provides precise cursor synchronization
 when using VNC.
+The interrupt endpoint advertises a 1 ms interval.
+The tablet coalesces motion while preserving up to 32 reports of
+button changes, wheel movement and the latest position.
+When full, the queue discards the oldest report.
 .Ss NVMe device backends
 .Bl -bullet
 .Sm off

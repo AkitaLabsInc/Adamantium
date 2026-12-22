@@ -3,13 +3,34 @@
 
 from pathlib import Path
 import shutil
+import stat
 import struct
 import subprocess
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
-from sharedframe import SharedFrameSession
+from sharedframe import SharedFrameSession, shared_endpoint
+
+
+class EndpointTests(unittest.TestCase):
+    def test_display_requires_trusted_device(self):
+        with patch.object(Path, "lstat") as lstat:
+            info = lstat.return_value
+            info.st_uid = info.st_gid = 0
+            info.st_mode = stat.S_IFCHR | 0o640
+            self.assertEqual(shared_endpoint("desktop", "gpu"),
+                             Path("/dev/vmm.io/desktop.gpu"))
+            for uid, gid, mode in ((1000, 0, 0o640), (0, 1000, 0o640),
+                                   (0, 0, 0o660), (0, 0, 0o644), (0, 0, 0o740)):
+                with self.subTest(uid=uid, gid=gid, mode=mode):
+                    info.st_mode = stat.S_IFCHR | mode
+                    info.st_uid, info.st_gid = uid, gid
+                    self.assertIsNone(shared_endpoint("desktop", "gpu"))
+            info.st_uid = info.st_gid = 0
+            info.st_mode = stat.S_IFLNK | 0o640
+            self.assertIsNone(shared_endpoint("desktop", "gpu"))
 
 
 class FrameTests(unittest.TestCase):

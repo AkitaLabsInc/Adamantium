@@ -14,7 +14,7 @@ import time
 import unittest
 import zlib
 
-from rfbclient import ConsoleSession
+from rfbclient import ConsoleSession, INPUT_ONLY
 from vmagent import GuestAgent, AgentError
 
 
@@ -69,19 +69,19 @@ class PeerTest(unittest.TestCase):
 
 
 class ConsoleTests(PeerTest):
-    def start_client(self, path):
+    def start_client(self, path, display=True):
         # The local socket is the actual worker transport, including wakeups.
         listener = socket.socket(socket.AF_UNIX)
         listener.bind(str(path))
         listener.listen(1)
         self.addCleanup(listener.close)
-        session = ConsoleSession(path, compressed=True)
+        session = ConsoleSession(path, compressed=True, display=display)
         session.start()
         self.addCleanup(session.stop)
         conn, _ = listener.accept()
         return session, conn
 
-    def handshake(self, sock):
+    def handshake(self, sock, display=True):
         fragmented(sock, b"RFB 003.008\n")
         self.assertEqual(exact(sock, 12), b"RFB 003.008\n")
         fragmented(sock, b"\x01\x01")
@@ -97,7 +97,7 @@ class ConsoleTests(PeerTest):
         kind, _, count = struct.unpack(">BBH", exact(sock, 4))
         self.assertEqual(kind, 2)
         self.assertEqual(struct.unpack(">" + "i" * count, exact(sock, count * 4)),
-                         (6, 0, -223))
+                         (6, 0, -223) if display else (6, 0, -223, INPUT_ONLY))
         self.assertEqual(struct.unpack(">BBHHHH", exact(sock, 10)), (3, 0, 0, 0, 4, 3))
 
     def test_updates_and_input_while_idle(self):
@@ -150,10 +150,85 @@ class ConsoleTests(PeerTest):
             second_ready.set()
             last = self.wait_frame(client, 4)
             self.assertEqual((last.width, last.height, last.pixels), (2, 2, b"\x99" * 16))
-            client.input_only()
             client.resume_display()
             self.assertEqual(self.wait_frame(client, 5).pixels, b"\x42" * 16)
             third_ready.set()
+            self.finish_peer(peer)
+            client.stop()
+            client.join(5)
+            self.assertFalse(client.is_alive())
+
+    def test_gpu_input_only_and_firmware_resize(self):
+        with tempfile.TemporaryDirectory() as temp:
+            client, conn = self.start_client(Path(temp) / "console.sock")
+            resized = threading.Event()
+            input_received = threading.Event()
+            done = threading.Event()
+
+            def options(sock):
+                kind, _, count = struct.unpack(">BBH", exact(sock, 4))
+                self.assertEqual(kind, 2)
+                return struct.unpack(">" + "i" * count, exact(sock, count * 4))
+
+            def server(sock):
+                self.handshake(sock)
+                sock.sendall(struct.pack(">BBHHHHHi", 0, 0, 1, 0, 0, 4, 3, 0) + bytes(48))
+                self.assertEqual(exact(sock, 10)[1], 1)
+                self.assertEqual(options(sock), (6, 0, -223, INPUT_ONLY))
+                # A resize is valid even with the firmware display hidden.
+                sock.sendall(struct.pack(">BBHHHHHi", 0, 0, 1, 0, 0, 8, 6, -223))
+                self.assertEqual(exact(sock, 10)[1], 0)
+                resized.set()
+                self.assertEqual(struct.unpack(">BBHH", exact(sock, 6)), (5, 0, 4, 3))
+                input_received.set()
+                self.assertEqual(options(sock), (6, 0, -223))
+                self.assertEqual(struct.unpack(">BBHHHH", exact(sock, 10)), (3, 0, 0, 0, 8, 6))
+                sock.sendall(struct.pack(">BBHHHHHi", 0, 0, 1, 0, 0, 8, 6, 0) + b"x" * 192)
+                self.assertTrue(done.wait(5))
+
+            peer = self.peer(server, conn)
+            self.wait_frame(client, 1)
+            client.input_only()
+            self.assertTrue(resized.wait(5))
+            self.assertIsNone(client.snapshot().frame)
+            client.pointer_scaled(640, 360, 1280, 720, 0)
+            self.assertTrue(input_received.wait(5))
+            client.resume_display()
+            self.assertEqual(self.wait_frame(client, 3).pixels, b"x" * 192)
+            done.set()
+            self.finish_peer(peer)
+            client.stop()
+            client.join(5)
+            self.assertFalse(client.is_alive())
+
+    def test_legacy_server_ignores_initial_input_only_hint(self):
+        with tempfile.TemporaryDirectory() as temp:
+            client, conn = self.start_client(Path(temp) / "console.sock", display=False)
+            hidden_update = threading.Event()
+            done = threading.Event()
+
+            def server(sock):
+                self.handshake(sock, display=False)
+                compressor = zlib.compressobj()
+                for i in range(2):
+                    # Keep the same deflate dictionary across the handoff.
+                    payload = compressor.compress(bytes(range(48))) + compressor.flush(zlib.Z_SYNC_FLUSH)
+                    sock.sendall(struct.pack(">BBHHHHHiI", 0, 0, 1, 0, 0, 4, 3, 6,
+                                             len(payload)) + payload)
+                    self.assertEqual(exact(sock, 10)[1], 1)
+                    if i == 0:
+                        hidden_update.set()
+                        self.assertEqual(struct.unpack(">BBHiii", exact(sock, 16)),
+                                         (2, 0, 3, 6, 0, -223))
+                        self.assertEqual(exact(sock, 10)[1], 0)
+                self.assertTrue(done.wait(5))
+
+            peer = self.peer(server, conn)
+            self.assertTrue(hidden_update.wait(5))
+            self.assertIsNone(client.snapshot().frame)
+            client.resume_display()
+            self.assertEqual(self.wait_frame(client, 2).pixels, bytes(range(48)))
+            done.set()
             self.finish_peer(peer)
             client.stop()
             client.join(5)
