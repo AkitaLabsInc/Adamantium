@@ -300,13 +300,22 @@ For remaining devices, invokes
 inside the
 .Ev BSDINSTALL_CHROOT
 to install any needed and available firmware for the new system.
-.It Cm desktop Op Fl -installed Op Ar graphics
+.It Cm desktop Op Fl -installed Op Ar graphics | Cm core
 Install the desktop profile into
 .Ev BSDINSTALL_CHROOT
 using the signed offline desktop repository if present, or its configured
 online package repositories.
 The profile installs Plasma, SDDM, sudo, PipeWire, desktop applications,
 and Linux and virtual machine integration tools.
+Selecting
+.Cm core
+installs a headless bhyve host with sudo, Python, Adamanium Control and
+the console components of vm-bhyve.
+It requires the bundled manager sources or
+.Ev BSDINSTALL_VM_BHYVE_SOURCE
+and a native C compiler.
+On amd64 the profile also installs bhyve firmware.
+It leaves existing graphical services unchanged.
 The optional graphics selection is one of
 .Cm auto , nvidia , intel , amd , radeon ,
 or
@@ -322,8 +331,9 @@ to
 or specify
 .Fl -installed
 to configure the running system.
-The installer selects an available Plasma session, enables SDDM for the
-next boot and installs the Workstation Settings and virtual machine controls.
+For a graphical profile the installer selects an available Plasma session,
+enables SDDM for the next boot and installs Workstation Settings and
+Adamanium Control.
 .It Cm rootpass
 Interactively invokes
 .Xr passwd 1
@@ -432,7 +442,7 @@ Default:
 .Dq Pa $TMPDIR/bsdinstall_log
 .It Ev BSDINSTALL_DESKTOP_PROFILE
 Select
-.Cm desktop , desktop-lts ,
+.Cm desktop , desktop-lts , core ,
 or
 .Cm base
 for the
@@ -442,6 +452,9 @@ and
 targets.
 When unset, interactive amd64 and aarch64 installations offer the desktop
 profile as the default selection.
+The interactive
+.Cm core
+option appears when manager sources are available.
 Installations skipping final configuration use the base profile unless this
 variable is explicitly set.
 .It Ev BSDINSTALL_DESKTOP_GRAPHICS

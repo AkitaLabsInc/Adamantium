@@ -44,6 +44,13 @@ def cpu_list(value):
             all(integer(n, 0, 4095) for n in value) and len(value) == len(set(value)))
 
 
+def pci_address(value):
+    if not isinstance(value, str):
+        return False
+    match = re.fullmatch(r"pci0:(0|[1-9][0-9]{0,2}):(0|[1-9][0-9]?):[0-7]", value)
+    return bool(match and int(match[1]) <= 255 and int(match[2]) <= 31)
+
+
 def parse(data):
     cfg = json.loads(data, object_pairs_hook=distinct)
     require(isinstance(cfg, dict) and set(cfg) == {
@@ -62,10 +69,25 @@ def parse(data):
             fields = {"memory_mib", "cpus"}
             if kind == "guests":
                 fields.add("io")
+            optional = {"domain", "cache_level"}
+            if kind == "guests":
+                optional.update(("pci", "exclude_irqs"))
             require(NAME.fullmatch(name) and isinstance(spec, dict) and
-                    set(spec) - {"domain"} == fields, f"invalid {kind} entry {name}")
+                    set(spec) - optional == fields, f"invalid {kind} entry {name}")
             require(integer(spec["memory_mib"], 1) and cpu_list(spec["cpus"]),
                     f"invalid memory or CPUs for {name}")
+            if "cache_level" in spec:
+                require(integer(spec["cache_level"], 1, 4), f"invalid shared cache level for {name}")
+            if "pci" in spec:
+                devices = spec["pci"]
+                require(isinstance(devices, list) and len(devices) <= 64 and
+                        all(pci_address(d) for d in devices) and len(devices) == len(set(devices)),
+                        f"invalid PCI functions for {name}")
+            if "exclude_irqs" in spec:
+                irqs = spec["exclude_irqs"]
+                require(isinstance(irqs, list) and len(irqs) <= 64 and
+                        all(integer(n, 0, 65535) for n in irqs) and len(set(irqs)) == len(irqs),
+                        f"invalid IRQ exclusions for {name}")
             if kind == "guests":
                 require(type(spec["io"]) is str and spec["io"] in io, f"unknown I/O pool for {name}")
             if domains or "domain" in spec:
@@ -114,6 +136,11 @@ def topology(xml, physical, logical):
     return siblings
 
 
+def cache_groups(xml):
+    return [(int(g.get("cache-level")), cpus(g.findtext("cpu", "")))
+            for g in ET.fromstring(xml).iter("group") if g.get("cache-level") in ("1", "2", "3", "4")]
+
+
 def check_vm(cfg, name, dump):
     spec = cfg["guests"].get(name)
     require(spec is not None, f"VM {name} has no workload budget")
@@ -130,9 +157,20 @@ def check_vm(cfg, name, dump):
         require(mask <= set(spec["cpus"]), f"vCPU {index} outside CPU reservation for {name}")
     require(cpus(values.get("io.cpuset", "")) == set(cfg["io_cpus"][spec["io"]]),
             f"{name} requires the {spec['io']} io.cpuset")
+    if "pci" in spec:
+        actual = []
+        for key, value in values.items():
+            if value != "passthru" or not re.fullmatch(r"pci\.\d+\.\d+\.\d+\.device", key):
+                continue
+            prefix = key.removesuffix("device")
+            device = "pci0:" + ":".join(values.get(prefix + k, "") for k in ("bus", "slot", "func"))
+            require(not values.get(prefix + "pptdev") and pci_address(device),
+                    f"{name} needs explicit PCI bus, slot and function")
+            actual.append(device)
+        require(sorted(actual) == sorted(spec["pci"]), f"PCI assignment differs from the budget for {name}")
 
 
-def plan(cfg, owners, live, siblings, total, available, local):
+def plan(cfg, owners, live, siblings, total, available, local, caches=(), irq_masks=None):
     """Charge outstanding starts against live headroom and all commitments against capacity."""
     cores = {}
     def own(owner, ids):
@@ -147,11 +185,24 @@ def plan(cfg, owners, live, siblings, total, available, local):
         own(f"{pool} I/O", ids)
     memory = pending = 0
     waiting = Counter()
+    devices = {}
     detail = []
     for kind, name in sorted(owners):
         spec = cfg[kind].get(name)
         require(spec is not None, f"unbudgeted {kind} entry {name}")
         own(f"{kind}/{name}", spec["cpus"])
+        if "cache_level" in spec:
+            level = spec["cache_level"]
+            require(any(n == level and set(spec["cpus"]) <= group for n, group in caches),
+                    f"{name} requires a common L{level} cache")
+        for irq in spec.get("exclude_irqs", ()):
+            mask = (irq_masks or {}).get(irq)
+            require(mask and mask <= siblings.keys(), f"missing CPU mask for IRQ {irq}")
+            require({siblings[c] for c in spec["cpus"]}.isdisjoint(siblings[c] for c in mask),
+                    f"IRQ {irq} can run on a physical core reserved for {name}")
+        for device in spec.get("pci", []):
+            require(device not in devices, f"{device} is already reserved by {devices.get(device)}")
+            devices[device] = name
         amount = spec["memory_mib"]
         memory += amount
         domain = spec.get("domain")
@@ -195,10 +246,13 @@ def report(cfg, requested):
     owners |= requested | live
     live.update((k, n) for k, n in owners if k == "guests" and (Path("/dev/vmm") / n).exists())
     cores, threads = pressure.counters("kern.smp.", "cores cpus")
-    groups = topology(pressure.command("/sbin/sysctl", "-n", "kern.sched.topology_spec"), cores, threads)
+    xml = pressure.command("/sbin/sysctl", "-n", "kern.sched.topology_spec")
+    groups = topology(xml, cores, threads)
     local = {int(d): (mask("-d", d), pressure.domain_available(int(d))) for d in cfg["domains"]}
+    irqs = {n for kind, name in owners for n in cfg[kind].get(name, {}).get("exclude_irqs", ())}
+    irq_masks = {n: mask("-x", str(n)) for n in irqs}
     return plan(cfg, owners, live, groups, pressure.counters("hw.", "physmem")[0] // pressure.MIB,
-                pressure.host_available(), local)
+                pressure.host_available(), local, cache_groups(xml), irq_masks)
 
 
 def bind_jail(cfg, name):

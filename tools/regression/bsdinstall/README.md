@@ -9,6 +9,7 @@ The procedures here describe the current checkout.
 | [Removable USB](#removable-usb-boot) | Prepared USB image file, KVM, QEMU and OVMF |
 | [NVIDIA lifecycle](../../tools/nvidia-witness/README.md#verify-before-deployment) | Matching driver stack and a test kernel with WITNESS enabled |
 | [Full desktop](#full-offline-desktop-installation) | Signed offline package set, base compiler, lib32 and the bundled manager |
+| [Headless Core and recovery](#headless-core-and-zfs-recovery) | Same full media, KVM, OVMF, xorriso and a new private output directory |
 | [Nested Linux](#booting-a-linux-kernel-under-the-installed-bhyve) | Nested virtualization and a disposable EFI Linux image |
 | [Memory](#concurrent-guest-memory-pressure) and [storage](#guest-disks-and-console) | Previously installed guest disks and overlay space |
 | [CachyOS desktop](#installed-cachyos-wayland-guest) and [graphics](#controller-identity-vulkan-and-proton) | Installed Linux userspace and matching guest tools |
@@ -186,6 +187,53 @@ pool GUID and marker, GELI attachment, unrelated ESP checksum, and both
 EFI loaders on the new primary partition. All devices are disposable
 and created inside the VM. The verifier also compares the live installation
 commands, supporting shell libraries and desktop files with `base.txz`.
+
+## Headless Core and ZFS recovery
+
+Run on a Linux workstation with KVM, QEMU, OVMF, OpenSSL and xorriso.
+The runner creates a new 48 GiB sparse disk and uses 8 GiB of VM RAM.
+Reserve at least 10 GiB of free working space. The disk, generated
+package signing key inside it, temporary login material and logs belong
+to a disposable, disconnected test VM. Keep the output directory private.
+
+```sh
+python3 -B tools/regression/bsdinstall/core_profile.py \
+    /path/to/disc1.iso /path/to/new-core-test
+```
+
+The runner selects `BSDINSTALL_DESKTOP_PROFILE=core`, signs in on the serial
+console after a normal boot, verifies the manager, VMM, ZFS datastore and
+sudo configuration, and checks for unwanted graphical packages. It tests
+inventory and placement and requires the hardware qualification probe to
+reject the virtual host. For a nested guest run, build the
+[Linux test image](../vmm/linux-smoke/README.md) and add
+`--linux-image /path/to/linux-boot.raw`. On the Intel reference host use
+the [nested VMX options](../vmm/linux-smoke/README.md#nested-vmx) as the
+value of `--cpu`. The guest test uses a four-CPU virtual host with one
+shared L3, reserves CPU 0, pins vCPUs to 1 and 2 and places I/O on 3.
+
+When a repository is unreachable, Control must refuse to select the failed
+clone for a trial boot. The next test builds a local, signed
+repository inside the VM and upgrades a disposable package in a new ZFS
+clone. It cancels a pending trial and requests another. Verify the package
+version and database on the one-shot boot, the unconfirmed fallback, the
+second trial, permanent activation and rollback.
+The runner checks the VM list after each boot and preserves each serial log.
+
+For development with an older full test image, `--source-overlay` replaces
+the selected live installer scripts and host tools with files from the
+checkout. Keep those results separate. Release qualification requires an
+unmodified, verified image and a separate physical run.
+
+If a run stops after installation and before the guest checks, keep the
+original `disk.qcow2` and `installer.log` together. Stop the original VM.
+Use a new output directory, the same media and options, and add
+`--installed-disk /path/to/original/disk.qcow2`. The runner checks the
+installer log and qcow2 consistency, creates a copy-on-write child and
+looks for the test marker inside the guest. Use only this runner's fresh
+disposable installation. It changes the test root password, packages
+and boot environments on the child. Keep the backing disk unchanged for
+the lifetime of the child. Record resumed runs separately from fresh ones.
 
 ## Booting a Linux kernel under the installed bhyve
 

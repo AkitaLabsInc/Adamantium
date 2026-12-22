@@ -113,7 +113,7 @@ desktop-lts)
 	BSDINSTALL_DESKTOP_PROFILE=desktop
 	BSDINSTALL_PLASMA_FLAVOR=lts
 	;;
-desktop|base) ;;
+desktop|core|base) ;;
 *) error "Invalid BSDINSTALL_DESKTOP_PROFILE" ;;
 esac
 export BSDINSTALL_DESKTOP_PROFILE BSDINSTALL_PLASMA_FLAVOR
@@ -228,9 +228,10 @@ if [ ! -f $BSDINSTALL_CHROOT/etc/resolv.conf -a -f /etc/resolv.conf ]; then
 	cp /etc/resolv.conf $BSDINSTALL_CHROOT/etc/resolv.conf
 fi
 
-# Scripted desktop installations must use the same package/setup path as
+# Scripted profile installations must use the same package/setup path as
 # the interactive installer. A base-only regression can explicitly skip it.
 case "${BSDINSTALL_DESKTOP_PROFILE:-base}" in
+core) bsdinstall desktop core ;;
 desktop)
 	if [ -z "${BSDINSTALL_SKIP_DESKTOP:-}" ]; then
 		bsdinstall desktop "${BSDINSTALL_DESKTOP_GRAPHICS:-auto}"

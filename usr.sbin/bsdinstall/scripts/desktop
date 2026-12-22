@@ -7,7 +7,7 @@ if [ "${1:-}" = --installed ]; then
 	shift
 fi
 if [ "$#" -gt 1 ]; then
-	echo 'usage: bsdinstall desktop [--installed] [graphics]' >&2
+	echo 'usage: bsdinstall desktop [--installed] [graphics|core]' >&2
 	exit 64
 fi
 exec /bin/sh /usr/share/bsdinstall/desktop/setup.sh "$target" "${1:-auto}" 2>&1

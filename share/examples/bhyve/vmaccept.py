@@ -4,6 +4,7 @@
 
 import argparse
 import hashlib
+import ipaddress
 import json
 import math
 import os
@@ -293,6 +294,9 @@ def pci_state(devices):
         identity = run("pciconf", "-r", bdf, "0")["output"].lower()
         path = run("devinfo", "-p", bdf)["output"].split()
         state = {"id": identity, "driver": re.sub(r"\d+$", "", unit), "path": path}
+        kind = re.search(r"\bclass=0x([0-9a-fA-F]{6})\b", line)
+        if kind:
+            state["class"] = kind[1].lower()
         if unit.startswith("ppt"):
             prefix = "dev.ppt." + unit[3:]
             for field in ("vm", "available", "reset_error", "reset_method", "needs_bus_reset"):
@@ -407,6 +411,90 @@ def finish_failed_cycle(proc, vm, args, cycle):
         cycle["runner_pid"] = proc.pid
 
 
+def host_id():
+    # Link a wireless run and all recovery modes to the same installation
+    # and kernel build, without copying the machine UUID into the reports.
+    uuid = run("sysctl", "-n", "kern.hostuuid", required=False)["output"].lower()
+    if not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", uuid) or \
+            len(set(uuid.replace("-", ""))) < 2:
+        return None
+    kernel = run("sysctl", "-n", "kern.version")["output"]
+    return hashlib.sha256((uuid + "\n" + kernel).encode()).hexdigest()
+
+
+def wireless_sample(interface, peer):
+    route = run("route", "-n", "get", str(peer), required=False)
+    if route["status"] or not re.search(r"(?m)^\s*interface:\s*" + re.escape(interface) + r"\s*$", route["output"]):
+        raise AcceptanceError("The test peer is routed through another interface")
+    status = run("wpa_cli", "-i", interface, "status")["output"]
+    fields = dict(line.split("=", 1) for line in status.splitlines() if "=" in line)
+    ap = fields.get("bssid", "").lower()
+    if not re.fullmatch(r"[0-9a-f][02468ace](?::[0-9a-f]{2}){5}", ap) or ap == "00:00:00:00:00:00":
+        raise AcceptanceError("No associated access point reported")
+    # Compare APs locally. Never persist SSIDs, addresses or credentials.
+    keys = ("wpa_state", "freq", "key_mgmt", "pmf", "sae_h2e", "pairwise_cipher", "group_cipher")
+    return ap, {key: fields.get(key) for key in keys}
+
+
+def workstation_evidence(report):
+    if report.get("kind") != "workstation":
+        raise AcceptanceError("Expected a Workstation host report")
+    if report.get("host_environment") != "bare-metal" or not report.get("host_id"):
+        raise EvidencePending("Requires an identified physical FreeBSD host")
+    if report.get("passed") is not True or report.get("error"):
+        raise AcceptanceError(report.get("error") or "Workstation check did not complete")
+    return {"host_id": report["host_id"], **wifi_evidence(report["wifi"])}
+
+
+def wifi_evidence(wifi):
+    if (not re.fullmatch(r"wlan\d+", wifi["interface"]) or wifi.get("same_ap") is not True or wifi["sent"] != 10 or
+            wifi["received"] != 10 or wifi["before"] != wifi["after"]):
+        raise AcceptanceError("Wireless path changed or lost packets")
+    link = wifi["before"]
+    key, pmf, freq = link["key_mgmt"], link.get("pmf"), int(link["freq"])
+    modern = ("SAE", "SAE-EXT-KEY", "OWE", "WPA2-EAP-SHA256")
+    ciphers = ("CCMP", "CCMP-256", "GCMP", "GCMP-256")
+    if (link["wpa_state"] != "COMPLETED" or not (2400 <= freq <= 2500 or 4900 <= freq <= 7125) or
+            any(link.get(field) not in ciphers for field in ("pairwise_cipher", "group_cipher")) or
+            key not in (*modern, "WPA2-PSK", "WPA2-EAP", "WPA2/IEEE 802.1X/EAP") or
+            (key in modern and pmf not in ("1", "2")) or
+            (freq >= 5925 and (key not in modern or pmf != "2"))):
+        raise AcceptanceError("Missing secure Wi-Fi association or required protected management frames")
+    if freq >= 5925 and key in ("SAE", "SAE-EXT-KEY") and link.get("sae_h2e") != "1":
+        raise AcceptanceError("Capture a fresh 6 GHz SAE association with confirmed hash-to-element")
+    return {"frequency_mhz": freq, "key_mgmt": key, "packets": 10}
+
+
+def workstation(args):
+    if platform.system() != "FreeBSD" or not re.fullmatch(r"wlan\d+", args.interface):
+        raise AcceptanceError("Specify a FreeBSD wlan interface")
+    peer = ipaddress.IPv4Address(args.peer)
+    if peer.is_loopback or peer.is_unspecified or peer.is_multicast or peer.is_reserved:
+        raise AcceptanceError("Choose a unicast Wi-Fi test peer")
+    report = {"version": 1, "kind": "workstation", "timestamp": time.time(), "host_id": host_id(),
+              "host_environment": environment(probe({"virtualization": ["sysctl", "-n", "kern.vm_guest"]}),
+                                              "FreeBSD"), "passed": False}
+    try:
+        if report["host_environment"] != "bare-metal" or not report["host_id"]:
+            raise EvidencePending("Requires an identified physical FreeBSD host")
+        ap, before = wireless_sample(args.interface, peer)
+        reply = run("ping", "-n", "-c", "10", str(peer), timeout=30, required=False)
+        counts = re.search(r"(\d+) packets transmitted, (\d+) packets received", reply["output"])
+        if reply["status"] or not counts:
+            raise AcceptanceError("Unable to measure Wi-Fi packet delivery")
+        current, after = wireless_sample(args.interface, peer)
+        report["wifi"] = dict(interface=args.interface, before=before, after=after, same_ap=ap == current,
+                              sent=int(counts[1]), received=int(counts[2]))
+        wifi_evidence(report["wifi"])
+        report["passed"] = True
+    except subprocess.TimeoutExpired:
+        report["error"] = "Wireless test timed out"
+    except (OSError, ValueError, TypeError, AcceptanceError, subprocess.SubprocessError) as exc:
+        report["error"] = str(exc)
+    save_report(args.output, report)
+    return report["passed"]
+
+
 def run_cycles(args):
     if platform.system() != "FreeBSD" or os.geteuid() != 0:
         raise AcceptanceError("Host recovery tests require root on FreeBSD")
@@ -425,7 +513,7 @@ def run_cycles(args):
             raise AcceptanceError("A selected PCI function is not ready")
     report = {"version": 1, "kind": "host", "profile": args.profile, "vm": vm,
               "expected_os": args.os, "mode": args.mode, "requested_cycles": args.count,
-              "host": platform.platform(), "host_environment": environment(
+              "host": platform.platform(), "host_id": host_id(), "host_environment": environment(
                   probe({"virtualization": ["sysctl", "-n", "kern.vm_guest"]}), "FreeBSD"),
               "baseline": baseline, "cycles": [], "passed": False}
     output = args.output / "results.json"
@@ -507,20 +595,36 @@ def guest_evidence(report, expected_os, requirement):
     return {"checks": sorted(required), "environment": report["environment"]}
 
 
-def recovery_evidence(report, expected_os, profile, mode, minimum, requirement=None):
+def recovery_evidence(report, expected_os, profile, mode, minimum, requirement=None, workstation=None):
     if (report.get("kind") != "host" or report.get("profile") != profile or
             report.get("expected_os") != expected_os or report.get("mode") != mode):
         raise AcceptanceError("Recovery evidence refers to a different profile, OS or mode")
     if report.get("host_environment") != "bare-metal":
         raise EvidencePending("Physical FreeBSD host recovery evidence is required")
+    if type(minimum) is not int or minimum < 1:
+        raise AcceptanceError("Invalid minimum recovery cycles")
+    if workstation is not None and expected_os == "cachyos":
+        minimum = max(minimum, 34 if mode == "shutdown" else 33)
     cycles = report.get("cycles", [])
     if report.get("passed") is not True or any(cycle.get("passed") is not True for cycle in cycles):
         raise AcceptanceError("A recovery cycle failed")
-    if (type(minimum) is not int or minimum < 1 or len(cycles) < minimum or
-            len(cycles) != report.get("requested_cycles")):
+    if len(cycles) < minimum or len(cycles) != report.get("requested_cycles"):
         raise EvidencePending(f"Completed {len(cycles)} of {minimum} required recovery cycles")
     baseline = report["baseline"]
     requirement = requirement or {}
+    if workstation is not None:
+        if not workstation.get("host_id") or not report.get("host_id"):
+            raise EvidencePending("Matching Workstation host evidence is required")
+        if report["host_id"] != workstation["host_id"]:
+            raise AcceptanceError("Different FreeBSD installation or kernel build")
+        if expected_os == "cachyos":
+            gpu_ids = {d["id"][4:] + ":" + d["id"][:4] for d in baseline.values()
+                       if d.get("class", "").startswith("03") and d["id"].endswith("10de")}
+            if (requirement.get("gpu") != "nvidia" or type(requirement.get("gpu_frames")) is not int or
+                    requirement["gpu_frames"] < 1 or
+                    not gpu_ids.intersection(requirement.get("pci", ())) or not requirement.get("usb") or
+                    not any(d.get("class") == "0c0330" for d in baseline.values())):
+                raise EvidencePending("Require the measured NVIDIA display, xHCI controller and guest USB device")
     # A device test must recheck the guest after every reset. A guest-agent
     # readiness response alone cannot establish that a driver recovered.
     verify_devices = any(requirement.get(key) for key in ("pci", "usb", "gpu", "gpu_frames"))
@@ -657,10 +761,14 @@ def matrix(args):
             return {"status": "passed" if result.get("passed", True) else "failed", **result}
         except (EvidencePending, FileNotFoundError) as exc:
             return {"status": "pending", "reason": str(exc)}
-        except (AcceptanceError, OSError, ValueError, KeyError, TypeError, ZeroDivisionError,
+        except (AcceptanceError, OSError, ValueError, KeyError, TypeError, AttributeError, ZeroDivisionError,
                 argparse.ArgumentTypeError) as exc:
             return {"status": "failed", "reason": str(exc)}
 
+    strict = getattr(args, "workstation", False) or "workstation" in manifest
+    if strict:
+        report["workstation"] = evaluate(lambda: workstation_evidence(
+            load_evidence(base, manifest.get("workstation", {}).get("report"))))
     for expected_os in OS_NAMES:
         config = guests.get(expected_os, {})
         guest = evaluate(lambda: guest_evidence(load_evidence(base, config.get("report")), expected_os, config))
@@ -671,7 +779,7 @@ def matrix(args):
             cycle = config.get("cycles", {}).get(mode, {})
             recovery[mode] = evaluate(lambda: recovery_evidence(
                 load_evidence(base, cycle.get("report")), expected_os, config.get("profile"), mode,
-                cycle.get("minimum", 1), config))
+                cycle.get("minimum", 1), config, report.get("workstation")))
         report["guests"][expected_os] = {"guest": guest, "recovery": recovery}
 
     covered = set()
@@ -682,11 +790,25 @@ def matrix(args):
         result = evaluate(lambda: performance_evidence(load_evidence(base, item.get("native")),
                                                         load_evidence(base, item.get("guest")), item))
         report["performance"][name] = result
+        if strict and set(item.get("required", ())) & {"frame_ms", "vr"} and not item.get("same_gpu"):
+            result.update(status="failed", passed=False, reason="GPU workloads require matching GPU identities")
+        if strict and result["status"] == "passed" and "wakeup_us" in result["measurements"]:
+            limits = result["limits"]
+            if any("wakeup_us." + key not in limits for key in ("p99", "p9999", "missed", "samples", "period_us")):
+                result.update(status="pending", passed=False, reason="Incomplete wake-up limits")
+            elif limits["wakeup_us.samples"]["guest"] < 100000 or limits["wakeup_us.period_us"]["guest"] != 1000:
+                result.update(status="pending", passed=False, reason="Need 100000 one-millisecond deadlines")
+            elif (limits["wakeup_us.p99"]["guest"] >= 50 or limits["wakeup_us.p9999"]["guest"] >= 100
+                  or limits["wakeup_us.missed"]["guest"] != 0):
+                result.update(status="failed", passed=False, reason="Workstation wake-up target missed")
         if result["status"] == "passed":
             covered.update(result["measurements"])
     required = set(manifest.get("required_measurements", ("frame_ms", "latency_us", "vr")))
+    if strict:
+        required.update(("frame_ms", "latency_us", "hid", "shared_probe", "vr", "wakeup_us"))
     report["pending_measurements"] = sorted(required - covered)
     report["passed"] = (not report.get("execution_errors") and
+                        (not strict or report["workstation"]["status"] == "passed") and
                         not report["pending_measurements"] and bool(required) and
                         all(item["guest"]["status"] == "passed" and
                             all(cycle["status"] == "passed" for cycle in item["recovery"].values())
@@ -747,6 +869,10 @@ def positive(value):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
+    host = sub.add_parser("workstation", help="record physical FreeBSD Wi-Fi association and delivery")
+    host.add_argument("--interface", required=True)
+    host.add_argument("--peer", required=True, help="IPv4 address of a reachable wireless test peer")
+    host.add_argument("--output", type=Path, required=True)
     guest = sub.add_parser("guest")
     guest.add_argument("--os", choices=OS_NAMES, required=True)
     guest.add_argument("--output", type=Path, required=True, help="use - for JSON on stdout")
@@ -773,11 +899,14 @@ def main():
     matrix_parser.add_argument("--output", type=Path, required=True, help="use - for JSON on stdout")
     matrix_parser.add_argument("--run", action="store_true", help="execute configured missing host recovery cases")
     matrix_parser.add_argument("--allow-crash", action="store_true")
+    matrix_parser.add_argument("--workstation", action="store_true", help="require physical Workstation evidence")
     args = parser.parse_args()
     try:
-        action = {"guest": guest_check, "cycles": run_cycles, "matrix": matrix}[args.action]
+        action = {"guest": guest_check, "cycles": run_cycles, "matrix": matrix,
+                  "workstation": workstation}[args.action]
         return 0 if action(args) else 1
-    except (AcceptanceError, OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt) as exc:
+    except (AcceptanceError, OSError, ValueError, TypeError, KeyError, AttributeError,
+            subprocess.SubprocessError, KeyboardInterrupt) as exc:
         print(f"vmaccept: {exc or type(exc).__name__}", file=sys.stderr)
         return 1
 

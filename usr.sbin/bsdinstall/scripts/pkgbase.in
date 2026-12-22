@@ -225,8 +225,9 @@ local function select_components(components, options)
 	end
 	-- The desktop profile needs the normal base system, including bhyve,
 	-- Linux compatibility tools, Bluetooth and the installer assets.
-	if not options.jail and os.getenv("BSDINSTALL_DESKTOP_PROFILE") == "desktop" then
-		assert(components["base"], "The desktop profile requires the base package set")
+	local profile = os.getenv("BSDINSTALL_DESKTOP_PROFILE")
+	if not options.jail and (profile == "desktop" or profile == "core") then
+		assert(components["base"], "This profile requires the base package set")
 		local have_base = false
 		for _, component in ipairs(selected) do
 			if component == "base" then

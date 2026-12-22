@@ -175,6 +175,89 @@ class AcceptanceTests(unittest.TestCase):
             self.assertEqual(report["guests"]["fedora"]["recovery"]["shutdown"]["status"], "pending")
             self.assertIn("vr", report["pending_measurements"])
 
+    def test_physical_wireless_evidence(self):
+        link = dict(wpa_state="COMPLETED", key_mgmt="SAE", freq="5955", pmf="2", sae_h2e="1",
+                    pairwise_cipher="GCMP-256", group_cipher="CCMP")
+        wifi = dict(interface="wlan0", before=link, after=link, same_ap=True, sent=10, received=10)
+        report = dict(kind="workstation", host_environment="bare-metal", host_id="id", wifi=wifi, passed=True)
+        self.assertEqual(vmaccept.workstation_evidence(report)["frequency_mhz"], 5955)
+        with self.assertRaisesRegex(vmaccept.AcceptanceError, "did not complete"):
+            vmaccept.workstation_evidence(dict(report, passed=False))
+        for changed in (dict(pmf="1"), dict(sae_h2e="0"), dict(key_mgmt="WPA2-PSK"),
+                        dict(wpa_state="ASSOCIATING"), dict(sae_h2e=None), dict(pairwise_cipher="TKIP"),
+                        dict(group_cipher=None)):
+            bad = dict(link, **changed)
+            with self.assertRaises(vmaccept.AcceptanceError):
+                vmaccept.workstation_evidence(dict(report, wifi=dict(wifi, before=bad, after=bad)))
+        for changed in (dict(received=9), dict(after=dict(link, freq="2412")), dict(same_ap=False)):
+            with self.assertRaises(vmaccept.AcceptanceError):
+                vmaccept.workstation_evidence(dict(report, wifi=dict(wifi, **changed)))
+        with self.assertRaises(vmaccept.EvidencePending):
+            vmaccept.workstation_evidence(dict(report, host_environment="kvm"))
+
+    def test_wifi_redaction_and_wrong_route(self):
+        with patch.object(vmaccept, "run") as run:
+            run.side_effect = [{"status": 0, "output": "  interface: wlan0\n"},
+                               {"output": "ssid=private\nbssid=02:11:22:33:44:55\nwpa_state=COMPLETED\nfreq=5180"}]
+            _, result = vmaccept.wireless_sample("wlan0", "192.0.2.1")
+            self.assertNotIn("private", str(result))
+            self.assertNotIn("02:11:22:33:44:55", str(result))
+            run.side_effect = [{"status": 0, "output": "  interface: em0\n"}]
+            with self.assertRaisesRegex(vmaccept.AcceptanceError, "routed"):
+                vmaccept.wireless_sample("wlan0", "192.0.2.1")
+
+    def test_wireless_capture(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(vmaccept.platform, "system", return_value="FreeBSD"), \
+                patch.object(vmaccept, "host_id", return_value="test-id"), \
+                patch.object(vmaccept, "probe", return_value={"virtualization": {"status": 0, "output": "none"}}), \
+                patch.object(vmaccept, "run") as run:
+            args = SimpleNamespace(interface="wlan0", peer="192.0.2.1", output=Path(directory) / "host.json")
+            link = [{"status": 0, "output": "  interface: wlan0\n"}, {"output": "wpa_state=COMPLETED\nssid=private\n"
+                     "bssid=02:11:22:33:44:55\npairwise_cipher=CCMP\ngroup_cipher=CCMP\n"
+                     "key_mgmt=SAE\nfreq=5955\npmf=2\nsae_h2e=1\n"}]
+            run.side_effect = [*link, {"status": 0, "output": "10 packets transmitted, 10 packets received"}, *link]
+            self.assertTrue(vmaccept.workstation(args))
+            data = args.output.read_text()
+            self.assertNotIn("private", data)
+            self.assertNotIn("02:11:22:33:44:55", data)
+            self.assertNotIn(args.peer, data)
+            self.assertEqual(vmaccept.workstation_evidence(json.loads(data))["packets"], 10)
+            other = {"output": link[1]["output"].replace("44:55", "44:66")}
+            run.side_effect = [*link, {"status": 0, "output": "10 packets transmitted, 10 packets received"},
+                               link[0], other]
+            self.assertFalse(vmaccept.workstation(args))
+            self.assertFalse(json.loads(args.output.read_text())["wifi"]["same_ap"])
+            run.side_effect = [*link, subprocess.TimeoutExpired(["ping", args.peer], 30)]
+            self.assertFalse(vmaccept.workstation(args))
+            self.assertNotIn(args.peer, args.output.read_text())
+
+    def test_workstation_requires_same_host_gpu_usb_and_cycle_count(self):
+        config = dict(gpu="nvidia", gpu_frames=120, pci=["10de:2488"], usb=["054c:0ce6"])
+        checks = dict.fromkeys(("operating_system", "cpu", "disk_read_write", "network_peer",
+                                "nvidia_driver", "nvidia_vulkan", "gpu_workload",
+                                "pci_10de:2488", "usb_054c:0ce6"), True)
+        guest = dict(kind="guest", os="cachyos", environment="bhyve", passed=True, checks=checks,
+                     requirements={"gpu_frames": 120})
+        baseline = {"pci0:1:0:0": {"class": "030000", "driver": "ppt", "id": "248810de"},
+                    "pci0:2:0:0": {"class": "0c0330", "driver": "xhci", "id": "00ff1234"}}
+        cycles = [dict(number=n, guest=guest, passed=True,
+                       assigned={k: dict(v, driver="ppt", vm="vm1") for k, v in baseline.items()},
+                       restored={k: dict(v, available="1", vm="") for k, v in baseline.items()})
+                  for n in range(1, 34)]
+        report = dict(kind="host", host_environment="bare-metal", host_id="same", expected_os="cachyos",
+                      profile="gaming", mode="vmm-crash", vm="vm1", baseline=baseline, passed=True,
+                      requested_cycles=len(cycles), cycles=cycles)
+        args = "cachyos", "gaming", "vmm-crash", 1, config, {"host_id": "same"}
+        self.assertEqual(vmaccept.recovery_evidence(report, *args)["cycles"], 33)
+        with self.assertRaisesRegex(vmaccept.AcceptanceError, "Different"):
+            vmaccept.recovery_evidence(dict(report, host_id="other"), *args)
+        with self.assertRaises(vmaccept.EvidencePending):
+            vmaccept.recovery_evidence(dict(report, cycles=cycles[:1], requested_cycles=1), *args)
+        baseline["pci0:2:0:0"]["class"] = "020000"
+        with self.assertRaisesRegex(vmaccept.EvidencePending, "xHCI"):
+            vmaccept.recovery_evidence(report, *args)
+
     def test_matrix_full_evidence_and_reset_device_checks(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -222,12 +305,81 @@ class AcceptanceTests(unittest.TestCase):
             output = root / "matrix.json"
             args = SimpleNamespace(manifest=path, output=output, run=False, allow_crash=False)
             self.assertTrue(vmaccept.matrix(args))
+            args.workstation = True
+            self.assertFalse(vmaccept.matrix(args))
+            strict = json.loads(output.read_text())
+            self.assertEqual(strict["workstation"]["status"], "pending")
+            self.assertIn("wakeup_us", strict["pending_measurements"])
+            args.workstation = False
             cycle = root / "cachyos-vmm-crash.json"
             report = json.loads(cycle.read_text())
             report["cycles"][0]["guest"] = {"os": {"id": "cachyos"}}
             cycle.write_text(json.dumps(report))
             self.assertFalse(vmaccept.matrix(args))
             self.assertEqual(json.loads(output.read_text())["guests"]["cachyos"]["recovery"]["vmm-crash"]["status"], "pending")
+
+    def test_shipped_workstation_manifest(self):
+        # Exercise every link in the shipped manifest with synthetic evidence.
+        # Keep the generated files inside the test directory.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def save(path, **fields):
+                path = root / path
+                path.parent.mkdir(exist_ok=True, parents=True)
+                path.write_text(json.dumps(dict(version=1, **fields)))
+
+            manifest = json.loads((EXAMPLES / "acceptance.json").read_text())
+            args = SimpleNamespace(manifest=root / "acceptance.json", output=root / "matrix.json", run=False)
+            args.manifest.write_text(json.dumps(manifest))
+            host = dict(host_id="fixture", host_environment="bare-metal", passed=True)
+            link = dict(wpa_state="COMPLETED", key_mgmt="WPA2-PSK", freq="5180",
+                        pairwise_cipher="CCMP", group_cipher="CCMP")
+            save(manifest["workstation"]["report"], kind="workstation", **host, wifi=dict(
+                interface="wlan0", before=link, after=link, same_ap=True, sent=10, received=10))
+            for name, config in manifest["guests"].items():
+                checks = dict.fromkeys(("operating_system", "cpu", "disk_read_write", "network_peer"), True)
+                baseline = {}
+                if name == "cachyos":
+                    checks.update(nvidia_driver=True, nvidia_vulkan=True, gpu_workload=True,
+                                  **{"pci_10de:2488": True, "usb_054c:0ce6": True})
+                    baseline = {"pci0:1:0:0": dict(id="248810de", driver="ppt", **{"class": "030000"}),
+                                "pci0:2:0:0": dict(id="00ff1234", driver="xhci", **{"class": "0c0330"})}
+                guest = dict(kind="guest", os=name, environment="bhyve", passed=True, checks=checks,
+                             requirements={"gpu_frames": 120})
+                save(config["report"], **guest)
+                for mode, case in config["cycles"].items():
+                    cycles = [dict(number=n, guest=guest, passed=True,
+                                   assigned={k: dict(v, driver="ppt", vm=name) for k, v in baseline.items()},
+                                   restored={k: dict(v, available="1", vm="") for k, v in baseline.items()})
+                              for n in range(1, case["minimum"] + 1)]
+                    save(case["report"], kind="host", expected_os=name, profile=config["profile"], vm=name,
+                         mode=mode, requested_cycles=len(cycles), baseline=baseline, cycles=cycles, **host)
+            metrics = dict(
+                wakeup_us=dict(period_us=1000, samples=100000, p50=10, p95=20, p99=30, p999=50,
+                               p9999=99, max=120, missed=0),
+                frame_ms=dict(p99=10), latency_us=dict(p99=100),
+                hid=dict(device_id="054c:0ce6", duration_seconds=30, report_interval_us=dict(p99=1000), sync_dropped=0),
+                shared_probe=dict(rate_hz=1000, scheduled=30000, roundtrip=dict(p99_us=20), missed=0),
+                vr=dict(source="openvr-cumulative", hmd_serial="fixture", refresh_hz=90,
+                        frames=1000, dropped=1, reprojected=2))
+            for item in manifest["performance"]:
+                for target, hypervisor in (("native", "none"), ("guest", "bhyve")):
+                    save(item[target], target=target, workload=item["name"], settings="same",
+                         inventory=dict(system="Linux", virtualization=dict(status=0, output=hypervisor),
+                                        gpu=dict(output="GPU 0 (UUID: GPU-a-b)")),
+                         measurements={key: metrics[key] for key in item["required"]})
+            self.assertTrue(vmaccept.matrix(args), args.output.read_text())
+            # A local relaxation of the manifest cannot lower the Workstation gate.
+            wake = next(p for p in manifest["performance"] if p["name"] == "wakeup")
+            wake["limits"]["wakeup_us.p9999"] = {"max": 1000}
+            args.manifest.write_text(json.dumps(manifest))
+            capture = root / wake["guest"]
+            sample = json.loads(capture.read_text())
+            sample["measurements"]["wakeup_us"]["p9999"] = 100
+            capture.write_text(json.dumps(sample))
+            self.assertFalse(vmaccept.matrix(args))
+            self.assertEqual(json.loads(args.output.read_text())["performance"]["wakeup"]["status"], "failed")
 
     def test_worker_must_belong_to_runner(self):
         processes = {"output": "10 1 sh vmprofile\n11 10 bhyve bhyve -M\n"

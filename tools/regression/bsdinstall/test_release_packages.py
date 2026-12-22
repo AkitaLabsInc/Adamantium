@@ -178,6 +178,28 @@ class ReleasePackages(unittest.TestCase):
                 self.assertIn(verify.ASSETS + "/" + filename, verify.EXPECTED["base.txz"])
                 source = "usr/src/usr.sbin/bsdinstall/desktop/" + filename
                 self.assertIn(source, verify.EXPECTED["src.txz"])
+        examples = (ROOT.parents[1] / "share/examples/Makefile").read_text().split()
+        for path, source in verify.HOST_TOOLS.items():
+            self.assertIn(Path(path).name, examples)
+            self.assertIn(path, verify.EXPECTED["base.txz"])
+            self.assertIn("usr/src/" + source, verify.EXPECTED["src.txz"])
+
+    def test_both_manager_targets_are_required(self):
+        def archive(paths, makefile=b"install-core: helpers\ninstall-ui:\n"):
+            stream = io.BytesIO()
+            with tarfile.open(fileobj=stream, mode="w:gz") as bundle:
+                for name in paths:
+                    content = makefile if name == "Makefile" else b"test"
+                    info = tarfile.TarInfo(name)
+                    info.size = len(content)
+                    bundle.addfile(info, io.BytesIO(content))
+            return stream.getvalue()
+
+        verify.verify_manager(archive(verify.MANAGER_FILES), None)
+        with self.assertRaisesRegex(ValueError, "install-core"):
+            verify.verify_manager(archive(verify.MANAGER_FILES, b"install-ui:\n"), None)
+        with self.assertRaisesRegex(ValueError, "Missing manager files"):
+            verify.verify_manager(archive(verify.MANAGER_FILES - {"src/vm-lockfd.c"}), None)
 
     def test_graphics_detection_excludes_guest_and_subvendor(self):
         script = ROOT.parents[1] / "usr.sbin/bsdinstall/desktop/plasma-select.sh"

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Adamanium Control
+Comment=Plan guest placement, check workstation evidence and manage ZFS updates
+Exec=/usr/local/bin/desktop-settings --page control
+Icon=computer
+Categories=Settings;HardwareSettings;
+Keywords=Adamanium;bhyve;VM;Affinity;ZFS;Rollback;
+Terminal=false
+StartupNotify=true

@@ -8,12 +8,22 @@ import sys
 
 
 CTL = "/usr/local/sbin/desktopctl"
+CONTROL = "/usr/local/sbin/adamaniumctl"
 INTERFACE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}")
 NODE = re.compile(r"ubt[0-9]+hci")
 PROVIDER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 
 
 def operation(args):
+    if args in (["control", "inventory"], ["control", "update", "status"]):
+        return args
+    if (len(args) == 4 and args[:3] == ["control", "plan", "--guest"]
+            and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", args[3])):
+        return args
+    if (len(args) == 6 and args[:3] == ["control", "plan", "--cores"] and
+            args[4] == "--memory-mib" and re.fullmatch(r"[1-9][0-9]{0,3}", args[3]) and
+            re.fullmatch(r"[1-9][0-9]{0,9}", args[5])):
+        return args
     if args in (["sleep"], ["hibernate"]):
         return [args[0], "--guests"]
     if args in (["sleep-status"], ["sleep-recover"], ["wake-report"], ["wake-recover"], ["updates"]):
@@ -49,8 +59,13 @@ def main():
         print("Run this helper through the local desktop authorization agent", file=sys.stderr)
         return 1
     os.chdir("/")
-    os.execve(CTL, [CTL, *args], {"PATH": "/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin",
-                                    "HOME": "/root", "USER": "root", "LOGNAME": "root", "LC_ALL": "C"})
+    program = CTL
+    if args[0] == "control":
+        program = CONTROL
+        args = args[1:]
+    environment = {"PATH": "/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin",
+                   "HOME": "/root", "USER": "root", "LOGNAME": "root", "LC_ALL": "C"}
+    os.execve(program, [program, *args], environment)
 
 
 if __name__ == "__main__":

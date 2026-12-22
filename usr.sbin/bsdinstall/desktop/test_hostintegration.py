@@ -149,6 +149,17 @@ hw.hibernate.polled_writer: 0
 
 
 class DesktopAuthorization(unittest.TestCase):
+    def test_control_authorization_is_read_only(self):
+        for request in (["control", "inventory"], ["control", "update", "status"],
+                        ["control", "plan", "--guest", "gaming"],
+                        ["control", "plan", "--cores", "2", "--memory-mib", "768"]):
+            self.assertEqual(admin.operation(request), request)
+        for invalid in (["control", "update", "stage"], ["control", "update", "rollback", "old"],
+                        ["control", "plan", "--guest", "--help"], ["control", "vm", "stop", "gaming"],
+                        ["control", "plan", "--cores", "2", "--memory-mib", "768", "--pci", "pci0:3:0:0"]):
+            with self.assertRaises(ValueError):
+                admin.operation(invalid)
+
     def test_action_validation(self):
         self.assertEqual(admin.operation(["sleep"]), ["sleep", "--guests"])
         self.assertEqual(admin.operation(["wifi", "scan6", "wlan0"]), ["wifi", "scan6", "wlan0"])
@@ -369,6 +380,52 @@ class DesktopAuthorization(unittest.TestCase):
             self.assertFalse(setting.ble_controls[0].isEnabled())
         setting.timer.stop()
         setting.deleteLater()
+        app.processEvents()
+
+    def test_control_page(self):
+        try:
+            from PyQt6.QtWidgets import QApplication, QMessageBox
+        except ImportError:
+            self.skipTest("PyQt6 unavailable")
+        gui = load("hostsettings", "hostsettings.py")
+        app = QApplication.instance() or QApplication([])
+        window = gui.Workstation("control", initial_refresh=False)
+        self.assertEqual(window.tabs.tabText(window.tabs.currentIndex()), "Adamanium Control")
+        with patch.object(window, "privileged") as auth:
+            window.preview()
+            auth.assert_called_with("control", "plan", "--cores", "2", "--memory-mib", "2048")
+            window.plan_guest.setText("gaming")
+            self.assertFalse(window.plan_cores.isEnabled())
+            window.preview()
+            auth.assert_called_with("control", "plan", "--guest", "gaming")
+        window.boot_name.setText("stage1")
+        with patch.object(window, "launch") as launch, patch.object(QMessageBox, "question") as question:
+            question.return_value = QMessageBox.StandardButton.No
+            window.boot_action("trial")
+            with patch.object(gui, "QStorageInfo") as storage:
+                window.tabs.setCurrentIndex(gui.PAGES.index("system"))
+                storage.root.return_value.fileSystemType.return_value = b"zfs"
+                window.upgrade()
+                self.assertEqual(window.tabs.currentIndex(), gui.PAGES.index("control"))
+                self.assertIn("Create stage1", question.call_args.args[2])
+                storage.root.return_value.fileSystemType.return_value = b"ufs"
+                window.upgrade()
+                self.assertIn("running system", question.call_args.args[2])
+            launch.assert_not_called()
+            question.return_value = QMessageBox.StandardButton.Yes
+            window.boot_action("confirm")
+            launch.assert_called_with("konsole", "--hold", "-e", "/usr/local/bin/sudo",
+                                      gui.CONTROL, "update", "confirm", "stage1")
+            with patch.object(window, "settings") as settings:
+                window.boot_name.clear()
+                window.boot_action("stage")
+                name = window.boot_name.text()
+                self.assertRegex(name, r"^adamanium-\d{8}-\d{6}$")
+                settings.setValue.assert_called_once_with("lastUpdateName", name)
+                window.boot_action("trial")
+                self.assertEqual(launch.call_args.args[-2:], ("trial", name))
+        window.timer.stop()
+        window.deleteLater()
         app.processEvents()
 
 

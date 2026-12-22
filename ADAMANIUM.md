@@ -11,18 +11,29 @@ The [release record](tools/regression/bsdinstall/VALIDATION.md) describes
 what has passed. The [engineering checklist](usr.sbin/bsdinstall/desktop/TODO.md)
 tracks outstanding work. R11 remains an isolated test image.
 
-## One system, three proposed profiles
+## Installation profiles
 
 | Profile | Intended installation | First acceptance test |
 | --- | --- | --- |
 | **Workstation** | FreeBSD, ZFS, bhyve, jails, Plasma 6 and the companion VM manager. Prefer Wayland on qualified graphics hardware. Keep the LTS X11 fallback for the generic framebuffer. | Install offline, sign in twice, authorize a VM action, run a guest under load and recover from guest failure without losing host access. |
-| **Core** | Headless host with the same VM configuration and local management commands. Package the manager's `install-core` components independently of Qt, SDDM and Plasma. | Boot without a display, import the Workstation guest definition, start it from a console, recover it and measure idle memory and startup time. |
+| **Core** | The headless installer uses the manager's `install-core` target and the same CLI, VM configuration and workload policy as Workstation. | Boot without a display, import a Workstation guest definition, start it from a console, recover it and measure idle memory and startup time. |
 | **Edge** | Minimal, board-specific selection of drivers, services, jails and optional virtualization. | Name a reference board and its storage and network devices. Test power loss, unattended boot and recovery before adding another platform. |
 
-The installer currently offers **Base**, **Desktop** and **Plasma LTS**.
-Core needs a defined installation and update path beyond Base. Edge needs
-a reference device. Installation profiles are separate from runtime
-workspaces such as Gaming and Development.
+The source installer offers **Base**, **Desktop** and **Plasma LTS**, plus
+[Core](usr.sbin/bsdinstall/desktop/README.md#headless-core) when the companion
+manager sources are present. Core shares installation media with Workstation.
+Edge still needs a reference device. Installation profiles are separate
+from runtime workspaces such as Gaming and Development.
+
+## Available in source after R11
+
+| Area | Implemented | Next verification |
+| --- | --- | --- |
+| Placement | [Adamanium Control](usr.sbin/bsdinstall/desktop/README.md#adamanium-control) plans around physical cores, IRQ masks, cache groups, NUMA memory, PCI locality and ARC headroom. The launch broker checks optional cache, IRQ and device constraints. | Compare the applied guest and I/O affinities under load on physical hardware. |
+| Management | Plasma and `adamaniumctl` share local commands. The CLI delegates VM actions and workspace planning to vm-bhyve. | Test the installed Plasma page with real Polkit prompts. Keep browser access deferred until the remote authorization and audit design is reviewed. |
+| Qualification | The [Workstation matrix](share/examples/bhyve/README.profile) links Wi-Fi delivery and guest recovery evidence to the same installation and kernel build. | Complete the physical test runs, including the 100 CachyOS GPU and USB cycles and native latency comparisons. |
+| Updates | [Transactional Ports updates](usr.sbin/bsdinstall/desktop/README.md#transactional-ports-updates) use an inactive ZFS clone, a temporary jail and an explicit one-boot trial. | Exercise driver updates and independent guest disk restore on target hardware. |
+| Core | The [installer regression](tools/regression/bsdinstall/README.md#headless-core-and-zfs-recovery) runs offline on an isolated KVM disk. | Repeat on rebuilt media without the development overlay, then on a spare physical host. |
 
 ## Release base
 
@@ -40,21 +51,18 @@ This fork already implements opt-in multiqueue in
 in any backport. The next question is which queue, worker and interrupt
 placements improve tail latency on each machine.
 
-## What to build first
+## Next engineering and validation work
 
 1. **Qualify Workstation media.** Replace the affected NVIDIA host module
    and portal packages in a signed repository. Rebuild and verify the ISO,
    repeat the clean install and test rapid logout. Qualify physical USB
    boot separately from QEMU's CPU-affinity workaround. Test Wi-Fi,
    Bluetooth audio and suspend on the reference workstation.
-2. **Make placement visible before starting a guest.** Extend the existing
-   [vm-bhyve planner](https://github.com/sh4un-dot-com/vm-bhyve) and
-   [host controls](usr.sbin/bsdinstall/desktop/README.md#high-performance-guests-and-resource-placement).
-   Show physical cores and SMT siblings, shared caches, NUMA preferences,
-   wired memory and ARC headroom, I/O workers, device owners and interrupt
-   affinity in one plan. Explain conflicts and what the host retains.
-   Recheck reservations at launch and restore temporary assignments on
-   failure. A vCPU pin alone still permits host activity on that CPU.
+2. **Verify placement under load.** Compare the [vm-bhyve planner](https://github.com/sh4un-dot-com/vm-bhyve)
+   and [host preview](usr.sbin/bsdinstall/desktop/README.md#adamanium-control)
+   with the actual vCPU and I/O worker masks, IRQ distribution, NUMA memory
+   use and PCI owners. Exercise cancellation, launch failure and cleanup.
+   A vCPU pin alone still permits host activity on that CPU.
 3. **Compare placement policies.** Start with Interactive for the desktop,
    Performance for throughput and Deterministic for a bounded set of
    latency-sensitive guests. Use the existing scheduler and change one
@@ -62,17 +70,16 @@ placements improve tail latency on each machine.
    at idle and under simultaneous graphics, network, disk and backup load.
    Investigate a scheduler change only when traces attribute a repeatable
    delay to scheduling.
-4. **Share management across Core and Workstation.** Begin Adamanium
-   Control with read-only inventory, capability discovery and a placement
-   preview. Reuse the same backend for CLI and Plasma. For changes, require
-   explicit authorization, revalidate ownership, record the result and
-   expose recovery actions. Add a remote API only after defining its
-   permissions, authentication, audit records and version compatibility.
-5. **Prove recovery.** Update an inactive ZFS boot environment, boot it,
-   check management access and return to the previous environment after
-   an induced failure. Restore a VM disk to a clone and verify its data.
-   Record whether the guest was quiesced. A disk snapshot excludes live
-   CPU, memory and assigned-device state.
+4. **Verify management across Core and Workstation.** Run the same VM
+   definition and workload policy on both installations. Exercise expired
+   authorization and stale plans in Plasma. Define permissions, authentication,
+   audit records and version compatibility before adding browser access.
+5. **Prove recovery with workstation packages.** Repeat the [Core trial and
+   rollback](tools/regression/bsdinstall/VALIDATION.md#core-and-adamanium-control-on-december-22)
+   with drivers and a graphical login. Test independent recovery of the
+   base system and EFI partition. Restore a VM disk to a clone and verify
+   its data. Record whether the guest was quiesced. A disk snapshot excludes
+   live CPU, memory and assigned-device state.
 
 ## Design boundaries
 

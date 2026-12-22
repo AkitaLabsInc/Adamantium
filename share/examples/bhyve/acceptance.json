@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "workstation": {"report": "workstation.json"},
   "guests": {
     "cachyos": {
       "profile": "gaming-test",
@@ -50,8 +51,21 @@
       "cycles": {"shutdown": {"minimum": 1, "report": "openbsd/shutdown/results.json"}}
     }
   },
-  "required_measurements": ["frame_ms", "latency_us", "hid", "shared_probe", "vr"],
+  "required_measurements": ["frame_ms", "latency_us", "hid", "shared_probe", "vr", "wakeup_us"],
   "performance": [
+    {
+      "name": "wakeup",
+      "native": "performance/wakeup-native.json",
+      "guest": "performance/wakeup-guest.json",
+      "required": ["wakeup_us"],
+      "limits": {
+        "wakeup_us.samples": {"min": 100000},
+        "wakeup_us.period_us": {"min": 1000, "max": 1000},
+        "wakeup_us.p99": {"max_exclusive": 50},
+        "wakeup_us.p9999": {"max_exclusive": 100},
+        "wakeup_us.missed": {"max": 0}
+      }
+    },
     {
       "name": "gaming",
       "native": "performance/gaming-native.json",

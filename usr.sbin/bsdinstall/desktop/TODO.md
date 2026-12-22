@@ -36,19 +36,35 @@ release checks first. These items track the shared platform work.
 - [ ] Compare pinned and unpinned vCPUs on a physical FreeBSD host.
   Measure tail latency with idle and busy siblings, then add desktop,
   storage, backup and network contention using the [same schedule](PERFORMANCE.md#periodic-wake-up-delay).
-- [ ] Extend the vm-bhyve resource preview to include shared caches,
-  interrupt routing, PCI locality, host exclusions and recovery actions.
-  Check the applied placement against the preview after launch.
+- [x] Add hardware inventory and placement previews to
+  [Adamanium Control](README.md#adamanium-control). Check whole cores,
+  shared caches, local memory, ARC headroom, IRQ masks and PCI ownership.
+  Recheck optional cache, PCI and IRQ constraints during managed admission.
+- [ ] Compare the actual vm-bhyve and I/O thread masks, IRQ delivery and
+  physical device ownership with the preview under sustained load.
 - [ ] Compare 15.2 and 16-CURRENT on a separate build line. Verify matching
   kernel modules, bhyve interfaces, package ABI and installer assets.
-- [ ] Define a headless Core install using the companion manager's
-  `install-core` target. Verify VM startup and restore with no Qt or
-  graphical session. Test one guest definition on both profiles.
-- [ ] Expose inventory and placement through a shared local interface
-  for CLI and Plasma. Test authorization, stale state and recovery before
-  offering remote control.
-- [ ] Exercise failed boot-environment upgrades and independent guest
-  restores. Select an Edge reference board before specifying its image.
+- [x] Install [Core](README.md#headless-core) with the manager's
+  `install-core` target. Test offline installation, normal console login,
+  the vm-bhyve CLI and a nested CachyOS kernel with VirtIO multiqueue.
+- [ ] Repeat Core installation on rebuilt media and a physical machine.
+  Measure cold boot and idle memory. Test one installed guest definition
+  on both profiles and restore its data from an independent backup.
+- [x] Share inventory, placement, boot status and qualification between
+  the CLI and Plasma. Test the authorization allowlist and UI offscreen.
+- [ ] Test the installed Polkit prompts and stale state on Plasma.
+  Define remote authorization, audit and compatibility before browser access.
+- [x] Stage a signed test package in an inactive ZFS boot environment.
+  Reject a failed clone, cancel a pending trial, verify automatic fallback
+  after an unconfirmed boot, confirm a second trial and roll back on a
+  [KVM disk](../../../tools/regression/bsdinstall/VALIDATION.md#core-and-adamanium-control-on-december-22).
+- [ ] Qualify the update path with actual workstation packages and
+  kernel modules. Add a separately verified base system upgrade path.
+- [x] Require secure Wi-Fi delivery, matching FreeBSD host evidence, an
+  NVIDIA GPU and xHCI recovery, guest USB checks and strict timer results
+  in the Workstation acceptance matrix. Reject a virtual host as evidence.
+- [ ] Collect the complete physical matrix on the same kernel build.
+  Keep Edge pending until a reference board is selected.
 
 ## Beta release readiness
 

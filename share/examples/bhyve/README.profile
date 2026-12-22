@@ -771,9 +771,42 @@ across three termination modes. Install vmaccept.py in each guest, arrange an
 SSH account with the specified shutdown permission, and ensure the graphical
 GPU check executes in the running guest desktop session.
 
+On the physical FreeBSD host, connect to a secured network. Pick a unicast
+IPv4 peer reached via the wireless interface. Substitute its actual address
+and the active wlan interface. Save the file beside the manifest.
+
+    sudo vmaccept workstation --interface wlan0 --peer 192.168.50.1 \
+        --output workstation.json
+
+The probe checks the selected route, access point and negotiated security
+before and after ten pings. It requires all ten replies, a stable AP and
+CCMP or GCMP ciphers. For 6 GHz SAE, use a fresh association that reports
+hash-to-element and mandatory management frame protection. Cached sessions
+can omit the SAE details. The probe records frequency, key management
+and ciphers without saving SSIDs, addresses or credentials. Keep hardware
+IDs, firmware, band, throughput, roaming and reconnect results in the lab
+record too. The packet test alone cannot establish radio or protocol support.
+
+The Workstation manifest and the CLI's strict mode require one installation
+and kernel build across the wireless report and all recovery cases. A digest
+of the installation UUID and kernel version connects the reports. It does
+not authenticate them. Keep the raw evidence with the test machine.
+After changing kernels, repeat the captures in a new directory. For
+CachyOS the baseline must include the guest's NVIDIA display controller and
+an xHCI controller. Specify the guest USB ID as well. Complete at least 34
+shutdown, 33 poweroff and 33 VMM crash cycles.
+
 Evaluate available evidence on any supported system.
 
     vmaccept matrix --manifest acceptance.json --output matrix.json
+
+The installed CLI and the Plasma evidence picker only evaluate existing
+files. They always request the Workstation checks, including 100,000
+one-millisecond wake-up deadlines, guest p99 below 50 microseconds,
+p99.99 below 100 microseconds and no missed periods.
+
+    adamaniumctl qualify --manifest acceptance.json
+    adamaniumctl --json qualify --manifest acceptance.json > matrix.json
 
 On the installed FreeBSD host, execute the missing configured cycles using
 the managed profiles. The explicit crash flag authorizes abrupt poweroff and

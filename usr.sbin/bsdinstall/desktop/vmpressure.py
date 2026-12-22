@@ -88,12 +88,18 @@ def domain_available(domain):
 
 
 def host_available():
+    return memory_budget()["available_mib"]
+
+
+def memory_budget():
     size, total, free, target, inactive = counters(
         "vm.stats.vm.v_", "page_size page_count free_count free_target inactive_count")
     if not size or not total or free + inactive > total or target > total:
         raise ValueError("inconsistent host memory counters")
     # Use bhyve's admission estimate, but preserve the page daemon's free target.
     available = max(0, free + inactive - target) * size
+    arc = None
+    reclaim = 0
     try:
         arc, minimum, *evictable = counters("kstat.zfs.misc.arcstats.",
             "size c_min mru_evictable_data mru_evictable_metadata "
@@ -102,8 +108,10 @@ def host_available():
         pass  # No ZFS or an older ARC without evictable counters.
     else:
         if minimum:
-            available += min(max(0, arc - minimum), sum(evictable))
-    return min(available, size * total) // MIB
+            reclaim = min(max(0, arc - minimum), sum(evictable))
+    return dict(available_mib=min(available + reclaim, size * total) // MIB,
+                arc_mib=arc // MIB if arc is not None else None, reclaimable_arc_mib=reclaim // MIB,
+                free_target_mib=target * size // MIB)
 
 
 @dataclass(frozen=True)

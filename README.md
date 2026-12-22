@@ -5,8 +5,11 @@ guests that need their own kernel or hardware drivers. For gaming, run
 CachyOS, the NVIDIA driver, Steam and Proton **inside the Linux guest**.
 Keep a working display, keyboard and network connection on the host.
 
-The [Adamanium proposal](ADAMANIUM.md) describes a Workstation-first
-roadmap, a shared headless Core and a future Edge profile. The
+The [Adamanium roadmap](ADAMANIUM.md) covers Workstation, headless
+[Core](usr.sbin/bsdinstall/desktop/README.md#headless-core) and a future
+Edge profile. Current source includes [Adamanium Control](usr.sbin/bsdinstall/desktop/README.md#adamanium-control)
+for host inventory, placement previews, guest management and staged
+ZFS package updates. These additions postdate R11. The
 [performance targets](usr.sbin/bsdinstall/desktop/PERFORMANCE.md#proposed-adamanium-targets)
 define how to evaluate the design. The current development tree remains
 FreeBSD 16.0-CURRENT.
@@ -41,6 +44,7 @@ applies to host displays. Reserve a dedicated guest GPU for `ppt`.
 
 | Task | Start here |
 | --- | --- |
+| Set up a headless host or try a ZFS upgrade | [Core installation](usr.sbin/bsdinstall/desktop/README.md#headless-core) and [boot environment recovery](usr.sbin/bsdinstall/desktop/README.md#transactional-ports-updates) |
 | Manage guests from Plasma | [VM Center and the viewer](usr.sbin/bsdinstall/desktop/README.md#vm-center-and-guest-display) and the [companion vm-bhyve manager](https://github.com/sh4un-dot-com/vm-bhyve) |
 | Plan CPU placement, wired memory and ZFS caching | [Resource placement](usr.sbin/bsdinstall/desktop/README.md#high-performance-guests-and-resource-placement) and [guest memory policy](usr.sbin/bsdinstall/desktop/README.md#automatic-guest-memory-management) |
 | Configure Wi-Fi, Bluetooth and radio gateways | [Wireless guide](usr.sbin/bsdinstall/desktop/README.md#wireless-and-mesh-communications) |

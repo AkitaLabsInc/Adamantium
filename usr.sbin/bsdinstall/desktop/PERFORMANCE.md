@@ -52,11 +52,10 @@ background activity and IRQ placement. Repeat at idle and under controlled
 load. Preserve the raw JSON and keep individual runs separate. Each missed
 period remains in the distribution. The worst delay can span many periods.
 
-An optional entry in the `performance` array of a copy of
-[acceptance.json](../../../share/examples/bhyve/acceptance.json) checks
-the strict wake-up targets. Include `wakeup_us` in `required_measurements`
-for a profile requiring this test. The example specifies 100,000 samples
-at one millisecond and also checks for zero missed periods.
+The Workstation [acceptance manifest](../../../share/examples/bhyve/acceptance.json)
+requires the strict wake-up targets, at least 100,000 samples at one
+millisecond and zero missed periods. The following entry illustrates the
+same schedule for a separate workload.
 
 ```json
 {

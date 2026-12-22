@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause
-# Install the desktop profile into an installed FreeBSD root.
+# Install the Workstation or Core profile into an installed FreeBSD root.
 set -eu
 PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin
 export PATH
@@ -14,7 +14,7 @@ fail()
 
 [ "$(id -u)" -eq 0 ] && [ "$(uname -s)" = FreeBSD ] ||
     fail 'run as root on FreeBSD'
-[ "$#" -ge 1 ] && [ "$#" -le 2 ] || fail 'usage: setup.sh root [auto|nvidia|intel|amd|radeon|none]'
+[ "$#" -ge 1 ] && [ "$#" -le 2 ] || fail 'usage: setup.sh root [auto|nvidia|intel|amd|radeon|none|core]'
 case "$1" in
 /*) target=${1%/} ;;
 *) fail 'target must be an absolute path' ;;
@@ -24,27 +24,33 @@ assets=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 graphics=${2:-auto}
 graphics_request=$graphics
 case "$graphics" in
-auto|nvidia|intel|amd|radeon|none) ;;
+auto|nvidia|intel|amd|radeon|none|core) ;;
 *) fail 'invalid graphics driver choice' ;;
 esac
-flavor=${BSDINSTALL_PLASMA_FLAVOR:-auto}
-session=${BSDINSTALL_PLASMA_SESSION:-auto}
-case "$flavor" in auto|latest|lts) ;; *) fail 'invalid Plasma release choice' ;; esac
-case "$session" in auto|wayland|x11) ;; *) fail 'invalid Plasma session choice' ;; esac
-
-# Resolve the intended graphics backend before choosing Plasma. Current SDDM
-# only presents Wayland sessions when a DRM device is available at login.
-. "$assets/plasma-select.sh"
-if [ "$graphics" = auto ]; then
-	graphics=$(pciconf -l 2>/dev/null | desktop_graphics_drivers)
+if [ "$graphics" = core ] && [ -z "${BSDINSTALL_VM_BHYVE_SOURCE:-}" ] &&
+    [ ! -r "$assets/vm-bhyve-source.tar.gz" ]; then
+	fail 'Core requires a bundled vm-bhyve manager or BSDINSTALL_VM_BHYVE_SOURCE'
 fi
-drm_expected=no
-for node in /dev/dri/card*; do
-	if [ -c "$node" ]; then
-		drm_expected=yes
-		break
+if [ "$graphics" != core ]; then
+	flavor=${BSDINSTALL_PLASMA_FLAVOR:-auto}
+	session=${BSDINSTALL_PLASMA_SESSION:-auto}
+	case "$flavor" in auto|latest|lts) ;; *) fail 'invalid Plasma release choice' ;; esac
+	case "$session" in auto|wayland|x11) ;; *) fail 'invalid Plasma session choice' ;; esac
+
+	# Resolve the intended graphics backend before choosing Plasma. Current SDDM
+	# only presents Wayland sessions when a DRM device is available at login.
+	. "$assets/plasma-select.sh"
+	if [ "$graphics" = auto ]; then
+		graphics=$(pciconf -l 2>/dev/null | desktop_graphics_drivers)
 	fi
-done
+	drm_expected=no
+	for node in /dev/dri/card*; do
+		if [ -c "$node" ]; then
+			drm_expected=yes
+			break
+		fi
+	done
+fi
 
 repo_work=
 repo_config=
@@ -112,6 +118,130 @@ install_sudo()
 	fi
 }
 
+# Build the manager from the local source bundle provided with this release.
+# Preserve any configured datastore and first-boot vm-bhyve service settings.
+install_vm_manager()
+(
+	source=${BSDINSTALL_VM_BHYVE_SOURCE:-}
+	bundle="$assets/vm-bhyve-source.tar.gz"
+	goal=install
+	if [ "$graphics" = core ]; then
+		goal=install-core
+	else
+		[ -n "$source" ] || [ -r "$bundle" ] || exit 0
+		in_target /usr/local/bin/python3 -c 'from PySide6 import QtWidgets' || exit 1
+	fi
+	install -d -m 0755 "$target/var/tmp" || exit 1
+	staging=$(mktemp -d "$target/var/tmp/desktop-vm-bhyve.XXXXXX") || exit 1
+	trap 'rm -rf "$staging"' EXIT
+	trap 'exit 1' HUP INT TERM
+	if [ -n "$source" ]; then
+		[ -f "$source/lib/vm-native" ] && [ -f "$source/Makefile" ] ||
+		    fail 'invalid vm-bhyve source checkout'
+		tar -C "$source" --exclude=__pycache__ --exclude='*.pyc' \
+		    -cf "$staging/source.tar" Makefile vm vm.8 lib os sample-templates rc.d src ui || exit 1
+		tar -C "$staging" -xf "$staging/source.tar" || exit 1
+		rm -f "$staging/source.tar" || exit 1
+	else
+		tar -C "$staging" -xf "$bundle" || exit 1
+	fi
+	# A source-minimal installation can still use the clang installed
+	# with its Mesa/PipeWire package dependencies. Full base images ship cc.
+	if in_target /bin/test -x /usr/bin/cc; then
+		in_target /usr/bin/make -C "${staging#"$target"}" "$goal" || exit 1
+	else
+		compiler=
+		for path in "$target"/usr/local/llvm*/bin/clang; do
+			[ -x "$path" ] && compiler=${path#"$target"}
+		done
+		[ -n "$compiler" ] || fail 'a native FreeBSD C compiler is needed to install vm-bhyve'
+		in_target /usr/bin/make -C "${staging#"$target"}" CC="$compiler" \
+		    LDFLAGS=-fuse-ld=lld "$goal" || exit 1
+	fi
+	existing=$(in_target /usr/sbin/sysrc -n vm_dir 2>/dev/null) || existing=
+	if [ -z "$existing" ]; then
+		dataset=$(mount -p | awk -v dir="${target:-/}" '$2 == dir && $3 == "zfs" {print $1;exit}')
+		vm_dir=/var/vm
+		if [ -n "$dataset" ]; then
+			pool=${dataset%%/*}
+			storage=$(mount -p | awk -v dir="$target/var/vm" '$2 == dir && $3 == "zfs" {print $1;exit}')
+			if [ -z "$storage" ] && [ ! -e "$target/var/vm" ] &&
+			    ! zfs list -H "$pool/vm-bhyve" >/dev/null 2>&1; then
+				zfs create -o mountpoint=/var/vm "$pool/vm-bhyve" || exit 1
+				storage=$(mount -p | awk -v dir="$target/var/vm" '$2 == dir && $3 == "zfs" {print $1;exit}')
+			fi
+			[ -z "$storage" ] || vm_dir="zfs:$storage"
+		fi
+		if [ "$vm_dir" = /var/vm ]; then
+			install -d -m 0700 "$target/var/vm" || exit 1
+		fi
+		in_target /usr/sbin/sysrc "vm_dir=$vm_dir" vm_enable=YES || exit 1
+	fi
+)
+
+install_host_tools()
+{
+	if [ -n "$repo_work" ]; then
+		# Do not leave the package closure on the installed system.
+		cleanup_repo || fail 'could not remove the temporary desktop repository'
+		trap - EXIT HUP INT TERM
+	fi
+	# An installed system has no separate firmware selection step.
+	if [ -z "$target" ]; then
+		if [ "$repo_source" = online ] || [ ! -f "$repo_source/bundle.json" ]; then
+			in_target /usr/sbin/fwget -q pci usb || extra_failed=1
+		else
+			. /usr/libexec/bsdinstall/offline-firmware.subr
+			BSDINSTALL_OFFLINE_FIRMWARE="$(dirname "$repo_source")/freebsd-firmware"
+			BSDINSTALL_PKG_STATIC="$(dirname "$repo_source")/local/sbin/pkg-static"
+			firmware=$(in_target /usr/sbin/fwget -q -n pci usb) || extra_failed=1
+			for package in $firmware; do
+				in_target /usr/sbin/pkg info -e "$package" >/dev/null && continue
+				offline_firmware_install / "$package" || extra_failed=1
+			done
+		fi
+	fi
+	case "$arch" in
+	amd64)
+		# The guest owns its gaming runtime and graphics stack.
+		if [ -f "$target/boot/kernel/vmm.ko" ]; then
+			install -d -m 0755 "$target/boot/loader.conf.d"
+			printf 'vmm_load="YES"\n' > "$target/boot/loader.conf.d/desktop-vmm.conf"
+		fi
+		;;
+	esac
+
+	install_vm_manager || fail 'vm-bhyve manager installation failed'
+	install -d -m 0755 "$localbase/libexec/freebsd-desktop" "$localbase/sbin" \
+	    "$localbase/bin" "$localbase/etc/rc.d" "$target/etc/bhyve/monitors"
+	install -m 0555 "$assets/desktopctl.sh" "$localbase/sbin/desktopctl"
+	install -m 0555 "$assets/monitor.py" "$localbase/libexec/freebsd-desktop/monitor"
+	install -m 0555 "$assets/hoststate.py" "$localbase/libexec/freebsd-desktop/hoststate"
+	install -m 0555 "$assets/wifi-profiles.sh" "$localbase/libexec/freebsd-desktop/wifi-profiles"
+	install -m 0555 "$assets/desktop-sleep.sh" "$localbase/etc/rc.d/desktop_sleep"
+	install -m 0555 "$assets/desktop-pressure.sh" "$localbase/etc/rc.d/desktop_pressure"
+	for module in adamanium beupdate; do
+		install -m 0555 "$assets/$module.py" "$localbase/libexec/freebsd-desktop/$module.py"
+	done
+	ln -sf ../libexec/freebsd-desktop/adamanium.py "$localbase/sbin/adamaniumctl"
+	install -m 0555 "$assets/vmsleep.py" "$localbase/libexec/freebsd-desktop/vmsleep.py"
+	install -m 0555 "$assets/vmagent.py" "$localbase/libexec/freebsd-desktop/vmagent.py"
+	install -m 0555 "$assets/vmpressure.py" "$localbase/libexec/freebsd-desktop/vmpressure.py"
+	install -m 0555 "$assets/hostbroker.py" "$localbase/libexec/freebsd-desktop/hostbroker.py"
+	if [ -r "$target/usr/share/examples/bhyve/vmprofile.sh" ]; then
+		install -m 0555 "$target/usr/share/examples/bhyve/vmprofile.sh" "$localbase/sbin/vmprofile"
+	fi
+	if [ -r "$target/usr/share/examples/bhyve/vmcache.py" ]; then
+		install -m 0555 "$target/usr/share/examples/bhyve/vmcache.py" "$localbase/sbin/vmcache"
+	fi
+	if [ -r "$target/usr/share/examples/bhyve/vmbench.py" ]; then
+		install -m 0555 "$target/usr/share/examples/bhyve/vmbench.py" "$localbase/bin/vmbench"
+	fi
+	if [ -r "$target/usr/share/examples/bhyve/vmaccept.py" ]; then
+		install -m 0555 "$target/usr/share/examples/bhyve/vmaccept.py" "$localbase/bin/vmaccept"
+	fi
+}
+
 # A full workstation ISO carries the original, signed Ports catalogues and
 # the package closure for both desktop profiles. Run pkg inside the target:
 # package scripts and file ownership need the installed users and groups.
@@ -162,10 +292,20 @@ elif ! in_target /usr/sbin/pkg -N >/dev/null 2>&1; then
 	ASSUME_ALWAYS_YES=yes in_target /usr/sbin/pkg bootstrap -y
 fi
 install_sudo
-
-# Select the current packages from the configured ports repositories.  The
-# default repository on CURRENT already tracks Latest.
+localbase="$target/usr/local"
 arch=$(in_target /usr/bin/uname -m)
+extra_failed=0
+if [ "$graphics" = core ]; then
+	if [ "$arch" = amd64 ]; then
+		install_packages $(packages_for guest)
+	fi
+	install_host_tools
+	[ "$extra_failed" -eq 0 ] || fail 'Core installed with incomplete firmware'
+	echo "Adamanium Core installed. Use adamaniumctl inventory and vm list after boot."
+	exit 0
+fi
+
+# Select the desktop packages from the configured ports repositories.
 case "$arch" in
 amd64|aarch64)
 	# Linux userland packages validate the running kernel at install time.
@@ -174,7 +314,6 @@ amd64|aarch64)
 	fi
 	;;
 esac
-extra_failed=0
 driver_failed=0
 graphics_packages=
 for driver in $graphics; do
@@ -267,11 +406,6 @@ done
 for package in $extra_packages; do
 	in_target /usr/sbin/pkg info -e "$package" >/dev/null || extra_failed=1
 done
-if [ -n "$repo_work" ]; then
-	# Do not leave the package closure on the installed system.
-	cleanup_repo || fail 'could not remove the temporary desktop repository'
-	trap - EXIT HUP INT TERM
-fi
 in_target /usr/local/bin/python3 -c 'from PyQt6 import QtWidgets'
 # Historical signed media can still install offline. Identify affected
 # builds without replacing packages or relaxing the repository checks.
@@ -299,97 +433,11 @@ if [ -e "$target$dbus_helper" ]; then
 	    fail 'the D-Bus activation helper has incorrect ownership or permissions'
 fi
 
-# Build the manager from the local source bundle provided with this release.
-# Preserve any configured datastore and first-boot vm-bhyve service settings.
-install_vm_manager()
-(
-	source=${BSDINSTALL_VM_BHYVE_SOURCE:-}
-	bundle="$assets/vm-bhyve-source.tar.gz"
-	[ -n "$source" ] || [ -r "$bundle" ] || exit 0
-	in_target /usr/local/bin/python3 -c 'from PySide6 import QtWidgets' || exit 1
-	install -d -m 0755 "$target/var/tmp" || exit 1
-	staging=$(mktemp -d "$target/var/tmp/desktop-vm-bhyve.XXXXXX") || exit 1
-	trap 'rm -rf "$staging"' EXIT
-	trap 'exit 1' HUP INT TERM
-	if [ -n "$source" ]; then
-		[ -f "$source/lib/vm-native" ] && [ -f "$source/Makefile" ] ||
-		    fail 'invalid vm-bhyve source checkout'
-		tar -C "$source" --exclude=__pycache__ --exclude='*.pyc' \
-		    -cf "$staging/source.tar" Makefile vm vm.8 lib os sample-templates rc.d src ui || exit 1
-		tar -C "$staging" -xf "$staging/source.tar" || exit 1
-		rm -f "$staging/source.tar" || exit 1
-	else
-		tar -C "$staging" -xf "$bundle" || exit 1
-	fi
-	# A source-minimal installation can still use the clang installed
-	# with its Mesa/PipeWire package dependencies. Full base images ship cc.
-	if in_target /bin/test -x /usr/bin/cc; then
-		in_target /usr/bin/make -C "${staging#"$target"}" install || exit 1
-	else
-		compiler=
-		for path in "$target"/usr/local/llvm*/bin/clang; do
-			[ -x "$path" ] && compiler=${path#"$target"}
-		done
-		[ -n "$compiler" ] || fail 'a native FreeBSD C compiler is needed to install vm-bhyve'
-		in_target /usr/bin/make -C "${staging#"$target"}" CC="$compiler" \
-		    LDFLAGS=-fuse-ld=lld install || exit 1
-	fi
-	existing=$(in_target /usr/sbin/sysrc -n vm_dir 2>/dev/null) || existing=
-	if [ -z "$existing" ]; then
-		dataset=$(mount -p | awk -v dir="${target:-/}" '$2 == dir && $3 == "zfs" {print $1;exit}')
-		vm_dir=/var/vm
-		if [ -n "$dataset" ]; then
-			pool=${dataset%%/*}
-			storage=$(mount -p | awk -v dir="$target/var/vm" '$2 == dir && $3 == "zfs" {print $1;exit}')
-			if [ -z "$storage" ] && [ ! -e "$target/var/vm" ] &&
-			    ! zfs list -H "$pool/vm-bhyve" >/dev/null 2>&1; then
-				zfs create -o mountpoint=/var/vm "$pool/vm-bhyve" || exit 1
-				storage=$(mount -p | awk -v dir="$target/var/vm" '$2 == dir && $3 == "zfs" {print $1;exit}')
-			fi
-			[ -z "$storage" ] || vm_dir="zfs:$storage"
-		fi
-		if [ "$vm_dir" = /var/vm ]; then
-			install -d -m 0700 "$target/var/vm" || exit 1
-		fi
-		in_target /usr/sbin/sysrc "vm_dir=$vm_dir" vm_enable=YES || exit 1
-	fi
-)
-
-install_vm_manager || fail 'vm-bhyve desktop manager installation failed'
-
-# An installed system has no separate firmware selection step.
-if [ -z "$target" ]; then
-	if [ "$repo_source" = online ] || [ ! -f "$repo_source/bundle.json" ]; then
-		in_target /usr/sbin/fwget -q pci usb || extra_failed=1
-	else
-		. /usr/libexec/bsdinstall/offline-firmware.subr
-		BSDINSTALL_OFFLINE_FIRMWARE="$(dirname "$repo_source")/freebsd-firmware"
-		BSDINSTALL_PKG_STATIC="$(dirname "$repo_source")/local/sbin/pkg-static"
-		firmware=$(in_target /usr/sbin/fwget -q -n pci usb) || extra_failed=1
-		for package in $firmware; do
-			in_target /usr/sbin/pkg info -e "$package" >/dev/null && continue
-			offline_firmware_install / "$package" || extra_failed=1
-		done
-	fi
-fi
-case "$arch" in
-amd64)
-	# The guest owns its gaming runtime and graphics stack.
-	if [ -f "$target/boot/kernel/vmm.ko" ]; then
-		install -d -m 0755 "$target/boot/loader.conf.d"
-		printf 'vmm_load="YES"\n' > "$target/boot/loader.conf.d/desktop-vmm.conf"
-	fi
-	;;
-esac
-
-# The tools are local desktop components managed by this install profile.
-localbase="$target/usr/local"
-install -d -m 0755 "$localbase/libexec/freebsd-desktop" "$localbase/sbin" \
-    "$localbase/bin" "$localbase/etc/rc.d" "$localbase/etc/xdg/autostart" \
+install_host_tools
+install -d -m 0755 "$localbase/etc/xdg/autostart" \
     "$localbase/etc/xdg" "$localbase/etc/pulse/client.conf.d" \
     "$localbase/etc/sddm.conf.d" "$localbase/share/applications" \
     "$localbase/share/polkit-1/actions"
-install -m 0555 "$assets/desktopctl.sh" "$localbase/sbin/desktopctl"
 install -m 0555 "$assets/desktop-net.sh" "$localbase/sbin/desktop-net"
 install -m 0555 "$assets/meshtastic.sh" "$localbase/bin/desktop-meshtastic"
 if [ ! -e "$localbase/bin/meshtastic" ] && [ ! -L "$localbase/bin/meshtastic" ]; then
@@ -402,18 +450,10 @@ install -m 0555 "$assets/linuxbox-create.sh" "$localbase/libexec/freebsd-desktop
 install -m 0555 "$assets/linuxbox-net.sh" "$localbase/libexec/freebsd-desktop/linuxbox-net"
 install -m 0555 "$assets/disks.py" "$localbase/bin/desktop-disks"
 install -m 0555 "$assets/vmcenter.py" "$localbase/bin/vmcenter"
-install -m 0555 "$assets/monitor.py" "$localbase/libexec/freebsd-desktop/monitor"
-install -d -m 0755 "$target/etc/bhyve/monitors"
 install -m 0444 "$assets/rfbclient.py" "$localbase/libexec/freebsd-desktop/rfbclient.py"
 install -m 0444 "$assets/sharedframe.py" "$localbase/libexec/freebsd-desktop/sharedframe.py"
-install -m 0555 "$assets/vmagent.py" "$localbase/libexec/freebsd-desktop/vmagent.py"
-install -m 0555 "$assets/hostbroker.py" "$localbase/libexec/freebsd-desktop/hostbroker.py"
-install -m 0555 "$assets/vmpressure.py" "$localbase/libexec/freebsd-desktop/vmpressure.py"
-install -m 0555 "$assets/vmsleep.py" "$localbase/libexec/freebsd-desktop/vmsleep.py"
-install -m 0555 "$assets/hoststate.py" "$localbase/libexec/freebsd-desktop/hoststate"
 install -m 0555 "$assets/desktop-admin.py" "$localbase/libexec/freebsd-desktop/desktop-admin"
 install -m 0555 "$assets/hostsettings.py" "$localbase/bin/desktop-settings"
-install -m 0555 "$assets/wifi-profiles.sh" "$localbase/libexec/freebsd-desktop/wifi-profiles"
 install -d -m 0700 "$target/etc/desktop-wifi"
 if [ ! -e "$target/etc/wpa_supplicant.conf" ] && [ ! -L "$target/etc/wpa_supplicant.conf" ]; then
 	(umask 077; set -C; printf '%s\n' 'ctrl_interface=/var/run/wpa_supplicant' \
@@ -431,10 +471,8 @@ if [ -f "$localbase/share/plasma/plasmoids/org.freebsd.vmbhyve/metadata.json" ];
 fi
 install -m 0444 "$assets/org.freebsd.desktop.policy" "$localbase/share/polkit-1/actions/org.freebsd.desktop.policy"
 install -m 0555 "$assets/session.sh" "$localbase/libexec/freebsd-desktop/session"
-install -m 0555 "$assets/desktop-sleep.sh" "$localbase/etc/rc.d/desktop_sleep"
-install -m 0555 "$assets/desktop-pressure.sh" "$localbase/etc/rc.d/desktop_pressure"
 install -m 0555 "$assets/desktop-graphics.sh" "$localbase/etc/rc.d/desktop_graphics"
-for entry in disks bluetooth gaming vmcenter updates communications host-settings; do
+for entry in disks bluetooth gaming vmcenter updates communications host-settings adamanium; do
 	install -m 0644 "$assets/$entry.desktop" "$localbase/share/applications/freebsd-$entry.desktop"
 done
 install -m 0644 "$assets/session.desktop" "$localbase/etc/xdg/autostart/freebsd-desktop.desktop"
@@ -480,20 +518,6 @@ for toolkit in gtk-3.0 gtk-4.0; do
 		install -m 0644 "$assets/gtk-settings.ini" "$localbase/etc/$toolkit/settings.ini"
 	fi
 done
-
-if [ -r "$target/usr/share/examples/bhyve/vmprofile.sh" ]; then
-	install -m 0555 "$target/usr/share/examples/bhyve/vmprofile.sh" "$localbase/sbin/vmprofile"
-	install -d -m 0755 "$target/etc/bhyve"
-fi
-if [ -r "$target/usr/share/examples/bhyve/vmcache.py" ]; then
-	install -m 0555 "$target/usr/share/examples/bhyve/vmcache.py" "$localbase/sbin/vmcache"
-fi
-if [ -r "$target/usr/share/examples/bhyve/vmbench.py" ]; then
-	install -m 0555 "$target/usr/share/examples/bhyve/vmbench.py" "$localbase/bin/vmbench"
-fi
-if [ -r "$target/usr/share/examples/bhyve/vmaccept.py" ]; then
-	install -m 0555 "$target/usr/share/examples/bhyve/vmaccept.py" "$localbase/bin/vmaccept"
-fi
 
 # The base HID daemon can start before any Bluetooth input devices are paired.
 if [ ! -e "$target/etc/bluetooth/bthidd.conf" ] && [ ! -L "$target/etc/bluetooth/bthidd.conf" ]; then

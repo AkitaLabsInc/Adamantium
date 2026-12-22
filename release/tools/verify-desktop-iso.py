@@ -4,6 +4,7 @@
 
 import argparse
 import hashlib
+import io
 import json
 from pathlib import Path, PurePosixPath
 import re
@@ -21,9 +22,18 @@ INSTALLER.update({
                  "script", "umount", "zfsboot", "zfsboot.subr")
 })
 DESKTOP_FILES = ("setup.sh", "desktop-packages", "plasma-select.sh",
+                 "adamanium.py", "beupdate.py", "hostbroker.py", "vmpressure.py",
+                 "desktopctl.sh", "desktop-admin.py", "hostsettings.py", "adamanium.desktop",
+                 "vmagent.py", "vmsleep.py", "monitor.py", "hoststate.py", "wifi-profiles.sh",
+                 "desktop-sleep.sh", "desktop-pressure.sh", "sudo-wheel.conf",
                  "install-plasma-x11.sh", "plasma-x11.sh", "plasma-agent-stop.sh",
                  "README.md", "PERFORMANCE.md", "TODO.md")
+HOST_TOOLS = {"usr/share/examples/bhyve/" + name: "share/examples/bhyve/" + name
+              for name in ("vmaccept.py", "acceptance.json", "vmprofile.sh", "vmbench.py", "vmwake.c", "vmcache.py")}
+MANAGER_FILES = {"Makefile", "vm", "vm.8", "lib/vm-native", "lib/vm-perf", "rc.d/vm", "rc.d/vm_network",
+                 "src/vm-lockfd.c", "src/vm-waitchange.c", "src/vm-bhyve-inventory", "ui/plasma_window.py"}
 RELEASE_SOURCES = {
+    *HOST_TOOLS.values(),
     "etc/mtree/BSD.usr.dist",
     "release/amd64/mkisoimages.sh",
     "release/tools/desktop-usb-image.py",
@@ -32,6 +42,7 @@ RELEASE_SOURCES = {
     "sys/kern/sys_generic.c",
     "sys/sys/errno.h",
     "tools/regression/bsdinstall/desktop_profile.py",
+    "tools/regression/bsdinstall/core_profile.py",
     "tools/regression/bsdinstall/efi_usb_probe.c",
     "tools/regression/bsdinstall/nvidia_module.py",
     "tools/regression/bsdinstall/usb_boot.py",
@@ -47,7 +58,7 @@ RELEASE_SOURCES = {
 EXPECTED = {
     "base.txz": ("usr/bin/cc", "usr/bin/clang", "usr/bin/ld.lld",
                  "libexec/ld-elf32.so.1",
-                 "usr/sbin/bhyve", *INSTALLER,
+                 "usr/sbin/bhyve", *INSTALLER, *HOST_TOOLS,
                  *(ASSETS + "/" + file for file in DESKTOP_FILES),
                  ASSETS + "/vm-bhyve-source.tar.gz"),
     "kernel.txz": ("boot/kernel/kernel", "boot/kernel/vmm.ko",
@@ -68,6 +79,26 @@ def digest(path, algorithm="sha256"):
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def verify_manager(data, manager):
+    """Check for both install targets even without a comparison checkout."""
+    seen = set()
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as bundle:
+        for item in bundle:
+            path = PurePosixPath(item.name)
+            require(not path.is_absolute() and ".." not in path.parts, "Invalid manager path")
+            if item.isdir():
+                continue
+            require(item.isfile() and str(path) not in seen, f"Invalid manager file: {path}")
+            seen.add(str(path))
+            source = bundle.extractfile(item).read()
+            if str(path) == "Makefile":
+                for target in ("install-core", "install-ui"):
+                    require(re.search(rf"^{target}:", source.decode(), re.M), f"Manager lacks {target}")
+            if manager:
+                require(source == (manager / path).read_bytes(), f"Manager source mismatch: {path}")
+    require(MANAGER_FILES <= seen, f"Missing manager files: {sorted(MANAGER_FILES - seen)}")
 
 
 def desktop_components(root, records):
@@ -159,6 +190,11 @@ def verify_distsets(root, source=None, manager=None, full=True, live=None):
                                     f"Installer source mismatch: {key}")
                         if live:
                             verify_live(live, key, data, executable)
+                    elif key in HOST_TOOLS:
+                        require(member.isfile(), f"Expected a host tool: {key}")
+                        if source:
+                            require(archive.extractfile(member).read() == (source / HOST_TOOLS[key]).read_bytes(),
+                                    f"Host tool mismatch: {key}")
                     elif name == "src.txz" or key.startswith(ASSETS + "/"):
                         require(member.isfile(), f"Expected a regular file: {key}")
                 if name == "src.txz":
@@ -178,17 +214,7 @@ def verify_distsets(root, source=None, manager=None, full=True, live=None):
                     if live:
                         verify_live(live, key, data)
                     if filename == "vm-bhyve-source.tar.gz":
-                        if manager:
-                            import io
-                            with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as bundle:
-                                sources = 0
-                                for item in bundle:
-                                    if item.isfile():
-                                        require(bundle.extractfile(item).read() ==
-                                                (manager / item.name).read_bytes(),
-                                                f"Manager source mismatch: {item.name}")
-                                        sources += 1
-                                require(sources > 0, "Empty manager archive")
+                        verify_manager(data, manager)
                     elif source:
                         expected_file = source / "usr.sbin/bsdinstall/desktop" / filename
                         require(data == expected_file.read_bytes(),

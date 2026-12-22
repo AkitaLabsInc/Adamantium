@@ -53,6 +53,45 @@ class Workloads(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "physical core"):
             self.plan()
 
+    def test_cache_locality_and_exact_passthrough(self):
+        device = "pci0:2:0:1"
+        self.cfg["guests"]["game"].update(pci=[device], cache_level=3)
+        cfg = broker.parse(json.dumps(self.cfg))
+        config = self.dump + ("\npci.0.5.0.device=passthru\npci.0.5.0.bus=2"
+                              "\npci.0.5.0.slot=0\npci.0.5.0.func=1")
+        broker.check_vm(cfg, "game", config)
+        for dump in (self.dump, config + "\npci.0.5.0.func=0", config + "\npci.0.5.0.pptdev=ppt0"):
+            with self.assertRaisesRegex(ValueError, "PCI"):
+                broker.check_vm(cfg, "game", dump)
+        local = {1: ({2, 3, 5}, 2048)}
+        with self.assertRaisesRegex(ValueError, "common L3"):
+            self.plan()
+        caches = broker.cache_groups('<groups><group cache-level="3"><cpu>2,3,5</cpu></group></groups>')
+        broker.plan(cfg, self.active, set(), self.topo, 4096, 3000, local, caches)
+        cfg["guests"]["other"] = dict(cfg["guests"]["game"], cpus=[3])
+        with self.assertRaisesRegex(ValueError, "already reserved"):
+            broker.plan(cfg, {("guests", "game"), ("guests", "other")}, set(), self.topo,
+                        4096, 3000, local, caches)
+
+    def test_optional_budget_validation(self):
+        for spec in (dict(cache_level=True), dict(cache_level=5), dict(pci="ppt0"),
+                     dict(exclude_irqs=[True]), dict(exclude_irqs=[23, 23]),
+                     dict(pci=["pci0:256:0:0"]), dict(pci=["pci0:0:0:0"] * 2)):
+            self.cfg["guests"]["game"].update(spec)
+            with self.subTest(spec=spec), self.assertRaises(ValueError):
+                broker.parse(json.dumps(self.cfg))
+            for field in spec:
+                del self.cfg["guests"]["game"][field]
+
+    def test_irq_must_avoid_both_siblings(self):
+        self.cfg["guests"]["game"].update(exclude_irqs=[24])
+        cfg = broker.parse(json.dumps(self.cfg))
+        args = cfg, self.active, set(), self.topo, 4096, 3000, {1: ({2, 3, 5}, 2048)}
+        broker.plan(*args, irq_masks={24: {1}})
+        for masks in ({24: {5}}, {24: {0, 2}}, {24: {10}}, {}):
+            with self.assertRaisesRegex(ValueError, "IRQ 24"):
+                broker.plan(*args, irq_masks=masks)
+
     def test_topology(self):
         xml = """<groups><group><cpu>0,1,2</cpu><children>
         <group><cpu>0, 2</cpu><flags><flag name="THREAD"/></flags></group>

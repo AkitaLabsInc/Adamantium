@@ -4,6 +4,7 @@
 
 import argparse
 import base64
+from datetime import datetime, timezone
 import json
 import os
 import re
@@ -12,18 +13,19 @@ import ssl
 import stat
 import sys
 
-from PyQt6.QtCore import Qt, QProcess, QSettings, QTimer, QUrl
+from PyQt6.QtCore import Qt, QProcess, QSettings, QStorageInfo, QTimer, QUrl
 from PyQt6.QtGui import QIcon, QDesktopServices
 from PyQt6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBox,
                              QFileDialog, QFormLayout, QGroupBox,
                              QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
                              QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
-                             QScrollArea, QTabWidget, QVBoxLayout, QWidget)
+                             QScrollArea, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
 
 CTL = "/usr/local/sbin/desktopctl"
 ADMIN = "/usr/local/libexec/freebsd-desktop/desktop-admin"
-PAGES = ("system", "network", "sound", "power")
+CONTROL = "/usr/local/sbin/adamaniumctl"
+PAGES = ("system", "network", "sound", "power", "control")
 WIFI_MODES = {"sae": "WPA3", "transition": "WPA2/WPA3", "psk": "WPA2",
               "enterprise": "WPA2/WPA3 Enterprise", "enterprise6": "6 GHz Enterprise",
               "owe": "Enhanced Open", "open": "Open"}
@@ -195,6 +197,7 @@ class Workstation(QMainWindow):
             ("Network && Bluetooth", "network-wireless", self.network_page),
             ("Sound", "audio-volume-high", self.audio_page),
             ("Power && Storage", "preferences-system-power-management", self.power_page),
+            ("Adamanium Control", "computer", self.control_page),
         ):
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
@@ -279,7 +282,76 @@ class Workstation(QMainWindow):
         updates = self.group(body, "Software")
         self.actions(updates,
                      self.button("Check for updates", lambda: self.privileged("updates"), "system-software-update", True),
-                     self.button("Install updates", self.upgrade, "system-software-update"))
+                     self.button("Update packages…", self.upgrade, "system-software-update"))
+
+    def control_page(self, body):
+        vm = self.group(body, "Host and guest placement")
+        self.actions(vm, self.button("Inspect hardware", lambda: self.privileged("control", "inventory"),
+                                     "computer", True),
+                     self.button("VM manager", lambda: self.launch("vmcenter", "--manager"), "computer"),
+                     self.button("Check evidence…", self.qualify, "document-open"))
+        vm.addRow(label("Enter a guest from workloads.json, or leave it blank to plan on an idle host. "
+                        "A preview leaves CPU affinity and device ownership unchanged."))
+        self.plan_guest = QLineEdit()
+        self.plan_guest.setPlaceholderText("Optional guest budget")
+        self.plan_cores, self.plan_memory = QSpinBox(), QSpinBox()
+        self.plan_cores.setRange(1, 4096)
+        self.plan_cores.setValue(2)
+        self.plan_memory.setRange(1, 1 << 30)
+        self.plan_memory.setSingleStep(512)
+        self.plan_memory.setValue(2048)
+        self.plan_memory.setSuffix(" MiB")
+        for box in (self.plan_cores, self.plan_memory):
+            self.plan_guest.textChanged.connect(lambda value, b=box: b.setEnabled(not value.strip()))
+        vm.addRow("Guest name", self.plan_guest)
+        vm.addRow("Physical cores", self.plan_cores)
+        vm.addRow("Guest memory", self.plan_memory)
+        self.actions(vm, self.button("Preview placement", self.preview, "view-preview", True))
+        updates = self.group(body, "ZFS boot environments")
+        updates.addRow(label("Stage packages in a clone. Try it for one boot, then confirm from the new "
+                             "environment after checking login, networking and guest access."))
+        self.boot_name = QLineEdit(self.settings.value("lastUpdateName", "", type=str))
+        self.boot_name.setMaxLength(63)
+        self.boot_name.setPlaceholderText("Leave blank to generate a new name when staging")
+        updates.addRow("Update name", self.boot_name)
+        self.actions(updates, self.button("List environments", lambda: self.privileged("control", "update", "status"),
+                                          "view-list-details", True),
+                     self.button("Stage update…", lambda: self.boot_action("stage"), "system-software-update"))
+        self.actions(updates, self.button("Try once…", lambda: self.boot_action("trial")),
+                     self.button("Confirm…", lambda: self.boot_action("confirm")),
+                     self.button("Roll back…", lambda: self.boot_action("rollback")))
+
+    def preview(self):
+        name = self.plan_guest.text().strip()
+        if name:
+            self.privileged("control", "plan", "--guest", name)
+        else:
+            self.privileged("control", "plan", "--cores", str(self.plan_cores.value()),
+                            "--memory-mib", str(self.plan_memory.value()))
+
+    def qualify(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Workstation acceptance manifest", "", "JSON (*.json)")
+        if path:
+            self.run(CONTROL, "qualify", "--manifest", path)
+
+    def boot_action(self, action):
+        name = self.boot_name.text().strip()
+        if action == "stage" and (not name or name == self.settings.value("lastUpdateName")):
+            name = datetime.now(timezone.utc).strftime("adamanium-%Y%m%d-%H%M%S")
+        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}", name):
+            QMessageBox.warning(self, "Boot environment", "Enter a valid boot environment name.")
+            return
+        message = {"stage": f"Create {name} and upgrade its packages?",
+                   "trial": f"Boot {name} once at the next restart?",
+                   "confirm": f"Make {name} the permanent default?",
+                   "rollback": f"Return to the boot default from before {name}?"}[action]
+        if QMessageBox.question(self, "ZFS update", message + " This will not restart the computer.",
+                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
+            if action == "stage":
+                self.boot_name.setText(name)
+                self.settings.setValue("lastUpdateName", name)
+            self.launch("konsole", "--hold", "-e", "/usr/local/bin/sudo", CONTROL, "update", action, name)
 
     def network_page(self, body):
         wifi = self.group(body, "Wi-Fi")
@@ -759,7 +831,18 @@ class Workstation(QMainWindow):
         self.launch("konsole", "--hold", "-e", "/usr/local/bin/sudo", "/usr/sbin/btgatt", *args, address, operation)
 
     def upgrade(self):
-        self.launch("konsole", "--hold", "-e", "/usr/local/bin/sudo", CTL, "upgrade")
+        # Use the same confirmation and remember the trial name whichever
+        # page started the update. The privileged tools recheck the root.
+        if bytes(QStorageInfo.root().fileSystemType()).lower() == b"zfs":
+            self.tabs.setCurrentIndex(PAGES.index("control"))
+            self.boot_action("stage")
+            return
+        if QMessageBox.question(self, "Update packages",
+                                "Continue to package updates? UFS updates the running system. "
+                                "ZFS stages packages in a separate boot environment.",
+                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
+            self.launch("konsole", "--hold", "-e", "/usr/local/bin/sudo", CTL, "upgrade")
 
     def closeEvent(self, event):
         if self.job.state() != QProcess.ProcessState.NotRunning:

@@ -118,6 +118,35 @@ These changes are in the source checkout. They do not modify the R11 ISO.
   module and frontend used in the successful experiments are absent
   from the signed R11 packages.
 
+## Core and Adamanium Control on December 22
+
+The [Core regression](README.md#headless-core-and-zfs-recovery) installed
+offline to an empty 48 GiB ZFS disk under QEMU/KVM. It used the R11
+archives and a development overlay for the installer and host tools.
+QEMU received SIGTERM after the installer synced the disk, during first
+boot. The disk passed `qemu-img check` and the remaining checks resumed
+on a copy-on-write child using `--installed-disk`.
+
+- A normal multi-user login verified the sudo policy, loaded vmm,
+  initialized vm-bhyve and checked for unexpected Qt, Plasma, SDDM and
+  Xorg packages. The local CLI returned hardware inventory, a placement
+  preview and a VM list.
+- The broker admitted a 768 MiB guest with two vCPUs, separate host and
+  I/O cores and a shared L3 cache. The nested CachyOS kernel passed
+  the VirtIO multiqueue and Linux boot probes. This exercised a smoke
+  image. Installed games and PCI devices require separate tests.
+- An unreachable repository left an unmounted environment that the CLI
+  refused to trial. A locally signed repository upgraded one disposable
+  package from version 1 to 2 on a separate clone. The running root
+  stayed on version 1. Five boots verified the trial (2), unconfirmed
+  fallback (1), second trial and confirmation (2), persistent default
+  and rollback (2), then the restored default (1). The CLI also cancelled
+  a pending trial and accepted a new trial request before reboot.
+- The Workstation collector identified KVM and refused to count it as
+  physical evidence. The Plasma controls ran offscreen. Installed Plasma
+  authorization, real workstation updates and the physical matrix remain
+  open. Repeat the Core test on rebuilt media without `--source-overlay`.
+
 ## Before wider testing
 
 1. Verify the new full image with `--qualification`, then run the

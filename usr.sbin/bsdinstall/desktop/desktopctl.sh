@@ -266,6 +266,14 @@ ble-scan)
 	;;
 updates|upgrade)
 	root_required
+	if [ "$1" = upgrade ]; then
+		fs=$(mount -p | awk '$2 == "/" { print $3 }')
+		case "$fs" in
+		zfs) exec /usr/local/sbin/adamaniumctl update stage ;;
+		ufs) ;;
+		*) fail 'cannot identify a supported root filesystem' ;;
+		esac
+	fi
 	pkg update
 	# Explicitly target ports packages, retaining the source-built base system.
 	packages=$(pkg query -a '%n' | awk '!/^FreeBSD-/ { print }')
@@ -276,11 +284,6 @@ updates|upgrade)
 		pkg upgrade -n "$@"
 	else
 		shift
-		if bectl check >/dev/null 2>&1; then
-			be="desktop-update-$(date +%Y%m%d-%H%M%S)"
-			bectl create "$be" || fail 'could not create the update boot environment'
-			printf 'Created boot environment %s\n' "$be"
-		fi
 		pkg upgrade "$@"
 	fi
 	;;

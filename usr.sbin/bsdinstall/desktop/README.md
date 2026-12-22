@@ -14,6 +14,7 @@ source distribution for links to the build and test tools.
 
 | Goal | Guide |
 | --- | --- |
+| Manage Workstation and Core | [Headless installation](#headless-core) · [Adamanium Control](#adamanium-control) · [ZFS package updates](#transactional-ports-updates) |
 | Install and verify the machine | [Media](#workstation-test-installation-media) · [First boot](#first-boot) · [Audio and updates](#audio-graphics-and-updates) |
 | Run a guest | [Profiles](#native-and-virtual-desktops) · [VM Center](#vm-center-and-guest-display) · [Monitor switching](#switching-a-physical-monitor) |
 | Plan capacity | [Admission](#shared-workload-admission) · [Memory management](#automatic-guest-memory-management) · [Performance](PERFORMANCE.md) |
@@ -27,6 +28,7 @@ source distribution for links to the build and test tools.
    confirming a layout. Use a blank virtual disk for the first test.
 2. Boot the medium and choose **Install**. On amd64 and aarch64, the
    interactive installer offers **Desktop**, **Plasma LTS** and **Base**.
+   New builds with the manager sources also offer **Adamanium Core**.
    The full amd64 image includes both desktop package sets. Other images
    may require network access. Choose LTS for X11 on a generic framebuffer.
 3. Choose a disk layout. For ZFS, use a pool name distinct from existing
@@ -35,13 +37,81 @@ source distribution for links to the build and test tools.
 4. Create a non-root account. Add it to `video` and `audio` for local devices
    and to `wheel` only if it should have administrative access. Choose
    `dialer` for users who need serial devices.
-5. Select the graphics driver for the host. If using an Intel iGPU for
+5. For a graphical profile select the host graphics driver. If using an Intel iGPU for
    Plasma and a separate NVIDIA card for CachyOS, choose **Intel**.
    Automatic detection can select more than one driver. Choosing a desktop
    driver does not reserve the guest GPU. Bind guest functions to `ppt`
    separately.
 6. Wait for package installation and unmounting to complete. Remove the
    installation media before booting the installed system.
+
+### Headless Core
+
+Core is a profile on the shared installation media. It requires the
+vm-bhyve source bundle or an absolute `BSDINSTALL_VM_BHYVE_SOURCE` checkout
+and a native compiler. Set `export BSDINSTALL_DESKTOP_PROFILE=core` in
+the configuration section of an unattended install, or choose **Core**
+from the profile menu. Use a build containing the new installer.
+
+On a fresh installation Core adds sudo, Python, the manager's `install-core`
+components and the shared host tools. On amd64 it installs bhyve firmware
+and enables VMM loading. It skips the desktop applications, Linux userland,
+graphics drivers and login manager. On a new ZFS system check that
+`/var/vm` is a separate dataset. An existing `vm_dir` is preserved.
+
+To add the tools to an existing base installation as root, use
+`bsdinstall desktop --installed core`. This leaves any existing desktop
+and services in place. At first boot, sign in locally as an administrator.
+
+```sh
+sysrc vm_dir vm_enable
+sudo vm init
+sudo vm doctor
+sudo adamaniumctl vm list
+```
+
+### Adamanium Control
+
+Open **Adamanium Control** from Plasma or run
+`desktop-settings --page control`. The page links to the existing manager
+and uses the same local commands as Core. Inventory, preview and boot
+status use a fixed list of Polkit operations. Boot changes open a terminal
+for sudo. No browser listener or remote administration service is enabled.
+
+```sh
+sudo adamaniumctl inventory
+sudo adamaniumctl --json inventory > host.json
+sudo adamaniumctl plan --cores 4 --memory-mib 8192 --reserve-mib 4096
+sudo adamaniumctl vm plan gaming
+sudo adamaniumctl --json vm list
+```
+
+The idle-host planner keeps the first available physical core for FreeBSD
+and a separate core for I/O. It selects one vCPU per remaining physical
+core, prefers cores outside narrow IRQ masks and a common last-level cache,
+and checks memory within one NUMA domain. By default it reserves one eighth
+of RAM with a 1 GiB minimum. The global figure includes conservatively
+reclaimable ARC. Per-domain admission excludes ARC. Use repeated
+`--pci pci0:BUS:SLOT:FUNCTION` arguments for idle `ppt` devices. The preview
+checks the reported owner and availability and rejects conflicting known
+NUMA domains. Unknown locality and IRQ overlap appear as warnings.
+
+Review the suggested vm-bhyve settings against the guest vCPU count and
+existing overrides. The planner leaves the machine unchanged. IRQ masks
+describe possible CPUs, and a shared cache group gives no exclusive claim
+to cache capacity. Check IOMMU isolation, multifunction devices, host
+display and input access and reset behavior independently.
+
+With [workload admission](#shared-workload-admission) enabled, use
+`sudo adamaniumctl plan --guest cachyos` for the named budget.
+`adamaniumctl vm plan gaming` asks the companion manager to preview the
+named workspace. `sudo adamaniumctl vm start cachyos` and
+`sudo adamaniumctl vm stop cachyos` delegate to the installed manager.
+Use `--json` before `inventory`, `plan`, `vm list`, `vm plan` or `update status`
+for a version 1 report. Run `adamaniumctl qualify --manifest acceptance.json`
+to evaluate the [physical test evidence](../../../share/examples/bhyve/README.profile).
+The evaluation reads existing reports and returns a nonzero exit status
+for pending or failed checks.
 
 ### Workstation test installation media
 
@@ -372,12 +442,47 @@ from the configured ABI-compatible repositories. Install the gaming runtime,
 NVIDIA guest driver, Steam, Vulkan and Proton inside CachyOS. CURRENT
 uses the Latest ports branch by default. `sudo desktopctl updates` refreshes
 package catalogues and previews ports upgrades. `sudo desktopctl upgrade`
-creates a boot environment when supported and runs the normal pkg upgrade
-transaction for installed ports packages. The source-built base system can be
+stages the upgrade on supported ZFS installations and runs the interactive
+live upgrade on UFS. The source-built base system can be
 updated from this tree using the usual FreeBSD workflow. Restart the desktop
 or reboot after graphics kernel-module upgrades as appropriate. Steam's own
 Linux/Proton downloads and the software repositories inside Linux guests have
 independent update schedules.
+
+### Transactional Ports updates
+
+On a source-built ZFS system, record the active root and default boot
+environment and arrange independent console access. Review the available
+updates and verify backups first. Staging runs an unattended Ports upgrade
+using the configured repositories inside a temporary jail on an inactive
+clone. The example uses a new name. Omitting it generates a UTC timestamp.
+
+```sh
+sudo adamaniumctl update status
+sudo adamaniumctl update stage candidate
+sudo adamaniumctl update trial candidate
+```
+
+Restart manually after stopping guests. **Trial lasts one boot.** Check
+login, networking, drivers, `sudo vm list` and guest access. From that
+trial run `sudo adamaniumctl update confirm candidate` only after those
+checks pass. Restarting an unconfirmed trial returns to the old default.
+If the loader cannot reach the trial, use the boot environment menu to
+select the original root.
+
+`sudo adamaniumctl update rollback candidate` cancels a pending trial or
+selects the recorded original default when running the updated system.
+Restart manually to return. Rollback requires both original dataset GUIDs.
+No command destroys either environment. A failed staging operation can
+leave a diagnostic clone. Inspect `bectl list`, `jls` and `mount -p` before
+removing it. Only a completed, unmounted clone receives an update record.
+
+Use the default shallow boot environment layout. A separate package
+database, shared installed software, child datasets under the active
+environment, a pending boot change or pkgbase can prevent staging.
+The package transaction excludes base upgrades, the EFI partition,
+separate guest datasets and ongoing guest state. Changes made to files
+in the old root after cloning do not follow the trial.
 
 ### Updating a workstation
 
@@ -580,6 +685,16 @@ physical core. Separate foreground and background pools keep background
 I/O workers off foreground cores. The policy leaves disk bandwidth and
 OS scheduler priorities unchanged. Desktop cores stay outside managed
 allocations. The host can still schedule its own work on other cores.
+
+Optional workload field `"cache_level": 3` requires the workload CPUs
+to share a reported L3 cache. For a VM, `"pci": ["pci0:2:0:0", "pci0:2:0:1"]`
+requires exactly those explicit passthrough bus, slot and function
+settings. An empty array prohibits passthrough. `"exclude_irqs": [24, 25]`
+rejects admission if either current IRQ mask includes any thread of a
+reserved guest core or cannot be verified. Review IRQ numbers after
+hardware or boot changes. The broker checks at launch and leaves interrupt
+routing to the existing device controls. Omit these fields to retain
+the original checks.
 
 For NUMA admission set, for example, `"domains": {"0": 512, "1": 768}`
 and add a numeric `"domain"` to every workload. Use CPUs on that domain.
