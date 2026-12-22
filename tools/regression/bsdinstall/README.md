@@ -56,6 +56,36 @@ and add `--balloon` to the installer command. This runs the parser and VMM
 reclamation tests, then requires live guest statistics, a conditional
 32 MiB target change, rejection of the reused sample and a return to zero.
 
+## Concurrent guest memory pressure
+
+Use the installed `disk.qcow2` from the offline regression, a Debian 13
+generic cloud image and a Fedora 45 Cloud Base image. Convert the two Linux
+images to raw disks using `qemu-img convert -f qcow2 -O raw`. Use fresh
+images with cloud-init, Python 3, systemd and VirtIO balloon support.
+The test boots all three disks with QEMU disposable writes and no external
+network interface. It needs nested KVM and at least 6 GiB for QEMU.
+
+Supply matching FreeBSD Python packages from a trusted repository with
+`--python-pkg` in dependency order. The example assumes these archives
+have been named for their ports. Omit them if the FreeBSD test installation
+already has `/usr/local/bin/python3`. Use the same CPU overrides as above
+if the outer hypervisor requires them.
+
+```sh
+python3 -B tools/regression/bsdinstall/guest_pressure.py \
+    /path/to/disk.qcow2 /path/to/debian.raw /path/to/fedora.raw /path/to/new-output \
+    --bhyve-uefi /path/to/BHYVE_UEFI.fd \
+    --python-pkg indexinfo.pkg --python-pkg expat.pkg --python-pkg libffi.pkg \
+    --python-pkg mpdecimal.pkg --python-pkg readline.pkg --python-pkg gettext-runtime.pkg \
+    --python-pkg python312.pkg --python-pkg python3.pkg
+```
+
+The test sets a large reserve inside the disposable FreeBSD VM to force
+reclamation. Each guest must reach 128 MiB inflation, return to zero
+under guest pressure and complete its disk integrity checks and shutdown.
+`pressure.log` records the polling interval number, guest, guest available
+bytes, target bytes, actual bytes and cumulative resident bytes reclaimed.
+
 ## Testing VNET separately
 
 To run only the VNET regression on a disposable FreeBSD system, leave

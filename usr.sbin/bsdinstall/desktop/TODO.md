@@ -253,8 +253,12 @@ results required before declaring the workstation production-ready.
   On a disposable FreeBSD host, verify CachyOS guest reports, stale sample
   rejection, 32 MiB inflation, deflation and automatic control with a forced
   reserve deficit followed by a manual override.
-- [ ] Measure fully booted Linux guest page reporting and memory pressure
-  under concurrent workloads, including actual swapping and OOM recovery.
+- [x] Run Debian 13 and Fedora 45 cloud guests together under bhyve.
+  Verify page reclamation, inflation to 128 MiB per guest, independent
+  deflation when available memory falls below the policy floor, and
+  repeated disk write, fsync and readback during pressure.
+- [ ] Measure sustained host contention, actual swapping and OOM recovery
+  under concurrent desktop workloads on physical FreeBSD.
 - [ ] Compare ZFS ARC pressure, guest cache behavior, zvol and image I/O,
   discard, crash consistency, queue depth, and host responsiveness under
   multi-VM workloads. Determine defaults from benchmark results.

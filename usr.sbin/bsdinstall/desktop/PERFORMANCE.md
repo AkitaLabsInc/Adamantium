@@ -126,6 +126,27 @@ shared memory and bypasses the virtual NIC. These results cannot establish
 an RSS speedup, physical input latency or frame delivery performance.
 Repeat on a physical host under matched CPU placement and workload.
 
+### Concurrent guest memory pressure
+
+The [two-guest regression](../../../tools/regression/bsdinstall/README.md#concurrent-guest-memory-pressure)
+ran Debian 13 and Fedora 45 cloud images together on an installed FreeBSD
+system in a 6 GiB, six-vCPU Q35 VM. Each inner guest had two vCPUs and
+1536 MiB of unwired RAM. A deliberately oversized 10000 MiB host reserve
+exercised the controller without exhausting FreeBSD memory. It increased
+each balloon to 128 MiB, one 64 MiB change per interval across both VMs.
+
+| Guest | Temporary allocation | Available after allocation | Final balloon |
+| --- | ---: | ---: | ---: |
+| Debian 13 | 697 MiB | 404 MiB | 0 MiB |
+| Fedora 45 | 522 MiB | 424 MiB | 0 MiB |
+
+Each guest fell below its 640 MiB floor. The controller returned the
+requested memory in two steps while the guests continued running. Both
+passed 25 cycles of 1 MiB write, fsync and readback, then powered off.
+The samples showed no swap-out, allocation stalls or OOM kills. Those
+counter responses have unit tests. Real host exhaustion, passthrough
+workloads and physical desktop responsiveness need separate measurements.
+
 ## Guest acceptance
 
 Run the matching workload and device inventory in CachyOS, Fedora, Debian
