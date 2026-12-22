@@ -99,7 +99,8 @@ discovery. Intel USB Bluetooth controllers supported by `iwmbtfw` now select
 
 The profile installs sudo and enables password-authenticated administration
 for wheel members. Desktop account creation in the installer suggests the
-wheel, video and dialer groups. For an existing account, an administrator can add
+wheel, video, audio and dialer groups. The native OSS sound devices require
+membership in the audio group. For an existing account, an administrator can add
 only the appropriate membership using `pw groupmod`. Plasma, SDDM, the
 Breeze Dark default, Xwayland, PipeWire, WirePlumber, the OSS audio backend,
 Vulkan tools, Wi-Fi manager, VM Center, Moonlight on amd64, the Rocky Linux userland and the included desktop

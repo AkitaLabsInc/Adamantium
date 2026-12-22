@@ -102,6 +102,11 @@ services. Physical acceptance is still required before a beta release.
   on QEMU EFI VGA and use a single scfb device while preserving
   administrator graphics configurations and removing the generated
   fallback when an accelerated driver becomes available.
+- [x] Match the installer account groups to the native sound-device
+  permissions and initialize the complete installed Breeze Dark palette.
+  The graphical preflight exposed audio devices restricted to the audio
+  group and a missing first-login KDE defaults directory. Require
+  actual OSS playback and capture nodes in the login regression.
 - [ ] Verify the full offline test ISO, including all distribution
   checksums and the original signed desktop package repository. Exercise
   a fresh ZFS desktop installation, authenticated SDDM login, PipeWire

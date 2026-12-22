@@ -417,8 +417,20 @@ for mode in suspend hibernate; do
 		install -m 0555 "$assets/consolekit-power.sh" "$script"
 	fi
 done
-if [ ! -e "$localbase/etc/xdg/kdeglobals" ]; then
-	install -m 0644 "$assets/kdeglobals" "$localbase/etc/xdg/kdeglobals"
+# Use the complete palette shipped by the selected Plasma package. Setting
+# only the scheme name leaves Qt and Plasma components with mixed colors.
+kdeglobals="$localbase/etc/xdg/kdeglobals"
+if [ ! -L "$kdeglobals" ] && { [ ! -e "$kdeglobals" ] ||
+    cmp -s "$assets/kdeglobals" "$kdeglobals"; }; then
+	palette="$localbase/share/color-schemes/BreezeDark.colors"
+	[ -r "$palette" ] || fail 'Breeze Dark color scheme is unavailable'
+	install -m 0644 "$palette" "$kdeglobals"
+	in_target /usr/local/bin/kwriteconfig6 --file "${kdeglobals#"$target"}" \
+	    --group General --key ColorScheme BreezeDark
+	in_target /usr/local/bin/kwriteconfig6 --file "${kdeglobals#"$target"}" \
+	    --group KDE --key LookAndFeelPackage org.kde.breezedark.desktop
+	in_target /usr/local/bin/kwriteconfig6 --file "${kdeglobals#"$target"}" \
+	    --group Icons --key Theme breeze-dark
 fi
 for toolkit in gtk-3.0 gtk-4.0; do
 	install -d -m 0755 "$localbase/etc/$toolkit"

@@ -22,14 +22,28 @@ HOME_DIR = "/home/" + USER
 SESSION_PROBE = """#!/bin/sh
 set -eu
 exec >"$HOME/desktop-profile.log" 2>&1
+trap 'echo "DESKTOP_SESSION_STATUS=$?"' EXIT
+set -x
 test "$(id -u)" -ne 0
 case "$XDG_CURRENT_DESKTOP" in *KDE*) ;; *) exit 1 ;; esac
 test -n "$XDG_RUNTIME_DIR"
 test "$(stat -f '%u:%Lp' "$XDG_RUNTIME_DIR")" = "$(id -u):700"
+test -r /dev/sndstat
+test -w /dev/dsp0
+oss_ready()
+{
+    timeout 2 pw-dump | python3 -I -c '
+import json, sys
+classes = {props.get("media.class") for node in json.load(sys.stdin)
+           if node.get("type") == "PipeWire:Interface:Node"
+           and (props := node.get("info", {}).get("props", {})).get("api.freebsd-oss.dsp-path")}
+sys.exit(not {"Audio/Sink", "Audio/Source"} <= classes)'
+}
 for attempt in $(jot 90); do
     if timeout 2 pw-cli info 0 >/dev/null 2>&1 &&
         timeout 2 wpctl status >"$HOME/wpctl.log" &&
-        timeout 2 pactl info | grep -q 'Server Name: .*PipeWire'; then
+        timeout 2 pactl info | grep -q 'Server Name: .*PipeWire' &&
+        oss_ready; then
         break
     fi
     sleep 1
@@ -37,8 +51,13 @@ done
 timeout 2 pw-cli info 0
 timeout 3 wpctl status
 timeout 3 pactl info | grep 'Server Name: .*PipeWire'
+oss_ready
 python3 -I -c 'from PyQt6 import QtWidgets; from PySide6 import QtDBus'
 kreadconfig6 --group General --key ColorScheme | grep -x BreezeDark
+expected=$(kreadconfig6 --file /usr/local/share/color-schemes/BreezeDark.colors \
+    --group Colors:Window --key BackgroundNormal)
+test -n "$expected"
+test "$(kreadconfig6 --group Colors:Window --key BackgroundNormal)" = "$expected"
 for attempt in $(jot 90); do
     if timeout 3 dbus-send --session --print-reply=literal --dest=org.vm_bhyve.Plasma \\
         /org/vm_bhyve/Plasma org.vm_bhyve.Plasma.GetState >"$HOME/vm-state.log" &&
@@ -84,7 +103,7 @@ set -eu
 test -f /root/workstation-iso-test
 printf '%s\\n' {shlex.quote(password_hash)} | pw usermod root -H 0
 printf '%s\\n' {shlex.quote(password_hash)} | pw useradd -n {USER} \\
-    -d {HOME_DIR} -m -s /bin/sh -G wheel,video,dialer -H 0
+    -d {HOME_DIR} -m -s /bin/sh -G wheel,video,audio,dialer -H 0
 install -m 0555 /mnt/profile-session /usr/local/libexec/desktop-profile-test
 install -d -o {USER} -g {USER} -m 0700 {HOME_DIR}/.config/autostart
 install -m 0600 -o {USER} -g {USER} /mnt/probe.desktop {HOME_DIR}/.config/autostart/
@@ -195,8 +214,13 @@ def check_login(args, disk, password):
         c.command("test -x /usr/local/lib/vm-bhyve/vm-lockfd && "
                   "test -x /usr/local/lib/vm-bhyve/vm-waitchange && "
                   "/usr/local/sbin/vm desktop features -T")
-        c.send("exit")
-        c.expect(rb"login: ", 240)
+        # Boot normally after preparing the disposable account. Keep the
+        # serial getty for the regression while ConsoleKit tracks the
+        # firmware-selected primary video console.
+        c.command("sed -i '' '/^ttyu0[[:space:]]/s/onifconsole/on/' /etc/ttys && "
+                  "grep '^ttyu0' /etc/ttys")
+        c.send("sync; reboot")
+        c.expect(rb"login: ", 300)
         c.send("root")
         c.expect(rb"[Pp]assword:")
         c.send(password)
@@ -214,7 +238,7 @@ def check_login(args, disk, password):
             keys(reader, [ord(letter) for letter in password] + [0xff0d])
             c.command(f"for i in $(jot 120); do if pgrep -U {USER} -x plasmashell >/dev/null; "
                       f"then break; fi; sleep 1; done; pgrep -U {USER} -x plasmashell", 150)
-            c.command(f"for i in $(jot 180); do grep -qs '^DESKTOP_SESSION_PASSED' "
+            c.command(f"for i in $(jot 180); do grep -qs '^DESKTOP_SESSION_STATUS=' "
                       f"{HOME_DIR}/desktop-profile.log && break; sleep 1; done; "
                       f"cat {HOME_DIR}/desktop-profile.log && "
                       f"grep -x DESKTOP_SESSION_PASSED {HOME_DIR}/desktop-profile.log", 210)

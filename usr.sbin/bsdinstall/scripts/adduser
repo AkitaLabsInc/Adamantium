@@ -34,9 +34,9 @@ echo "========================"
 echo "Add Users"
 echo
 if [ "${BSDINSTALL_DESKTOP_PROFILE:-base}" = desktop ]; then
-	echo "Desktop account defaults include wheel (administration), video and dialer (serial radios)."
-	echo "For a regular desktop account, enter video dialer as the additional groups."
-	chroot "$BSDINSTALL_CHROOT" adduser -G "wheel video dialer" 2>&1
+	echo "Desktop account defaults include wheel (administration), video, audio and dialer (serial radios)."
+	echo "For a regular desktop account, enter video audio dialer as the additional groups."
+	chroot "$BSDINSTALL_CHROOT" adduser -G "wheel video audio dialer" 2>&1
 else
 	chroot "$BSDINSTALL_CHROOT" adduser 2>&1
 fi

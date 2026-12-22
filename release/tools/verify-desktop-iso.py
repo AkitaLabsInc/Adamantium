@@ -14,12 +14,13 @@ import tempfile
 ASSETS = "usr/share/bsdinstall/desktop"
 EXPECTED = {
     "base.txz": ("usr/bin/cc", "usr/bin/clang", "usr/bin/ld.lld",
+                 "libexec/ld-elf32.so.1",
                  "usr/sbin/bhyve", "usr/libexec/bsdinstall/script",
                  ASSETS + "/setup.sh", ASSETS + "/desktop-packages",
                  ASSETS + "/vm-bhyve-source.tar.gz"),
     "kernel.txz": ("boot/kernel/kernel", "boot/kernel/vmm.ko",
                    "boot/kernel/linux64.ko", "boot/kernel/linux.ko"),
-    "lib32.txz": ("libexec/ld-elf32.so.1", "usr/lib32/libc.so.7",
+    "lib32.txz": ("usr/lib32/libc.so.7",
                   "usr/lib32/libc++.so.1"),
     "src.txz": ("usr/src/Makefile", "usr/src/sys/conf/newvers.sh"),
     "tests.txz": ("usr/tests/usr.sbin/bhyve/virtio_pci_test",),
