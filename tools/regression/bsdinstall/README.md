@@ -44,6 +44,9 @@ python3 -B tools/regression/bsdinstall/workstation_iso.py \
 
 The CPU overrides are specific to Intel nested VMX. Omit them on AMD.
 This test requires both Linux success markers and a guest poweroff.
+Use `--network vale` to run the same test with two independently scheduled
+netmap rings and a TAP peer attached to the virtual switch. The default
+uses one TAP descriptor for the two guest queue pairs.
 
 ## Testing VNET separately
 

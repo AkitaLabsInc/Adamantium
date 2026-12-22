@@ -151,17 +151,24 @@ def check_system(c):
     print("VNET restart and GPT restore passed", flush=True)
 
 
-def check_linux(c):
+def check_linux(c, network):
     c.command("kldload -n vmm && cp /mnt/linux.raw /tmp/linux.raw && truncate -s 4m /tmp/scratch.raw")
     c.command("ifconfig tap0 create && ifconfig tap0 inet 192.0.2.1/24 up && sysctl net.link.tap.up_on_open=1")
+    if network == "vale":
+        c.command("valectl -h vale0:tap0")
+        backend = "vale0:guest,modern=true,queues=2"
+        detach = "valectl -d vale0:tap0 && "
+    else:
+        backend = "tap0,modern=true,queues=2,rx_direct=true"
+        detach = ""
     # bhyve leaves the console nonblocking. Keep teardown in the same
     # shell command so sh can reset its terminal before the next input.
     c.send("( bhyve -c 2 -m 768M -AHP -s 0,hostbridge -s 1,lpc "
            "-s 2,virtio-blk,/tmp/linux.raw,modern=true,num_queues=2 "
            "-s 3,virtio-blk,/tmp/scratch.raw,modern=true,num_queues=2 "
-           "-s 4,virtio-net,tap0,modern=true,queues=2,rx_direct=true "
+           f"-s 4,virtio-net,{backend} "
            "-l com1,stdio -l bootrom,/mnt/BHYVE_UEFI.fd linux-smoke; rc=$?; "
-           "bhyvectl --vm=linux-smoke --destroy && ifconfig tap0 destroy || exit 99; "
+           f"bhyvectl --vm=linux-smoke --destroy && {detach}ifconfig tap0 destroy || exit 99; "
            'exit "$rc" ); echo __BHYVE_EXIT__$?')
     for marker in (b"BHYVE_LINUX_MQ_PASS", b"BHYVE_LINUX_SMOKE_PASS"):
         match = c.expect(marker + rb"|BHYVE_LINUX_SMOKE_FAIL|__BHYVE_EXIT__\d+", 180)
@@ -171,7 +178,7 @@ def check_linux(c):
         raise RuntimeError("Expected the Linux guest to power off")
     c.expect(rb"# ")
     time.sleep(1)
-    print("Nested bhyve Linux boot, memory, storage, queue changes and ICMP passed", flush=True)
+    print(f"Nested bhyve Linux boot, memory, storage, {network} queue changes and ICMP passed", flush=True)
 
 
 def run(args, install):
@@ -195,7 +202,7 @@ def run(args, install):
             console.boot(install)
             (install_system if install else check_system)(console)
             if not install and args.linux_image:
-                check_linux(console)
+                check_linux(console, args.network)
             console.send("sync; halt -p")
             if process.wait(timeout=60):
                 raise RuntimeError("QEMU exited abnormally")
@@ -210,6 +217,8 @@ def main():
     parser.add_argument("obj", type=Path, help="amd64.amd64 build directory")
     parser.add_argument("output", type=Path, help="new directory for the disposable installation")
     parser.add_argument("--linux-image", type=Path, help="optional VMM linux-smoke boot image")
+    parser.add_argument("--network", choices=("tap", "vale"), default="tap",
+                        help="Linux smoke test network backend")
     parser.add_argument("--bhyve-uefi", type=Path, help="edk2-bhyve firmware for the Linux guest")
     parser.add_argument("--cpu", default="host", help="QEMU CPU and nested virtualization flags")
     parser.add_argument("--code", type=Path, default=Path("/usr/share/OVMF/x64/OVMF_CODE.4m.fd"))
@@ -217,6 +226,8 @@ def main():
     args = parser.parse_args()
     if bool(args.linux_image) != bool(args.bhyve_uefi):
         parser.error("Use --linux-image and --bhyve-uefi together")
+    if args.network == "vale" and not args.linux_image:
+        parser.error("VALE requires --linux-image")
     for path in (args.iso, args.code, args.vars, args.output):
         if "," in str(path):
             parser.error("QEMU drive paths cannot contain commas")

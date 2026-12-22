@@ -44,7 +44,7 @@ static ssize_t console_readv(int, const struct iovec *, int);
 
 /* Guest RAM, PCI config space, and interrupts for the transport tests. */
 static _Alignas(16) uint8_t guest_mem[0x20000];
-static unsigned int interrupts;
+static _Atomic unsigned int interrupts;
 static unsigned int event_enables;
 int raw_stdio;
 
@@ -762,6 +762,7 @@ struct net_backend {
 	uint8_t tx[60];
 	size_t rx_len, tx_len, hdr_len;
 	bool enabled, fail_cap;
+	pthread_barrier_t *receiving;
 };
 
 int
@@ -834,8 +835,13 @@ netbe_peek_prefix(net_backend_t *be, void *buf, size_t len)
 ssize_t
 netbe_recv(net_backend_t *be, const struct iovec *iov, int count)
 {
-	size_t len = buf_to_iov(be->rx, be->rx_len, iov, count);
+	size_t len;
 
+	if (be->receiving != NULL) {
+		pthread_barrier_wait(be->receiving);
+		pthread_barrier_wait(be->receiving);
+	}
+	len = buf_to_iov(be->rx, be->rx_len, iov, count);
 	be->rx_len = 0;
 	return (len);
 }
@@ -930,11 +936,12 @@ net_fixture(bool reject_features, unsigned int pairs)
 	net.backends[0].waiting_pair = -1;
 	net.batch_size = 64;
 	assert(pthread_mutex_init(&net.vsc_mtx, NULL) == 0);
-	assert(pthread_mutex_init(&net.rx_mtx, NULL) == 0);
+	assert(pthread_rwlock_init(&net.rx_lock, NULL) == 0);
 	assert(pthread_mutex_init(&net.backends[0].tx_mtx, NULL) == 0);
 	for (unsigned int i = 0; i < pairs; i++) {
 		net.pairs[i].sc = &net;
 		net.pairs[i].index = i;
+		assert(pthread_mutex_init(&net.pairs[i].rx_mtx, NULL) == 0);
 		assert(pthread_mutex_init(&net.pairs[i].tx_mtx, NULL) == 0);
 		assert(pthread_cond_init(&net.pairs[i].tx_cond, NULL) == 0);
 	}
@@ -992,11 +999,12 @@ net_fixture_done(void)
 {
 	reg_write(VIRTIO_PCI_COMMON_STATUS, 1, 0);
 	for (unsigned int i = 0; i < net.max_pairs; i++) {
+		pthread_mutex_destroy(&net.pairs[i].rx_mtx);
 		pthread_cond_destroy(&net.pairs[i].tx_cond);
 		pthread_mutex_destroy(&net.pairs[i].tx_mtx);
 	}
 	pthread_mutex_destroy(&net.backends[0].tx_mtx);
-	pthread_mutex_destroy(&net.rx_mtx);
+	pthread_rwlock_destroy(&net.rx_lock);
 	pthread_mutex_destroy(&net.vsc_mtx);
 	pthread_mutex_destroy(&net.vsc_vs.vs_isr_mtx);
 }
@@ -1234,6 +1242,86 @@ test_network_multiqueue(void)
 	net_fixture_done();
 }
 
+static void *
+net_rx_thread(void *arg)
+{
+	pci_vtnet_rx_callback(0, EVF_READ, arg);
+	return (NULL);
+}
+
+static void
+test_network_parallel_rx(void)
+{
+	struct net_backend second = {0};
+	struct vqueue_info *rx;
+	pthread_barrier_t receiving;
+	pthread_t tid[2];
+
+	/* A global RX lock or taking two destinations at once will deadlock. */
+	alarm(15);
+	net_fixture(false, 2);
+	net.nbackends = 2;
+	net.backends[1].sc = &net;
+	net.backends[1].be = &second;
+	net.backends[1].waiting_pair = -1;
+	net_pair_command(2, VTNET_CTRL_OK);
+	net.rss.entries = 2;
+	net.rss.table[1] = 1;
+	net.rss.key[3] = 1;
+	net.rss.types = VTNET_RSS_IPV4;
+	assert(pthread_barrier_init(&receiving, NULL, 3) == 0);
+	for (unsigned int i = 0; i < 2; i++) {
+		struct net_backend *be = net.backends[i].be;
+
+		be16enc(be->rx + 12, ETHERTYPE_IP);
+		be->rx[14] = 0x45;
+		be16enc(be->rx + 16, 20);
+		be->rx[26] = i == 0 ? 10 : 192;
+		be->rx_len = sizeof(be->rx);
+		be->receiving = &receiving;
+		rx = &net.vsc_queues[2 * i];
+		for (unsigned int j = 0; j < 3; j++) {
+			rx->vq_desc[j] = (struct vring_desc){
+			    .addr = 0x18000 + i * 0x1000 + j * 128, .len = 128,
+			    .flags = VRING_DESC_F_WRITE };
+			rx->vq_avail->ring[j] = j;
+		}
+		rx->vq_avail->idx = 3;
+		vi_pci_modern_write(&pi, 0, notify, 2, 2 * i);
+	}
+	for (int i = 0; i < 2; i++)
+		assert(pthread_create(&tid[i], NULL, net_rx_thread, &net.backends[i]) == 0);
+	pthread_barrier_wait(&receiving);
+	/* Reset and queue reconfiguration must wait for both copies. */
+	assert(pthread_rwlock_trywrlock(&net.rx_lock) == EBUSY);
+	pthread_barrier_wait(&receiving);
+	for (int i = 0; i < 2; i++) {
+		assert(pthread_join(tid[i], NULL) == 0);
+		assert(net.vsc_queues[2 * i].vq_used->idx == 1);
+	}
+	assert(guest_mem[0x18000 + VNET_HDR_LEN + 26] == 10);
+	assert(guest_mem[0x19000 + VNET_HDR_LEN + 26] == 192);
+	pthread_barrier_destroy(&receiving);
+
+	/* A guest can redirect both physical rings to a single queue. */
+	net_pair_command(1, VTNET_CTRL_OK);
+	for (int i = 0; i < 2; i++) {
+		net.backends[i].be->receiving = NULL;
+		net.backends[i].be->rx_len = sizeof(backend.rx);
+		assert(pthread_create(&tid[i], NULL, net_rx_thread, &net.backends[i]) == 0);
+	}
+	for (int i = 0; i < 2; i++)
+		assert(pthread_join(tid[i], NULL) == 0);
+	assert(net.vsc_queues[0].vq_used->idx == 3);
+	assert(net.vsc_queues[2].vq_used->idx == 1);
+	assert(guest_mem[0x18080 + VNET_HDR_LEN + 26] +
+	    guest_mem[0x18100 + VNET_HDR_LEN + 26] == 202);
+	net_fixture_done();
+	assert(!second.enabled && !backend.enabled);
+	alarm(0);
+	puts("Concurrent VirtIO RX workers, RSS convergence and reset passed");
+}
+
 static uint8_t console_in[64], console_out[64];
 static size_t console_in_len, console_in_offset, console_out_len, console_send_limit;
 
@@ -1408,6 +1496,7 @@ main(void)
 	test_network();
 	test_network_multiqueue();
 	test_network_rss();
+	test_network_parallel_rx();
 	test_console();
 	pthread_mutex_destroy(&sc.vsc_vs.vs_isr_mtx);
 	puts("VirtIO PCI transport, input, block, network and console tests passed");

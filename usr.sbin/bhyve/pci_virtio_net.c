@@ -147,6 +147,7 @@ struct pci_vtnet_softc;
 struct vtnet_pair {
 	struct pci_vtnet_softc *sc;
 	unsigned int index;
+	pthread_mutex_t rx_mtx;
 	pthread_t tx_tid;
 	pthread_mutex_t tx_mtx;
 	pthread_cond_t tx_cond;
@@ -182,7 +183,8 @@ struct pci_vtnet_softc {
 
 	uint64_t	vsc_features;	/* negotiated features */
 
-	pthread_mutex_t	rx_mtx;
+	/* Readers each own a backend. Writers drain every RX callback. */
+	pthread_rwlock_t rx_lock;
 	int		rx_merge;	/* merged rx bufs in use */
 	bool		rx_failed;
 	bool		rx_started;
@@ -225,7 +227,7 @@ static struct virtio_consts vtnet_vi_consts = {
 static void
 pci_vtnet_quiesce(struct pci_vtnet_softc *sc)
 {
-	pthread_mutex_lock(&sc->rx_mtx);
+	pthread_rwlock_wrlock(&sc->rx_lock);
 	for (unsigned int i = 0; i < sc->max_pairs; i++)
 		pthread_mutex_lock(&sc->pairs[i].tx_mtx);
 	sc->resetting = true;
@@ -247,7 +249,7 @@ pci_vtnet_unquiesce(struct pci_vtnet_softc *sc)
 		pthread_cond_broadcast(&pair->tx_cond);
 		pthread_mutex_unlock(&pair->tx_mtx);
 	}
-	pthread_mutex_unlock(&sc->rx_mtx);
+	pthread_rwlock_unlock(&sc->rx_lock);
 }
 
 static void
@@ -517,15 +519,21 @@ struct virtio_mrg_rxbuf_info {
 	uint32_t len;
 };
 
-/* Process a bounded batch so other mevent users can make progress. */
+/* Publish at most one notification per touched queue in each batch. */
 static void
 pci_vtnet_rx_complete(struct pci_vtnet_softc *sc, uint32_t touched)
 {
 	for (unsigned int i = 0; i < sc->active_pairs; i++) {
 		struct vqueue_info *vq = &sc->vsc_queues[2 * i];
 
-		if ((touched & (1U << i)) != 0 && vq_ring_ready(vq))
+		if ((touched & (1U << i)) == 0)
+			continue;
+		if (sc->nbackends > 1)
+			pthread_mutex_lock(&sc->pairs[i].rx_mtx);
+		if (vq_ring_ready(vq))
 			vq_endchains(vq, !vq_has_descs(vq));
+		if (sc->nbackends > 1)
+			pthread_mutex_unlock(&sc->pairs[i].rx_mtx);
 	}
 }
 
@@ -537,6 +545,7 @@ pci_vtnet_rx(struct vtnet_backend *backend)
 	struct iovec iov[VTNET_MAXSEGS + 1];
 	struct virtio_net_rxhdr hdr;
 	struct vqueue_info *vq;
+	pthread_mutex_t *locked = NULL;
 	struct iovec *riov;
 	struct vi_req req;
 	size_t capacity, length, nsend, unused;
@@ -545,6 +554,7 @@ pci_vtnet_rx(struct vtnet_backend *backend)
 	uint32_t ulen, iolen, touched = 0;
 	unsigned int batch, pair;
 	int prepend_hdr_len, n, niov, nchains, i;
+	bool valid = true;
 
 	if (!sc->features_negotiated || sc->rx_failed || backend->be == NULL)
 		return (true);
@@ -563,6 +573,18 @@ pci_vtnet_rx(struct vtnet_backend *backend)
 		}
 		plen += prepend_hdr_len;
 		pair = vtnet_flow_queue(sc, backend);
+		/*
+		 * RSS can send two physical rings to the same guest queue,
+		 * even when the counts match. Keep a lock across adjacent
+		 * packets for one destination but never hold two at once.
+		 * Single-backend devices have just one receive callback.
+		 */
+		if (sc->nbackends > 1 && locked != &sc->pairs[pair].rx_mtx) {
+			if (locked != NULL)
+				pthread_mutex_unlock(locked);
+			locked = &sc->pairs[pair].rx_mtx;
+			pthread_mutex_lock(locked);
+		}
 		vq = &sc->vsc_queues[2 * pair];
 		if (!vq_ring_ready(vq)) {
 			backend->waiting_pair = pair;
@@ -586,8 +608,7 @@ pci_vtnet_rx(struct vtnet_backend *backend)
 				vq_retchains(vq, nchains);
 				backend->waiting_pair = pair;
 				netbe_rx_disable(backend->be);
-				pci_vtnet_rx_complete(sc, touched);
-				return (true);
+				goto done;
 			}
 			if (n < 0 || n > VTNET_MAXSEGS - niov ||
 			    req.readable != 0 || req.writable != n)
@@ -655,13 +676,15 @@ pci_vtnet_rx(struct vtnet_backend *backend)
 		}
 		vq_relchain_publish(vq);
 	}
-	pci_vtnet_rx_complete(sc, touched);
-	return (true);
-
+	goto done;
 malformed:
 	WPRINTF(("vtnet: malformed receive descriptor"));
+	valid = false;
+done:
+	if (locked != NULL)
+		pthread_mutex_unlock(locked);
 	pci_vtnet_rx_complete(sc, touched);
-	return (false);
+	return (valid);
 }
 
 /* Report a queue fault after releasing its worker lock. */
@@ -682,16 +705,22 @@ pci_vtnet_rx_callback(int fd __unused, enum ev_type type __unused, void *param)
 	uint64_t generation;
 	bool failed;
 
-	pthread_mutex_lock(&sc->rx_mtx);
+	pthread_rwlock_rdlock(&sc->rx_lock);
 	generation = sc->generation;
-	failed = !pci_vtnet_rx(backend);
-	if (failed) {
+	/* Ignore a stale event after a reset or a ring going to sleep. */
+	failed = sc->rx_started && backend->waiting_pair < 0 &&
+	    !pci_vtnet_rx(backend);
+	pthread_rwlock_unlock(&sc->rx_lock);
+	if (!failed)
+		return;
+
+	pthread_rwlock_wrlock(&sc->rx_lock);
+	if (generation == sc->generation && !sc->rx_failed) {
 		sc->rx_failed = true;
 		pci_vtnet_disable_rx(sc);
 	}
-	pthread_mutex_unlock(&sc->rx_mtx);
-	if (failed)
-		pci_vtnet_queue_fault(sc, generation);
+	pthread_rwlock_unlock(&sc->rx_lock);
+	pci_vtnet_queue_fault(sc, generation);
 }
 
 static void pci_vtnet_ping_ctlq(void *, struct vqueue_info *);
@@ -709,7 +738,7 @@ pci_vtnet_ping_rxq(void *vsc, struct vqueue_info *vq)
 		pci_vtnet_ping_ctlq(vsc, vq);
 		return;
 	}
-	pthread_mutex_lock(&sc->rx_mtx);
+	pthread_rwlock_wrlock(&sc->rx_lock);
 	if (sc->features_negotiated && !sc->rx_failed &&
 	    vq->vq_num / 2 < sc->active_pairs) {
 		vq_kick_disable(vq);
@@ -729,7 +758,7 @@ pci_vtnet_ping_rxq(void *vsc, struct vqueue_info *vq)
 			}
 		}
 	}
-	pthread_mutex_unlock(&sc->rx_mtx);
+	pthread_rwlock_unlock(&sc->rx_lock);
 	if (failed)
 		vi_needs_reset(&sc->vsc_vs);
 }
@@ -1082,7 +1111,7 @@ pci_vtnet_init(struct pci_devinst *pi, nvlist_t *nvl)
 	err = pthread_mutex_init(&sc->vsc_mtx, NULL);
 	if (err != 0)
 		goto fail;
-	err = pthread_mutex_init(&sc->rx_mtx, NULL);
+	err = pthread_rwlock_init(&sc->rx_lock, NULL);
 	if (err != 0)
 		goto fail_device_mutex;
 	for (unsigned int i = 0; i < sc->max_pairs; i++) {
@@ -1095,6 +1124,12 @@ pci_vtnet_init(struct pci_devinst *pi, nvlist_t *nvl)
 			goto fail_pairs;
 		err = pthread_cond_init(&pair->tx_cond, NULL);
 		if (err != 0) {
+			pthread_mutex_destroy(&pair->tx_mtx);
+			goto fail_pairs;
+		}
+		err = pthread_mutex_init(&pair->rx_mtx, NULL);
+		if (err != 0) {
+			pthread_cond_destroy(&pair->tx_cond);
 			pthread_mutex_destroy(&pair->tx_mtx);
 			goto fail_pairs;
 		}
@@ -1187,10 +1222,11 @@ fail_backends:
 	}
 fail_pairs:
 	for (unsigned int i = 0; i < pairs_initialized; i++) {
+		pthread_mutex_destroy(&sc->pairs[i].rx_mtx);
 		pthread_cond_destroy(&sc->pairs[i].tx_cond);
 		pthread_mutex_destroy(&sc->pairs[i].tx_mtx);
 	}
-	pthread_mutex_destroy(&sc->rx_mtx);
+	pthread_rwlock_destroy(&sc->rx_lock);
 fail_device_mutex:
 	pthread_mutex_destroy(&sc->vsc_mtx);
 fail:

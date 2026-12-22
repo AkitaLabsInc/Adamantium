@@ -634,6 +634,11 @@ To offer two queue pairs and guest-configurable receive-side scaling
 to a modern VirtIO network driver, use
 .Fl s Cm 4,virtio-net,tap0,modern=true,queues=2 .
 The default is a single queue pair.
+On multiqueue netmap and VALE ports, each registered receive ring has
+its own event queue and worker.
+The port's transmit and receive ring counts must match the requested count.
+Multiple rings may deliver to one guest queue according to the guest's
+receive-side scaling table.
 .Pp
 With the
 .Cm slirp

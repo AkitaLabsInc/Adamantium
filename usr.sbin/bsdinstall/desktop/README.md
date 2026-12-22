@@ -222,7 +222,10 @@ vm-bhyve or `pci.0.4.0.queues=2` on the modern VirtIO NIC in the gaming
 example. The manager's `network0_queues=auto` uses up to eight vCPUs when
 supported. Existing profiles keep one pair. Linux can program the receive
 hash key and queue table. Multiple active receive queues require a buffered
-TAP read for packet classification. Benchmark both settings against the
+TAP read for packet classification. On a multiqueue netmap or VALE port,
+each host ring has an independent receive worker. Guest-selected queue
+counts and RSS mappings can change while the VM is running. The requested
+queue count must match the port's RX and TX ring counts. Benchmark both settings against the
 same workload. See [nested Linux results](PERFORMANCE.md#nested-linux-guest-results).
 
 Install the QEMU guest agent inside supported guests and enable its service.

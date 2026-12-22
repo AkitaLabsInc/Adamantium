@@ -22,6 +22,7 @@ CFLAGS.xhci_transfer_test=	-I${SRCTOP}/usr.sbin/bhyve -I${SRCTOP}/sys \
 LDFLAGS.xhci_transfer_test=	-Wl,--gc-sections
 LIBADD.xhci_transfer_test=	pthread
 SRCS.netmap_tx_test=	netmap_tx_test.c iov.c
+LIBADD.netmap_tx_test=	pthread
 CFLAGS.netmap_tx_test=	-I${SRCTOP}/usr.sbin/bhyve -I${SRCTOP}/sys
 SRCS.ivshmem_test=	ivshmem_test.c display_mem.c
 CFLAGS.ivshmem_test=	-I${SRCTOP}/usr.sbin/bhyve -I${SRCTOP}/sys

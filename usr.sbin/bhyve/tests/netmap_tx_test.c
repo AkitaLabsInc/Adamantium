@@ -3,6 +3,8 @@
  */
 
 #include <sys/ioctl.h>
+#include <poll.h>
+#include <unistd.h>
 #undef NDEBUG
 #include <assert.h>
 
@@ -52,6 +54,68 @@ mevent_disable(struct mevent *evp __unused)
 	return (0);
 }
 
+struct receiver {
+	struct net_backend *be;
+	pthread_mutex_t lock;
+	int ack;
+};
+
+static void
+receive_byte(int fd, enum ev_type type, void *arg)
+{
+	struct receiver *rx = arg;
+	char byte;
+
+	pthread_mutex_lock(&rx->lock);
+	assert(type == EVF_READ && fd == rx->be->fd);
+	assert(read(fd, &byte, 1) == 1);
+	/* Park this descriptor as the frontend does on exhausted RX buffers. */
+	netmap_recv_disable(rx->be);
+	pthread_mutex_unlock(&rx->lock);
+	assert(write(rx->ack, &byte, 1) == 1);
+}
+
+static void
+test_rx_worker(void)
+{
+	struct net_backend *be;
+	struct netmap_priv *priv;
+	struct receiver rx;
+	struct pollfd done;
+	int input[2], ack[2];
+	char byte;
+
+	assert(pipe(input) == 0 && pipe(ack) == 0);
+	be = calloc(1, sizeof(*be) + sizeof(*priv));
+	assert(be != NULL);
+	be->fd = input[0];
+	priv = NET_BE_PRIV(be);
+	priv->cb = receive_byte;
+	priv->cb_param = &rx;
+	rx.be = be;
+	rx.ack = ack[1];
+	assert(pthread_mutex_init(&rx.lock, NULL) == 0);
+	assert(netmap_rx_start(be) == 0);
+	done = (struct pollfd){ .fd = ack[0], .events = POLLIN };
+	assert(write(input[1], "ab", 2) == 2);
+	for (int i = 0; i < 2; i++) {
+		assert(poll(&done, 1, 20) == 0);
+		pthread_mutex_lock(&rx.lock);
+		netmap_recv_enable(be);
+		pthread_mutex_unlock(&rx.lock);
+		assert(poll(&done, 1, 3000) == 1);
+		assert(read(ack[0], &byte, 1) == 1 && byte == 'a' + i);
+	}
+	netmap_cleanup(be);
+	pthread_mutex_destroy(&rx.lock);
+	free(be);
+	for (int i = 0; i < 2; i++) {
+		close(input[i]);
+		close(ack[i]);
+	}
+	puts("Netmap RX worker startup, backpressure, rearming and teardown passed");
+}
+
 int
 main(void)
 {
@@ -68,6 +132,7 @@ main(void)
 	struct iovec iov[2];
 	uint32_t head;
 
+	test_rx_worker();
 	test_ring = aligned_alloc(NM_CACHE_ALIGN,
 	    roundup2(ring_size + slots * bufsize, NM_CACHE_ALIGN));
 	assert(test_ring != NULL);

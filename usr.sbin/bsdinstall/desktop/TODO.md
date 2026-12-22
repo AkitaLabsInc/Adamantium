@@ -106,8 +106,11 @@ results required before declaring the workstation production-ready.
   individual netmap/VALE ring descriptors, flow steering and guest-configured
   RSS. Expose the queue count in vm-bhyve with capability detection. Check
   channel changes, RSS writes and readback with Linux drivers.
-- [ ] Schedule backend RX queues independently, add zero-copy host networking
-  where supported and measure adaptive interrupt moderation. Compare CPU use
+- [x] Schedule multiqueue netmap and VALE RX rings on independent workers.
+  Exercise simultaneous receives, RSS convergence, reset, backpressure and
+  queue changes with the CachyOS kernel fixture on a two-ring VALE port.
+- [ ] Add zero-copy host networking where supported and measure adaptive
+  interrupt moderation. Compare CPU use
   and tail latency against direct single-queue TAP on physical hardware.
 - [ ] IOMMU-backed device interrupt remapping into posted interrupt
   descriptors where hardware permits it. Measure the existing APICv/AVIC

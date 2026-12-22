@@ -104,8 +104,10 @@ pairs). Linux can change the active count with ethtool -L eth0 combined 2
 and inspect the RSS table with ethtool -x eth0. Substitute the guest's
 interface name. With several active RX queues, TAP buffers incoming frames
 for steering. Each TX queue has a worker, but TAP shares a descriptor.
-VALE and netmap open one descriptor per pair and require matching RX and TX
-ring counts. Compare tail latency and host CPU load before changing defaults.
+Multiqueue VALE and netmap open one descriptor and one receive worker per
+pair and require matching RX and TX ring counts. Guest RSS can still direct
+several rings to one queue. Compare tail latency and host CPU load before
+changing defaults.
 
 These commands check the configuration and launch the guest as root.
 

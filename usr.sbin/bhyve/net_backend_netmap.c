@@ -26,6 +26,7 @@
  */
 
 #include <sys/param.h>
+#include <sys/event.h>
 #include <net/if.h>
 #include <net/netmap.h>
 #include <net/netmap_virt.h>
@@ -33,7 +34,10 @@
 #include <net/netmap_user.h>
 
 #include <assert.h>
+#include <err.h>
 #include <errno.h>
+#include <pthread.h>
+#include <pthread_np.h>
 
 #include "debug.h"
 #include "iov.h"
@@ -56,6 +60,9 @@ struct netmap_priv {
 	unsigned int rx_next;
 	bool tx_pending;
 	struct mevent *mevp;
+	int rx_kq;
+	pthread_t rx_tid;
+	bool rx_enabled;
 	net_be_rxeof_t cb;
 	void *cb_param;
 };
@@ -126,6 +133,89 @@ netmap_set_cap(struct net_backend *be, uint64_t features __unused,
 	return (netmap_set_vnet_hdr_len(be, vnet_hdr_len));
 }
 
+/*
+ * A multiqueue registration has a separate fd and RX ring for each
+ * backend. Wait directly on that fd so a busy ring cannot occupy the
+ * main event thread, or delay another ring's receive callback.
+ */
+static int
+netmap_rx_change(int kq, struct kevent *events, int count)
+{
+	int ret;
+
+	do {
+		ret = kevent(kq, events, count, NULL, 0, NULL);
+	} while (ret == -1 && errno == EINTR);
+	return (ret);
+}
+
+static void *
+netmap_rx_worker(void *arg)
+{
+	struct net_backend *be = arg;
+	struct netmap_priv *priv = NET_BE_PRIV(be);
+	struct kevent ev[2];
+	int n;
+
+	for (;;) {
+		n = kevent(priv->rx_kq, NULL, 0, ev, nitems(ev), NULL);
+		if (n == -1) {
+			if (errno == EINTR)
+				continue;
+			EPRINTLN("netmap: receive wait failed: %s", strerror(errno));
+			return (NULL);
+		}
+		for (int i = 0; i < n; i++)
+			if (ev[i].filter == EVFILT_USER)
+				return (NULL);
+		if (n != 0)
+			priv->cb(be->fd, EVF_READ, priv->cb_param);
+	}
+}
+
+static int
+netmap_rx_start(struct net_backend *be)
+{
+	struct netmap_priv *priv = NET_BE_PRIV(be);
+	char name[MAXCOMLEN + 1];
+	struct kevent ev[2];
+	int error;
+
+	priv->rx_kq = kqueue();
+	if (priv->rx_kq == -1)
+		return (errno);
+	EV_SET(&ev[0], be->fd, EVFILT_READ, EV_ADD | EV_DISABLE, 0, 0, NULL);
+	EV_SET(&ev[1], 0, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, NULL);
+	if (netmap_rx_change(priv->rx_kq, ev, nitems(ev)) < 0)
+		error = errno;
+	else
+		error = pthread_create(&priv->rx_tid, NULL, netmap_rx_worker, be);
+	if (error != 0) {
+		close(priv->rx_kq);
+		priv->rx_kq = -1;
+		return (error);
+	}
+	snprintf(name, sizeof(name), "netmap-%u rx", be->queue_index);
+	pthread_set_name_np(priv->rx_tid, name);
+	return (0);
+}
+
+static void
+netmap_rx_set(struct net_backend *be, bool enable)
+{
+	struct netmap_priv *priv = NET_BE_PRIV(be);
+	struct kevent ev;
+
+	if (enable == priv->rx_enabled)
+		return;
+	EV_SET(&ev, be->fd, EVFILT_READ, enable ? EV_ENABLE : EV_DISABLE,
+	    0, 0, NULL);
+	if (netmap_rx_change(priv->rx_kq, &ev, 1) == 0)
+		priv->rx_enabled = enable;
+	else
+		EPRINTLN("netmap: receive event update failed: %s", strerror(errno));
+}
+
 static int
 netmap_init(struct net_backend *be, const char *devname,
     nvlist_t *nvl __unused, net_be_rxeof_t cb, void *param)
@@ -133,6 +223,7 @@ netmap_init(struct net_backend *be, const char *devname,
 	struct netmap_priv *priv = NET_BE_PRIV(be);
 	struct nmreq req = {0};
 	char port[IFNAMSIZ + 32];
+	int error;
 
 	if (be->queue_count > 1) {
 		/* Register only this pair of NIC/VALE rings on its own fd.
@@ -172,13 +263,19 @@ netmap_init(struct net_backend *be, const char *devname,
 	priv->cb_param = param;
 	be->fd = priv->nmd->fd;
 
-	priv->mevp = mevent_add_disabled(be->fd, EVF_READ, cb, param);
-	if (priv->mevp == NULL) {
-		EPRINTLN("Could not register event");
+	priv->rx_kq = -1;
+	if (be->queue_count > 1)
+		error = netmap_rx_start(be);
+	else {
+		priv->mevp = mevent_add_disabled(be->fd, EVF_READ, cb, param);
+		error = priv->mevp == NULL ? EIO : 0;
+	}
+	if (error != 0) {
+		EPRINTLN("netmap: cannot register RX event: %s", strerror(error));
 		nm_close(priv->nmd);
 		priv->nmd = NULL;
 		be->fd = -1;
-		return (-1);
+		return (error);
 	}
 
 	return (0);
@@ -188,7 +285,16 @@ static void
 netmap_cleanup(struct net_backend *be)
 {
 	struct netmap_priv *priv = NET_BE_PRIV(be);
+	struct kevent ev;
 
+	if (priv->rx_kq >= 0) {
+		EV_SET(&ev, 0, EVFILT_USER, 0, NOTE_TRIGGER, 0, NULL);
+		if (netmap_rx_change(priv->rx_kq, &ev, 1) < 0)
+			err(1, "netmap: cannot stop RX worker");
+		pthread_join(priv->rx_tid, NULL);
+		close(priv->rx_kq);
+		priv->rx_kq = -1;
+	}
 	if (priv->mevp) {
 		mevent_delete(priv->mevp);
 	}
@@ -450,7 +556,10 @@ netmap_recv_enable(struct net_backend *be)
 {
 	struct netmap_priv *priv = NET_BE_PRIV(be);
 
-	mevent_enable(priv->mevp);
+	if (priv->rx_kq >= 0)
+		netmap_rx_set(be, true);
+	else
+		mevent_enable(priv->mevp);
 }
 
 static void
@@ -458,7 +567,10 @@ netmap_recv_disable(struct net_backend *be)
 {
 	struct netmap_priv *priv = NET_BE_PRIV(be);
 
-	mevent_disable(priv->mevp);
+	if (priv->rx_kq >= 0)
+		netmap_rx_set(be, false);
+	else
+		mevent_disable(priv->mevp);
 }
 
 static struct net_backend netmap_backend = {
