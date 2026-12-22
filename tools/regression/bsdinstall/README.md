@@ -56,6 +56,16 @@ Use `--network vale` to run the same test with two independently scheduled
 netmap rings and a TAP peer attached to the virtual switch. The default
 uses one TAP descriptor for the two guest queue pairs.
 
+Add `--performance` for the installed kernel and bhyve performance checks.
+Build `virtio_pci_test` in `usr.sbin/bhyve/tests`, plus
+`tools/regression/vmm/amdvi`, `tools/regression/vmm/tap`,
+`tools/regression/net80211/he` and the matching test-only kernel module
+in `tools/regression/net80211/sdio`. The test checks page mapping coverage
+with lazy and wired guests, the DMA page table implementation, the TAP
+prefix ioctl, batching, MLO planning and simulated SDIO firmware staging.
+The nested Linux test then uses adaptive batches. Use the default TAP backend
+to exercise direct receive with multiple guest queues.
+
 Add `--numa` to expose two unequal memory domains and four SMT core pairs.
 The installed-system test exercises vmprofile and the packaged vm-bhyve
 planner, verifies explicit memory policy precedence and checks the change in
@@ -86,6 +96,13 @@ images to raw disks using `qemu-img convert -f qcow2 -O raw`. Use fresh
 images with cloud-init, Python 3, systemd and VirtIO balloon support.
 The test boots all three disks with QEMU disposable writes and no external
 network interface. It needs nested KVM and at least 6 GiB for QEMU.
+
+For a per-domain policy test, use `--domain-pressure` in place of `--numa`.
+The harness assigns the planned domain to each guest. A 64 MiB global
+reserve and a 4096 MiB reserve on each 3072 MiB virtual domain trigger
+local pressure without deliberately exhausting the host. The test requires
+the domain number in the policy log, concurrent reports and return of both
+balloons to zero during guest pressure.
 
 With `--numa`, the pressure test uses two 3 GiB host domains and the
 installed vm-bhyve planner to generate both sets of vCPU pins. It requires
@@ -135,6 +152,28 @@ python3 -B tools/regression/bsdinstall/guest_console.py \
     --python-pkg mpdecimal.pkg --python-pkg readline.pkg --python-pkg gettext-runtime.pkg \
     --python-pkg python312.pkg --python-pkg python3.pkg
 ```
+
+Add `--zfs` to the storage command to compare an image and a zvol in a
+temporary file-backed pool on the disposable test host. Both use two VirtIO
+queues. The Linux image also needs Python 3 and fstrim. The log records
+`STORAGE_READ` with backend, pass, IOPS and p50/p95/p99 completion times
+in nanoseconds. The two direct reads use QD1 and QD8. Two buffered passes
+follow without cache invalidation. The test requires successful TRIM if the
+guest reports discard support and verifies the pool after guest recovery.
+
+Add `--performance` to the console command for adaptive direct multiqueue
+TAP, per-vCPU post counts and RAM coverage at both guest ready signals.
+Two additional switches apply to cloud-init guests only.
+
+- `--dual-xhci` cycles the second virtual xHCI controller three times per
+  boot. The first controller's tablet event path must stay present.
+- `--tap-latency` requires `--performance`. The first boot uses fixed
+  single-queue direct TAP. Add `--fixed-two` for a fixed two-queue baseline.
+  The second boot uses adaptive two-queue direct TAP. A Python echo service
+  listens only on the isolated TAP. The client times 512 verified round trips
+  after 64 warmups per condition. Read `TAP_RTT_NS` as profile, count,
+  median, p95 and p99 in nanoseconds. The server CPU figure covers the
+  Python process only. For physical tests use the native comparison workflow.
 
 The storage test needs e2fsprogs and fio in Linux. Use `--fio-dir DIR`
 to supply a self-contained directory containing the executable `fio` and
@@ -193,6 +232,19 @@ On disposable FreeBSD with Python 3 and `e2fsprogs-core` installed, run
 trusted checkout. It allocates its own 192 MiB memory disk and detaches
 it on completion. It accepts no physical disk argument.
 
+## Sign-in and audio
+
+Run `python3 -B tools/regression/bsdinstall/audio_graph.py` on a test
+machine with PipeWire, WirePlumber and dbus-run-session. It creates a
+private runtime, disables hardware monitors and uses a socket pair in place
+of a radio. The two cycles verify simultaneous stereo and microphone data,
+reconnection and restoration of both explicit and automatic defaults.
+
+Run `tools/regression/bsdinstall/portal.py` with Python 3 on the disposable
+FreeBSD installation as root. It starts an ephemeral loopback HTTPS server,
+uses temporary advertisement files and tests interface selection and TLS
+trust. It makes no requests outside the test VM.
+
 ## Repeating sleep and hibernation on the installed UEFI disk
 
 Use the GPT/UFS disk from the installer regression and matching amd64
@@ -231,6 +283,13 @@ python3 -B tools/regression/hibernate/s3/resume_test.py \
     --network --veto /path/to/s3veto.ko --linux-image /path/to/linux-boot.raw \
     --bhyve-uefi /path/to/BHYVE_UEFI.fd --log s3-100.log
 ```
+
+For S3 workspace checks, supply the same offline Python packages as the
+console test, each with `--workspace-python-pkg`. The single-user harness
+invokes the installed workspace hooks explicitly. It checks that a live VMM
+context blocks preflight, then checks the persistent journal and guard over
+each S3 cycle with no guests running. Calling resume twice must leave the
+state idle. This test does not restart a running application session.
 
 Use `--cpu` as above for nested virtualization. The test checks rollback
 after a driver rejects suspend, then changes virtual link state and pings

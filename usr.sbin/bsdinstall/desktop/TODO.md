@@ -53,6 +53,11 @@ results required before declaring the workstation production-ready.
   NVMe and three VirtIO S4 cycles with the updated EFI loader including
   recovery from actual restore allocation conflicts. Read the original commit
   marker after topology rejection and cold boot.
+- [x] Confirm single-user mode in the EFI loader before starting unattended
+  installed-system and S3 tests. Retry dropped serial input at the prompt.
+- [x] Add an installer regression mode that runs the AMD-Vi, TAP, adaptive
+  batching, MLO and simulated SDIO checks on the installed system and
+  starts the nested Linux network test with adaptive batching enabled.
 - [ ] Install the synced beta image on a physical FreeBSD workstation. Verify
   Plasma login and native driver/firmware attachment, repeat S3 and S4, verify
   filesystem integrity, and exercise native Wi-Fi and Bluetooth pairing,
@@ -109,9 +114,21 @@ results required before declaring the workstation production-ready.
 - [x] Schedule multiqueue netmap and VALE RX rings on independent workers.
   Exercise simultaneous receives, RSS convergence, reset, backpressure and
   queue changes with the CachyOS kernel fixture on a two-ring VALE port.
+- [x] Add a read-only TAP operation for a bounded, non-consuming frame prefix.
+  Check empty, short and long packets and scatter reads on FreeBSD.
+- [x] Steer multiqueue TAP receives without copying each entire packet into
+  bhyve's staging buffer. Retain the fallback on older hosts.
+- [x] Add optional adaptive RX and TX batch limits with immediate first-packet
+  processing after an idle interval and per-queue reset.
+- [x] Validate and render per-NIC batch limits and adaptive settings in
+  vm-bhyve, with explicit capability checks and an older-host fallback.
+- [x] Compare direct single-queue TAP with adaptive two-queue TAP in Debian.
+  Measure continuous and paced UDP round trips and check each reply.
 - [ ] Add zero-copy host networking where supported and measure adaptive
   interrupt moderation. Compare CPU use
   and tail latency against direct single-queue TAP on physical hardware.
+- [x] Expose hardware post and fallback IPI requests per vCPU. Sample both
+  counters on running Linux guests with outer APICv disabled.
 - [ ] IOMMU-backed device interrupt remapping into posted interrupt
   descriptors where hardware permits it. Measure the existing APICv/AVIC
   fast paths first.
@@ -210,6 +227,12 @@ results required before declaring the workstation production-ready.
 - [ ] End-to-end GPU, USB and interrupt latency measurement against native
   execution. Measure frame pacing (median, p95 and p99), input-to-present
   latency, PCIe throughput and VR missed frames during sustained load.
+- [x] Rebind a second emulated xHCI controller three times per boot while
+  checking the primary tablet's input path in Fedora and Debian. Repeat
+  after guest-agent reboot.
+- [x] Balance mapped and unmapped guest RAM against configured memory on
+  both boots of installed CachyOS, Fedora and Debian with the viewer active.
+  Record the initial Debian boot fault separately from the successful rerun.
 - [ ] Exercise the vm-bhyve native viewer, USB/evdev selectors, Venus and
   memory reporting with fully booted CachyOS, Fedora and Debian guests,
   including multiple xHCI controllers and hotplug/recovery under load.
@@ -248,6 +271,11 @@ results required before declaring the workstation production-ready.
   PCI/USB devices, canonical file and network resources, CPU affinity and
   sleep transactions. Apply modern VirtIO options, memory admission and
   optional cache warming through the manager's normal guest launch path.
+- [x] Add optional per-domain memory reserves to the host balloon policy.
+  Prioritize guests on the affected domain while retaining the host-wide
+  change budget, guest pressure overrides and manual target protection.
+- [x] Exercise NUMA policy using vm-bhyve placement for concurrent Fedora and
+  Debian guests. Require each inflation decision to cite its assigned domain.
 - [ ] Host resource broker coordinating multiple VMs, jails and desktop
   workloads. Track admission/reservations for concurrent starts, per-domain
   memory pressure, CPU ownership/topology, and I/O prioritization.
@@ -256,8 +284,10 @@ results required before declaring the workstation production-ready.
   vm-bhyve. Recheck pins in bhyve, preserve explicit policies and test both
   directions of wired allocation and planner response to memory pressure
   on a two-domain FreeBSD KVM guest.
-- [ ] Measure huge-page coverage in guest CPU mappings and implement AMD-Vi
-  large-page mappings.
+- [x] Measure guest CPU mapping coverage with `bhyvectl --get-page-sizes`.
+  Implement opt-in aligned AMD-Vi 2 MiB and 1 GiB guest mappings. Test
+  partial unmap, collision rollback, adjacent pages and teardown. Physical
+  DMA validation is still required before changing the default.
 - [x] Modern VirtIO balloon with a configurable inflation size, free-page
   reporting, bounded asynchronous request processing, and a kernel RAM
   reclaim ioctl. Skip busy and temporarily wired pages, exclude device
@@ -280,6 +310,14 @@ results required before declaring the workstation production-ready.
   repeated disk write, fsync and readback during pressure.
 - [ ] Measure sustained host contention, actual swapping and OOM recovery
   under concurrent desktop workloads on physical FreeBSD.
+- [x] Compare direct random reads at depths 1 and 8 on equal-sized ZFS
+  image and zvol disks with matching virtual queues. Record ARC and pool counters.
+- [x] Measure buffered and repeated reads separately from direct guest I/O
+  and reject incomplete fio reports.
+- [x] Exercise discard on both ZFS backends when advertised and recheck the
+  durable files after guest TRIM and block-driver rebind.
+- [x] Cut guest power with both ZFS disks mounted and active. Check journal
+  recovery, durable data and pool health on the next boot.
 - [ ] Compare ZFS ARC pressure, guest cache behavior, zvol and image I/O,
   discard, crash consistency, queue depth, and host responsiveness under
   multi-VM workloads. Determine defaults from benchmark results.
@@ -367,6 +405,9 @@ results required before declaring the workstation production-ready.
 - [x] Mixed-manager workspace shutdown and restart through the shared registry,
   including vm-bhyve profile transition veto, all-agent preflight, persistent
   guest configuration identity, and cold-boot recovery support.
+- [x] Exercise workspace preflight against a live VMM context, then verify
+  guard persistence and idempotent cleanup over three emulated S3 cycles
+  with the workspace quiescent.
 - [ ] Validate complete workspace restoration across actual repeated S3,
   S0ix and future S4OS cycles and failed firmware transitions.
 
@@ -540,9 +581,15 @@ results required before declaring the workstation production-ready.
 - [ ] Physical WPA3 H2E and enterprise association at 6 GHz, full PMF
   interoperability including BIP-GMAC and SA Queries, OWE and regulatory
   power policies beyond LPI. Validate 320 MHz EHT on physical Wi-Fi 7 hardware.
+- [x] Plan timed MLO transitions with ready-link constraints, TID coverage,
+  preparation deadlines and a radio concurrency budget. Optimize single-radio
+  selection and reject stale or unreachable plans in native tests.
 - [ ] Complete MLO association, per-link keys and address mapping, channel
   contexts, traffic-to-link negotiation and actual scheduled link transitions
   and simultaneous-link data-path state in radio drivers.
+- [x] Verify hosted Morse firmware after SDIO staging, reject an entry
+  outside loaded bytes, and test injected readback corruption and retry.
+  This checks transport integrity only.
 - [ ] Complete native HaLow S1G association, MAC, aggregation, chip-specific
   boot and security verification, board calibration and regional regulatory support. Add physical CAM
   SDIO controller interrupt notification, host power management and repeat
@@ -567,6 +614,13 @@ results required before declaring the workstation production-ready.
   access points. Tear down the old driver station before switching BSS,
   verify the selected radio in Workstation Settings, retain credentials
   and test automatic recovery when the second AP disappears.
+- [x] Discover matching DHCP and router-advertised captive portal records
+  per interface. Keep client URLs out of inventory and discovery logs.
+- [x] Validate the captive portal API on demand with route and certificate
+  checks, bounded responses and redirect rejection. Test loopback TLS on FreeBSD.
+- [x] Show current BSSID and management frame protection in Workstation
+  Settings. Require confirmation before contacting a sign-in service and
+  again before opening its HTTPS page.
 - [ ] Validate wireless roaming, captive portals, WPA3 and multi-adapter
   selection across physical Wi-Fi drivers.
 - [x] Native LE Secure Connections SMP initiator with P-256 ECDH, numeric
@@ -614,6 +668,11 @@ results required before declaring the workstation production-ready.
 - [x] Load a bonded peer's identity into the LE controller resolving list
   and remove managed entries from btgatt and Workstation Settings. Test HCI
   command bytes, capacity errors, activation rollback and removal with a mock.
+- [x] Restore WirePlumber sink and source preferences independently on LE
+  disconnect or partial setup failure. Preserve manual changes on reconnect.
+- [x] Exercise stereo playback and simultaneous microphone capture with a
+  private PipeWire graph at both LC3 frame durations, including teardown
+  and a second connection.
 - [ ] Complete physical LE pairing/bond reuse and HID input with real devices,
   peripheral advertising and listening, controller address resolution and
   physical rediscovery/reconnect, Secure Simple Pairing, physical

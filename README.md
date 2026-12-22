@@ -127,6 +127,13 @@ the selected access point disappeared. The restart and incorrect-password
 rollback tests also passed.
 An isolated PipeWire and WirePlumber session also exchanged stereo
 playback and microphone PCM concurrently.
+The workstation now supports opt-in adaptive VirtIO batching, direct
+multiqueue TAP receive, per-domain balloon reserves, and live guest page
+size and interrupt counters. Workstation Settings can check wireless sign-in
+on request. The LE Audio launcher restores prior PipeWire preferences on
+disconnect. See the [nested TAP and ZFS measurements](usr.sbin/bsdinstall/desktop/PERFORMANCE.md#tap-round-trips)
+for limitations and an unresolved Debian boot fault.
+
 The test ISO installed onto a new GPT/UFS virtual disk, installed pkg,
 CA roots, Intel Wi-Fi and Bluetooth firmware without network downloads,
 and booted from its installed EFI partition. The installed bhyve and VMM

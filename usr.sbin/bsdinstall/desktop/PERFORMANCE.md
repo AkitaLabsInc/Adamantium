@@ -211,6 +211,63 @@ It excludes physical input, Qt presentation and monitor refresh. Vulkan
 discovery reported llvmpipe. GPU passthrough, Venus, game frame times and
 physical input-to-display latency still need separate measurements.
 
+### TAP round trips
+
+A Debian 13 cloud guest used two vCPUs and 1536 MiB under a four-vCPU
+FreeBSD VM. The host and guest shared a private TAP. The Python client
+rotated through eight UDP source ports, checked every 128-byte echo and
+timed one outstanding request at a time. Each row has 512 measured replies
+after 64 warmups. The paced runs slept 2 ms **before** starting each timer.
+Times in microseconds include the guest, host, scheduling and test programs.
+
+| Run | Direct TAP | Traffic | p50 | p95 | p99 |
+| --- | --- | --- | ---: | ---: | ---: |
+| A | 1 queue, fixed | Continuous | 616 | 1150 | 1586 |
+| A | 2 queues, adaptive | Continuous | 795 | 1459 | 1598 |
+| A | 1 queue, fixed | Paced | 1121 | 1354 | 1492 |
+| A | 2 queues, adaptive | Paced | 811 | 1412 | 1794 |
+| B | 2 queues, fixed | Continuous | 1059 | 1732 | 2150 |
+| B | 2 queues, adaptive | Continuous | 827 | 1496 | 1909 |
+| B | 2 queues, fixed | Paced | 1065 | 1596 | 1721 |
+| B | 2 queues, adaptive | Paced | 839 | 1420 | 1649 |
+
+The fixed configuration ran first in each pair. Background work varied.
+With two queues held constant, adaptive batching had lower p99 in both
+samples. Single-queue fixed had the lowest paced p99 in run A. Leave fixed
+batching as the default. Repeat with randomized order, saturation and
+hardware CPU accounting before recommending any profile for gaming.
+The outer hypervisor disabled APICv. Hardware post counts were zero and
+both vCPUs recorded fallback IPI requests on all three installed Linux guests.
+These counters measure requests. They cannot establish interrupt latency.
+
+### ZFS guest storage
+
+Two 192 MiB virtual disks used a temporary file-backed ZFS pool with
+compression disabled, 16 KiB records or volume blocks and two VirtIO
+queues. Each Debian guest read pass used the same 8 MiB file and 16 KiB
+random reads. The following p99 completion times are in microseconds.
+
+| Backend | Direct QD1 | Direct QD8 | Buffered | Buffered repeat |
+| --- | ---: | ---: | ---: | ---: |
+| Image | 651 | 5603 | 635 | 610 |
+| zvol | 659 | 9634 | 553 | 774 |
+
+Both advertised 16 MiB maximum discard requests and passed TRIM, driver
+rebind, interrupted guest writes, journal recovery and checksum checks.
+The host remained powered. ARC statistics cover the whole pool, workloads
+share the same VM and the working set fits in memory. Retain the current
+storage defaults pending multi-VM contention and physical storage tests.
+
+### Installed guest retests
+
+CachyOS passed the two-boot Wayland and agent sequence with multiqueue TAP.
+Fedora and Debian each passed three unbind/rebind cycles of the secondary
+virtual xHCI controller per boot with the primary input device present.
+One earlier Debian boot faulted in the guest kernel allocator during
+initramfs startup. A two-controller run without the new network options
+and a repeat of the combined configuration both passed. The cause remains
+unresolved. Keep Debian under repeated boot testing.
+
 ## Guest acceptance
 
 Run the matching workload and device inventory in CachyOS, Fedora, Debian

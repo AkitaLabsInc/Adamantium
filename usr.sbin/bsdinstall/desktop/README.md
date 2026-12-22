@@ -232,8 +232,14 @@ For network workloads with concurrent flows, try `network0_queues=2` in
 vm-bhyve or `pci.0.4.0.queues=2` on the modern VirtIO NIC in the gaming
 example. The manager's `network0_queues=auto` uses up to eight vCPUs when
 supported. Existing profiles keep one pair. Linux can program the receive
-hash key and queue table. Multiple active receive queues require a buffered
-TAP read for packet classification. On a multiqueue netmap or VALE port,
+hash key and queue table. For multiqueue TAP, set `network0_rx_direct=yes`
+to let bhyve inspect a frame prefix and read the payload into guest buffers.
+Older kernels fall back to buffered steering. Run `vm desktop features`
+to check `batch-size` and `adaptive-batch`. Use `network0_adaptive_batch=auto`
+to try adaptive batching on supported hosts and `network0_batch_size=64`
+to set an optional ceiling. The default remains fixed batching. The
+[nested comparisons](PERFORMANCE.md#tap-round-trips) show why measuring
+tail latency on the target host matters. On a multiqueue netmap or VALE port,
 each host ring has an independent receive worker. Guest-selected queue
 counts and RSS mappings can change while the VM is running. The requested
 queue count must match the port's RX and TX ring counts. Benchmark both settings against the
@@ -297,6 +303,16 @@ The status includes the requested and guest-reported inflation and cumulative
 discarded bytes and resident pages reclaimed by the kernel. Guest response
 depends on the driver and workload.
 
+On amd64, run `sudo bhyvectl --vm=NAME --get-page-sizes` to see unmapped
+system RAM and bytes mapped through 4 KiB, 2 MiB and 1 GiB CPU pages.
+This diagnostic walks mappings and can be expensive on large guests.
+For DMA, the experimental loader tunable `hw.vmm.amdvi.large_pages=1`
+allows aligned guest DMA runs to use larger leaves following the
+[AMD IOMMU specification, section 2.2.3](https://www.amd.com/content/dam/amd/en/documents/processor-tech-docs/specifications/48882_IOMMU.pdf#page=78).
+Leave the tunable off for general use pending physical AMD-Vi testing.
+Read per-vCPU interrupt post requests with
+`sudo bhyvectl --vm=NAME --cpu=0 --get-stats`.
+
 ### Automatic guest memory management
 
 On a kernel with `hw.vmm.balloon_stats`, `bhyvectl --vm=fedora-dev --get-balloon`
@@ -328,6 +344,15 @@ sudo desktopctl vm-pressure preview
 sudo service desktop_pressure onestart
 sudo service desktop_pressure onestop
 ```
+
+For pinned guests, optionally add `"domains": {"0": 768, "1": 1024}` at the
+top level and `"domain": 1` inside a guest's policy. The values are local
+reserves in MiB. Match each assignment to its actual memory placement.
+The controller uses local free plus inactive pages above the page daemon's
+target, excludes the global ARC from this local estimate and shares a
+single change budget across all domains. If a bound domain's counters are
+missing, the controller limits that guest to emergency deflation. Unbound
+guests retain the host policy.
 
 Preview estimates one change from current readings. Use `sudo desktopctl
 vm-pressure run` for a foreground trial, or enable startup with
@@ -958,6 +983,16 @@ desktop-meshtastic --update-client
 rnstatus
 ```
 
+Workstation Settings shows the current BSSID and available management frame
+protection information. **Check sign-in** uses the selected interface's
+[advertised portal](https://www.rfc-editor.org/rfc/rfc8910.html) and the
+[captive portal API](https://www.rfc-editor.org/rfc/rfc8908.html).
+An inventory refresh makes no portal request. Confirm the API host first,
+then check the destination before opening a browser. Conflicting DHCP and
+IPv6 advertisements, a route through a different interface, an untrusted
+certificate or a redirect will stop the check. The browser uses the normal
+desktop network settings.
+
 For a saved protected desktop network, use **Network & Bluetooth → Switch
 access point** to choose a specific radio on the same network by BSSID,
 frequency and signal level. The connection may pause while the station
@@ -1245,8 +1280,10 @@ controller process reserves and releases the native stream resources. A
 private local socket carries PCM to the unprivileged PipeWire session, which
 publishes a real Audio/Sink or Audio/Source node for WirePlumber and Plasma's
 audio controls. `--default` selects the node through `wpctl`, and WirePlumber
-automatically links compatible application streams. Closing the launcher
-releases the path, CIS, CIG and ASCS endpoint. The local PipeWire and
+automatically links compatible application streams. On disconnect the launcher
+restores each prior preference, including automatic selection, if it still
+owns that route. A manual change takes precedence on subsequent reconnects
+in the same session. Closing the launcher releases the path, CIS, CIG and ASCS endpoint. The local PipeWire and
 WirePlumber integration was exercised in both directions with real application
 streams and nonzero PCM samples.
 
