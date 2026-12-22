@@ -17,9 +17,11 @@ exec >/dev/ttyS0 2>&1
 set -eEu -o pipefail
 trap 'echo "STORAGE_FAIL line=$LINENO command=$BASH_COMMAND"; systemctl poweroff --no-block' ERR
 phase=@PHASE@
+media="@MEDIA@"
 test "$(systemd-detect-virt)" = bhyve
 grep ^PRETTY_NAME /etc/os-release
-mkdir -p /mnt/seed /mnt/legacy /mnt/modern
+mkdir -p /mnt/seed
+for mode in $media; do mkdir -p "/mnt/$mode"; done
 mount -o ro /dev/sr0 /mnt/seed
 if test -d /mnt/seed/bin; then
     tools=$(mktemp -d /opt/fio-tools.XXXXXX)
@@ -44,15 +46,15 @@ check_queues() {
     local dev queues expected
     dev=$(disk_for "$1")
     queues=(/sys/block/"$dev"/mq/*)
-    expected=1
-    if test "$1" = modern; then expected=2; fi
+    expected=2
+    if test "$1" = legacy; then expected=1; fi
     test "${#queues[@]}" = "$expected"
     echo "STORAGE_QUEUES $1 $dev $expected"
 }
 verify() {
     (cd "/mnt/$1"; sha256sum -c manifest)
 }
-for mode in legacy modern; do
+for mode in $media; do
     check_queues "$mode"
     dev=$(disk_for "$mode")
     if test "$phase" = write; then
@@ -73,10 +75,36 @@ exercise() {
     test -f proof.0.0 && test -f proof.1.0
     sha256sum proof.* > manifest
     sync -f .
+    if test "$media" = "image zvol"; then
+        # Use the same transport, file sizes and cache state on both backends.
+        for depth in 1 8; do
+            fio --eta=never --name=read --filename=proof.0.0 --size=8m --rw=randread \
+                --bs=16k --direct=1 --ioengine=libaio --iodepth="$depth" --readonly \
+                --output-format=json --output=/run/"$1-$depth".json
+            python3 - "$1" "$depth" <<'PYFIO'
+import json, sys
+backend, depth = sys.argv[1:]
+with open(f'/run/{backend}-{depth}.json') as f:
+    job = json.load(f)['jobs'][0]
+reads = job['read']
+assert not job['error'] and reads['io_bytes'] == 8 * 1024 * 1024
+p = reads['clat_ns']['percentile']
+print('STORAGE_READ', backend, depth, reads['iops'], p['50.000000'], p['95.000000'], p['99.000000'])
+PYFIO
+        done
+        dev=$(disk_for "$1")
+        limit=$(cat "/sys/block/$dev/queue/discard_max_bytes")
+        echo "STORAGE_DISCARD $1 $limit"
+        if test "$limit" -gt 0; then
+            fstrim -v .
+            verify "$1"
+            echo "STORAGE_TRIM_PASS $1"
+        fi
+    fi
     echo "STORAGE_FIO_PASS $1"
 }
 if test "$phase" = recover; then
-    for mode in legacy modern; do
+    for mode in $media; do
         verify "$mode"
         test -s "/mnt/$mode/live.0.0"
         umount "/mnt/$mode"
@@ -85,11 +113,12 @@ if test "$phase" = recover; then
     systemctl poweroff --no-block
     exit 0
 fi
-(exercise legacy) & legacy_pid=$!
-(exercise modern) & modern_pid=$!
-wait "$legacy_pid"
-wait "$modern_pid"
-for mode in legacy modern; do
+jobs=()
+for mode in $media; do
+    (exercise "$mode") & jobs+=("$!")
+done
+for job in "${jobs[@]}"; do wait "$job"; done
+for mode in $media; do
     umount "/mnt/$mode"
     dev=$(disk_for "$mode")
     id=$(basename "$(readlink -f "/sys/block/$dev/device")")
@@ -108,17 +137,19 @@ done
 # the other files, leaving the filesystems mounted and their journals dirty.
 sync
 writers=()
-for mode in legacy modern; do
+for mode in $media; do
     (cd "/mnt/$mode"; exec fio --eta=never --name=live --size=32m --rw=randwrite --bs=16k \
         --ioengine=libaio --iodepth=8 --direct=1 --fsync=16 --time_based --runtime=120 \
         --output=/run/"$mode".active) &
     writers+=("$!")
 done
 for n in {1..30}; do
-    if test -s /mnt/legacy/live.0.0 && test -s /mnt/modern/live.0.0; then break; fi
+    ready=yes
+    for mode in $media; do test -s "/mnt/$mode/live.0.0" || ready=no; done
+    if test "$ready" = yes; then break; fi
     sleep 1
 done
-for mode in legacy modern; do
+for mode in $media; do
     test -s "/mnt/$mode/live.0.0"
     sync -f "/mnt/$mode"
 done
@@ -136,7 +167,30 @@ test -f /root/workstation-iso-test
 kldload -n vmm
 mkdir /tmp/block-regression
 cd /tmp/block-regression
-truncate -s 192m legacy.raw modern.raw
+media="@MEDIA@"
+arc()
+{
+    [ "$media" = "image zvol" ] || return 0
+    echo "STORAGE_ARC $1"
+    sysctl kstat.zfs.misc.arcstats.size kstat.zfs.misc.arcstats.hits kstat.zfs.misc.arcstats.misses
+    zpool iostat -p "$pool"
+}
+if [ "$media" = "image zvol" ]; then
+    kldload -n zfs
+    pool=probe$$
+    truncate -s 1536m backing.raw
+    zpool create -o cachefile=none -O compression=off -O atime=off -O recordsize=16k \
+        -m "$PWD/fs" "$pool" "$PWD/backing.raw"
+    zfs create -V 192m -b 16k "$pool/disk"
+    truncate -s 192m fs/image.raw
+    first=$PWD/fs/image.raw,modern=true,num_queues=2,serial=smoke-image
+    second=/dev/zvol/$pool/disk,modern=true,num_queues=2,serial=smoke-zvol
+    arc start
+else
+    truncate -s 192m legacy.raw modern.raw
+    first=$PWD/legacy.raw,modern=false,serial=smoke-legacy
+    second=$PWD/modern.raw,modern=true,num_queues=2,serial=smoke-modern
+fi
 ifconfig lo0 inet 127.0.0.1 up
 ifconfig tap0 create
 ifconfig tap0 up
@@ -147,8 +201,8 @@ for phase in write recover; do
         rc=0
         bhyve -c 2 -m 1536M -AHP -s 0,hostbridge -s 1,lpc \
           -s 2,virtio-blk,/dev/vtbd1,modern=true,num_queues=2 \
-          -s 3,virtio-blk,$PWD/legacy.raw,modern=false,serial=smoke-legacy \
-          -s 4,virtio-blk,$PWD/modern.raw,modern=true,num_queues=2,serial=smoke-modern \
+          -s 3,virtio-blk,"$first" \
+          -s 4,virtio-blk,"$second" \
           -s 5,virtio-net,tap0,modern=true,mac=02:00:00:00:02:02 \
           -s 7,ahci-cd,$PWD/seed.iso -l com1,tcp=127.0.0.1:3031 \
           -l bootrom,/mnt/BHYVE_UEFI.fd storage >$phase.bhyve 2>&1 || rc=$?
@@ -177,7 +231,7 @@ for phase in write recover; do
     test -s "$phase.exit" && test "$(cat "$phase.exit")" = 1 || exit 1
     bhyvectl --vm=storage --destroy
     if grep -aq '^STORAGE_FAIL' "$phase.log"; then exit 1; fi
-    for mode in legacy modern; do
+    for mode in $media; do
         if [ "$phase" = write ]; then
             test "$cut" = yes
             grep -aq "^STORAGE_FIO_PASS $mode" "$phase.log"
@@ -186,8 +240,13 @@ for phase in write recover; do
             grep -aq "^STORAGE_RECOVERY_PASS $mode" "$phase.log"
         fi
     done
+    arc "$phase"
     echo "$phase verified"
 done
+if [ "$media" = "image zvol" ]; then
+    zpool status -x "$pool" | grep 'is healthy'
+    zpool destroy "$pool"
+fi
 ifconfig tap0 destroy
 """
 
@@ -195,16 +254,19 @@ ifconfig tap0 destroy
 def main():
     parser = nested_guest.options(__doc__)
     parser.add_argument("--fio-dir", type=Path, help="optional self-contained guest fio directory")
+    parser.add_argument("--zfs", action="store_true",
+                        help="compare a ZFS file and zvol on identical two-queue transports")
     args = parser.parse_args()
-    seed, payload = nested_guest.prepare(parser, args, HOST)
+    media = "image zvol" if args.zfs else "legacy modern"
+    seed, payload = nested_guest.prepare(parser, args, HOST.replace("@MEDIA@", media))
     if args.fio_dir:
         shutil.copytree(args.fio_dir, seed / "bin")
     for phase in ("write", "recover"):
         (seed / "meta-data").write_text(f"instance-id: storage-{phase}\nlocal-hostname: storage\n")
-        (seed / "user-data").write_text(GUEST.replace("@PHASE@", phase))
+        (seed / "user-data").write_text(GUEST.replace("@PHASE@", phase).replace("@MEDIA@", media))
         nested_guest.make_iso(seed, payload / (phase + ".iso"), "cidata")
     nested_guest.run(args)
-    print("Both block transports passed fio verification, queue reinitialization and power-loss recovery")
+    print("Both disks passed fio verification, queue reinitialization and power-loss recovery")
 
 
 if __name__ == "__main__":

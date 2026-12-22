@@ -37,6 +37,7 @@
 .Op Fl -create
 .Op Fl -destroy
 .Op Fl -get-stats
+.Op Fl -get-page-sizes
 .Op Fl -get-vm-pid
 .Op Fl -get-balloon
 .Op Fl -set-balloon= Ns Ar size
@@ -63,6 +64,13 @@ Operate on the virtual machine
 Create the specified VM.
 .It Fl -destroy
 Destroy the specified VM.
+.It Fl -get-page-sizes
+On amd64, walk the second-level CPU mappings for system RAM and print
+unmapped bytes and bytes covered by 4 KiB, 2 MiB and 1 GiB leaves.
+Device mappings are excluded.
+This diagnostic reads live mappings without faulting in memory.
+The results may change during the walk.
+A heavily fragmented VM can require an ioctl for every 4 KiB page.
 .It Fl -get-stats
 Retrieve statistics for the specified VM.
 .It Fl -get-vm-pid

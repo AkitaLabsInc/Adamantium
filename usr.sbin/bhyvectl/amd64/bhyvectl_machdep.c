@@ -26,16 +26,19 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/types.h>
+#include <sys/param.h>
 #include <sys/mman.h>
 
 #include <machine/cpufunc.h>
+#include <machine/pte.h>
 #include <machine/specialreg.h>
 
 #include <err.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <getopt.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -89,7 +92,7 @@ static int get_rtc_nvram, set_rtc_nvram;
 static int rtc_nvram_offset;
 static uint8_t rtc_nvram_value;
 static time_t rtc_secs;
-static int get_gpa_pmap;
+static int get_gpa_pmap, get_page_sizes;
 static vm_paddr_t gpa_pmap;
 static int inject_nmi, assert_lapic_lvt = -1;
 static int get_intinfo;
@@ -1141,6 +1144,7 @@ bhyvectl_opts(const struct option *options, size_t count)
 		{ "set-ldtr",	REQ_ARG,	0,	SET_LDTR },
 		{ "set-x2apic-state",REQ_ARG,	0,	SET_X2APIC_STATE },
 		{ "unassign-pptdev", REQ_ARG,	0,	UNASSIGN_PPTDEV },
+		{ "get-page-sizes", NO_ARG, &get_page_sizes, 1 },
 		{ "get-gpa-pmap", REQ_ARG,	0,	GET_GPA_PMAP },
 		{ "assert-lapic-lvt", REQ_ARG,	0,	ASSERT_LAPIC_LVT },
 		{ "get-rtc-time", NO_ARG,	&get_rtc_time,	1 },
@@ -1542,6 +1546,64 @@ bhyvectl_opt_desc(int opt)
 	}
 }
 
+/*
+ * Count bytes covered by second-level translations, without faulting pages
+ * in.  pmap_get_mapping() stops at the first hole or leaf.  A large leaf
+ * can cover several adjacent mappings, so clip every step to this segment.
+ */
+static void
+show_page_sizes(struct vmctx *ctx, bool intel)
+{
+	char name[SPECNAMELEN + 1];
+	uint64_t pte[4], bytes[4] = {0}, valid, span, step, end;
+	vm_ooffset_t offset;
+	vm_paddr_t gpa;
+	size_t len, seglen;
+	int depth, flags, prot, segid, bucket;
+
+	/* EPT can emulate A/D bits with EPT_PG_EMUL_V in software bit 52. */
+	valid = X86_PG_V | (intel ? X86_PG_AVAIL(52) : 0);
+	gpa = 0;
+	for (;;) {
+		if (vm_mmap_getnext(ctx, &gpa, &segid, &offset, &len, &prot,
+		    &flags) != 0) {
+			if (errno == ENOENT)
+				break;
+			err(1, "vm_mmap_getnext");
+		}
+		if (len == 0 || gpa > UINT64_MAX - len)
+			errx(1, "Invalid guest map range");
+		end = gpa + len;
+		if (vm_get_memseg(ctx, segid, &seglen, name, sizeof(name)) != 0)
+			err(1, "vm_get_memseg");
+		if (name[0] != '\0') {
+			gpa = end;
+			continue;
+		}
+		while (gpa < end) {
+			if (vm_get_gpa_pmap(ctx, gpa, pte, &depth) != 0)
+				err(1, "vm_get_gpa_pmap");
+			if (depth < 0 || depth > 4)
+				errx(1, "Invalid page walk depth");
+			span = 1ULL << (12 + 9 * (4 - MAX(depth, 1)));
+			step = MIN(end - gpa, span - (gpa & (span - 1)));
+			bucket = 0;
+			if (depth != 0 && (pte[depth - 1] & valid) != 0) {
+				if (depth < 2 || (depth < 4 &&
+				    (pte[depth - 1] & X86_PG_PS) == 0))
+					errx(1, "Incomplete page walk");
+				bucket = 5 - depth;
+			}
+			bytes[bucket] += step;
+			gpa += step;
+		}
+	}
+	printf("ram_unmapped_bytes=%ju\nram_4k_bytes=%ju\n"
+	    "ram_2m_bytes=%ju\nram_1g_bytes=%ju\n",
+	    (uintmax_t)bytes[0], (uintmax_t)bytes[1], (uintmax_t)bytes[2],
+	    (uintmax_t)bytes[3]);
+}
+
 void
 bhyvectl_md_main(struct vmctx *ctx, struct vcpu *vcpu, int vcpuid, bool get_all)
 {
@@ -1841,6 +1903,9 @@ bhyvectl_md_main(struct vmctx *ctx, struct vcpu *vcpu, int vcpuid, bool get_all)
 		if (error == 0)
 			printf("exit_reason[%d]\t%#lx\n", vcpuid, u64);
 	}
+
+	if (!error && get_page_sizes)
+		show_page_sizes(ctx, cpu_intel);
 
 	if (!error && get_gpa_pmap) {
 		error = vm_get_gpa_pmap(ctx, gpa_pmap, pteval, &ptenum);

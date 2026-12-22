@@ -100,6 +100,11 @@ SYSCTL_INT(_hw_vmm_amdvi, OID_AUTO, ptp_level, CTLFLAG_RDTUN,
     &amdvi_ptp_level, 0, NULL);
 TUNABLE_INT("hw.vmm.amdvi.ptp_level", &amdvi_ptp_level);
 
+/* Opt in per host pending physical IOMMU validation. */
+static int amdvi_large_pages;
+SYSCTL_INT(_hw_vmm_amdvi, OID_AUTO, large_pages, CTLFLAG_RDTUN,
+    &amdvi_large_pages, 0, "Map aligned guest DMA runs with 2 MiB or 1 GiB leaves");
+
 /* Disable fault event reporting. */
 static int amdvi_disable_io_fault = 0;
 SYSCTL_INT(_hw_vmm_amdvi, OID_AUTO, disable_io_fault, CTLFLAG_RDTUN,
@@ -1041,29 +1046,17 @@ amdvi_create_domain(vm_paddr_t maxaddr)
 	return (dom);
 }
 
-static void
-amdvi_free_ptp(uint64_t *ptp, int level)
+static inline uint64_t *
+amdvi_pt_alloc(void)
 {
-	int i;
-
-	if (level < 1)
-		return;
-
-	for (i = 0; i < NPTEPG ; i++) {
-		if ((ptp[i] & AMDVI_PT_PRESENT) == 0)
-			continue;
-		/* XXX: Add super-page or PTE mapping > 4KB. */
-#ifdef notyet
-		/* Super-page mapping. */
-		if (AMDVI_PD_SUPER(ptp[i]))
-			continue;
-#endif
-
-		amdvi_free_ptp(PHYS_TO_DMAP(ptp[i] & AMDVI_PT_MASK), level - 1);
-	}
-
-	free(ptp, M_AMDVI);
+	return (malloc(PAGE_SIZE, M_AMDVI, M_WAITOK | M_ZERO));
 }
+
+#define	amdvi_pt_store(p, v)	atomic_store_rel_64((p), (v))
+#define	amdvi_pt_phys(p)	vtophys(p)
+#define	amdvi_pt_ptr(pa)	((uint64_t *)PHYS_TO_DMAP(pa))
+#define	amdvi_pt_free(p)	free((p), M_AMDVI)
+#include "amdvi_pt.h"
 
 static void
 amdvi_destroy_domain(void *arg)
@@ -1080,96 +1073,6 @@ amdvi_destroy_domain(void *arg)
 		amdvi_free_ptp(domain->ptp, domain->ptp_level);
 	SLIST_REMOVE(&dom_head, domain, amdvi_domain, next);
 	free(domain, M_AMDVI);
-}
-
-static uint64_t
-amdvi_set_pt(uint64_t *pt, int level, vm_paddr_t gpa,
-    vm_paddr_t hpa, uint64_t pg_size, bool create)
-{
-	uint64_t *page, pa;
-	int shift, index;
-	const int PT_SHIFT = 9;
-	const int PT_INDEX_MASK = (1 << PT_SHIFT) - 1;	/* Based on PT_SHIFT */
-
-	if (!pg_size)
-		return (0);
-
-	if (hpa & (pg_size - 1)) {
-		printf("HPA is not size aligned.\n");
-		return (0);
-	}
-	if (gpa & (pg_size - 1)) {
-		printf("HPA is not size aligned.\n");
-		return (0);
-	}
-	shift = PAGE_SHIFT + (level - 1) * PT_SHIFT;
-	while ((shift > PAGE_SHIFT) && (pg_size < (1UL << shift))) {
-		index = (gpa >> shift) & PT_INDEX_MASK;
-
-		if (pt[index] == 0) {
-			if (!create)
-				return (pg_size);
-			page = malloc(PAGE_SIZE, M_AMDVI, M_WAITOK | M_ZERO);
-			pa = vtophys(page);
-			pt[index] = pa | AMDVI_PT_PRESENT | AMDVI_PT_RW |
-			    ((level - 1) << AMDVI_PD_LEVEL_SHIFT);
-		}
-#ifdef AMDVI_DEBUG_PTE
-		if ((gpa % 0x1000000) == 0)
-			printf("[level%d, shift = %d]PTE:0x%lx\n",
-			    level, shift, pt[index]);
-#endif
-#define PTE2PA(x)	((uint64_t)(x) & AMDVI_PT_MASK)
-		pa = PTE2PA(pt[index]);
-		pt = PHYS_TO_DMAP(pa);
-		shift -= PT_SHIFT;
-		level--;
-	}
-
-	/* Leaf entry. */
-	index = (gpa >> shift) & PT_INDEX_MASK;
-
-	if (create) {
-		if (pt[index] != 0)
-			return (0);
-		pt[index] = hpa | AMDVI_PT_RW | AMDVI_PT_PRESENT;
-	} else
-		pt[index] = 0;
-
-#ifdef AMDVI_DEBUG_PTE
-	if ((gpa % 0x1000000) == 0)
-		printf("[Last level%d, shift = %d]PTE:0x%lx\n",
-		    level, shift, pt[index]);
-#endif
-	return (1ULL << shift);
-}
-
-static uint64_t
-amdvi_update_mapping(struct amdvi_domain *domain, vm_paddr_t gpa,
-    vm_paddr_t hpa, uint64_t size, bool create)
-{
-	uint64_t mapped, *ptp, len;
-	int level;
-
-	KASSERT(domain, ("domain is NULL"));
-	level = domain->ptp_level;
-	KASSERT(level, ("Page table level is 0"));
-
-	ptp = domain->ptp;
-	KASSERT(ptp, ("PTP is NULL"));
-	mapped = 0;
-	while (mapped < size) {
-		len = amdvi_set_pt(ptp, level, gpa + mapped, hpa + mapped,
-		    PAGE_SIZE, create);
-		if (!len) {
-			printf("Error: Couldn't map HPA:0x%lx GPA:0x%lx\n",
-			    hpa, gpa);
-			return (0);
-		}
-		mapped += len;
-	}
-
-	return (mapped);
 }
 
 static bool
@@ -1201,10 +1104,10 @@ amdvi_create_mapping(void *arg, vm_paddr_t gpa, vm_paddr_t hpa,
 	 * If host domain is created w/o page table, skip IOMMU page
 	 * table set-up.
 	 */
-	if (domain->ptp)
-		*res_len = amdvi_update_mapping(domain, gpa, hpa, len, true);
-	else
-		*res_len = len;
+	*res_len = len;
+	if (domain->ptp != NULL)
+		return (amdvi_pt_update(domain->ptp, domain->ptp_level, gpa,
+		    hpa, len, true, domain->id != 0 && amdvi_large_pages != 0));
 	return (0);
 }
 
@@ -1220,10 +1123,10 @@ amdvi_remove_mapping(void *arg, vm_paddr_t gpa, uint64_t len, uint64_t *res_len)
 	 * If host domain is created w/o page table, skip IOMMU page
 	 * table set-up.
 	 */
-	if (domain->ptp)
-		*res_len = amdvi_update_mapping(domain, gpa, 0, len, false);
-	else
-		*res_len = len;
+	*res_len = len;
+	if (domain->ptp != NULL)
+		return (amdvi_pt_update(domain->ptp, domain->ptp_level, gpa,
+		    0, len, false, domain->id != 0 && amdvi_large_pages != 0));
 	return (0);
 }
 

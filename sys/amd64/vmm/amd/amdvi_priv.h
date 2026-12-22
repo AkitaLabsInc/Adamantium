@@ -319,19 +319,6 @@ CTASSERT(sizeof(struct amdvi_ctrl) == AMDVI_MMIO_V1_SIZE);
 #define AMDVI_MAX_DOMAIN	(BIT(16) - 1)
 
 /*
- * IOMMU Page Table attributes.
- */
-#define AMDVI_PT_PRESENT	BIT(0)
-#define AMDVI_PT_COHERENT	BIT(60)
-#define AMDVI_PT_READ		BIT(61)
-#define AMDVI_PT_WRITE		BIT(62)
-
-#define AMDVI_PT_RW		(AMDVI_PT_READ | AMDVI_PT_WRITE)
-#define AMDVI_PT_MASK		0xFFFFFFFFFF000UL /* Only [51:12] for PA */
-
-#define AMDVI_PD_LEVEL_SHIFT	9
-#define AMDVI_PD_SUPER(x)	(((x) >> AMDVI_PD_LEVEL_SHIFT) == 7)
-/*
  * IOMMU Status, offset 0x2020
  */
 #define AMDVI_STATUS_EV_OF		BIT(0)	/* Event overflow. */
