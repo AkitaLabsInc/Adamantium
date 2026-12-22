@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[3] / "release/tools"
@@ -51,6 +52,22 @@ class ReleasePackages(unittest.TestCase):
             path.write_bytes(data)
             self.assertTrue(fetch.archive_matches(path, hashlib.sha256(data).hexdigest()))
             self.assertFalse(fetch.archive_matches(path, "0" * 64))
+
+    def test_plasma_profiles_do_not_mix_incompatible_dependencies(self):
+        groups = ("desktop python3\nlatest plasma6-desktop dolphin\n"
+                  "lts plasma6lts-desktop krusader\npython pyside6\n")
+        catalogue = {
+            name: {"version": "1"} for name in
+            ("python3", "python312", "py312-pyside6", "plasma6-desktop",
+             "plasma6lts-desktop", "dolphin", "krusader")
+        }
+        catalogue["python3"]["deps"] = {"python312": {"version": "1"}}
+        catalogue["dolphin"]["deps"] = {"plasma6-desktop": {"version": "1"}}
+        with patch.object(Path, "read_text", return_value=groups):
+            self.assertEqual(fetch.desktop_selection(catalogue), set(catalogue))
+            catalogue["krusader"]["deps"] = {"plasma6-desktop": {"version": "1"}}
+            with self.assertRaisesRegex(ValueError, "Plasma lts profile"):
+                fetch.desktop_selection(catalogue)
 
     def test_offline_catalogue_staging_rejects_invalid_payload(self):
         with tempfile.TemporaryDirectory() as folder:

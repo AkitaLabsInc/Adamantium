@@ -126,12 +126,21 @@ def desktop_selection(packages):
               if re.fullmatch(r"python\d+", name)]
     if len(python) != 1:
         raise ValueError("Cannot determine default Python flavor")
-    selected = []
     for group, names in groups.items():
         if group in ("python", "python-extra"):
-            names = [python[0].replace("python", "py", 1) + "-" + name for name in names]
-        selected.extend(names)
-    return dependency_closure(packages, selected)
+            groups[group] = [python[0].replace("python", "py", 1) + "-" + name for name in names]
+    common = {name for group, names in groups.items()
+              if group not in ("latest", "lts") for name in names}
+    selected = set()
+    for flavor in ("latest", "lts"):
+        closure = dependency_closure(packages, common | set(groups[flavor]))
+        for name in closure:
+            if name.startswith("plasma6lts-"):
+                counterpart = name.replace("plasma6lts-", "plasma6-", 1)
+                if counterpart in closure:
+                    raise ValueError(f"Plasma {flavor} profile requires both {name} and {counterpart}")
+        selected.update(closure)
+    return selected
 
 
 def package_path(entry):

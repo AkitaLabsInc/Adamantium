@@ -45,6 +45,29 @@ The resulting disk is a disposable test installation. It has no login
 password configured. Keep it isolated. The test does not download Plasma,
 pass through a physical radio or exercise monitor hardware.
 
+## Full offline desktop installation
+
+Build a full workstation ISO with the signed package bundle and the native
+toolchain. The ISO verifier checks the boot metadata, distribution manifests,
+required compiler and runtime files, package digests and bundled manager
+sources. Then install and log in using the graphical regression.
+
+```sh
+python3 release/tools/verify-desktop-iso.py /path/to/disc1.iso \
+    --source /path/to/freebsd-src --manager /path/to/vm-bhyve
+python3 -B tools/regression/bsdinstall/desktop_profile.py \
+    /path/to/disc1.iso /path/to/new-profile-directory --filesystem zfs
+```
+
+The profile regression boots a new isolated 48 GiB virtual disk, installs
+Plasma LTS from the medium with its network adapter disabled, compiles and
+runs 64-bit and 32-bit C programs, and checks the ZFS guest datastore. It
+creates a temporary password-authenticated wheel user and uses the local
+RFB client to log into SDDM. The session probe checks KDE, its runtime
+directory, the dark theme, WirePlumber, the PipeWire PulseAudio server,
+Python Qt bindings, VM manager D-Bus and sudo. The output directory retains
+serial logs and graphical screenshots.
+
 ## Booting a Linux kernel under the installed bhyve
 
 On a host with nested virtualization, build the [Linux smoke

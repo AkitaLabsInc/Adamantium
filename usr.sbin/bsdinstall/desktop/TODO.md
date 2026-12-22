@@ -77,6 +77,32 @@ services. Physical acceptance is still required before a beta release.
 
 ## Beta release readiness
 
+- [x] Audit the Linux positional-read path against simultaneous descriptor
+  replacement. Run 20,000 reads with a thread replacing the descriptor
+  between a directory and a memfd. The previous kernel failed the
+  regression. The corrected native FreeBSD kernel passes both Linux
+  32-bit and 64-bit ABI tests.
+- [x] Require a userland acknowledgement before entering sleep on the
+  desktop profile. Exercise missing devd, a missing acknowledgement,
+  stale PID preservation, and three repeated S3 wakes with NVMe writes
+  and network restoration. Repeat software hibernation through poweroff
+  and EFI restoration on a 4 KiB PCI NVMe namespace, preserving the live
+  process and filesystem writes across two cycles.
+- [x] Build the amd64 world with native Clang, LLD, development libraries,
+  32-bit runtime, manual pages and the test suite enabled. Retain the
+  external Linux-hosted compiler for the cross-build.
+- [x] Resolve and bundle the two independent Plasma package profiles from
+  the same signed Ports catalogue, checking every archive. Keep the
+  current Dolphin package with current Plasma and supply the KDE
+  Krusader file manager with Plasma LTS, whose KDE CLI tools conflict
+  with Dolphin's current dependency. Reject future mixed-flavor
+  dependency closures during release preparation.
+- [ ] Verify the full offline test ISO, including all distribution
+  checksums and the original signed desktop package repository. Exercise
+  a fresh ZFS desktop installation, authenticated SDDM login, PipeWire
+  and WirePlumber, the VM manager's session D-Bus interface, and native
+  compiler and multilib execution. Repeat the installed bhyve and radio
+  regression with the full release media.
 - [x] Synchronize the current source with FreeBSD upstream main. Cross-build
   amd64 world with external Clang and the bundled toolchain disabled, plus
   GENERIC and the VMM, wireless, SDIO, USB and Bluetooth modules. Verify both

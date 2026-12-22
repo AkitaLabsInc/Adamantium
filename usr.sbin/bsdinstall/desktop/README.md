@@ -33,6 +33,8 @@ python3 release/tools/fetch-desktop-firmware.py /path/to/firmware \
     --abi FreeBSD:16:amd64 --branch latest --desktop
 make -C release NOPKGBASE=yes NOPKG=yes NOPORTS=yes \
     DESKTOP_FIRMWARE_DIR=/path/to/firmware disc1.iso
+python3 release/tools/verify-desktop-iso.py /path/to/disc1.iso \
+    --source /path/to/freebsd-src --manager /path/to/vm-bhyve
 ```
 
 Build world and GENERIC first using the standard release prerequisites.
@@ -104,7 +106,10 @@ Vulkan tools, Wi-Fi manager, VM Center, Moonlight on amd64, the Rocky Linux user
 utilities are installed through pkg. Current Plasma is selected automatically
 for hosts with an available or configured DRM driver. New installations using
 firmware or generic VGA graphics without DRM select Plasma LTS and X11 when
-the matching packages are available. Existing Plasma installations are detected.
+the matching packages are available. The current Plasma profile includes
+Dolphin. The LTS profile includes Krusader because the current Dolphin port
+requires the incompatible current Plasma KDE CLI tools. Existing Plasma
+installations are detected.
 An existing current Plasma installation without DRM can select LTS explicitly.
 SDDM is enabled for the next boot with Breeze and a valid installed session.
 An explicit session selection updates SDDM's remembered session while keeping

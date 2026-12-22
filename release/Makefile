@@ -195,6 +195,7 @@ src.txz:
 	    --exclude .git --exclude .got --exclude @ --exclude usr/src/release/dist \
 	    --exclude usr/src/.desktop-release --exclude usr/src/.codex \
 	    --exclude usr/src/.agents --exclude usr/src/.aws \
+	    --exclude 'usr/src/contrib/bc/gen/*.o' \
 	    --exclude usr/src/release/obj usr/src )
 
 ports.txz:
