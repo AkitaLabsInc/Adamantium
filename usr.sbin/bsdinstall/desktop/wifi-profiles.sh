@@ -24,6 +24,89 @@ reload()
 	[ "$(cli reconfigure)" = OK ] && [ "$(cli reassociate)" = OK ]
 }
 
+scan()
+{
+	[ "$(timeout 45 wpa_cli -i "$iface" scan_wait 30)" = OK ] ||
+	    fail "Scan did not finish on $iface."
+	results=$(cli scan_results) || fail "Could not read the scan on $iface."
+}
+
+valid_ap()
+{
+	[ "$1" != 00:00:00:00:00:00 ] &&
+	    printf '%s\n' "$1" | grep -Eq '^[0-9a-f][02468ace](:[0-9a-f]{2}){5}$'
+}
+
+on_ap()
+{
+	local status
+	status=$(cli status) || return 1
+	printf '%s\n' "$status" | grep -Fxq "bssid=$1" &&
+	    printf '%s\n' "$status" | grep -Fxq "id_str=desktop_$ssid" &&
+	    printf '%s\n' "$status" | grep -Fxq "key_mgmt=$key" &&
+	    { [ -z "$pmf" ] || printf '%s\n' "$status" | grep -Fxq "pmf=$pmf"; } &&
+	    wlan_connection_matches "$ssid" "$mode" "$status"
+}
+
+# Stay on the current authenticated desktop profile. A cached BSSID by
+# itself says nothing about its SSID or authentication capabilities.
+access_points()
+{
+	local status bssid freq signal flags label hex
+	status=$(cli status) || fail "Could not read the connection on $iface."
+	ssid=$(printf '%s\n' "$status" | sed -n 's/^id_str=desktop_//p')
+	wlan_valid_ssid "$ssid" && cmp -s "$saved" "$live" ||
+	    fail 'Connect to a saved desktop network first.'
+	mode=$(awk -v id="$ssid" '$1 == "#" && $2 == "desktop" &&
+	    ("x" $3 == "x" id) { print $4 }' "$saved")
+	origin=$(printf '%s\n' "$status" | sed -n 's/^bssid=//p')
+	key=$(printf '%s\n' "$status" | sed -n 's/^key_mgmt=//p')
+	pmf=$(printf '%s\n' "$status" | sed -n 's/^pmf=//p')
+	valid_ap "$origin" && wlan_connection_matches "$ssid" "$mode" "$status" ||
+	    fail 'Wait for the current network to finish connecting.'
+	if [ "$action" = roam ]; then
+		IFS=' ' read -r selected previous target &&
+		    [ "$selected" = "$ssid" ] && [ "$previous" = "$origin" ] &&
+		    valid_ap "$target" && [ "$target" != "$origin" ] ||
+		    fail 'The network selection changed. Refresh the access point list.'
+	fi
+	scan
+	on_ap "$origin" || fail 'The current access point changed during the scan.'
+	candidates=$(printf '%s\n' "$results" | wlan_scan_entries |
+	    while IFS="$(printf '\t')" read -r bssid freq signal flags label; do
+		[ "$bssid" != "$origin" ] && valid_ap "$bssid" || continue
+		hex=$(wlan_ssid_hex "$label") || continue
+		[ "$hex" = "$ssid" ] && wlan_roam_compatible "$key" "$flags" "$freq" ||
+		    continue
+		printf '%s %s %s %s %s\n' "$ssid" "$origin" "$bssid" "$freq" "$signal"
+	    done)
+}
+
+roam()
+{
+	local attempt
+	printf '%s\n' "$candidates" | awk -v ap="$target" '$3 == ap {ok=1} END {exit !ok}' ||
+	    fail 'The selected access point is no longer compatible.'
+	cmp -s "$saved" "$live" && on_ap "$origin" ||
+	    fail 'The scan or connection changed. Refresh the access point list.'
+	[ "$(cli roam "from=$origin" "$target")" = OK ] ||
+	    fail 'The supplicant could not confirm the access point in the latest scan.'
+	for attempt in $(jot 20); do
+		if on_ap "$target"; then
+			echo "Connected to $target on $iface."
+			return 0
+		fi
+		sleep 1
+	done
+	# A new connection may have superseded this request. Never force a
+	# different profile to roam or persist a BSSID constraint.
+	if ! on_ap "$origin" && cmp -s "$saved" "$live" &&
+	    cli status | grep -Fxq "id_str=desktop_$ssid"; then
+		cli roam "$origin" >/dev/null || :
+	fi
+	fail 'Could not verify the requested handoff. Check the current connection.'
+}
+
 cleanup()
 {
 	trap - EXIT HUP INT TERM
@@ -57,13 +140,26 @@ saved)
 		awk '$1 == "#" && $2 == "desktop" { print $3, $4 }' "$saved"
 	fi
 	exit 0 ;;
-nearby|join|connect|forget) ;;
+nearby|join|connect|forget|access-points|roam) ;;
 *) exit 1 ;;
 esac
 
 # Avoid taking over an AP or a supplicant started outside the rc service.
 ifconfig "$iface" | grep -Eq '(^|[[:space:]])(hostap|adhoc|monitor|mesh)([[:space:]]|$)' &&
     fail 'Choose a station interface.'
+case "$action" in
+access-points|roam)
+	# A handoff needs an existing connection. Do not restart the service.
+	[ -f "$live" ] && service wpa_supplicant onestatus "$iface" >/dev/null 2>&1 ||
+	    fail 'Connect to a saved desktop network first.'
+	access_points
+	if [ "$action" = roam ]; then
+		roam
+	elif [ -n "$candidates" ]; then
+		printf '%s\n' "$candidates"
+	fi
+	exit 0 ;;
+esac
 if [ "$(cli ping || :)" != PONG ]; then
 	# A background supplicant must not inherit the transaction lock.
 	service wpa_supplicant start "$iface" 9>&- >/dev/null ||
@@ -76,9 +172,7 @@ elif [ ! -f "$live" ]; then
 fi
 [ -f "$live" ] || fail 'The wireless service needs desktop profile support.'
 if [ "$action" = nearby ]; then
-	[ "$(timeout 45 wpa_cli -i "$iface" scan_wait 30)" = OK ] ||
-	    fail "Scan did not finish on $iface."
-	results=$(cli scan_results) || fail "Could not read the scan on $iface."
+	scan
 	printf '%s\n' "$results" | wlan_scan_entries |
 	while IFS="$(printf '\t')" read -r bssid freq signal flags label; do
 		hex=$(wlan_ssid_hex "$label") || continue

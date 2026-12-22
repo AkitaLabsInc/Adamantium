@@ -22,7 +22,7 @@ def operation(args):
         if INTERFACE.fullmatch(args[2]):
             return args
     if (len(args) == 3 and args[0] == "wifi" and
-            args[1] in ("nearby", "saved", "join", "connect", "forget") and
+            args[1] in ("nearby", "saved", "join", "connect", "forget", "access-points", "roam") and
             re.fullmatch(r"wlan[0-9]{1,11}", args[2])):
         return args
     if len(args) == 2 and args[0] == "ble-status" and NODE.fullmatch(args[1]):

@@ -104,6 +104,28 @@ update_config=0
 EOF
 }
 
+# Only propose another AP for the negotiated authentication method. The
+# supplicant still checks the complete RSN policy and authenticates the AP.
+wlan_roam_compatible()
+{
+	local key=$1 flags=$2 freq=$3 candidate
+
+	case "$freq" in ''|*[!0-9]*|??????*) return 1 ;; esac
+	[ "$freq" -gt 0 ] || return 1
+	candidate=$(wlan_security "$flags" "$freq")
+	case "$key:$candidate" in
+	SAE:sae|SAE:transition|SAE-EXT-KEY:sae|SAE-EXT-KEY:transition|OWE:owe)
+		return 0 ;;
+	WPA2-PSK:psk|WPA2-PSK:transition)
+		case "$flags" in *WPA2-*PSK*) return 0 ;; esac ;;
+	'WPA2/IEEE 802.1X/EAP:enterprise')
+		case "$flags" in *WPA2-*EAP*) return 0 ;; esac ;;
+	WPA2-EAP-SHA256:enterprise|WPA2-EAP-SHA256:enterprise6)
+		case "$flags" in *EAP-SHA256*) return 0 ;; esac ;;
+	esac
+	return 1
+}
+
 wlan_valid_domain()
 {
 	[ -n "$1" ] && [ "${#1}" -le 253 ] || return 1

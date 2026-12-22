@@ -10,6 +10,9 @@ saved=/etc/desktop-wifi/wlan1.conf
 live=/var/run/desktop-wifi/wlan1.conf
 primary=/etc/wpa_supplicant.conf
 ssid=626574612d6173736f63
+rounds=${ROAM_ROUND_TRIPS:-1}
+case "$rounds" in 0*|*[!0-9]*) exit 1 ;; esac
+[ "$rounds" -le 100 ] || exit 1
 
 if [ "$(id -u)" != 0 ] || [ "$(uname -s)" != FreeBSD ] ||
     [ ! -r "$profiles" ] || [ -e "$primary" ] || [ -L "$primary" ] ||
@@ -28,11 +31,14 @@ cleanup()
 	set +e
 	service wpa_supplicant onestop wlan2 >/dev/null 2>&1
 	service wpa_supplicant onestop wlan1 >/dev/null 2>&1
+	if [ -s "$work/ap2.pid" ]; then
+		kill "$(cat "$work/ap2.pid")"
+	fi
 	if [ -s "$work/ap.pid" ]; then
 		kill "$(cat "$work/ap.pid")"
 		sleep 1
 	fi
-	ifconfig wlan2 destroy
+	ifconfig wlan2 destroy 2>/dev/null || :
 	ifconfig wlan1 destroy
 	ifconfig wlan0 destroy
 	vis_map c
@@ -44,6 +50,7 @@ cleanup()
 	rm -f /etc/desktop-wifi/wlan2.conf /var/run/desktop-wifi/wlan2.conf \
 	    /var/run/desktop-wifi/wlan2.lock
 	rmdir /etc/desktop-wifi /var/run/desktop-wifi
+	rm -f "$work/ap2.pid" "$work/ap2.conf"
 	rm -f "$work/ap.pid" "$work/ap.conf" "$work/primary" "$work/known"
 	rm -f "$work/ca.key" "$work/ca.pem" "$work/ap.key" "$work/ap.csr" \
 	    "$work/ap.pem" "$work/extensions" "$work/users"
@@ -114,6 +121,67 @@ fi
 cmp "$saved" "$work/known"
 cmp "$live" "$work/known"
 echo "$ssid" | wifi connect
+
+service wpa_supplicant onestop wlan2
+# Reuse the second radio as another BSS of the same protected network.
+ifconfig wlan2 destroy
+vis_map a 1 2
+vis_map a 2 1
+ifconfig wlan2 create wlandev wtap2 wlanmode hostap
+ifconfig wlan2 ssid beta-assoc channel 1 up
+sed 's/^interface=wlan0$/interface=wlan2/' "$work/ap.conf" > "$work/ap2.conf"
+hostapd -B -P "$work/ap2.pid" "$work/ap2.conf"
+first=$(ifconfig wlan0 | awk '/ether / { print $2;exit }')
+second=$(ifconfig wlan2 | awk '/ether / { print $2;exit }')
+wifi access-points | grep "^$ssid $first $second 2412 "
+if [ "$(wpa_cli -i wlan1 roam "from=$second" "$first")" != FAIL ]; then
+	echo 'Supplicant accepted a stale source BSSID' >&2
+	exit 1
+fi
+if printf '%s %s %s\n' "$ssid" "$second" "$first" | wifi roam; then
+	echo 'Accepted a stale access point selection' >&2
+	exit 1
+fi
+# Hide an AP while it is still cached. Do not leave the working link for
+# a stale entry returned from a previous scan.
+vis_map d 2 1
+vis_map d 1 2
+sleep 1
+if printf '%s %s %s\n' "$ssid" "$first" "$second" | wifi roam; then
+	echo 'Accepted an unreachable cached access point' >&2
+	exit 1
+fi
+wpa_cli -i wlan1 status | grep -Fxq "bssid=$first"
+wlan_connection_matches "$ssid" psk "$(wpa_cli -i wlan1 status)"
+vis_map a 2 1
+vis_map a 1 2
+switch_ap()
+{
+	printf '%s %s %s\n' "$ssid" "$1" "$2" | wifi roam
+	wpa_cli -i wlan1 status | grep -Fxq "bssid=$2"
+	wlan_connection_matches "$ssid" psk "$(wpa_cli -i wlan1 status)"
+	cmp "$saved" "$work/known"
+	cmp "$live" "$work/known"
+}
+for cycle in $(jot "$rounds"); do
+	switch_ap "$first" "$second"
+	switch_ap "$second" "$first"
+	echo "Wi-Fi round trip $cycle passed"
+done
+switch_ap "$first" "$second"
+kill "$(cat "$work/ap2.pid")"
+sleep 1
+rm -f "$work/ap2.pid"
+ifconfig wlan2 destroy
+for attempt in $(jot 45); do
+	wpa_cli -i wlan1 status | grep -Fxq "bssid=$first" &&
+	    wlan_connection_matches "$ssid" psk "$(wpa_cli -i wlan1 status)" && break
+	sleep 1
+done
+wpa_cli -i wlan1 status | grep -Fxq "bssid=$first"
+wlan_connection_matches "$ssid" psk "$(wpa_cli -i wlan1 status)"
+echo 'Directed Wi-Fi roaming and automatic reconnection passed'
+
 echo "$ssid" | wifi forget
 [ ! -s "$saved" ] && [ ! -s "$live" ] || exit 1
 cmp "$primary" "$work/primary"

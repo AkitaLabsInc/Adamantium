@@ -152,7 +152,7 @@ class DesktopAuthorization(unittest.TestCase):
     def test_action_validation(self):
         self.assertEqual(admin.operation(["sleep"]), ["sleep", "--guests"])
         self.assertEqual(admin.operation(["wifi", "scan6", "wlan0"]), ["wifi", "scan6", "wlan0"])
-        for action in ("saved", "nearby", "join", "connect", "forget"):
+        for action in ("saved", "nearby", "join", "connect", "forget", "access-points", "roam"):
             request = ["wifi", action, "wlan10"]
             self.assertEqual(admin.operation(request), request)
             for invalid in (request + ["secret"], ["wifi", action, "wlan1/../file"],
@@ -272,6 +272,57 @@ class DesktopAuthorization(unittest.TestCase):
         window.timer.stop()
         window.deleteLater()
         app.processEvents()
+
+    def test_wifi_handoff_selection(self):
+        try:
+            from PyQt6.QtWidgets import QApplication, QInputDialog
+        except ImportError:
+            self.skipTest("PyQt6 unavailable")
+        gui = load("hostsettings", "hostsettings.py")
+        app = QApplication.instance() or QApplication([])
+        setting = gui.Workstation(initial_refresh=False)
+        setting.wifi.addItem("wlan1")
+        current = "02:11:22:33:44:55"
+        target = "02:11:22:33:44:77"
+        results = (f"4142 {current} 02:11:22:33:44:66 2412 -72\n"
+                   f"4142 {current} {target} 5180 -41\n"
+                   f"4142 {current} {current} 2412 -80\n"
+                   f"4142 {current} ff:ff:ff:ff:ff:ff 2412 -10\n"
+                   f"broken {current} {target} 2412 -42\n")
+        choices = gui.access_point_choices(results)
+        self.assertEqual(len(choices), 2)
+        selected = next(iter(choices))
+        self.assertIn("5180 MHz", selected)
+        with patch.object(QInputDialog, "getItem", return_value=(selected, True)), \
+                patch.object(setting, "privileged") as run:
+            setting.switch_access_point("wlan1", results)
+            run.assert_called_once_with("wifi", "roam", "wlan1",
+                                        input_data=f"4142 {current} {target}\n".encode())
+            run.reset_mock()
+            setting.switch_access_point("wlan0", results)
+            setting.switch_access_point("wlan1", "")
+            run.assert_not_called()
+        setting.timer.stop()
+        setting.deleteLater()
+        app.processEvents()
+
+    def test_wifi_handoff_security(self):
+        script = ROOT.parent / "scripts" / "wlanconfig.subr"
+        def compatible(key, flags, freq=5180):
+            result = subprocess.run(["sh", "-c", '. "$1"; wlan_roam_compatible "$2" "$3" "$4"',
+                                     "sh", str(script), key, flags, str(freq)])
+            return result.returncode == 0
+        self.assertTrue(compatible("WPA2-PSK", "[WPA2-PSK-CCMP][ESS]"))
+        self.assertTrue(compatible("SAE", "[WPA2-PSK+SAE-CCMP][ESS]"))
+        self.assertTrue(compatible("SAE", "[WPA2-SAE-CCMP][ESS]", 5955))
+        self.assertTrue(compatible("OWE", "[WPA2-OWE-CCMP][ESS]", 5955))
+        self.assertTrue(compatible("WPA2-EAP-SHA256", "[WPA2-EAP-SHA256-CCMP][ESS]", 5955))
+        self.assertFalse(compatible("SAE", "[WPA2-PSK-CCMP][ESS]"))
+        self.assertFalse(compatible("WPA2-PSK", "[WPA-PSK-TKIP][ESS]"))
+        self.assertFalse(compatible("WPA2-PSK", "[WPA2-PSK-CCMP][ESS]", 5955))
+        self.assertFalse(compatible("WPA2-EAP-SHA256", "[WPA2-EAP-CCMP][ESS]"))
+        self.assertFalse(compatible("OWE", "[ESS]"))
+        self.assertFalse(compatible("NONE", "[ESS]"))
 
     def test_wifi_negotiated_security(self):
         script = ROOT.parent / "scripts" / "wlanconfig.subr"

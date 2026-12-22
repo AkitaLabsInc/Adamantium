@@ -56,6 +56,24 @@ def wifi_choices(output, saved):
     return choices
 
 
+def access_point_choices(output):
+    """Keep the scanned network and original BSSID with each handoff."""
+    mac = r"[0-9a-f][02468ace](?::[0-9a-f]{2}){5}"
+    points = []
+    for row in output.splitlines():
+        fields = row.split()
+        if len(fields) != 5:
+            continue
+        ssid, current, target, freq, signal = fields
+        if (not re.fullmatch(r"(?:[0-9a-f]{2}){1,32}", ssid) or current == target or
+                not all(re.fullmatch(mac, ap) and ap != "00:00:00:00:00:00" for ap in (current, target)) or
+                not re.fullmatch(r"[1-9][0-9]{2,4}", freq) or not re.fullmatch(r"-?[0-9]{1,3}", signal)):
+            continue
+        title = f"{target} · {freq} MHz · {signal} dBm"
+        points.append((int(signal), title, f"{ssid} {current} {target}\n".encode()))
+    return {title: request for _, title, request in sorted(points, reverse=True)}
+
+
 def size(value):
     if value is None:
         return "Unavailable"
@@ -275,9 +293,11 @@ class Workstation(QMainWindow):
                      self.button("Saved networks…", lambda: self.wifi_action("saved"), admin=True),
                      self.button("Hidden network…", self.hidden_network, admin=True))
         self.actions(wifi,
-                     self.button("Scan", lambda: self.wifi_action("scan"), "network-wireless", True),
-                     self.button("Scan 6 GHz", lambda: self.wifi_action("scan6"), admin=True),
+                     self.button("Switch access point…", lambda: self.wifi_action("access-points"), admin=True),
                      self.button("Reconnect", lambda: self.wifi_action("reconnect"), "view-refresh", True))
+        self.actions(wifi,
+                     self.button("Scan", lambda: self.wifi_action("scan"), "network-wireless", True),
+                     self.button("Scan 6 GHz", lambda: self.wifi_action("scan6"), admin=True))
         self.actions(wifi,
                      self.button("Wi-Fi manager", lambda: self.launch("wifimgr"), "preferences-system-network"),
                      self.button("Capabilities", lambda: self.wifi_action("capabilities"), admin=True),
@@ -485,7 +505,11 @@ class Workstation(QMainWindow):
         self.update_controls()
         self.refresh()
         if query and success:
-            self.select_network(*query, output)
+            iface, action = query
+            if action == "access-points":
+                self.switch_access_point(iface, output)
+            else:
+                self.select_network(iface, action == "saved", output)
         elif query:
             self.details.appendPlainText(output.rstrip())
 
@@ -498,9 +522,20 @@ class Workstation(QMainWindow):
     def wifi_action(self, action):
         iface = self.wifi.currentText()
         if iface and self.admin_ready():
-            if action in ("nearby", "saved"):
-                self.wifi_query = (iface, action == "saved")
+            if action in ("nearby", "saved", "access-points"):
+                self.wifi_query = (iface, action)
             self.privileged("wifi", action, iface)
+
+    def switch_access_point(self, iface, output):
+        choices = access_point_choices(output)
+        if not choices:
+            self.details.appendPlainText("No other compatible access points found for the current network.")
+            return
+        selected, ok = QInputDialog.getItem(
+            self, "Switch access point", f"Access point on {iface} (the connection may pause briefly)",
+            list(choices), 0, False)
+        if ok and selected in choices and iface == self.wifi.currentText():
+            self.privileged("wifi", "roam", iface, input_data=choices[selected])
 
     def select_network(self, iface, saved, output):
         choices = wifi_choices(output, saved)
