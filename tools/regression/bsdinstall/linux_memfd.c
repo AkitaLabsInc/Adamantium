@@ -2,10 +2,14 @@
 /* Build on Linux. Run the same static executable natively and in LinuxBox. */
 #define _GNU_SOURCE
 #include <sys/mman.h>
+#include <sys/uio.h>
 
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
+#include <stdbool.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -14,6 +18,51 @@
 	if (!(expr))                                                   \
 		errx(1, "line %d: %s (errno %d)", __LINE__, #expr, errno); \
 } while (0)
+
+struct descriptor_swap {
+	int shared;
+	int memfd;
+	int directory;
+	atomic_bool stop;
+};
+
+static void *
+swap_descriptor(void *argument)
+{
+	struct descriptor_swap *swap = argument;
+
+	while (!atomic_load(&swap->stop)) {
+		CHECK(dup2(swap->memfd, swap->shared) == swap->shared);
+		CHECK(dup2(swap->directory, swap->shared) == swap->shared);
+	}
+	return (NULL);
+}
+
+static void
+check_descriptor_replacement(int directory)
+{
+	struct descriptor_swap swap = { .directory = directory };
+	pthread_t other;
+	char byte;
+	ssize_t result;
+
+	swap.memfd = memfd_create("pread-concurrent", MFD_CLOEXEC);
+	CHECK(swap.memfd >= 0);
+	CHECK(write(swap.memfd, "x", 1) == 1);
+	swap.shared = dup(swap.memfd);
+	CHECK(swap.shared >= 0);
+	atomic_init(&swap.stop, false);
+	CHECK(pthread_create(&other, NULL, swap_descriptor, &swap) == 0);
+	for (unsigned int i = 0; i < 20000; i++) {
+		byte = 0;
+		result = pread(swap.shared, &byte, 1, 0);
+		CHECK((result == 1 && byte == 'x') ||
+		    (result == -1 && errno == EISDIR && byte == 0));
+	}
+	atomic_store(&swap.stop, true);
+	CHECK(pthread_join(other, NULL) == 0);
+	CHECK(close(swap.shared) == 0 && close(swap.memfd) == 0);
+}
 
 int
 main(void)
@@ -44,6 +93,11 @@ main(void)
 	CHECK(fd >= 0);
 	CHECK(pread(fd, buf, 0, 0) == -1 && errno == EISDIR);
 	CHECK(pread(fd, buf, 1, 0) == -1 && errno == EISDIR);
+	struct iovec empty = {buf, 0}, full = {buf, 1};
+	CHECK(preadv(fd, &empty, 1, 0) == 0);
+	CHECK(preadv(fd, &full, 1, 0) == -1 && errno == EISDIR);
+	CHECK(pread(fd, buf, 1, -1) == -1 && errno == EINVAL);
+	check_descriptor_replacement(fd);
 	CHECK(close(fd) == 0);
 	puts("Linux memfd reads, seals and pread errors passed");
 	return (0);

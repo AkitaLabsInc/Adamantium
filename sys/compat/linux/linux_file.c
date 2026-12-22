@@ -1031,9 +1031,7 @@ linux_sync_file_range(struct thread *td, struct linux_sync_file_range_args *uap)
 int
 linux_pread(struct thread *td, struct linux_pread_args *uap)
 {
-	struct file *fp;
 	off_t offset;
-	int error;
 
 #if defined(__amd64__) && defined(COMPAT_LINUX32)
 	offset = PAIR32TO64(off_t, uap->offset);
@@ -1041,20 +1039,9 @@ linux_pread(struct thread *td, struct linux_pread_args *uap)
 	offset = uap->offset;
 #endif
 
-	error = kern_pread(td, uap->fd, uap->buf, uap->nbyte, offset);
-	if (error == 0) {
-		/*
-		 * Linux returns EISDIR even for a zero-length read.  A
-		 * seekable descriptor (e.g. memfd) need not have a vnode.
-		 */
-		error = fget(td, uap->fd, &cap_pread_rights, &fp);
-		if (error != 0)
-			return (error);
-		if (fp->f_vnode != NULL && fp->f_vnode->v_type == VDIR)
-			error = EISDIR;
-		fdrop(fp, td);
-	}
-	return (error);
+	if (offset < 0)
+		return (EINVAL);
+	return (kern_pread(td, uap->fd, uap->buf, uap->nbyte, offset));
 }
 
 int

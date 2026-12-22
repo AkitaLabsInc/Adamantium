@@ -126,6 +126,8 @@ static void	selfdalloc(struct thread *, void *);
 static void	selfdfree(struct seltd *, struct selfd *);
 static int	dofileread(struct thread *, int, struct file *, struct uio *,
 		    off_t, int);
+static int	kern_preadv_impl(struct thread *, int, struct uio *, off_t,
+		    bool);
 static int	dofilewrite(struct thread *, int, struct file *, struct uio *,
 		    off_t, int);
 static void	doselwakeup(struct selinfo *, int);
@@ -250,7 +252,12 @@ kern_pread(struct thread *td, int fd, void *buf, size_t nbyte, off_t offset)
 	auio.uio_iovcnt = 1;
 	auio.uio_resid = nbyte;
 	auio.uio_segflg = UIO_USERSPACE;
-	error = kern_preadv(td, fd, &auio, offset);
+	/*
+	 * Linux pread rejects directories, including zero-length requests.
+	 * Check the descriptor acquired for I/O itself.
+	 */
+	error = kern_preadv_impl(td, fd, &auio, offset,
+	    SV_PROC_ABI(td->td_proc) == SV_ABI_LINUX);
 	return (error);
 }
 
@@ -344,6 +351,16 @@ user_preadv(struct thread *td, int fd, struct iovec *iovp, u_int iovcnt,
 int
 kern_preadv(struct thread *td, int fd, struct uio *auio, off_t offset)
 {
+	/* Linux preadv permits an empty vector on directories. */
+	return (kern_preadv_impl(td, fd, auio, offset,
+	    SV_PROC_ABI(td->td_proc) == SV_ABI_LINUX &&
+	    auio->uio_resid != 0));
+}
+
+static int
+kern_preadv_impl(struct thread *td, int fd, struct uio *auio, off_t offset,
+    bool reject_directory)
+{
 	struct file *fp;
 	int error;
 
@@ -355,6 +372,9 @@ kern_preadv(struct thread *td, int fd, struct uio *auio, off_t offset)
 	else if (offset < 0 &&
 	    (fp->f_vnode == NULL || fp->f_vnode->v_type != VCHR))
 		error = EXTERROR(EINVAL, "neg offset");
+	else if (reject_directory && fp->f_vnode != NULL &&
+	    fp->f_vnode->v_type == VDIR)
+		error = EISDIR;
 	else
 		error = dofileread(td, fd, fp, auio, offset, FOF_OFFSET);
 	fdrop(fp, td);

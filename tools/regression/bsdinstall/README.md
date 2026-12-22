@@ -411,8 +411,8 @@ Build both static executables on Linux with a multilib-capable compiler.
 The same binaries run directly on Linux and in the Debian jail.
 
 ```sh
-cc -static -O2 -Wall -Wextra -Werror linux_memfd.c -o memfd-amd64
-cc -m32 -static -O2 -Wall -Wextra -Werror linux_memfd.c -o memfd-i386
+cc -static -pthread -O2 -Wall -Wextra -Werror linux_memfd.c -o memfd-amd64
+cc -m32 -static -pthread -O2 -Wall -Wextra -Werror linux_memfd.c -o memfd-i386
 ./memfd-amd64 && ./memfd-i386
 ```
 
