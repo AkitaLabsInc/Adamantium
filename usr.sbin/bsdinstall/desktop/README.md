@@ -587,6 +587,36 @@ per-user Xauthority cookie and register the profile with `--display x11
 with that display as authorized by the cookie. For a full Wayland, GPU,
 USB or Linux-kernel-dependent session, choose a VM profile and use its desktop.
 
+For an individual Wayland window, install Waypipe on both systems and run
+the command from a Wayland session. Set up key-based SSH and verify the
+guest host key first. Waypipe needs permission to forward Unix sockets.
+LinuxBox uses software buffers and disables SSH agent forwarding.
+
+```
+linuxbox add editor vm debian-dev --user developer --manager apt --display wayland --start-guest debian
+linuxbox run editor gedit
+linuxbox send editor "$HOME/Documents/notes.txt"
+linuxbox receive editor results.txt "$HOME/Downloads/results.txt"
+linuxbox clipboard editor to-guest --guest-display wayland-0
+linuxbox clipboard editor from-guest --guest-display :0
+```
+
+In VM Center, open **Files and clipboard** for a running guest. Only SSH
+accounts registered with its `--start-guest` name or `--start-profile`
+appear. Each action runs once as your desktop user. A short-lived Python 3
+helper runs under the guest SSH account. The root guest-agent channel stays
+separate. Use a trusted guest and check the selected account before sending
+private information.
+
+Files go through the guest's private `~/LinuxBox` directory. Transfers
+accept regular files up to 1 GiB and verify length and SHA-256 before
+publishing a new file. Choose a new name on a filesystem supporting hard
+links. Existing destinations are refused. Clipboard transfers require
+`wl-clipboard` for Wayland or `xclip` for X11 on the corresponding side
+and an active graphical session accessible to that account. Select the
+guest's own display. Only UTF-8 text up to 1 MiB is supported. Receiving
+replaces your current clipboard. There is no automatic synchronization.
+
 The built-in native profile launches Linux ELF executables enabled by
 `linux(4)`, using the host Linux libraries under `/compat/linux` when present.
 It can install FreeBSD ports packages supplying additional Linux libraries.
@@ -759,8 +789,8 @@ Disk Manager reads GEOM's XML topology without requiring administrator access.
 It shows partition sizes, types and free extents. It supports creating an empty
 GPT table, adding aligned partitions, growing an existing partition into
 adjacent free space, deleting partitions and removing an empty table. It can
-format compatible partitions as UFS or FAT32 and expand an existing UFS
-filesystem using native FreeBSD tools. Changes
+format compatible partitions as UFS, FAT12/16/32 or ext2/3/4 and expand an
+existing UFS filesystem. Ext operations require `e2fsprogs-core`. Changes
 require a password-authenticated sudo operation and explicit confirmation of
 the selected disk. The privileged process revalidates the disk identity and
 layout after authentication. Active providers, corrupt tables and pending
@@ -772,8 +802,22 @@ the proposed layout under Details and runs `gpart restore -l` only on a disk
 without a partition table and with matching capacity and sector size. Raw
 data can still be lost. Back up files and boot code separately. Restoring
 creates new UUIDs, so check boot, mount and hibernation references. Labels
-with spaces and custom type GUIDs are unsupported. Other filesystem formats,
-shrinking and partition movement remain in the project checklist.
+with spaces and custom type GUIDs are unsupported.
+
+**Shrink ext** works on offline Linux data partitions. It checks the
+filesystem, shrinks it if needed, then verifies that the result fits before
+shortening the GPT partition. If the last step fails the smaller filesystem
+can remain inside the original partition. Inspect the layout before retrying.
+
+**Move** requires an idle GPT disk, a spare entry and a separate aligned free
+extent large enough for the whole partition. It supports unflagged FreeBSD
+UFS, Linux data and Microsoft basic data partitions. Disk Manager stages a
+copy, flushes it, compares every byte and verifies the proposed layout before
+committing. A pre-commit copy failure triggers `gpart undo`. After a commit
+error, inspect both GPT copies before further writes. **Back up the data
+first.** The partition index and label are retained, the partition UUID can
+change, and old data remains in the vacated space. Update UUID references
+before booting or mounting the moved partition.
 
 ## High-performance guests and resource placement
 

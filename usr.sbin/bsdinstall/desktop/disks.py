@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """FreeBSD disk partition manager using the kernel GEOM topology."""
 
-from dataclasses import asdict, dataclass, field
+import ctypes
+from dataclasses import asdict, dataclass, field, replace
+import fcntl
 import hashlib
 import json
 import os
@@ -19,7 +21,11 @@ MIB = 1024 * 1024
 MAX_LAYOUT = 65536
 PART_TYPES = ("efi", "freebsd-zfs", "freebsd-ufs", "freebsd-swap", "freebsd-hibernate",
               "linux-data", "linux-swap", "ms-basic-data")
-FILESYSTEMS = {"freebsd-ufs": "UFS", "efi": "FAT32", "ms-basic-data": "FAT32"}
+FILESYSTEMS = {"freebsd-ufs": ("UFS",), "efi": ("FAT32",),
+               "ms-basic-data": ("FAT32", "FAT16", "FAT12"),
+               "linux-data": ("ext4", "ext3", "ext2")}
+MOVABLE = ("freebsd-ufs", "linux-data", "ms-basic-data")
+E2DIR = "/usr/local/sbin/"
 
 
 @dataclass
@@ -193,6 +199,21 @@ def restore_input(disk, layout):
     return "\n".join(lines) + "\n"
 
 
+def move_targets(disk, part):
+    """Only offer disjoint extents. Never overwrite the source in place."""
+    if (part.type not in MOVABLE or part.attributes or not part.uuid
+            or not re.fullmatch(r"[A-Za-z0-9_. -]{0,36}", part.label)
+            or not len(disk.parts) < disk.entries <= 4096):
+        return []
+    alignment = max(1, MIB // disk.sector)
+    result = []
+    for first, last, used in disk.extents():
+        start = (first + alignment - 1) // alignment * alignment
+        if used is None and start + part.end - part.start <= last:
+            result.append(start)
+    return result
+
+
 def operation_command(disk, operation):
     """Validate an operation against current geometry and return native tool argv."""
     if not disk.editable:
@@ -245,28 +266,162 @@ def operation_command(disk, operation):
         raise ValueError("Unexpected partition provider name")
     provider = "/dev/" + part.name
     if op == "format":
-        filesystem = FILESYSTEMS.get(part.type)
-        if filesystem != operation.get("filesystem") or filesystem is None:
+        filesystem = operation.get("filesystem")
+        if filesystem not in FILESYSTEMS.get(part.type, ()):
             raise ValueError("The filesystem must be compatible with the partition type")
         if filesystem == "UFS":
             return ["/sbin/newfs", "-j", provider]
-        return ["/sbin/newfs_msdos", "-F", "32", provider]
+        if filesystem.startswith("ext"):
+            return [E2DIR + "mke2fs", "-t", filesystem, "-F", provider]
+        return ["/sbin/newfs_msdos", "-F", filesystem[3:], provider]
+    if op == "shrink":
+        size = operation["size"]
+        if (part.type != "linux-data" or part.attributes or type(size) is not int
+                or not 0 < size < part.end - part.start + 1
+                or size * disk.sector < 16 * MIB or size * disk.sector % MIB):
+            raise ValueError("Select an idle Linux data partition and a smaller whole MiB size (minimum 16 MiB)")
+        return [GPART, "resize", "-i", str(part.index), "-s", str(size), disk.name]
+    if op == "move":
+        start = operation["start"]
+        if type(start) is not int or start not in move_targets(disk, part):
+            raise ValueError("Select an aligned, non-overlapping free region for this data partition")
+        spare = next(i for i in range(1, disk.entries + 1)
+                     if all(p.index != i for p in disk.parts))
+        return [GPART, "add", "-f", "x", "-i", str(spare), "-t", part.type, "-b", str(start),
+                "-s", str(part.end - part.start + 1), disk.name]
     if op == "growfs" and part.type == "freebsd-ufs":
         return ["/sbin/growfs", "-y", provider]
     raise ValueError("Unknown partition operation")
+
+
+def current(name):
+    disk = next((d for d in read_disks() if d.name == name), None)
+    if disk is None:
+        raise ValueError("Disk disappeared")
+    return disk
+
+
+def ext_size(path):
+    output = subprocess.check_output([E2DIR + "dumpe2fs", "-h", path],
+                                     env={**os.environ, "LC_ALL": "C"}, text=True, timeout=30)
+    fields = dict(line.split(":", 1) for line in output.splitlines() if ":" in line)
+    if fields.get("Filesystem magic number", "").strip().lower() != "0xef53":
+        raise ValueError("Expected an ext2, ext3 or ext4 filesystem")
+    size = int(fields["Block size"])
+    blocks = int(fields["Block count"])
+    if size not in (1024, 2048, 4096, 8192, 16384, 32768, 65536) or blocks <= 0:
+        raise ValueError("Invalid ext filesystem geometry")
+    return size * blocks
+
+
+def shrink_ext(disk, part, size, command):
+    path = "/dev/" + part.name
+    target = size * disk.sector
+    original = ext_size(path)
+    if original > (part.end - part.start + 1) * disk.sector:
+        raise ValueError("The filesystem already exceeds its partition")
+    # A failed resize or check must leave the partition at its original size.
+    # Never expand a smaller filesystem to fill a requested partition size.
+    check = [E2DIR + "e2fsck", "-f", "-n", path]
+    subprocess.run(check, check=True)
+    if original > target:
+        subprocess.run([E2DIR + "resize2fs", path, f"{target // MIB}M"], check=True)
+        subprocess.run(check, check=True)
+    if ext_size(path) > target or current(disk.name) != disk:
+        raise ValueError("Filesystem size or disk state changed. Partition left unchanged.")
+    subprocess.run(command, check=True)
+
+
+def copy_verified(source, destination, length, flush):
+    for offset in range(0, length, MIB):
+        count = min(length - offset, MIB)
+        data = os.pread(source, count, offset)
+        if len(data) != count or os.pwrite(destination, data, offset) != count:
+            raise OSError(f"Short partition copy at byte {offset}")
+    flush(destination)
+    for offset in range(0, length, MIB):
+        count = min(length - offset, MIB)
+        data = os.pread(source, count, offset)
+        if len(data) != count or os.pread(destination, count, offset) != data:
+            raise OSError(f"Partition verification failed at byte {offset}")
+
+
+def copy_providers(disk, source, target):
+    geom = ctypes.CDLL("/lib/libgeom.so.5", use_errno=True)
+    geom.g_mediasize.restype = ctypes.c_int64
+    geom.g_sectorsize.restype = ctypes.c_ssize_t
+    length = (source.end - source.start + 1) * disk.sector
+
+    def flush(fd):
+        if geom.g_flush(fd) != 0:
+            raise OSError(ctypes.get_errno(), "GEOM could not flush the destination")
+
+    with (open("/dev/" + source.name, "rb", buffering=0) as src,
+          open("/dev/" + target.name, "r+b", buffering=0) as dst):
+        for fd in (src.fileno(), dst.fileno()):
+            if geom.g_mediasize(fd) != length or geom.g_sectorsize(fd) != disk.sector:
+                raise ValueError("GEOM provider geometry changed")
+        copy_verified(src.fileno(), dst.fileno(), length, flush)
+
+
+def move_partition(disk, part, start, command):
+    # gpart -f x stages edits. The on-disk GPT still points at the original
+    # data until the copy has been flushed and independently read back.
+    spare = int(command[command.index("-i") + 1])
+    subprocess.run(command, check=True)
+    try:
+        staged = current(disk.name)
+        target = next((p for p in staged.parts if p.index == spare), None)
+        if (not staged.modified or target is None or target.busy
+                or target.name != f"{disk.name}p{spare}" or target.type != part.type
+                or target.start != start or target.end != start + part.end - part.start
+                or replace(staged, modified=False, busy=False,
+                           parts=[p for p in staged.parts if p.index != spare]) != disk):
+            raise ValueError("Unexpected staging partition or changes to source disk")
+        copy_providers(disk, part, target)
+        if current(disk.name) != staged:
+            raise ValueError("Disk state changed during the copy")
+        for index in (spare, part.index):
+            subprocess.run([GPART, "delete", "-f", "x", "-i", str(index), disk.name], check=True)
+        final = command.copy()
+        final[final.index("-i") + 1] = str(part.index)
+        if part.label:
+            final[-1:-1] = ["-l", part.label]
+        subprocess.run(final, check=True)
+        layout = current(disk.name)
+        moved = next((p for p in layout.parts if p.index == part.index), None)
+        if (moved is None or not layout.modified or not moved.uuid or
+                replace(moved, start=part.start, end=part.end, uuid=part.uuid) != part
+                or moved.start != start or moved.end != target.end or
+                replace(layout, modified=False, busy=False,
+                        parts=sorted([p for p in layout.parts if p != moved] + [part],
+                                     key=lambda p: p.start)) != disk):
+            raise ValueError("Unexpected final partition layout")
+    except BaseException:
+        subprocess.run([GPART, "undo", disk.name], check=True)
+        raise
+    # A failed commit may already have reached one GPT copy. Leave recovery
+    # to gpart instead of blindly undoing or retrying a partial commit.
+    subprocess.run([GPART, "commit", disk.name], check=True)
 
 
 def apply_operation(payload):
     if os.geteuid() != 0:
         raise ValueError("Partition changes require administrator privileges")
     request = json.loads(payload)
-    disk = next((disk for disk in read_disks() if disk.name == request["disk"]), None)
-    if disk is None or disk.signature() != request["signature"]:
+    disk = current(request["disk"])
+    if disk.signature() != request["signature"]:
         raise ValueError("Disk geometry or identity changed. Refresh and review the operation again.")
     operation = request["operation"]
     command = operation_command(disk, operation)
     if operation["op"] == "restore":
         subprocess.run(command, input=restore_input(disk, operation["layout"]), text=True, check=True)
+    elif operation["op"] in ("shrink", "move"):
+        part = next(p for p in disk.parts if p.index == int(operation["index"]))
+        if operation["op"] == "shrink":
+            shrink_ext(disk, part, operation["size"], command)
+        else:
+            move_partition(disk, part, operation["start"], command)
     else:
         subprocess.run(command, check=True)
 
@@ -367,6 +522,8 @@ def gui():
             self.init_button = QPushButton("Create GPT")
             self.add_button = QPushButton("Add partition")
             self.grow_button = QPushButton("Grow partition")
+            self.shrink_button = QPushButton("Shrink ext…")
+            self.move_button = QPushButton("Move…")
             self.format_button = QPushButton("Format…")
             self.growfs_button = QPushButton("Expand UFS")
             self.delete_button = QPushButton("Delete partition")
@@ -374,17 +531,24 @@ def gui():
             self.init_button.clicked.connect(lambda: self.execute({"op": "init"}, "Create a new GPT partition table"))
             self.add_button.clicked.connect(self.add)
             self.grow_button.clicked.connect(self.grow)
+            self.shrink_button.clicked.connect(self.shrink)
+            self.move_button.clicked.connect(self.move_partition)
             self.format_button.clicked.connect(self.format_partition)
             self.growfs_button.clicked.connect(self.grow_filesystem)
             self.delete_button.clicked.connect(self.delete)
             self.destroy_button.clicked.connect(lambda: self.execute({"op": "destroy"}, "Remove the empty GPT table"))
             for button in (self.init_button, self.add_button, self.grow_button,
-                           self.format_button, self.growfs_button):
+                           self.shrink_button, self.move_button):
                 buttons.addWidget(button)
             buttons.addStretch(1)
             for button in (self.delete_button, self.destroy_button):
                 buttons.addWidget(button)
             layout.addLayout(buttons)
+            filesystem = QHBoxLayout()
+            filesystem.addWidget(self.format_button)
+            filesystem.addWidget(self.growfs_button)
+            filesystem.addStretch(1)
+            layout.addLayout(filesystem)
             self.refresh()
 
         def refresh(self):
@@ -446,6 +610,10 @@ def gui():
             self.add_button.setEnabled(bool(gpt and row and part is None))
             self.delete_button.setEnabled(bool(gpt and part))
             self.grow_button.setEnabled(bool(gpt and part))
+            self.shrink_button.setEnabled(bool(gpt and part and part.type == "linux-data"
+                                               and not part.attributes
+                                               and (part.end - part.start + 1) * disk.sector > 16 * MIB))
+            self.move_button.setEnabled(bool(gpt and part and move_targets(disk, part)))
             self.format_button.setEnabled(bool(gpt and part and part.type in FILESYSTEMS))
             self.growfs_button.setEnabled(bool(gpt and part and part.type == "freebsd-ufs"))
             self.destroy_button.setEnabled(bool(gpt and not disk.parts))
@@ -531,9 +699,41 @@ def gui():
                 self.execute({"op": "grow", "index": part.index, "size": size * MIB // disk.sector},
                              f"Grow {part.name} to {size} MiB. Expand its filesystem separately if needed.")
 
+        def shrink(self):
+            _, _, part = self.selected_row()
+            maximum = min(((part.end - part.start + 1) * self.disk.sector - 1) // MIB, 2147483647)
+            size, ok = QInputDialog.getInt(self, "Shrink ext filesystem and GPT partition",
+                                           "New size (MiB)", maximum, 16, maximum)
+            if ok:
+                self.execute({"op": "shrink", "index": part.index, "size": size * MIB // self.disk.sector},
+                             f"Check and shrink the offline ext filesystem on {part.name} before "
+                             f"reducing its partition to {size} MiB. Back up the data first.",
+                             "Run e2fsck, resize2fs if needed and verify the filesystem size with "
+                             "dumpe2fs before resizing the GPT partition. Requires e2fsprogs-core.")
+
+        def move_partition(self):
+            _, _, part = self.selected_row()
+            starts = move_targets(self.disk, part)
+            choices = [f"Sector {start}  ·  {human_size(start * self.disk.sector)}" for start in starts]
+            choice, ok = QInputDialog.getItem(self, "Move partition", "New position on this disk",
+                                              choices, 0, False)
+            if ok:
+                start = starts[choices.index(choice)]
+                self.execute({"op": "move", "index": part.index, "start": start},
+                             f"Move {part.name} to sector {start}? Back up your data first. "
+                             "The partition UUID may change. Update references before rebooting.",
+                             "Copy into separate free space, flush and compare every byte. Commit "
+                             "the new GPT location with the original index and label only after "
+                             "verification. The old data remains in unallocated space.")
+
         def format_partition(self):
             _, _, part = self.selected_row()
-            filesystem = FILESYSTEMS[part.type]
+            options = FILESYSTEMS[part.type]
+            filesystem = options[0]
+            if len(options) > 1:
+                filesystem, ok = QInputDialog.getItem(self, "Format partition", "Filesystem", options, 0, False)
+                if not ok:
+                    return
             self.execute({"op": "format", "index": part.index, "filesystem": filesystem},
                          f"Format {part.name} as {filesystem}. All existing data on the partition will be erased.")
 
@@ -632,7 +832,9 @@ def gui():
 if __name__ == "__main__":
     try:
         if len(sys.argv) == 3 and sys.argv[1] == "--apply":
-            apply_operation(sys.argv[2])
+            with open("/var/run/desktop-disks.lock", "a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                apply_operation(sys.argv[2])
         else:
             sys.exit(gui())
     except (OSError, ValueError, KeyError, ET.ParseError, subprocess.SubprocessError) as error:

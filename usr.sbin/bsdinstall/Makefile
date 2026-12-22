@@ -24,6 +24,7 @@ DESKTOP=	desktop/setup.sh \
 		desktop/desktop-pressure.sh \
 		desktop/session.sh \
 		desktop/linuxbox.py \
+		desktop/linuxbox_exchange.py \
 		desktop/linuxbox-create.sh \
 		desktop/linuxbox-net.sh \
 		desktop/disks.py \

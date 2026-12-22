@@ -3,6 +3,7 @@
 """Run Linux applications through the host ABI, named jails, or SSH guests."""
 
 import argparse
+import importlib.util
 import ipaddress
 import json
 import os
@@ -21,6 +22,10 @@ DATA = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
 SUDO = "/usr/local/bin/sudo"
 JEXEC = "/usr/sbin/jexec"
 SSH = "/usr/bin/ssh"
+WAYPIPE = "/usr/local/bin/waypipe"
+EXCHANGE = Path("/usr/local/libexec/freebsd-desktop/linuxbox_exchange.py")
+if Path(__file__).name == "linuxbox.py":
+    EXCHANGE = Path(__file__).with_name("linuxbox_exchange.py")
 CREATE = "/usr/local/libexec/freebsd-desktop/linuxbox-create"
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*\Z")
 USER = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*\Z")
@@ -85,8 +90,10 @@ def validate_profile(profile):
         raise ValueError("A normal guest user is required")
     if profile["manager"] not in ("apt", "dnf", "pacman"):
         raise ValueError("Invalid guest package manager")
-    if profile.get("display", "none") not in ("none", "x11"):
+    if profile.get("display", "none") not in ("none", "x11", "wayland"):
         raise ValueError("Invalid display mode")
+    if profile.get("display") == "wayland" and profile["backend"] != "vm":
+        raise ValueError("Waypipe requires an SSH guest")
     if profile.get("start_profile"):
         if profile["backend"] != "vm":
             raise ValueError("Automatic VM startup requires a VM backend")
@@ -192,6 +199,15 @@ def command(profile, argv, *, root=False, gui=False, tty=False):
                     'test "$(id -u)" -ne 0 && cd "$HOME" && exec "$@"', "linuxbox", *argv]
         return privileged([*args, profile["target"], *argv])
     if backend == "vm":
+        if gui and not root and profile.get("display") == "wayland":
+            if not os.environ.get("WAYLAND_DISPLAY"):
+                raise ValueError("Waypipe requires a local Wayland session")
+            # Avoid sharing DRM nodes or silently falling back to a remote
+            # desktop when the guest refuses the Unix socket forward.
+            return [WAYPIPE, "--no-gpu", "--ssh-bin", SSH, "--title-prefix",
+                    f"[{profile['target']}] ", "ssh", "-T", "-x", "-o", "ForwardAgent=no",
+                    "-o", "ExitOnForwardFailure=yes", profile["user"] + "@" + profile["target"],
+                    shlex.join(["env", "--", "GDK_BACKEND=wayland", "QT_QPA_PLATFORM=wayland", *argv])]
         args = [SSH, "-X" if gui and profile.get("display") == "x11" else "-x"]
         if tty:
             args.append("-t")
@@ -224,6 +240,52 @@ def run_application(name, argv):
         ensure_vm(profile)
     args = command(profile, argv, gui=True, tty=sys.stdin.isatty() and not profile.get("display") == "x11")
     os.execv(args[0], args)
+
+
+def exchange(args):
+    """Keep file and clipboard access in the unprivileged SSH account."""
+    profile = read_profile(args.profile)
+    if profile["backend"] != "vm" or os.geteuid() == 0:
+        raise ValueError("Use an SSH guest profile and your normal desktop account")
+    code = EXCHANGE.read_text(encoding="utf-8")
+    spec = importlib.util.spec_from_file_location("linuxbox_exchange", EXCHANGE)
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    if args.action == "clipboard":
+        action = "copy" if args.direction == "to-guest" else "paste"
+        value = args.guest_display
+        helper.clipboard(action == "copy", value)
+    else:
+        action = "put" if args.action == "send" else "get"
+        value = helper.filename(args.name or args.path.name)
+    ensure_vm(profile)
+    argv = [SSH, "-x", "-T", "-o", "BatchMode=yes", "-o", "ForwardAgent=no",
+            "-o", "ClearAllForwardings=yes", "-o", "ServerAliveInterval=10",
+            "-o", "ServerAliveCountMax=3", profile["user"] + "@" + profile["target"],
+            shlex.join(["python3", "-I", "-c", code, action, value])]
+    if action == "copy":
+        subprocess.run(argv, input=helper.paste(), stdout=subprocess.DEVNULL, check=True, timeout=20)
+        return
+    with subprocess.Popen(argv, stdin=subprocess.PIPE if action == "put" else subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL if action == "put" else subprocess.PIPE) as proc:
+        def finish():
+            if proc.wait(timeout=30):
+                raise ValueError("Guest exchange failed")
+
+        try:
+            if action == "put":
+                helper.send(args.path, proc.stdin)
+                proc.stdin.close()
+                finish()
+            elif action == "get":
+                helper.receive(proc.stdout, args.path, finish)
+            else:
+                data = helper.text(proc.stdout)
+                finish()
+                helper.copy(data)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
 
 
 def package_command(manager, items, local=False):
@@ -315,7 +377,7 @@ def main():
     add.add_argument("target", help="jail name or SSH host alias")
     add.add_argument("--user", required=True)
     add.add_argument("--manager", choices=["apt", "dnf", "pacman"], required=True)
-    add.add_argument("--display", choices=["none", "x11"], default="none")
+    add.add_argument("--display", choices=["none", "x11", "wayland"], default="none")
     add.add_argument("--xauthority", help="Xauthority file inside a jail with a shared X11 socket")
     startup = add.add_mutually_exclusive_group()
     startup.add_argument("--start-profile", type=valid_name, help="start a prepared bhyve profile on demand")
@@ -331,6 +393,18 @@ def main():
         sub = commands.add_parser(action)
         sub.add_argument("profile")
         sub.add_argument("command", nargs=argparse.REMAINDER)
+    send = commands.add_parser("send", help="upload a regular file into the guest's private ~/LinuxBox")
+    send.add_argument("profile")
+    send.add_argument("path", type=Path)
+    send.add_argument("--name", help="guest filename, defaults to the local filename")
+    receive = commands.add_parser("receive", help="download a guest ~/LinuxBox file without overwriting")
+    receive.add_argument("profile")
+    receive.add_argument("name")
+    receive.add_argument("path", type=Path)
+    clip = commands.add_parser("clipboard", help="copy plain text once, in the chosen direction")
+    clip.add_argument("profile")
+    clip.add_argument("direction", choices=["to-guest", "from-guest"])
+    clip.add_argument("--guest-display", default="wayland-0", help="guest session, e.g. wayland-0 or :0")
     export = commands.add_parser("export", help="add an application menu shortcut")
     export.add_argument("profile")
     export.add_argument("launcher")
@@ -359,6 +433,8 @@ def main():
                    "manager": "apt", "display": "none"}
         save_profile(args.name, profile)
         ensure_jail(profile)
+    elif args.action in ("send", "receive", "clipboard"):
+        exchange(args)
     elif args.action == "run":
         run_application(args.profile, args.command)
     elif args.action == "install":
@@ -381,6 +457,10 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+    except subprocess.TimeoutExpired:
+        sys.exit("linuxbox: operation timed out")
+    except subprocess.CalledProcessError as error:
+        sys.exit(f"linuxbox: command failed with status {error.returncode}")
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         print(f"linuxbox: {error}", file=sys.stderr)
         sys.exit(1)

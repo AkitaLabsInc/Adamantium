@@ -186,7 +186,7 @@ extra_failed=0
 if [ -z "$target" ]; then
 	in_target /usr/sbin/fwget -q pci usb || extra_failed=1
 fi
-for package in wireshark reticulum socat "$python_flavor-pyserial" \
+for package in e2fsprogs-core waypipe wl-clipboard xclip wireshark reticulum socat "$python_flavor-pyserial" \
     "$python_flavor-meshcore_cli" "$python_flavor-pipx"; do
 	install_packages "$package" || extra_failed=1
 done
@@ -249,6 +249,7 @@ if [ ! -e "$localbase/bin/meshtastic" ] && [ ! -L "$localbase/bin/meshtastic" ];
 	ln -s desktop-meshtastic "$localbase/bin/meshtastic"
 fi
 install -m 0555 "$assets/linuxbox.py" "$localbase/bin/linuxbox"
+install -m 0444 "$assets/linuxbox_exchange.py" "$localbase/libexec/freebsd-desktop/linuxbox_exchange.py"
 install -m 0555 "$assets/linuxbox-create.sh" "$localbase/libexec/freebsd-desktop/linuxbox-create"
 install -m 0555 "$assets/linuxbox-net.sh" "$localbase/libexec/freebsd-desktop/linuxbox-net"
 install -m 0555 "$assets/disks.py" "$localbase/bin/desktop-disks"

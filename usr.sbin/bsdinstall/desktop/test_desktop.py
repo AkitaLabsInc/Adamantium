@@ -3,7 +3,9 @@
 """Exercise partition operations and LinuxBox without privileged system calls."""
 
 import argparse
+import io
 import json
+import os
 from pathlib import Path
 import shlex
 import subprocess
@@ -13,6 +15,7 @@ from unittest.mock import patch
 
 import disks
 import linuxbox
+import linuxbox_exchange as exchange
 import monitor
 
 
@@ -167,6 +170,54 @@ class DiskTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             disks.operation_command(self.disk, {"op": "growfs", "index": 2})
 
+    def test_move_excludes_boot_overlap_and_active_disk(self):
+        part = self.disk.parts[0]
+        self.assertFalse(disks.move_targets(self.disk, part))
+        part.type, part.uuid, part.attributes = "linux-data", "first", ()
+        targets = disks.move_targets(self.disk, part)
+        self.assertIn(131072, targets)
+        for start in (part.start, 131071, 131073, self.disk.last, True):
+            with self.assertRaises(ValueError):
+                disks.operation_command(self.disk, dict(op="move", index=1, start=start))
+        plan = disks.operation_command(self.disk, dict(op="move", index=1, start=131072))
+        self.assertEqual(plan[:6], [disks.GPART, "add", "-f", "x", "-i", "3"])
+        part.attributes = ("bootme",)
+        self.assertFalse(disks.move_targets(self.disk, part))
+        part.attributes = ()
+        self.disk.busy = True
+        with self.assertRaises(ValueError):
+            disks.operation_command(self.disk, dict(op="move", index=1, start=131072))
+
+    def test_copy_detects_corruption_and_short_reads(self):
+        with tempfile.TemporaryFile() as src, tempfile.TemporaryFile() as dst:
+            content = b"x" * (disks.MIB + 512)
+            src.write(content)
+            src.flush()
+            disks.copy_verified(src.fileno(), dst.fileno(), len(content), os.fsync)
+            self.assertEqual(dst.read(), content)
+            with self.assertRaises(OSError):
+                disks.copy_verified(src.fileno(), dst.fileno(), len(content),
+                                    lambda fd: os.pwrite(fd, b"y", disks.MIB))
+            with self.assertRaises(OSError):
+                disks.copy_verified(src.fileno(), dst.fileno(), len(content) + 1, os.fsync)
+
+    def test_shrink_checks_filesystem_before_gpt(self):
+        part = self.disk.parts[0]
+        part.type, part.attributes = "linux-data", ()
+        size = 32 * 2048
+        for invalid in (-1, True, 4096, size + 1, 64 * 2048):
+            with self.assertRaises(ValueError):
+                disks.operation_command(self.disk, dict(op="shrink", index=1, size=invalid))
+        command = disks.operation_command(self.disk, dict(op="shrink", index=1, size=size))
+        for final, disk in ((33, self.disk), (32, self.blank)):
+            with (patch.object(disks, "current", return_value=disk),
+                  patch.object(disks, "ext_size", side_effect=[60 * disks.MIB, final * disks.MIB]),
+                  patch.object(disks.subprocess, "run") as run):
+                with self.assertRaises(ValueError):
+                    disks.shrink_ext(self.disk, part, size, command)
+                self.assertEqual([call.args[0][0].split("/")[-1] for call in run.call_args_list],
+                                 ["e2fsck", "resize2fs", "e2fsck"])
+
     def test_refuse_invalid_changes(self):
         for operation in ({"op": "destroy"}, {"op": "init"},
                           {"op": "grow", "index": 1, "size": 262144},
@@ -245,6 +296,70 @@ class LinuxBoxTests(unittest.TestCase):
         self.assertEqual(shlex.split(command[-1]), argv)
         command = linuxbox.command(self.profile, argv, root=True, tty=True)
         self.assertEqual(shlex.split(command[-1]), ["sudo", "--", *argv])
+
+    def test_wayland_launch_and_quoting(self):
+        profile = linuxbox.validate_profile(dict(self.profile, display="wayland"))
+        argv = ["tool", "file with spaces", "$(touch unsafe)", "'"]
+        with patch.dict(os.environ, WAYLAND_DISPLAY="wayland-0"):
+            command = linuxbox.command(profile, argv, gui=True)
+        self.assertEqual(command[0], linuxbox.WAYPIPE)
+        self.assertIn("ExitOnForwardFailure=yes", command)
+        self.assertIn("--no-gpu", command)
+        self.assertEqual(shlex.split(command[-1])[-len(argv):], argv)
+        self.assertEqual(linuxbox.command(profile, argv, root=True)[0], linuxbox.SSH)
+        with self.assertRaises(ValueError):
+            linuxbox.validate_profile(dict(profile, backend="jail", start_profile=None))
+
+    def test_file_exchange_no_overwrite_or_partial_publish(self):
+        path = self.directory / "example.bin"
+        data = os.urandom(2 * exchange.CHUNK + 31)
+        path.write_bytes(data)
+        wire = io.BytesIO()
+        exchange.send(path, wire)
+        block = wire.getvalue()
+        dest = self.directory / "result"
+        for bad in (b"", block[:80], block[:-1], block + b"x",
+                    block[:60] + b"ABC" + block[63:], exchange.HEADER.pack(b"LBX1", exchange.MAX_FILE + 1)):
+            with self.assertRaises(ValueError):
+                exchange.receive(io.BytesIO(bad), dest)
+            self.assertFalse(dest.exists())
+        def interrupted():
+            raise TimeoutError()
+
+        with self.assertRaises(TimeoutError):
+            exchange.receive(io.BytesIO(block), dest, interrupted)
+        self.assertFalse(dest.exists())
+        dest.symlink_to(path)
+        with self.assertRaises(OSError):
+            exchange.send(dest, io.BytesIO())
+        with self.assertRaises(FileExistsError):
+            exchange.receive(io.BytesIO(block), dest)
+        dest.unlink()
+        exchange.receive(io.BytesIO(block), dest)
+        self.assertEqual(dest.read_bytes(), data)
+        self.assertEqual(dest.stat().st_mode & 0o777, 0o600)
+        self.assertFalse(list(self.directory.glob(".linuxbox-*")))
+        for unsafe in ("../x", "./x", "/dev/null", "-v", "a\nb", "x" * 300):
+            with self.assertRaises(ValueError):
+                exchange.filename(unsafe)
+
+    def test_plain_text_clipboard_and_local_displays(self):
+        for invalid in (b"a\0b", b"\xff", b"x" * (exchange.MAX_TEXT + 1)):
+            with self.assertRaises(ValueError):
+                exchange.text(io.BytesIO(invalid))
+        self.assertEqual(exchange.text(io.BytesIO(b"a\n\n")), b"a\n\n")
+        reader, writer = os.pipe()
+        with os.fdopen(reader, "rb") as src, os.fdopen(writer, "wb", buffering=0) as dst:
+            dst.write(b"partial")
+            with self.assertRaises(TimeoutError):
+                exchange.text(src, timeout=0.05)
+        for display in ("localhost:1", "/tmp/display", ":0 -f", "wayland-1/2"):
+            with self.assertRaises(ValueError):
+                exchange.clipboard(True, display)
+        args, env = exchange.clipboard(True, ":2")
+        self.assertEqual(args[0], "xclip")
+        self.assertNotIn("WAYLAND_DISPLAY", env)
+        self.assertEqual(exchange.clipboard(False, "wayland-0")[0][0], "wl-paste")
 
     def test_manager_guest_on_demand(self):
         profile = {key: value for key, value in self.profile.items() if key != "start_profile"}

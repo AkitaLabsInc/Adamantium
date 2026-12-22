@@ -3,6 +3,7 @@
 """Protocol and desktop regression tests using local synthetic peers."""
 
 import json
+import os
 from pathlib import Path
 import queue
 import socket
@@ -233,6 +234,54 @@ class AgentTests(PeerTest):
 
 
 class ViewerTests(unittest.TestCase):
+    def test_linuxbox_exchange(self):
+        from unittest.mock import patch
+        from vmcenter import (QApplication, QComboBox, QDialog, Guest, VMCenter,
+                              LINUXBOX, exchange_profiles)
+
+        class Window(VMCenter):
+            def refresh_metrics(self):
+                pass
+
+        app = QApplication.instance() or QApplication([])
+        guest = Guest("profile/gaming", "cachyos", "gaming", {}, (), (), True)
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"XDG_CONFIG_HOME": tmp}):
+            directory = Path(tmp) / "linuxbox/profiles"
+            directory.mkdir(parents=True)
+            data = dict(backend="vm", target="games", user="gamer", start_profile="gaming")
+            account = directory / "games.json"
+            account.write_text(json.dumps(data))
+            (directory / "work.json").write_text(json.dumps(dict(data, start_profile="work")))
+            (directory / "jail.json").write_text(json.dumps(dict(data, backend="jail")))
+            self.assertEqual(exchange_profiles(guest), {"games": "gamer@games"})
+            window = Window("gaming", discovery=lambda: [guest])
+
+            def accept(dialog):
+                profiles, actions, display = dialog.findChildren(QComboBox)
+                self.assertEqual(profiles.count(), 1)
+                self.assertFalse(display.isEnabled())
+                actions.setCurrentIndex(2)
+                self.assertTrue(display.isEnabled())
+                return QDialog.DialogCode.Accepted
+
+            def changed(dialog):
+                account.unlink()
+                return accept(dialog)
+
+            try:
+                with patch.object(window, "start_operation") as start:
+                    with patch.object(QDialog, "exec", accept):
+                        window.exchange()
+                    start.assert_called_once_with("LinuxBox transfer", guest, LINUXBOX,
+                                                  ["clipboard", "games", "to-guest",
+                                                   "--guest-display", "wayland-0"])
+                    start.reset_mock()
+                    with patch.object(QDialog, "exec", changed):
+                        window.exchange()
+                    start.assert_not_called()
+            finally:
+                window.close()
+
     def test_automatic_shared_display(self):
         from unittest.mock import patch
         from rfbclient import Frame, Status

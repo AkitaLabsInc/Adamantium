@@ -25,7 +25,7 @@ from PyQt6.QtCore import QEvent, QProcess, QProcessEnvironment, QRectF, Qt, QTim
 from PyQt6.QtGui import QColor, QIcon, QImage, QKeySequence, QPainter, QPalette, QShortcut
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame, QHBoxLayout,
-    QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
+    QFileDialog, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
     QMessageBox, QPushButton, QScrollArea, QSpinBox, QSplitter, QTabWidget,
     QPlainTextEdit, QVBoxLayout, QWidget,
 )
@@ -70,6 +70,32 @@ class Guest:
     @property
     def agent(self):
         return self.managed and self.settings.get("agent") == "managed"
+
+
+def exchange_profiles(guest, directory=None):
+    """Only offer SSH profiles explicitly associated with the selected VM."""
+    if directory is None:
+        directory = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "linuxbox/profiles"
+    result = {}
+    for path in sorted(directory.glob("*.json")):
+        try:
+            if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", path.stem)
+                    or not stat.S_ISREG(path.lstat().st_mode) or path.stat().st_size > 65536):
+                continue
+            item = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(item, dict) or item.get("backend") != "vm":
+                continue
+            if item.get("start_guest") and item.get("start_profile"):
+                continue
+            if not (item.get("start_guest") == guest.vm or
+                    (guest.profile and item.get("start_profile") == guest.profile)):
+                continue
+            if (isinstance(item.get("user"), str) and isinstance(item.get("target"), str)
+                    and valid_name(item["target"]) and valid_name(item["user"])):
+                result[path.stem] = f"{item['user']}@{item['target']}"
+        except (OSError, ValueError, RecursionError):
+            continue
+    return result
 
 
 def settings_from(path):
@@ -689,6 +715,8 @@ class VMCenter(QMainWindow):
         row = QHBoxLayout()
         self.info_button = button("Guest information", lambda: self.action("info"), "document-properties")
         row.addWidget(self.info_button)
+        self.exchange_button = button("Files and clipboard…", self.exchange, "folder-sync")
+        row.addWidget(self.exchange_button)
         self.host_input = button("Host input", lambda: self.action("monitor-host"), "video-display")
         self.guest_input = button("Guest input", lambda: self.action("monitor-guest"), "video-display")
         row.addWidget(self.host_input)
@@ -843,6 +871,7 @@ class VMCenter(QMainWindow):
         self.reboot_button.setEnabled(idle and agent)
         self.recover_button.setEnabled(idle and (profile or managed) and not present and not launching)
         self.info_button.setEnabled(idle and agent)
+        self.exchange_button.setEnabled(idle and present and os.access(LINUXBOX, os.X_OK))
         self.address_button.setEnabled(idle and agent)
         moonlight = os.access(MOONLIGHT, os.X_OK)
         self.pair_button.setEnabled(present and moonlight)
@@ -1086,6 +1115,68 @@ class VMCenter(QMainWindow):
         self.canvas.clearFocus()
         self.connect_button.setFocus()
 
+    def exchange(self):
+        guest = self.current_guest()
+        if not guest or not guest.present or self.admin_action is not None:
+            return
+        profiles = exchange_profiles(guest)
+        if not profiles:
+            QMessageBox.information(self, "Connect LinuxBox",
+                                    "Register an SSH profile with linuxbox add and select this VM "
+                                    "using --start-guest or --start-profile.")
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle(f"{guest.vm} · Files and clipboard")
+        form = QFormLayout(dialog)
+        account = QComboBox()
+        for name, endpoint in profiles.items():
+            account.addItem(f"{name} · {endpoint}", name)
+        form.addRow("LinuxBox account", account)
+        operation = QComboBox()
+        operation.addItems(["Send a file to ~/LinuxBox", "Receive a file from ~/LinuxBox",
+                            "Send clipboard text to guest", "Replace local clipboard with guest text"])
+        form.addRow("Action", operation)
+        display = QComboBox()
+        display.setEditable(True)
+        display.addItems(["wayland-0", "wayland-1", ":0", ":1"])
+        display.setEnabled(False)
+        operation.currentIndexChanged.connect(lambda i: display.setEnabled(i >= 2))
+        form.addRow("Guest display", display)
+        form.addRow(label("One transfer only. Existing files are never replaced.", "muted"))
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        profile = account.currentData()
+        index = operation.currentIndex()
+        if index == 0:
+            path, _ = QFileDialog.getOpenFileName(self, "Send file to guest")
+            if not path:
+                return
+            args = ["send", profile, path]
+        elif index == 1:
+            name, ok = QInputDialog.getText(self, "Receive file", "Filename inside ~/LinuxBox")
+            if not ok or not name:
+                return
+            if "/" in name or name.startswith((".", "-")):
+                QMessageBox.warning(self, "Invalid filename", "Enter a filename without a path.")
+                return
+            path, _ = QFileDialog.getSaveFileName(self, "Save as a new file", name)
+            if not path:
+                return
+            args = ["receive", profile, name, path]
+        else:
+            args = ["clipboard", profile, "to-guest" if index == 2 else "from-guest",
+                    "--guest-display", display.currentText()]
+        # A modal dialog continues to run the guest discovery timer.
+        if (self.current_guest() != guest or self.admin_action is not None
+                or exchange_profiles(guest).get(profile) != profiles[profile]):
+            self.activity.setText("Guest or SSH profile changed. Review the transfer again.")
+            return
+        self.start_operation("LinuxBox transfer", guest, LINUXBOX, args)
+
     def action(self, action):
         guest = self.current_guest()
         if guest is None or self.admin_action is not None:
@@ -1126,7 +1217,7 @@ class VMCenter(QMainWindow):
         if error == QProcess.ProcessError.FailedToStart:
             self.admin_action = None
             self.admin_guest = None
-            self.activity.setText("Could not start administrator command")
+            self.activity.setText("Could not start the selected operation")
             self.update_controls()
 
     def admin_finished(self, code, status):
@@ -1145,7 +1236,7 @@ class VMCenter(QMainWindow):
         if not success:
             self.activity.setText(f"{guest.vm} · operation failed")
             if self.selected == guest.key:
-                self.output.setPlainText(output or "The administrator command failed.")
+                self.output.setPlainText(output or "The selected operation failed.")
                 self.tabs.setCurrentIndex(2)
         elif action == "vm-start":
             self.launches[guest.key] = time.monotonic() + 120
