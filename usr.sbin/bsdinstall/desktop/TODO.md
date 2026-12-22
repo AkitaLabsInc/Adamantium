@@ -135,8 +135,14 @@ services. Physical acceptance is still required before a beta release.
   and a retry in a disposable FreeBSD guest. Check the live installer, base
   archive and corresponding sources in the release verifier.
 - [x] Remove the nested ISO mount that triggered the WITNESS isofs/ZFS
-  lock order reversal. Exercise signed, offline package installation with
-  `pkg-static --rootdir` and check ZFS export with WITNESS enabled.
+  lock order reversal. Stage the signed catalogue and packages on the
+  target and run desktop package scripts in the target chroot. The R10
+  draft used `pkg-static --rootdir` and installed the D-Bus activation
+  helper with the wrong group. Check the helper's owner, group and mode,
+  staging cleanup, and ConsoleKit activation after a real Plasma login.
+- [ ] Check USB boot on physical firmware with both default discovery and
+  explicit device selection. OVMF intermittently timed out with an explicit
+  QEMU USB boot index. Check an oversized stick separately from its target.
 - [ ] Investigate the NVIDIA kernel module's duplicate `os.rwlock_sx` lock
   diagnostic during virtual driver loading. Repeat with a physical GPU and
   retain WITNESS logs through driver load, display startup and recovery.

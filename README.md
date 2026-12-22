@@ -165,9 +165,13 @@ test reproduced data loss when the requested ZFS pool name matched an
 unrelated imported pool. The old installer could also detach unrelated
 GELI providers and omit the primary EFI system partition from fstab.
 
-Use the R10 full amd64 test image for isolated testing. It checks local
+The R10 draft also failed desktop qualification because its D-Bus
+activation helper received the wrong group. Use the R11 full amd64 test
+image for isolated testing. It checks local
 distribution archives before partitioning, refuses imported pool name
-conflicts and busy disks, and checks EFI loader installation. The release
+conflicts and busy disks, and checks EFI loader installation. The offline
+desktop installation stages about 3.2 GiB of packages on the target
+temporarily so package scripts run inside the installed system. The release
 verifier compares the live installer with the copy in `base.txz` and
 the source tree. See the [installer regression instructions](tools/regression/bsdinstall/README.md)
 for the offline UFS, ZFS, Plasma and nested guest tests.

@@ -65,7 +65,10 @@ runs 64-bit and 32-bit C programs, and checks the ZFS guest datastore. It
 creates a temporary password-authenticated wheel user and uses the local
 RFB client to log into SDDM. The session probe checks KDE, its runtime
 directory, the dark theme, WirePlumber, the PipeWire PulseAudio server,
-Python Qt bindings, VM manager D-Bus and sudo. The output directory retains
+Python Qt bindings, VM manager D-Bus and sudo. The test also checks
+the D-Bus activation helper's owner, group and mode inside the installed
+system, removal of the temporary package repository and ConsoleKit
+activation at login. The output directory retains
 serial logs and graphical screenshots.
 
 The ZFS run first checks that missing media, a duplicate target and an

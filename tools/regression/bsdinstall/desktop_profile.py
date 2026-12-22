@@ -276,6 +276,9 @@ def check_login(args, disk, password):
                   "sh /mnt/account.sh && umount /mnt")
         c.command("pkg info -e plasma6lts-plasma && pkg info -e pipewire && "
                   "pkg info -e sudo && /usr/local/sbin/visudo -c")
+        c.command("stat -f '%Su:%Sg:%Mp%Lp' /usr/local/libexec/dbus-daemon-launch-helper | "
+                  "grep -x root:messagebus:4750 && "
+                  "test -z \"$(find /var/tmp -name 'desktop-ports.*' -print)\"")
         c.command("test -x /usr/local/lib/vm-bhyve/vm-lockfd && "
                   "test -x /usr/local/lib/vm-bhyve/vm-waitchange && "
                   "/usr/local/sbin/vm desktop features -T")

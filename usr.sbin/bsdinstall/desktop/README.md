@@ -46,7 +46,8 @@ the optional source and compatibility sets.
 
 **Do not install R9.** The multi-disk regression exposed destructive
 handling of imported pools, unrelated GELI devices and conflicting EFI
-partition labels. Use R10 on disposable hardware. Verify both the ISO
+partition labels. The R10 draft misassigned the D-Bus activation helper's
+group. Use R11 on disposable hardware. Verify both the ISO
 digest and the target drive identity before installing. Disconnect any
 disks you need to preserve. The selected target will be erased.
 
@@ -58,9 +59,12 @@ and the alternate root before export. Redundant EFI partitions belong
 to the current installation. Failure to mount one or copy a loader
 stops installation.
 
-The offline installer runs `pkg-static --rootdir` with a temporary
-repository configuration and the signed catalogue on the medium. This
-avoids mounting the ISO inside the ZFS target. GENERIC retains WITNESS
+The offline installer stages the signed repository in a private directory
+under the target's `/var/tmp`. Allow about 3.2 GiB of temporary space
+in addition to the installed desktop. It runs pkg inside the target
+so package scripts and ownership lookups use the installed accounts.
+It removes the staging directory and checks D-Bus helper permissions.
+This avoids mounting the ISO inside the ZFS target. GENERIC retains WITNESS
 for test diagnostics. Physical device validation remains open in the
 project checklist.
 

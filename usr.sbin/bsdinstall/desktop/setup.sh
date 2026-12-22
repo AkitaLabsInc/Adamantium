@@ -51,19 +51,22 @@ for node in /dev/dri/card*; do
 	fi
 done
 
+repo_work=
 repo_config=
 
 cleanup_repo()
 {
-	rm -f "$repo_config/desktop.conf" "$repo_config/repo" && rmdir "$repo_config"
+	[ -n "$repo_work" ] || return 0
+	rm -rf "$repo_work" || return 1
+	repo_work=
+	repo_config=
 }
 
 in_target()
 {
 	if [ "$1" = /usr/sbin/pkg ] && [ -n "$repo_config" ]; then
 		shift
-		TMPDIR="$target/tmp" "$target/usr/local/sbin/pkg-static" \
-		    --rootdir "${target:-/}" --repo-conf-dir "$repo_config" \
+		chroot "${target:-/}" /usr/sbin/pkg -o "REPOS_DIR=$repo_config" \
 		    -o REPO_AUTOUPDATE=no "$@"
 		return $?
 	fi
@@ -115,9 +118,9 @@ install_sudo()
 }
 
 # A full workstation ISO carries the original, signed Ports catalogues and
-# the package closure for both desktop profiles. As in pkgbase, use pkg's
-# rootdir for the target and a temporary host-side repository directory.
-# Mounting the ISO back inside ZFS inverts vnode lock order at teardown.
+# the package closure for both desktop profiles. Run pkg inside the target:
+# package scripts and file ownership need the installed users and groups.
+# A temporary copy avoids mounting the ISO back inside the ZFS target.
 repo_source=${BSDINSTALL_DESKTOP_REPOSITORY:-/usr/freebsd-desktop}
 if [ "$repo_source" != online ] && { [ -e "$repo_source" ] ||
     [ -n "${BSDINSTALL_DESKTOP_REPOSITORY:-}" ]; }; then
@@ -134,15 +137,24 @@ if [ "$repo_source" != online ] && { [ -e "$repo_source" ] ||
 		offline_firmware_available && offline_firmware_bootstrap "${target:-/}" ||
 		    fail 'offline package installer could not be initialized'
 	fi
-	[ -x "$target/usr/local/sbin/pkg-static" ] || fail 'pkg-static is unavailable'
-	repo_config=$(mktemp -d "/tmp/desktop-ports.XXXXXXXX")
+	repo_work=$(mktemp -d "$target/var/tmp/desktop-ports.XXXXXXXX")
 	trap 'cleanup_repo || { echo "Unable to remove temporary desktop repository" >&2; exit 1; }' EXIT
 	trap 'exit 1' HUP INT TERM
-	# Keep user-specified paths out of the repository configuration syntax.
-	ln -s "$repo_source" "$repo_config/repo"
-	cat > "$repo_config/desktop.conf" <<EOF
+	mkdir "$repo_work/conf"
+	if [ -z "$target" ]; then
+		ln -s "$repo_source" "$repo_work/repo"
+	else
+		echo "Staging the signed desktop repository on the installation target..."
+		mkdir "$repo_work/repo"
+		cp -R "$repo_source/All" "$repo_source/meta.conf" \
+		    "$repo_source/data.pkg" "$repo_source/packagesite.pkg" \
+		    "$repo_work/repo/" ||
+		    fail 'unable to stage offline packages, check the media and available disk space'
+	fi
+	repo_config="${repo_work#"$target"}/conf"
+	cat > "$repo_work/conf/desktop.conf" <<EOF
 FreeBSD-desktop: {
-    url: "file://$repo_config/repo",
+    url: "file://${repo_work#"$target"}/repo",
     enabled: yes,
     mirror_type: "none",
     signature_type: "fingerprints",
@@ -261,7 +273,19 @@ done
 for package in $extra_packages; do
 	in_target /usr/sbin/pkg info -e "$package" >/dev/null || extra_failed=1
 done
+if [ -n "$repo_work" ]; then
+	# Do not leave the package closure on the installed system.
+	cleanup_repo || fail 'could not remove the temporary desktop repository'
+	trap - EXIT HUP INT TERM
+fi
 in_target /usr/local/bin/python3 -c 'from PyQt6 import QtWidgets'
+# D-Bus launches privileged system services through this helper. A package
+# install that resolved groups against the live ISO can leave it root:wheel.
+dbus_helper=/usr/local/libexec/dbus-daemon-launch-helper
+if [ -e "$target$dbus_helper" ]; then
+	[ "$(in_target /usr/bin/stat -f '%Su:%Sg:%Mp%Lp' "$dbus_helper")" = root:messagebus:4750 ] ||
+	    fail 'the D-Bus activation helper has incorrect ownership or permissions'
+fi
 
 # Build the manager from the local source bundle provided with this release.
 # Preserve any configured datastore and first-boot vm-bhyve service settings.
@@ -323,7 +347,7 @@ install_vm_manager || fail 'vm-bhyve desktop manager installation failed'
 
 # An installed system has no separate firmware selection step.
 if [ -z "$target" ]; then
-	if [ -z "$repo_config" ]; then
+	if [ "$repo_source" = online ] || [ ! -f "$repo_source/bundle.json" ]; then
 		in_target /usr/sbin/fwget -q pci usb || extra_failed=1
 	else
 		. /usr/libexec/bsdinstall/offline-firmware.subr
