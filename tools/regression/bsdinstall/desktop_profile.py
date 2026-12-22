@@ -163,7 +163,7 @@ def machine(args, disk, install=False):
             console.boot(install)
             yield console
             console.send("sync; halt -p")
-            if process.wait(timeout=90):
+            if console.wait_for_exit(90):
                 raise RuntimeError("QEMU did not shut down cleanly")
         except Exception:
             # Preserve diagnostic logs and the package database when the
@@ -171,7 +171,7 @@ def machine(args, disk, install=False):
             if process.poll() is None:
                 try:
                     console.send("sync; halt -p")
-                    process.wait(timeout=20)
+                    console.wait_for_exit(20)
                 except (OSError, subprocess.TimeoutExpired):
                     pass
             raise

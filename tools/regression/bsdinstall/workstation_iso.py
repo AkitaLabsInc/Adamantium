@@ -119,6 +119,24 @@ class Console:
             self.process.stdin.write(data[start:start + size])
             time.sleep(0.065 if loader else 0.035)
 
+    def wait_for_exit(self, timeout):
+        # Drain the serial pipe during shutdown. Waiting on QEMU with an
+        # unread pipe can block when the guest emits its final console log.
+        deadline = time.monotonic() + timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            if self.selector.select(min(1, remaining)):
+                data = self.process.stdout.read(65536)
+                if not data:
+                    break
+                self.log.write(data)
+                self.log.flush()
+            elif self.process.poll() is not None:
+                break
+        return self.process.wait(timeout=max(0, deadline - time.monotonic()))
+
     def loader_prompt(self, line):
         # Under CPU load OVMF can echo NUL in place of the final CR. Only
         # complete that input line for an idempotent loader set/show command.
@@ -340,13 +358,13 @@ def run(args, install):
                 if args.linux_image:
                     check_linux(console, args.network, args.balloon, args.numa, args.performance)
             console.send("sync; halt -p")
-            if process.wait(timeout=60):
+            if console.wait_for_exit(60):
                 raise RuntimeError("QEMU exited abnormally")
         finally:
             if process.poll() is None:
                 try:
                     console.send("sync; halt -p")
-                    process.wait(timeout=20)
+                    console.wait_for_exit(20)
                 except (OSError, subprocess.TimeoutExpired):
                     process.kill()
                     process.wait()

@@ -2,7 +2,9 @@
 """Local tests of the nested boot runner. No hardware or guest images needed."""
 import io
 from pathlib import Path
+import selectors
 import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -112,6 +114,22 @@ class GuestConsoleTest(unittest.TestCase):
         console = Console(process, selector, io.BytesIO())
         with patch("workstation_iso.time.monotonic", side_effect=[0, 0, 2]):
             self.assertEqual(console.expect(rb"OK ", 1)[0], b"OK ")
+
+    def test_shutdown_drains_full_serial_pipe(self):
+        payload = b"x" * (256 * 1024)
+        with (selectors.DefaultSelector() as selector,
+              subprocess.Popen([sys.executable, "-c",
+                                f"import sys; sys.stdout.buffer.write(b'x' * {len(payload)})"],
+                               stdout=subprocess.PIPE, bufsize=0) as process):
+            log = io.BytesIO()
+            console = Console(process, selector, log)
+            try:
+                self.assertEqual(console.wait_for_exit(5), 0)
+                self.assertEqual(log.getvalue(), payload)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
 
 
 if __name__ == "__main__":
