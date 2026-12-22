@@ -249,6 +249,7 @@ if [ ! -e "$localbase/bin/meshtastic" ] && [ ! -L "$localbase/bin/meshtastic" ];
 	ln -s desktop-meshtastic "$localbase/bin/meshtastic"
 fi
 install -m 0555 "$assets/linuxbox.py" "$localbase/bin/linuxbox"
+install -m 0444 "$assets/linuxbox_diagnostics.py" "$localbase/libexec/freebsd-desktop/linuxbox_diagnostics.py"
 install -m 0444 "$assets/linuxbox_exchange.py" "$localbase/libexec/freebsd-desktop/linuxbox_exchange.py"
 install -m 0555 "$assets/linuxbox-create.sh" "$localbase/libexec/freebsd-desktop/linuxbox-create"
 install -m 0555 "$assets/linuxbox-net.sh" "$localbase/libexec/freebsd-desktop/linuxbox-net"

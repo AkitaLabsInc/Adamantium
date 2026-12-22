@@ -261,6 +261,44 @@ class LinuxBoxTests(unittest.TestCase):
                         "manager": "dnf", "display": "x11", "start_profile": "fedora"}
         linuxbox.save_profile("fedora", self.profile)
 
+    def test_diagnostics_only_forward_the_probe(self):
+        report = {"uid": 1200, "kernel": "7.3", "checks": {"memfd_pread": "ok", "vulkan_device": "unavailable"}}
+        with patch.object(linuxbox, "ensure_vm") as ensure, patch.object(subprocess, "run") as run, \
+                patch("sys.stdout", new_callable=io.StringIO) as out:
+            run.return_value.stdout = json.dumps(report).encode()
+            linuxbox.diagnose("fedora", ["memfd_pread"], True)
+        ensure.assert_called_once_with(self.profile)
+        self.assertEqual(json.loads(out.getvalue()), report)
+        args = run.call_args.args[0]
+        for flag in ("-x", "ForwardAgent=no", "ClearAllForwardings=yes"):
+            self.assertIn(flag, args)
+        self.assertEqual(args[-2], "developer@fedora-dev")
+        remote = shlex.split(args[-1])
+        self.assertEqual(remote[:4], ["python3", "-I", "-B", "-c"])
+        self.assertIn("os.memfd_create", remote[4])
+        self.assertTrue(run.call_args.kwargs["check"])
+        self.assertEqual(run.call_args.kwargs["timeout"], 45)
+
+    def test_diagnostics_require_a_positive_result(self):
+        report = {"uid": 1200, "kernel": "7.3", "checks": {"vulkan_device": "unavailable"}}
+        with patch.object(linuxbox, "ensure_vm"), patch.object(subprocess, "run") as run, patch("sys.stdout"):
+            run.return_value.stdout = json.dumps(report)
+            for check in ("vulkan_device", "unknown"):
+                with self.subTest(check=check), self.assertRaisesRegex(ValueError, "Missing Linux features"):
+                    linuxbox.diagnose("fedora", [check], False)
+            for invalid in ({"uid": 0}, {"uid": True}, {"checks": {}}, {"checks": {"bad\x1b": "ok"}},
+                            {"checks": {"epoll_eventfd": True}}):
+                run.return_value.stdout = json.dumps(report | invalid)
+                with self.assertRaisesRegex(ValueError, "Invalid LinuxBox"):
+                    linuxbox.diagnose("fedora", [], False)
+
+    def test_diagnostics_reject_root_native_before_probing(self):
+        with patch.object(linuxbox, "read_profile", return_value={"backend": "native"}), \
+                patch.object(os, "geteuid", return_value=0), patch.object(subprocess, "run") as run:
+            with self.assertRaisesRegex(ValueError, "normal user"):
+                linuxbox.diagnose("host", [], False)
+            run.assert_not_called()
+
     def test_isolated_service(self):
         argv = ["/usr/bin/example", "--help", "one two", "$HOME %s", "'; exit"]
         with patch.object(linuxbox, "ensure_vm") as ensure, patch.object(subprocess, "run") as run:

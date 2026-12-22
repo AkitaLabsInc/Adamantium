@@ -263,6 +263,36 @@ def run_isolated(name, instance, argv, *, journal=False):
     subprocess.run([SSH, "-o", "ForwardAgent=no", *remote[1:]], check=True)
 
 
+def diagnose(name, required, as_json):
+    profile = read_profile(name)
+    if profile["backend"] == "native" and os.geteuid() == 0:
+        raise ValueError("Run desktop diagnostics as a normal user")
+    if profile["backend"] == "jail":
+        ensure_jail(profile)
+    elif profile["backend"] == "vm":
+        ensure_vm(profile)
+    probe = EXCHANGE.with_name("linuxbox_diagnostics.py").read_text(encoding="utf-8")
+    cmd = command(profile, ["python3", "-I", "-B", "-c", probe])
+    if profile["backend"] == "vm":
+        cmd[1:1] = ["-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes"]
+    output = subprocess.run(cmd, stdout=subprocess.PIPE, timeout=45, check=True)
+    result = json.loads(output.stdout)
+    if (not isinstance(result, dict) or type(result.get("uid")) is not int or result["uid"] <= 0
+            or not isinstance(result.get("kernel"), str) or not isinstance(result.get("checks"), dict)
+            or not result["checks"] or not all(re.fullmatch(r"[a-z0-9_]+", k) and isinstance(v, str)
+                                               for k, v in result["checks"].items())):
+        raise ValueError("Invalid LinuxBox diagnostic result")
+    if as_json:
+        print(json.dumps(result, sort_keys=True))
+    else:
+        print(f'{name}  Linux {ascii(result["kernel"])}  UID {result["uid"]}')
+        for check, status in result["checks"].items():
+            print(f"{check:20} {ascii(status) if status != 'ok' else status}")
+    failed = [check for check in required if result["checks"].get(check) != "ok"]
+    if failed:
+        raise ValueError("Missing Linux features " + ", ".join(failed))
+
+
 def run_application(name, argv):
     if not argv:
         raise ValueError("Specify an application")
@@ -406,6 +436,11 @@ def export_application(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
+    doctor = commands.add_parser("doctor", help="check Linux application capabilities in the target")
+    doctor.add_argument("profile")
+    doctor.add_argument("--json", action="store_true")
+    doctor.add_argument("--require", action="append", default=[], metavar="CHECK",
+                        help="return failure if this check is missing or unavailable")
     add = commands.add_parser("add", help="register a prepared jail or SSH guest")
     add.add_argument("name")
     add.add_argument("backend", choices=["jail", "vm"])
@@ -456,7 +491,9 @@ def main():
     commands.add_parser("list")
     args = parser.parse_args()
 
-    if args.action == "add":
+    if args.action == "doctor":
+        diagnose(args.profile, args.require, args.json)
+    elif args.action == "add":
         if (args.start_profile or args.start_guest) and args.backend != "vm":
             raise ValueError("Automatic VM startup requires a VM backend")
         save_profile(args.name, {key: getattr(args, key) for key in
