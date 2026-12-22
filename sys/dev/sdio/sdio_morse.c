@@ -158,7 +158,9 @@ morse_region_allowed(const struct sdio_morse_region *regions, size_t count,
  * Stage the file-backed loadable ELF32 segments into caller-approved RAM.
  * Combined hosted/self-hosted images can also contain flash segments at
  * 0x400000 and 0xc00000, which are skipped in hosted operation. Validate
- * the complete segment table before the first write. The chip-specific
+ * the complete segment table before the first write. Read the staged
+ * contents back after all writes, while the chip is still in reset.
+ * A successful comparison checks transfer integrity only. The chip-specific
  * driver owns reset, board calibration, security-manifest and boot checks.
  */
 int
@@ -172,10 +174,15 @@ sdio_morse_stage_firmware(struct sdio_morse *bus, const void *image, size_t size
 	uint32_t offset, address, filesz, memsz, phoff, boot;
 	uint16_t count;
 	unsigned int loaded = 0;
+	uint8_t verify[256];
+	bool has_entry = false;
 	int error;
 
+	if (entry == NULL)
+		return (EINVAL);
+	*entry = 0;
 	if (bus == NULL || image == NULL || size < sizeof(header) ||
-	    regions == NULL || region_count == 0 || entry == NULL)
+	    regions == NULL || region_count == 0)
 		return (EINVAL);
 	memcpy(&header, image, sizeof(header));
 	if (!IS_ELF(header) || header.e_ident[EI_CLASS] != ELFCLASS32 ||
@@ -192,7 +199,7 @@ sdio_morse_stage_firmware(struct sdio_morse *bus, const void *image, size_t size
 	    count > (size - phoff) / sizeof(segment) ||
 	    (boot != 0 && !morse_region_allowed(regions, region_count, boot, 1)))
 		return (ENOEXEC);
-	for (unsigned int pass = 0; pass < 2; pass++) {
+	for (unsigned int pass = 0; pass < 3; pass++) {
 		for (unsigned int i = 0; i < count; i++) {
 			uint64_t padded;
 
@@ -213,6 +220,25 @@ sdio_morse_stage_firmware(struct sdio_morse *bus, const void *image, size_t size
 				return (ENOEXEC);
 			if (pass == 0) {
 				loaded++;
+				if (boot >= address && boot - address < filesz)
+					has_entry = true;
+				continue;
+			}
+			if (pass == 2) {
+				for (uint64_t done = 0; done < padded;) {
+					size_t n = MIN(sizeof(verify), padded - done);
+					size_t payload = MIN(n, filesz - done);
+
+					error = sdio_morse_read(bus, address + done, verify, n);
+					if (error != 0)
+						return (error);
+					if (memcmp(verify, bytes + offset + done, payload) != 0 ||
+					    memcmp(verify + payload, padding, n - payload) != 0) {
+						sdio_morse_invalidate(bus);
+						return (EIO);
+					}
+					done += n;
+				}
 				continue;
 			}
 			error = sdio_morse_write(bus, address, bytes + offset, filesz);
@@ -225,7 +251,7 @@ sdio_morse_stage_firmware(struct sdio_morse *bus, const void *image, size_t size
 					return (error);
 			}
 		}
-		if (loaded == 0)
+		if (loaded == 0 || (boot != 0 && !has_entry))
 			return (ENOEXEC);
 	}
 	*entry = boot;

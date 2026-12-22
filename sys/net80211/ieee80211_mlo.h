@@ -251,6 +251,25 @@ ieee80211_mlo_choose_active(uint16_t usable, uint16_t preferred, unsigned int li
 	if (limit == 0 || (usable & ~IEEE80211_MLO_LINK_MASK) != 0)
 		return (0);
 	preferred &= usable;
+	/* A single radio must cover all TIDs on the same link. Avoid
+	 * enumerating up to 32767 subsets in this common case. Preserve
+	 * the descending-mask tie break of the general search. */
+	if (limit == 1) {
+		uint16_t common = usable;
+
+		for (unsigned int tid = 0; tid < IEEE80211_MLO_TIDS; tid++)
+			common &= uplink[tid] & downlink[tid];
+		if ((common & preferred) != 0)
+			common &= preferred;
+		for (uint16_t bit = 1U << (IEEE80211_MLO_LINKS - 1);
+		    bit != 0; bit >>= 1)
+			if ((common & bit) != 0)
+				return (bit);
+		return (0);
+	}
+	if ((unsigned int)__builtin_popcount(preferred) <= limit &&
+	    ieee80211_mlo_active_valid(preferred, usable, uplink, downlink))
+		return (preferred);
 	for (uint16_t mask = usable; mask != 0; mask = (mask - 1) & usable) {
 		unsigned int count = __builtin_popcount(mask);
 		unsigned int changes = __builtin_popcount(mask ^ preferred);
@@ -266,6 +285,54 @@ ieee80211_mlo_choose_active(uint16_t usable, uint16_t preferred, unsigned int li
 			break;
 	}
 	return (best);
+}
+
+/*
+ * Plan a timed AP-advertised change without altering negotiated TID maps.
+ * A driver must supply the setup links with installed keys and permitted
+ * channel contexts, then revalidate those inputs at the actual switch.
+ * A nonzero stop_first mask requires a break before new radios can start.
+ */
+struct net80211_mlo_transition {
+	uint64_t prepare_us, switch_us;
+	uint16_t target, start, stop, stop_first;
+};
+
+static inline int
+ieee80211_mlo_plan_switch(const struct net80211_mlo_ttlm *map,
+    uint64_t beacon_tsf, uint64_t age_us, uint64_t preparation_us,
+    uint16_t setup, uint16_t ready, uint16_t active, unsigned int limit,
+    const uint16_t uplink[IEEE80211_MLO_TIDS],
+    const uint16_t downlink[IEEE80211_MLO_TIDS],
+    struct net80211_mlo_transition *out)
+{
+	struct net80211_mlo_transition plan = {0};
+	uint16_t advertised;
+	int error;
+
+	if (out == NULL || uplink == NULL || downlink == NULL || limit == 0 ||
+	    ((active | ready) & ~setup) != 0 ||
+	    (unsigned int)__builtin_popcount(active) > limit)
+		return (EINVAL);
+	error = ieee80211_mlo_advertised_links(map, setup, &advertised);
+	if (error != 0)
+		return (error);
+	error = ieee80211_mlo_prepare_delay(map, beacon_tsf, age_us,
+	    preparation_us, &plan.switch_us, &plan.prepare_us);
+	if (error != 0)
+		return (error);
+	plan.target = ieee80211_mlo_choose_active(advertised & ready,
+	    active, limit, uplink, downlink);
+	if (plan.target == 0)
+		return (ENETUNREACH);
+	plan.start = plan.target & ~active;
+	plan.stop = active & ~plan.target;
+	if (plan.start != 0 && preparation_us > plan.switch_us)
+		return (ETIMEDOUT);
+	if ((unsigned int)__builtin_popcount(active | plan.target) > limit)
+		plan.stop_first = plan.stop;
+	*out = plan;
+	return (0);
 }
 
 static inline bool

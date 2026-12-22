@@ -135,6 +135,27 @@ test_multilink_s1g(void)
 		map.links[tid] = 0x12;
 	assert(ieee80211_mlo_advertised_links(&map, 6, &advertised) == 0 && advertised == 2);
 	assert(ieee80211_mlo_advertised_links(&map, 4, &advertised) == ENETUNREACH);
+	struct net80211_mlo_transition plan;
+	uint64_t tsf = (uint64_t)0xffff << 10;
+	assert(ieee80211_mlo_plan_switch(&map, tsf, 1024, 400, 6, 6, 4, 1,
+	    tx, rx, &plan) == 0);
+	assert(plan.target == 2 && plan.start == 2 && plan.stop == 4 &&
+	    plan.stop_first == 4 && plan.prepare_us == 624 && plan.switch_us == 1024);
+	assert(ieee80211_mlo_plan_switch(&map, tsf, 1024, 400, 6, 6, 4, 2,
+	    tx, rx, &plan) == 0 && plan.stop_first == 0);
+	assert(ieee80211_mlo_plan_switch(&map, tsf, 1024, 400, 6, 4, 4, 1,
+	    tx, rx, &plan) == ENETUNREACH);
+	assert(ieee80211_mlo_plan_switch(&map, tsf, 1900, 400, 6, 6, 4, 1,
+	    tx, rx, &plan) == ETIMEDOUT);
+	assert(ieee80211_mlo_plan_switch(&map, tsf, 2200, 0, 6, 6, 4, 1,
+	    tx, rx, &plan) == ESTALE);
+	rx[6] = 4;
+	assert(ieee80211_mlo_plan_switch(&map, tsf, 0, 400, 6, 6, 4, 1,
+	    tx, rx, &plan) == ENETUNREACH);
+	assert(plan.target == 2 && plan.stop_first == 0);
+	rx[6] = 6;
+	assert(ieee80211_mlo_choose_active(6, 2, 1, tx, rx) == 2);
+	assert(ieee80211_mlo_choose_active(6, 0, 1, tx, rx) == 4);
 	assert(ieee80211_mlo_apply_ttlm(&map, 6, tx, rx) != 0);
 	for (size_t i = 0; i < sizeof(timed); i++)
 		assert(ieee80211_mlo_parse_ttlm(timed, i, &map) != 0);

@@ -32,7 +32,7 @@ struct test_card {
 	sdio_irq_handler_t *irq;
 	void *irq_arg;
 	unsigned int claims;
-	bool morse, fail_window;
+	bool morse, fail_window, corrupt_read;
 	uint8_t windows[3][3], memory[32];
 	unsigned int window_writes;
 };
@@ -85,7 +85,7 @@ test_read(device_t dev, uint8_t fn, uint32_t addr, uint8_t *val)
 		uint8_t *source;
 		int error = test_morse_address(card, fn, addr, &source);
 		if (error == 0)
-			*val = *source;
+			*val = *source ^ (card->corrupt_read ? 1 : 0);
 		return (error);
 	}
 	if (fn >= nitems(card->registers) || addr >= sizeof(card->registers[0]))
@@ -313,13 +313,26 @@ test_morse(struct test_card *card)
 	    &entry) == 0);
 	CHECK(entry == TEST_RAM_START && card->memory[7] == 0xff &&
 	    memcmp(card->memory, input, sizeof(image.data)) == 0);
+	/* A successful bus transaction can still return the wrong contents. */
+	card->corrupt_read = true;
+	CHECK(sdio_morse_stage_firmware(&bus, &image, sizeof(image), &region, 1,
+	    &entry) == EIO && entry == 0 && card->claims == 0 &&
+	    !bus.valid[0] && !bus.valid[1]);
+	card->corrupt_read = false;
+	windows = card->window_writes;
+	image.header.e_entry = htole32(TEST_RAM_START + sizeof(image.data));
+	CHECK(sdio_morse_stage_firmware(&bus, &image, sizeof(image), &region, 1,
+	    &entry) == ENOEXEC && entry == 0 && card->window_writes == windows);
+	image.header.e_entry = htole32(TEST_RAM_START);
+	CHECK(sdio_morse_stage_firmware(&bus, &image, sizeof(image), &region, 1,
+	    &entry) == 0 && entry == TEST_RAM_START);
 	windows = card->window_writes;
 	image.segment.p_paddr = htole32(TEST_RAM_START + sizeof(card->memory));
 	CHECK(sdio_morse_stage_firmware(&bus, &image, sizeof(image), &region, 1,
 	    &entry) == ENOEXEC && card->window_writes == windows && card->claims == 0);
 	card->morse = false;
 	card->funcs[1].vendor = card->funcs[2].vendor = 0xfefe;
-	printf("Native Morse HaLow address windows, firmware staging and error recovery passed\n");
+	printf("Native Morse HaLow address windows, firmware staging, readback and error recovery passed\n");
 	return (0);
 }
 
