@@ -1,6 +1,6 @@
 #!/usr/local/bin/python3 -I
 # SPDX-License-Identifier: BSD-2-Clause
-"""Local Adamanium Control interface for Core and Workstation."""
+"""Local Adamantium Control interface for Core and Workstation."""
 
 import argparse
 from collections import defaultdict
@@ -355,16 +355,16 @@ def main():
             if args.operation == "status" and args.name:
                 parser.error("status takes no name")
             if args.operation == "stage" and not args.name:
-                args.name = datetime.now(timezone.utc).strftime("adamanium-%Y%m%d-%H%M%S")
+                args.name = datetime.now(timezone.utc).strftime("adamantium-%Y%m%d-%H%M%S")
             result = beupdate.update(args.operation, args.name)
         if args.json:
             print(json.dumps(dict(version=1, kind=args.action, **result)))
         else:
             display(args.action, result)
             if args.action == "update" and args.operation == "stage":
-                print(f"Staged {args.name}. To try once, run sudo adamaniumctl update trial {args.name}")
+                print(f"Staged {args.name}. To try once, run sudo adamantiumctl update trial {args.name}")
     except (OSError, ValueError, ET.ParseError, subprocess.SubprocessError) as error:
-        print(f"adamaniumctl: {error}", file=sys.stderr)
+        print(f"adamantiumctl: {error}", file=sys.stderr)
         return 1
     return 0
 

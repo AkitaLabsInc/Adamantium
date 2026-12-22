@@ -13,7 +13,11 @@ import time
 
 BECTL = "/sbin/bectl"
 ZFS = "/sbin/zfs"
-RECEIPT = "org.adamanium:update"
+RECEIPT = "org.adamantium:update"
+# A prior version can still select a completed environment after a
+# rollback. Both versions also serialize updates using the same lock.
+LEGACY_RECEIPT = "org.adamanium:update"
+UPDATE_LOCK = "/var/run/adamanium-update.lock"
 NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}")
 ENV = {"PATH": "/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin",
        "HOME": "/root", "USER": "root", "LC_ALL": "C"}
@@ -27,7 +31,7 @@ test -x "$pkg"
 "$pkg" update -f
 "$pkg" upgrade -U -y
 "$pkg" check -da
-test -x /usr/local/sbin/adamaniumctl
+test -x /usr/local/sbin/adamantiumctl
 test -x /usr/local/bin/python3
 """
 
@@ -127,7 +131,7 @@ def unmount(name, directory, dataset):
 @contextmanager
 def mounted(name, dataset):
     # Never recursively delete a mountpoint, even if an unmount fails.
-    directory = Path(tempfile.mkdtemp(prefix="adamanium-", dir="/var/run"))
+    directory = Path(tempfile.mkdtemp(prefix="adamantium-", dir="/var/run"))
     try:
         run(BECTL, "mount", name, str(directory))
         try:
@@ -158,7 +162,7 @@ def stage(name, state, root):
     target = guid(dataset)
     require(source != target, "the update target must be a clone")
     with mounted(name, dataset) as directory:
-        run("/usr/sbin/jail", "-c", f"path={directory}", "host.hostname=adamanium-update",
+        run("/usr/sbin/jail", "-c", f"path={directory}", "host.hostname=adamantium-update",
             "ip4=inherit", "ip6=inherit", "mount.devfs", "devfs_ruleset=4",
             "command=/bin/sh", "-c", UPGRADE, progress=True)
     current = status()
@@ -168,16 +172,33 @@ def stage(name, state, root):
             "boot environments changed during the update")
     # Publish only after every command and the unmount succeeded. Snapshots
     # or renamed/replaced BEs cannot reuse another target's receipt.
-    run(ZFS, "set", f"{RECEIPT}=1:{old}:{source}:{name}:{target}", dataset)
+    record = f"1:{old}:{source}:{name}:{target}"
+    run(ZFS, "set", f"{RECEIPT}={record}", f"{LEGACY_RECEIPT}={record}", dataset)
+
+
+def update_receipt(dataset):
+    """Read a local receipt, including environments staged by the old CLI."""
+    records = {}
+    output = run(ZFS, "get", "-H", "-o", "property,value,source",
+                 f"{RECEIPT},{LEGACY_RECEIPT}", dataset)
+    for line in output.splitlines():
+        prop, value, origin = line.split("\t")
+        require(prop in (RECEIPT, LEGACY_RECEIPT) and prop not in records,
+                "unexpected update receipt")
+        records[prop] = value if origin == "local" else None
+    require(set(records) == {RECEIPT, LEGACY_RECEIPT}, "incomplete update receipt listing")
+    current, previous = records[RECEIPT], records[LEGACY_RECEIPT]
+    require(current or previous, "no completed update on this boot environment")
+    require(current is None or previous is None or current == previous,
+            "conflicting update receipts")
+    return current if current is not None else previous
 
 
 def transition(action, name, state, root):
     parent = root.rsplit("/", 1)[0]
     dataset = f"{parent}/{name}"
     require(name in state["entries"], "unknown boot environment")
-    receipt = run(ZFS, "get", "-H", "-o", "value,source", RECEIPT, dataset).strip().split("\t")
-    require(len(receipt) == 2 and receipt[1] == "local", "no completed update on this boot environment")
-    version, old, source, staged, target = receipt[0].split(":")
+    version, old, source, staged, target = update_receipt(dataset).split(":")
     require(version == "1" and staged == name and NAME.fullmatch(old) and old != name and
             old in state["entries"] and guid(f"{parent}/{old}") == source and guid(dataset) == target,
             "the update or recovery environment has changed")
@@ -207,7 +228,7 @@ def update(action, name=None):
     if action == "status":
         return status()
     require(name and NAME.fullmatch(name), "invalid boot environment name")
-    with os.fdopen(os.open("/var/run/adamanium-update.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW,
+    with os.fdopen(os.open(UPDATE_LOCK, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW,
                            0o600), "r+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         state = status()

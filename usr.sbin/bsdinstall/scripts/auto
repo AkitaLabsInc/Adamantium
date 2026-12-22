@@ -211,14 +211,14 @@ if [ -z "${BSDINSTALL_DESKTOP_PROFILE:-}" ] && [ -z "$BSDINSTALL_SKIP_FINALCONFI
 		set --
 		if [ -r /usr/share/bsdinstall/desktop/vm-bhyve-source.tar.gz ] ||
 		    [ -n "${BSDINSTALL_VM_BHYVE_SOURCE:-}" ]; then
-			set -- core "Adamanium Core, headless bhyve, vm-bhyve and sudo"
+			set -- core "Adamantium Core, headless bhyve, vm-bhyve and sudo"
 		fi
 		exec 5>&1
 		BSDINSTALL_DESKTOP_PROFILE=$(bsddialog --backtitle "$OSNAME Installer" \
 		    --title "System Profile" --default-item desktop --menu \
 		    "$profile_description" 0 0 0 \
-		    desktop "Plasma desktop, sudo, audio, applications, VM tools" \
-		    desktop-lts "Plasma LTS desktop, sudo, audio, applications, VM tools" \
+		    desktop "Adamantium Workstation, Plasma, audio, VM tools" \
+		    desktop-lts "Adamantium Workstation, Plasma LTS, audio, VM tools" \
 		    "$@" \
 		    base "Base system" 2>&1 1>&5) || BSDINSTALL_DESKTOP_PROFILE=base
 		exec 5>&-
@@ -526,7 +526,7 @@ trap error SIGINT	# SIGINT is bad again
 bsdinstall config  || error "Failed to save config"
 
 if [ "$BSDINSTALL_DESKTOP_PROFILE" = core ]; then
-	bsdinstall desktop core || error "Adamanium Core setup failed"
+	bsdinstall desktop core || error "Adamantium Core setup failed"
 elif [ "$BSDINSTALL_DESKTOP_PROFILE" = desktop ]; then
 	choose_graphics=no
 	if [ -z "${BSDINSTALL_DESKTOP_GRAPHICS:-}" ] && [ -z "$BSDINSTALL_SKIP_FINALCONFIG" ]; then

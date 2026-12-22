@@ -1,8 +1,10 @@
-# Adamanium product direction
+# Adamantium product direction
 
-**Draft for the FreeBSD workstation fork.** The first milestone is a
-workstation where someone can start a CachyOS guest from Plasma, play on
-a dedicated GPU and USB controller, and return to a responsive desktop.
+Adamantium's first release milestone is a recoverable, headless bhyve
+host, with a polished Workstation edition on the same management and
+storage foundation. The Workstation milestone lets someone start a
+CachyOS guest from Plasma, play on a dedicated GPU and USB controller,
+and return to a responsive desktop.
 The host must retain a display, input, network access and a recovery path
 through a guest crash. Gaming, Steam, Proton and the NVIDIA guest driver
 run in CachyOS.
@@ -11,12 +13,17 @@ The [release record](tools/regression/bsdinstall/VALIDATION.md) describes
 what has passed. The [engineering checklist](usr.sbin/bsdinstall/desktop/TODO.md)
 tracks outstanding work. R11 remains an isolated test image.
 
+The [engineering roadmap reconciliation](tools/adamantium/ROADMAP.md)
+identifies the 56 phase tasks and the evidence available in this tree.
+The [identity record](tools/adamantium/NAMING.md) covers the corrected
+name, artwork, installed commands and compatibility with earlier tests.
+
 ## Installation profiles
 
 | Profile | Intended installation | First acceptance test |
 | --- | --- | --- |
-| **Workstation** | FreeBSD, ZFS, bhyve, jails, Plasma 6 and the companion VM manager. Prefer Wayland on qualified graphics hardware. Keep the LTS X11 fallback for the generic framebuffer. | Install offline, sign in twice, authorize a VM action, run a guest under load and recover from guest failure without losing host access. |
 | **Core** | The headless installer uses the manager's `install-core` target and the same CLI, VM configuration and workload policy as Workstation. | Boot without a display, import a Workstation guest definition, start it from a console, recover it and measure idle memory and startup time. |
+| **Workstation** | FreeBSD, ZFS, bhyve, jails, Plasma 6 and the companion VM manager. Prefer Wayland on qualified graphics hardware. Keep the LTS X11 fallback for the generic framebuffer. | Install offline, sign in twice, authorize a VM action, run a guest under load and recover from guest failure without losing host access. |
 | **Edge** | Minimal, board-specific selection of drivers, services, jails and optional virtualization. | Name a reference board and its storage and network devices. Test power loss, unattended boot and recovery before adding another platform. |
 
 The source installer offers **Base**, **Desktop** and **Plasma LTS**, plus
@@ -29,8 +36,8 @@ from runtime workspaces such as Gaming and Development.
 
 | Area | Implemented | Next verification |
 | --- | --- | --- |
-| Placement | [Adamanium Control](usr.sbin/bsdinstall/desktop/README.md#adamanium-control) plans around physical cores, IRQ masks, cache groups, NUMA memory, PCI locality and ARC headroom. The launch broker checks optional cache, IRQ and device constraints. | Compare the applied guest and I/O affinities under load on physical hardware. |
-| Management | Plasma and `adamaniumctl` share local commands. The CLI delegates VM actions and workspace planning to vm-bhyve. | Test the installed Plasma page with real Polkit prompts. Keep browser access deferred until the remote authorization and audit design is reviewed. |
+| Placement | [Adamantium Control](usr.sbin/bsdinstall/desktop/README.md#adamantium-control) plans around physical cores, IRQ masks, cache groups, NUMA memory, PCI locality and ARC headroom. The launch broker checks optional cache, IRQ and device constraints. | Compare the applied guest and I/O affinities under load on physical hardware. |
+| Management | Plasma and `adamantiumctl` share local commands. The CLI delegates VM actions and workspace planning to vm-bhyve. | Test the installed Plasma page with real Polkit prompts. Keep browser access deferred until the remote authorization and audit design is reviewed. |
 | Qualification | The [Workstation matrix](share/examples/bhyve/README.profile) links Wi-Fi delivery and guest recovery evidence to the same installation and kernel build. | Complete the physical test runs, including the 100 CachyOS GPU and USB cycles and native latency comparisons. |
 | Updates | [Transactional Ports updates](usr.sbin/bsdinstall/desktop/README.md#transactional-ports-updates) use an inactive ZFS clone, a temporary jail and an explicit one-boot trial. | Exercise driver updates and independent guest disk restore on target hardware. |
 | Core | The [installer regression](tools/regression/bsdinstall/README.md#headless-core-and-zfs-recovery) runs offline on an isolated KVM disk. | Repeat on rebuilt media without the development overlay, then on a spare physical host. |
@@ -53,13 +60,13 @@ placements improve tail latency on each machine.
 
 ## Next engineering and validation work
 
-1. **Qualify Workstation media.** Replace the affected NVIDIA host module
-   and portal packages in a signed repository. Rebuild and verify the ISO,
-   repeat the clean install and test rapid logout. Qualify physical USB
-   boot separately from QEMU's CPU-affinity workaround. Test Wi-Fi,
-   Bluetooth audio and suspend on the reference workstation.
+1. **Qualify Core media on the selected release line.** Review the source
+   inventory, lock the upstream and Ports inputs, rebuild and verify the
+   image, then repeat installation and recovery. Workstation qualification
+   also needs the corrected NVIDIA host module and portal packages, rapid
+   logout tests, physical USB boot, Wi-Fi, Bluetooth audio and suspend.
 2. **Verify placement under load.** Compare the [vm-bhyve planner](https://github.com/sh4un-dot-com/vm-bhyve)
-   and [host preview](usr.sbin/bsdinstall/desktop/README.md#adamanium-control)
+   and [host preview](usr.sbin/bsdinstall/desktop/README.md#adamantium-control)
    with the actual vCPU and I/O worker masks, IRQ distribution, NUMA memory
    use and PCI owners. Exercise cancellation, launch failure and cleanup.
    A vCPU pin alone still permits host activity on that CPU.
@@ -75,7 +82,7 @@ placements improve tail latency on each machine.
    authorization and stale plans in Plasma. Define permissions, authentication,
    audit records and version compatibility before adding browser access.
 5. **Prove recovery with workstation packages.** Repeat the [Core trial and
-   rollback](tools/regression/bsdinstall/VALIDATION.md#core-and-adamanium-control-on-december-22)
+   rollback](tools/regression/bsdinstall/VALIDATION.md#core-and-adamantium-control-on-december-22)
    with drivers and a graphical login. Test independent recovery of the
    base system and EFI partition. Restore a VM disk to a clone and verify
    its data. Record whether the guest was quiesced. A disk snapshot excludes
@@ -106,7 +113,7 @@ placements improve tail latency on each machine.
 
 ## How to judge progress
 
-The [performance targets](usr.sbin/bsdinstall/desktop/PERFORMANCE.md#proposed-adamanium-targets)
+The [performance targets](usr.sbin/bsdinstall/desktop/PERFORMANCE.md#proposed-adamantium-targets)
 are engineering goals. Publish results per hardware and software combination,
 including regressions. Compare native Linux on the same hardware with
 stock bhyve and this fork first. Add KVM/Proxmox, ESXi and Xen runs where

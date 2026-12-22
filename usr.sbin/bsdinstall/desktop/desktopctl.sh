@@ -269,7 +269,7 @@ updates|upgrade)
 	if [ "$1" = upgrade ]; then
 		fs=$(mount -p | awk '$2 == "/" { print $3 }')
 		case "$fs" in
-		zfs) exec /usr/local/sbin/adamaniumctl update stage ;;
+		zfs) exec /usr/local/sbin/adamantiumctl update stage ;;
 		ufs) ;;
 		*) fail 'cannot identify a supported root filesystem' ;;
 		esac

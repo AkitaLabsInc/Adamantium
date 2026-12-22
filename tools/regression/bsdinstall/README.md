@@ -235,6 +235,27 @@ disposable installation. It changes the test root password, packages
 and boot environments on the child. Keep the backing disk unchanged for
 the lifetime of the child. Record resumed runs separately from fresh ones.
 
+## Adamantium EFI theme
+
+On the completed disposable Core disk, create another copy-on-write
+child for loader tests. Keep its original installer log alongside the
+backing disk.
+
+```sh
+python3 -B tools/regression/bsdinstall/loader_theme.py \
+    /path/to/core-test/disk.qcow2 /path/to/new-theme-test
+```
+
+Use the same nested VMX options when needed on the Intel test host.
+The runner stages the current source theme after checking the target
+and changes the disposable root account's password. It checks the
+welcome menu, Space pause, boot options, return to the menu and escape
+to the loader prompt. It then selects the serial console and verifies
+normal login after the countdown. It checks login again with the theme
+disabled and after file-checked removal. Keep both video frames and all
+four serial logs. Repeat against the actual pinned Core release image
+for P1.02.
+
 ## Booting a Linux kernel under the installed bhyve
 
 On a host with nested virtualization, build the [Linux smoke

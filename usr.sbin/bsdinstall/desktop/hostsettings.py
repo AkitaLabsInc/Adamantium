@@ -24,7 +24,7 @@ from PyQt6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBox,
 
 CTL = "/usr/local/sbin/desktopctl"
 ADMIN = "/usr/local/libexec/freebsd-desktop/desktop-admin"
-CONTROL = "/usr/local/sbin/adamaniumctl"
+CONTROL = "/usr/local/sbin/adamantiumctl"
 PAGES = ("system", "network", "sound", "power", "control")
 WIFI_MODES = {"sae": "WPA3", "transition": "WPA2/WPA3", "psk": "WPA2",
               "enterprise": "WPA2/WPA3 Enterprise", "enterprise6": "6 GHz Enterprise",
@@ -153,7 +153,7 @@ class EnterpriseNetwork(QDialog):
 class Workstation(QMainWindow):
     def __init__(self, page="system", initial_refresh=True):
         super().__init__()
-        self.setWindowTitle("Workstation Settings")
+        self.setWindowTitle("Adamantium Workstation Settings")
         self.setWindowIcon(QIcon.fromTheme("preferences-system"))
         self.setMinimumSize(640, 480)
         self.resize(820, 650)
@@ -182,7 +182,7 @@ class Workstation(QMainWindow):
         layout = QVBoxLayout(root)
         layout.setContentsMargins(18, 14, 18, 12)
         header = QHBoxLayout()
-        title = label("Workstation")
+        title = label("Adamantium Workstation")
         font = title.font()
         font.setBold(True)
         font.setPointSize(font.pointSize() + 6)
@@ -197,7 +197,7 @@ class Workstation(QMainWindow):
             ("Network && Bluetooth", "network-wireless", self.network_page),
             ("Sound", "audio-volume-high", self.audio_page),
             ("Power && Storage", "preferences-system-power-management", self.power_page),
-            ("Adamanium Control", "computer", self.control_page),
+            ("Adamantium Control", "computer", self.control_page),
         ):
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
@@ -337,7 +337,7 @@ class Workstation(QMainWindow):
     def boot_action(self, action):
         name = self.boot_name.text().strip()
         if action == "stage" and (not name or name == self.settings.value("lastUpdateName")):
-            name = datetime.now(timezone.utc).strftime("adamanium-%Y%m%d-%H%M%S")
+            name = datetime.now(timezone.utc).strftime("adamantium-%Y%m%d-%H%M%S")
         if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}", name):
             QMessageBox.warning(self, "Boot environment", "Enter a valid boot environment name.")
             return

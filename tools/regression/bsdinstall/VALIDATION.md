@@ -118,7 +118,7 @@ These changes are in the source checkout. They do not modify the R11 ISO.
   module and frontend used in the successful experiments are absent
   from the signed R11 packages.
 
-## Core and Adamanium Control on December 22
+## Core and Adamantium Control on December 22
 
 The [Core regression](README.md#headless-core-and-zfs-recovery) installed
 offline to an empty 48 GiB ZFS disk under QEMU/KVM. It used the R11
@@ -146,6 +146,45 @@ on a copy-on-write child using `--installed-disk`.
   physical evidence. The Plasma controls ran offscreen. Installed Plasma
   authorization, real workstation updates and the physical matrix remain
   open. Repeat the Core test on rebuilt media without `--source-overlay`.
+
+## Adamantium identity and P0.01
+
+The [source inventory and 56-task reconciliation](../../adamantium/ROADMAP.md)
+uses development commit `37ab2a8195d324a99e8feb8831129d4251417ed6`
+as its pre-rename baseline. The product name, CLI, installer, Plasma
+and artwork now use Adamantium. Prior command names and persisted ZFS
+references have explicit compatibility handling.
+
+- Regenerated both logo and loader ZIPs from the corrected source.
+  All internal and top-level SHA-256 checks matched. A repeat generation
+  with the same host tools produced identical files. Inspected the
+  ten-letter vector wordmark and 80×25 welcome and options frames.
+- Ran the loader harness against the local releng/15.2 Lua modules
+  at `188a89823921121b43c933fdee8060a1775d8dab` with a host Lua 5.4.8
+  built from that revision, and against the current development
+  modules with the system Lua 5.5.1 interpreter. Fresh install, exact
+  old hook upgrade, repeated install, custom-hook rejection, linked-hook
+  rejection and removal passed on disposable directories.
+- Passed 14 inventory/artwork tests, 136 desktop tests, 47 installer
+  tests and the companion vm-bhyve test suite.
+- Repeated a full offline Core installation using the R11 ISO and
+  current development overlay. Both CLI names addressed the same
+  executable. ZFS published matching old and new receipt properties.
+  After removing the new local property in the test environment, the
+  prior property still selected the validated trial. All five
+  confirmation/fallback/rollback boots passed with fixture versions
+  2, 1, 2, 2, 1, respectively.
+- Ran the [actual EFI regression](README.md#adamantium-efi-theme)
+  on a copy-on-write child of that installed Core disk. The welcome
+  and boot-options video frames contained the complete corrected
+  banner. Space, boot options, Backspace, loader escape and a serial-only
+  three-second timeout were exercised. The installed host reached
+  authenticated multi-user login. Disabling the theme and then removing
+  the matching files restored the native FreeBSD display and login.
+
+These checks use development source and R11's FreeBSD kernel. The
+selected release-base build, physical host qualification, full guest
+matrix and independent P0.01 review remain open.
 
 ## Before wider testing
 

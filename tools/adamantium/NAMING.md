@@ -1,0 +1,31 @@
+# Distribution identity
+
+The operator confirmed **Adamantium**, wordmark **ADAMANTIUM** and the
+product prefix `adamantium`. [identity.json](identity.json) records the
+product names. The earlier PDF and prototype archives used the previous
+spelling. Keep the original attachments and historical test records as
+source evidence.
+
+| Surface | Treatment | Verification or migration |
+| --- | --- | --- |
+| Installer and Plasma | Adamantium Core, Adamantium Workstation and Adamantium Control. The profile values `core`, `desktop` and `desktop-lts` continue to work. | Existing profile installation paths and GUI tests. |
+| Control CLI | `adamantiumctl` and `adamantium.py`. | The installer points `adamaniumctl` at the canonical executable. The Core regression calls both and checks that they address one file. |
+| Plasma launcher | `freebsd-adamantium.desktop`. | If the previous desktop file exists, update it with the new label and hide its duplicate menu entry while retaining the original pinned ID. |
+| ZFS recovery | New stages publish `org.adamantium:update` and the previous property with the same dataset-bound receipt. | The reader accepts a local legacy record and rejects conflicts or inherited receipts. Retain `/var/run/adamanium-update.lock` to serialize both CLI versions. Existing BE names, datasets and GUIDs stay valid. |
+| Loader | `adamantium.lua` and the `adamantium_theme`, `adamantium_palette` and `adamantium_frame` keys. | The reader falls back to old settings if the new keys are absent. The helper migrates an exact old hook and preserves custom hooks. The native drawer remains accessible. |
+| Artwork and guides | Corrected filenames, outlined wordmarks, terminal banners, archive entries, installer text and docs. | Check the two internal manifests, top-level hashes, rendered previews and the 80×25 cell layout. |
+| FreeBSD identity | Existing upstream names, `uname`, `kern.ostype`, `__FreeBSD_version`, compiler targets, package ABI, package origins, repository trust and upstream licence notices. | Keep these compatibility interfaces and legal references. The machine ID and separate product version remain decisions for P0.03/P0.04. |
+| VM and host state | Keep vm-bhyve guest names, existing ZFS datasets, configuration paths, Polkit IDs, certificates, MAC addresses, UEFI state and stored keys. | A product rename must not require recreating guest state. Qualify upgrades against existing installations. |
+| Historical evidence | Earlier revision names, logs, archive digests and links to original sources. | Preserve the original evidence hash and describe the new qualification separately. |
+
+The logo sources intentionally include the predecessor's exact hook and
+setting names. The host regression uses the prior CLI and update property
+to exercise compatibility. These are the retained old-spelling references
+in current executable code.
+
+To reverse the source change, restore the earlier product commit and its
+matching host tools or use the previous boot environment. Existing update
+records remain readable by both versions. To reverse theme staging, use
+the packaged removal command or restore the saved hook and matching
+module. The installed machine identity and storage references retain
+their upstream compatibility contracts.

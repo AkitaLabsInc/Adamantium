@@ -390,7 +390,7 @@ class DesktopAuthorization(unittest.TestCase):
         gui = load("hostsettings", "hostsettings.py")
         app = QApplication.instance() or QApplication([])
         window = gui.Workstation("control", initial_refresh=False)
-        self.assertEqual(window.tabs.tabText(window.tabs.currentIndex()), "Adamanium Control")
+        self.assertEqual(window.tabs.tabText(window.tabs.currentIndex()), "Adamantium Control")
         with patch.object(window, "privileged") as auth:
             window.preview()
             auth.assert_called_with("control", "plan", "--cores", "2", "--memory-mib", "2048")
@@ -420,7 +420,7 @@ class DesktopAuthorization(unittest.TestCase):
                 window.boot_name.clear()
                 window.boot_action("stage")
                 name = window.boot_name.text()
-                self.assertRegex(name, r"^adamanium-\d{8}-\d{6}$")
+                self.assertRegex(name, r"^adamantium-\d{8}-\d{6}$")
                 settings.setValue.assert_called_once_with("lastUpdateName", name)
                 window.boot_action("trial")
                 self.assertEqual(launch.call_args.args[-2:], ("trial", name))

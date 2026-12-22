@@ -177,7 +177,7 @@ Terminal=false
 
 
 @contextmanager
-def machine(args, disk, install=False):
+def machine(args, disk, install=False, boot_handler=None):
     out = args.output
     stage = "installer" if install else "installed"
     firmware = out / (stage + ".fd")
@@ -204,7 +204,10 @@ def machine(args, disk, install=False):
                            stderr=subprocess.STDOUT, bufsize=0) as process):
         try:
             console = Console(process, selector, log)
-            console.boot(install)
+            if boot_handler is None:
+                console.boot(install)
+            else:
+                boot_handler(console)
             yield console
             console.send("sync; halt -p" if install else "sync; shutdown -p now")
             if console.wait_for_exit(90):

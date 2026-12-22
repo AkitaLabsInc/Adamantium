@@ -23,10 +23,25 @@ and [measurement protocol](PERFORMANCE.md#measurement-protocol) when
 reporting results. Record the exact builds, device identities, setup and
 failure logs.
 
-## Adamanium milestones
+## Adamantium milestones
 
-The [proposed roadmap](../../../ADAMANIUM.md) keeps the Workstation
-release checks first. These items track the shared platform work.
+The [roadmap](../../../ADAMANTIUM.md) and the
+[56-task phase reconciliation](../../../tools/adamantium/ROADMAP.md)
+prioritize a recoverable Core release and separately qualify Workstation.
+These items track the shared platform work.
+
+- [x] Correct the product spelling throughout the artwork, boot theme,
+  CLI, installer and desktop. Verify the generated archive checksums.
+- [x] Produce the reusable P0.01 source and build inventory and exercise
+  it on a real checkout and fixtures. Retain review and release gates
+  in the phase reconciliation.
+- [ ] Independently review P0.01 and record a supported release pin
+  with the exact Ports, firmware and module inputs (P0.02).
+- [x] On a disposable R11/Core child, stage the corrected Lua theme,
+  exercise its video and serial menus, wait for autoboot, verify normal
+  login, then disable and remove the theme and verify login again.
+- [ ] Stage and remove the corrected Lua theme on rebuilt media.
+  Verify its real video and serial menus through login (P1.02).
 
 - [x] Check the current source against the proposed queue work. This fork
   already implements opt-in multiqueue for network and block devices.
@@ -37,7 +52,7 @@ release checks first. These items track the shared platform work.
   Measure tail latency with idle and busy siblings, then add desktop,
   storage, backup and network contention using the [same schedule](PERFORMANCE.md#periodic-wake-up-delay).
 - [x] Add hardware inventory and placement previews to
-  [Adamanium Control](README.md#adamanium-control). Check whole cores,
+  [Adamantium Control](README.md#adamantium-control). Check whole cores,
   shared caches, local memory, ARC headroom, IRQ masks and PCI ownership.
   Recheck optional cache, PCI and IRQ constraints during managed admission.
 - [ ] Compare the actual vm-bhyve and I/O thread masks, IRQ delivery and
@@ -57,7 +72,7 @@ release checks first. These items track the shared platform work.
 - [x] Stage a signed test package in an inactive ZFS boot environment.
   Reject a failed clone, cancel a pending trial, verify automatic fallback
   after an unconfirmed boot, confirm a second trial and roll back on a
-  [KVM disk](../../../tools/regression/bsdinstall/VALIDATION.md#core-and-adamanium-control-on-december-22).
+  [KVM disk](../../../tools/regression/bsdinstall/VALIDATION.md#core-and-adamantium-control-on-december-22).
 - [ ] Qualify the update path with actual workstation packages and
   kernel modules. Add a separately verified base system upgrade path.
 - [x] Require secure Wi-Fi delivery, matching FreeBSD host evidence, an

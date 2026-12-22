@@ -24,7 +24,8 @@ export BSDINSTALL_DESKTOP_PROFILE=core
 set -eu
 sysrc hostname=core-profile-test
 sysrc dumpdev=NO
-test -x /usr/local/sbin/adamaniumctl
+test -x /usr/local/sbin/adamantiumctl
+test /usr/local/sbin/adamaniumctl -ef /usr/local/sbin/adamantiumctl
 test -x /usr/local/sbin/desktopctl
 test -x /usr/local/sbin/vm
 test ! -e /usr/local/bin/vm-bhyve-plasma
@@ -119,16 +120,16 @@ EOF
 cat >/etc/bhyve/workloads.json <<'EOF'
 {"host_mib":1024,"desktop_cpus":[0],"io_cpus":{"foreground":[3]},"domains":{"0":1024},"guests":{"core":{"memory_mib":768,"cpus":[1,2],"io":"foreground","domain":0,"cache_level":3,"pci":[]}},"jails":{}}
 EOF
-adamaniumctl --json plan --guest core
+adamantiumctl --json plan --guest core
 desktopctl vm-check core
 vmprofile run /etc/bhyve/core.profile
 test ! -e /dev/vmm/core
 test ! -e /var/run/bhyve-profile/guests/core/active
 ifconfig tap0 destroy
-adamaniumctl plan --guest core
+adamantiumctl plan --guest core
 """
 
-ASSETS = ("setup.sh", "adamanium.py", "beupdate.py", "hostbroker.py", "vmpressure.py",
+ASSETS = ("setup.sh", "adamantium.py", "beupdate.py", "hostbroker.py", "vmpressure.py",
           "desktopctl.sh", "vmagent.py", "vmsleep.py", "hoststate.py", "monitor.py",
           "desktop-sleep.sh", "desktop-pressure.sh", "wifi-profiles.sh")
 SCRIPTS = ("script", "desktop", "auto", "config")
@@ -188,23 +189,32 @@ def check_core(args, c, password):
               'test "$(sysrc -n vm_dir)" = zfs:zroot/vm-bhyve && test "$(sysrc -n vm_enable)" = YES && '
               'test -z "$(find /var/tmp -name desktop-ports.\\*)" && visudo -c && kldstat -q -n vmm.ko')
     c.command("pkg query '%n' >/tmp/packages && cat /tmp/packages && "
-              "! grep -E '^(qt6-|plasma|sddm|xorg)' /tmp/packages && vm init && adamaniumctl --json vm list")
-    c.command("adamaniumctl --json inventory && adamaniumctl plan --cores 2 --memory-mib 768")
+              "! grep -E '^(qt6-|plasma|sddm|xorg)' /tmp/packages && vm init && adamantiumctl --json vm list")
+    c.command("test /usr/local/sbin/adamaniumctl -ef /usr/local/sbin/adamantiumctl && "
+              "adamaniumctl --json vm list && adamantiumctl --json inventory && "
+              "adamantiumctl plan --cores 2 --memory-mib 768")
     c.command("! vmaccept workstation --interface wlan0 --peer 192.0.2.1 --output /tmp/workstation.json && "
               "grep '\"host_environment\": \"kvm\"' /tmp/workstation.json && "
-              "! adamaniumctl qualify --manifest /usr/share/examples/bhyve/acceptance.json >/tmp/report && "
+              "! adamantiumctl qualify --manifest /usr/share/examples/bhyve/acceptance.json >/tmp/report && "
               "grep 'Wi-Fi and host  pending' /tmp/report")
     if args.linux_image:
         c.command("sh /mnt/guest.sh", 300)
     # The update jail cannot reach a package server. No failed clone may be booted.
-    c.command("! adamaniumctl update stage failed >/tmp/failed.log 2>&1 && "
+    c.command("! adamantiumctl update stage failed >/tmp/failed.log 2>&1 && "
               "tail -20 /tmp/failed.log && grep -i 'Error updating repositories' /tmp/failed.log && "
-              "! adamaniumctl update trial failed && test \"$(zfs get -H -o value mounted zroot/ROOT/failed)\" = no")
-    c.command("sh /mnt/fixture.sh && adamaniumctl update stage candidate && "
+              "! adamantiumctl update trial failed && test \"$(zfs get -H -o value mounted zroot/ROOT/failed)\" = no")
+    c.command("sh /mnt/fixture.sh && adamantiumctl update stage candidate && "
               "test \"$(cat /usr/local/share/core-fixture/version)\" = 1 && "
-              "! adamaniumctl update confirm candidate && adamaniumctl update trial candidate", 240)
-    c.command("adamaniumctl update rollback candidate && adamaniumctl --json update status "
-              "| grep '\"trial\": null' && adamaniumctl update trial candidate")
+              "! adamantiumctl update confirm candidate && adamantiumctl update trial candidate", 240)
+    c.command("adamantiumctl update rollback candidate && adamantiumctl --json update status "
+              "| grep '\"trial\": null' && adamantiumctl update trial candidate")
+    # Exercise the read-compatible property on a disposable signed update.
+    # Both tool versions understand the property written for the predecessor.
+    c.command('test "$(zfs get -H -o value org.adamantium:update zroot/ROOT/candidate)" = '
+              '"$(zfs get -H -o value org.adamanium:update zroot/ROOT/candidate)" && '
+              "adamantiumctl update rollback candidate && "
+              "zfs inherit org.adamantium:update zroot/ROOT/candidate && "
+              "adamaniumctl update trial candidate")
 
 
 def main():
@@ -231,7 +241,8 @@ def main():
         original = args.installed_disk.resolve(strict=True)
         log = original.with_name("installer.log")
         check_console(log)
-        if not original.is_file() or b"Adamanium Core installed." not in log.read_bytes():
+        markers = (b"Adamantium Core installed.", b"Adamanium Core installed.")
+        if not original.is_file() or not any(marker in log.read_bytes() for marker in markers):
             parser.error("expected a completed Core test installation and its installer.log")
         subprocess.run(["qemu-img", "check", "-f", "qcow2", original], check=True)
         subprocess.run(["qemu-img", "create", "-f", "qcow2", "-F", "qcow2",
@@ -257,7 +268,7 @@ def main():
             c.command("mount -uw / && zfs mount -a && /etc/rc.d/ldconfig start && "
                       f'test "$(cat /usr/local/share/core-fixture/version)" = {version} && '
                       f"pkg info -e core-fixture-{version} && /usr/local/sbin/vm list && "
-                      f"/usr/local/sbin/adamaniumctl update {action}")
+                      f"/usr/local/sbin/adamantiumctl update {action}")
         log.rename(args.output / (phase + ".log"))
         print(f"Core {phase} verified with fixture {version}", flush=True)
 

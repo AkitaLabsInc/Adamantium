@@ -805,8 +805,8 @@ files. They always request the Workstation checks, including 100,000
 one-millisecond wake-up deadlines, guest p99 below 50 microseconds,
 p99.99 below 100 microseconds and no missed periods.
 
-    adamaniumctl qualify --manifest acceptance.json
-    adamaniumctl --json qualify --manifest acceptance.json > matrix.json
+    adamantiumctl qualify --manifest acceptance.json
+    adamantiumctl --json qualify --manifest acceptance.json > matrix.json
 
 On the installed FreeBSD host, execute the missing configured cycles using
 the managed profiles. The explicit crash flag authorizes abrupt poweroff and

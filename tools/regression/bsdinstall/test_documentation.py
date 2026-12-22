@@ -10,8 +10,9 @@ from urllib.parse import unquote, urlsplit
 
 
 ROOT = Path(__file__).resolve().parents[3]
-GUIDES = [ROOT / "README.md", ROOT / "ADAMANIUM.md", ROOT / "share/examples/bhyve/README.profile"]
+GUIDES = [ROOT / "README.md", ROOT / "ADAMANTIUM.md", ROOT / "share/examples/bhyve/README.profile"]
 for directory in ("usr.sbin/bsdinstall/desktop", "tools/regression/bsdinstall",
+                  "tools/adamantium", "logos", "logos/loader",
                   "tools/tools/nvidia-witness",
                   "tools/regression/vmm/linux-smoke"):
     GUIDES.extend(sorted((ROOT / directory).glob("*.md")))

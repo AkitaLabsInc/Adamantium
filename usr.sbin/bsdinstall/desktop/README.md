@@ -14,7 +14,7 @@ source distribution for links to the build and test tools.
 
 | Goal | Guide |
 | --- | --- |
-| Manage Workstation and Core | [Headless installation](#headless-core) · [Adamanium Control](#adamanium-control) · [ZFS package updates](#transactional-ports-updates) |
+| Manage Workstation and Core | [Headless installation](#headless-core) · [Adamantium Control](#adamantium-control) · [ZFS package updates](#transactional-ports-updates) |
 | Install and verify the machine | [Media](#workstation-test-installation-media) · [First boot](#first-boot) · [Audio and updates](#audio-graphics-and-updates) |
 | Run a guest | [Profiles](#native-and-virtual-desktops) · [VM Center](#vm-center-and-guest-display) · [Monitor switching](#switching-a-physical-monitor) |
 | Plan capacity | [Admission](#shared-workload-admission) · [Memory management](#automatic-guest-memory-management) · [Performance](PERFORMANCE.md) |
@@ -28,7 +28,7 @@ source distribution for links to the build and test tools.
    confirming a layout. Use a blank virtual disk for the first test.
 2. Boot the medium and choose **Install**. On amd64 and aarch64, the
    interactive installer offers **Desktop**, **Plasma LTS** and **Base**.
-   New builds with the manager sources also offer **Adamanium Core**.
+   New builds with the manager sources also offer **Adamantium Core**.
    The full amd64 image includes both desktop package sets. Other images
    may require network access. Choose LTS for X11 on a generic framebuffer.
 3. Choose a disk layout. For ZFS, use a pool name distinct from existing
@@ -67,23 +67,27 @@ and services in place. At first boot, sign in locally as an administrator.
 sysrc vm_dir vm_enable
 sudo vm init
 sudo vm doctor
-sudo adamaniumctl vm list
+sudo adamantiumctl vm list
 ```
 
-### Adamanium Control
+### Adamantium Control
 
-Open **Adamanium Control** from Plasma or run
+Open **Adamantium Control** from Plasma or run
 `desktop-settings --page control`. The page links to the existing manager
 and uses the same local commands as Core. Inventory, preview and boot
 status use a fixed list of Polkit operations. Boot changes open a terminal
 for sudo. No browser listener or remote administration service is enabled.
 
+The previous command name remains a compatibility alias to the same
+installed executable. Existing boot environment names and update
+receipts remain usable. See the [identity and migration record](../../../tools/adamantium/NAMING.md).
+
 ```sh
-sudo adamaniumctl inventory
-sudo adamaniumctl --json inventory > host.json
-sudo adamaniumctl plan --cores 4 --memory-mib 8192 --reserve-mib 4096
-sudo adamaniumctl vm plan gaming
-sudo adamaniumctl --json vm list
+sudo adamantiumctl inventory
+sudo adamantiumctl --json inventory > host.json
+sudo adamantiumctl plan --cores 4 --memory-mib 8192 --reserve-mib 4096
+sudo adamantiumctl vm plan gaming
+sudo adamantiumctl --json vm list
 ```
 
 The idle-host planner keeps the first available physical core for FreeBSD
@@ -103,12 +107,12 @@ to cache capacity. Check IOMMU isolation, multifunction devices, host
 display and input access and reset behavior independently.
 
 With [workload admission](#shared-workload-admission) enabled, use
-`sudo adamaniumctl plan --guest cachyos` for the named budget.
-`adamaniumctl vm plan gaming` asks the companion manager to preview the
-named workspace. `sudo adamaniumctl vm start cachyos` and
-`sudo adamaniumctl vm stop cachyos` delegate to the installed manager.
+`sudo adamantiumctl plan --guest cachyos` for the named budget.
+`adamantiumctl vm plan gaming` asks the companion manager to preview the
+named workspace. `sudo adamantiumctl vm start cachyos` and
+`sudo adamantiumctl vm stop cachyos` delegate to the installed manager.
 Use `--json` before `inventory`, `plan`, `vm list`, `vm plan` or `update status`
-for a version 1 report. Run `adamaniumctl qualify --manifest acceptance.json`
+for a version 1 report. Run `adamantiumctl qualify --manifest acceptance.json`
 to evaluate the [physical test evidence](../../../share/examples/bhyve/README.profile).
 The evaluation reads existing reports and returns a nonzero exit status
 for pending or failed checks.
@@ -458,19 +462,19 @@ using the configured repositories inside a temporary jail on an inactive
 clone. The example uses a new name. Omitting it generates a UTC timestamp.
 
 ```sh
-sudo adamaniumctl update status
-sudo adamaniumctl update stage candidate
-sudo adamaniumctl update trial candidate
+sudo adamantiumctl update status
+sudo adamantiumctl update stage candidate
+sudo adamantiumctl update trial candidate
 ```
 
 Restart manually after stopping guests. **Trial lasts one boot.** Check
 login, networking, drivers, `sudo vm list` and guest access. From that
-trial run `sudo adamaniumctl update confirm candidate` only after those
+trial run `sudo adamantiumctl update confirm candidate` only after those
 checks pass. Restarting an unconfirmed trial returns to the old default.
 If the loader cannot reach the trial, use the boot environment menu to
 select the original root.
 
-`sudo adamaniumctl update rollback candidate` cancels a pending trial or
+`sudo adamantiumctl update rollback candidate` cancels a pending trial or
 selects the recorded original default when running the updated system.
 Restart manually to return. Rollback requires both original dataset GUIDs.
 No command destroys either environment. A failed staging operation can

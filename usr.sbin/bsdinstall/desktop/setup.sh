@@ -220,10 +220,12 @@ install_host_tools()
 	install -m 0555 "$assets/wifi-profiles.sh" "$localbase/libexec/freebsd-desktop/wifi-profiles"
 	install -m 0555 "$assets/desktop-sleep.sh" "$localbase/etc/rc.d/desktop_sleep"
 	install -m 0555 "$assets/desktop-pressure.sh" "$localbase/etc/rc.d/desktop_pressure"
-	for module in adamanium beupdate; do
+	for module in adamantium beupdate; do
 		install -m 0555 "$assets/$module.py" "$localbase/libexec/freebsd-desktop/$module.py"
 	done
-	ln -sf ../libexec/freebsd-desktop/adamanium.py "$localbase/sbin/adamaniumctl"
+	ln -sf ../libexec/freebsd-desktop/adamantium.py "$localbase/sbin/adamantiumctl"
+	# Preserve scripts using the previous command name with one backend.
+	ln -sf adamantiumctl "$localbase/sbin/adamaniumctl"
 	install -m 0555 "$assets/vmsleep.py" "$localbase/libexec/freebsd-desktop/vmsleep.py"
 	install -m 0555 "$assets/vmagent.py" "$localbase/libexec/freebsd-desktop/vmagent.py"
 	install -m 0555 "$assets/vmpressure.py" "$localbase/libexec/freebsd-desktop/vmpressure.py"
@@ -301,7 +303,7 @@ if [ "$graphics" = core ]; then
 	fi
 	install_host_tools
 	[ "$extra_failed" -eq 0 ] || fail 'Core installed with incomplete firmware'
-	echo "Adamanium Core installed. Use adamaniumctl inventory and vm list after boot."
+	echo "Adamantium Core installed. Use adamantiumctl inventory and vm list after boot."
 	exit 0
 fi
 
@@ -472,9 +474,18 @@ fi
 install -m 0444 "$assets/org.freebsd.desktop.policy" "$localbase/share/polkit-1/actions/org.freebsd.desktop.policy"
 install -m 0555 "$assets/session.sh" "$localbase/libexec/freebsd-desktop/session"
 install -m 0555 "$assets/desktop-graphics.sh" "$localbase/etc/rc.d/desktop_graphics"
-for entry in disks bluetooth gaming vmcenter updates communications host-settings adamanium; do
+for entry in disks bluetooth gaming vmcenter updates communications host-settings adamantium; do
 	install -m 0644 "$assets/$entry.desktop" "$localbase/share/applications/freebsd-$entry.desktop"
 done
+# Retain existing pinned launchers while presenting a single menu entry.
+legacy_entry="$localbase/share/applications/freebsd-adamanium.desktop"
+if [ -f "$legacy_entry" ]; then
+	legacy_tmp=$(mktemp "$localbase/share/applications/.adamantium.XXXXXX")
+	install -m 0644 "$assets/adamantium.desktop" "$legacy_tmp"
+	printf '\nNoDisplay=true\n' >> "$legacy_tmp"
+	# Replace the old entry itself, including a previous symlink.
+	mv -f "$legacy_tmp" "$legacy_entry"
+fi
 install -m 0644 "$assets/session.desktop" "$localbase/etc/xdg/autostart/freebsd-desktop.desktop"
 install -m 0644 "$assets/pulse.conf" "$localbase/etc/pulse/client.conf.d/90-desktop.conf"
 if [ ! -e "$localbase/etc/sddm.conf.d/90-desktop.conf" ]; then

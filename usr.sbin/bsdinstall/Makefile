@@ -38,7 +38,7 @@ DESKTOP=	desktop/setup.sh \
 		desktop/vmagent.py \
 		desktop/vmpressure.py \
 		desktop/hostbroker.py \
-		desktop/adamanium.py \
+		desktop/adamantium.py \
 		desktop/beupdate.py \
 		desktop/vmsleep.py \
 		desktop/hoststate.py \
@@ -55,7 +55,7 @@ DESKTOP=	desktop/setup.sh \
 		desktop/consolekit-power.sh \
 		desktop/org.freebsd.desktop.policy \
 		desktop/host-settings.desktop \
-		desktop/adamanium.desktop \
+		desktop/adamantium.desktop \
 		desktop/sudo-wheel.conf \
 		desktop/nvidia.conf \
 		desktop/wifi-loader.conf \

@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "name": "Adamantium",
+  "wordmark": "ADAMANTIUM",
+  "prefix": "adamantium",
+  "management": "Adamantium Control",
+  "cli": "adamantiumctl",
+  "theme_module": "adamantium.lua",
+  "profiles": {
+    "core": "Adamantium Core",
+    "desktop": "Adamantium Workstation",
+    "desktop-lts": "Adamantium Workstation (Plasma LTS)",
+    "edge": "Adamantium Edge"
+  },
+  "upstream": "FreeBSD",
+  "compatible_identifiers": {
+    "kernel_ostype": "FreeBSD",
+    "package_abi": "FreeBSD",
+    "previous_cli": "adamaniumctl",
+    "previous_launcher": "freebsd-adamanium.desktop",
+    "previous_loader_module": "adamanium.lua",
+    "previous_loader_settings": [
+      "adamanium_theme",
+      "adamanium_palette",
+      "adamanium_frame"
+    ],
+    "update_property": "org.adamantium:update",
+    "previous_update_property": "org.adamanium:update",
+    "update_lock": "/var/run/adamanium-update.lock"
+  }
+}

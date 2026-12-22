@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause
-"""Exercise Adamanium placement and the boot-environment state machine."""
+"""Exercise Adamantium placement and the boot-environment state machine."""
 
 from contextlib import nullcontext, redirect_stdout
 import io
@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import call, patch
 
-import adamanium as control
+import adamantium as control
 import beupdate as be
 
 
@@ -124,6 +124,12 @@ class BootEnvironment(unittest.TestCase):
         return be.boot_state(f"default\t{source}\t/\t800M\t2026-12-22 12:00\n"
                              f"test\t{target}\t-\t200K\t2026-12-22 13:00\n")
 
+    def receipts(self, current=True, legacy=True):
+        record = "1:default:42:test:99\tlocal"
+        missing = "-\t-"
+        return (f"{be.RECEIPT}\t{record if current else missing}\n"
+                f"{be.LEGACY_RECEIPT}\t{record if legacy else missing}\n")
+
     def test_root_protection(self):
         mounts = {"/": ("zroot/ROOT/default", "zfs"), "/var/vm": ("zroot/vm-bhyve", "zfs"),
                   "/boot/efi": ("/dev/gpt/efiboot0", "msdosfs")}
@@ -144,22 +150,31 @@ class BootEnvironment(unittest.TestCase):
             ("trial", "NR", "-", ("-t", "test")), ("confirm", "R", "N", ("test",)),
             ("rollback", "NR", "T", ("-T",)), ("rollback", "-", "NR", ("default",)),
         ):
-            run.side_effect = ["1:default:42:test:99\tlocal\n", "42", "99", ""]
+            run.side_effect = [self.receipts(), "42", "99", ""]
             be.transition(operation, "test", self.state(source, target), "zroot/ROOT/default")
             run.assert_called_with(be.BECTL, "activate", *options)
         for operation, source, target in (("confirm", "NR", "-"), ("trial", "NR", "T"),
                                           ("rollback", "NR", "-")):
-            run.side_effect = ["1:default:42:test:99\tlocal\n", "42", "99"]
+            run.side_effect = [self.receipts(), "42", "99"]
             with self.assertRaises(ValueError):
                 be.transition(operation, "test", self.state(source, target), "zroot/ROOT/default")
 
     @patch.object(be, "run")
     def test_receipt_and_replaced_dataset(self, run):
-        for values in (["-\t-\n"], ["1:default:42:test:99\tinherited from zroot"],
-                       ["1:default:42:test:99\tlocal", "42", "100"]):
+        conflicting = self.receipts().replace(f"{be.LEGACY_RECEIPT}\t1:default:42:test:99",
+                                              f"{be.LEGACY_RECEIPT}\t1:default:42:test:98")
+        for values in ([self.receipts(False, False)], [self.receipts().replace("local", "inherited from zroot")],
+                       [self.receipts(), "42", "100"], [conflicting]):
             run.side_effect = values
             with self.assertRaises(ValueError):
                 be.transition("trial", "test", self.state(), "zroot/ROOT/default")
+
+    @patch.object(be, "run")
+    def test_legacy_receipt_still_selects_original_environment(self, run):
+        for current, legacy in ((False, True), (True, False), (True, True)):
+            run.side_effect = [self.receipts(current, legacy), "42", "99", ""]
+            be.transition("trial", "test", self.state(), "zroot/ROOT/default")
+            run.assert_called_with(be.BECTL, "activate", "-t", "test")
 
     @patch.object(be, "mounted", return_value=nullcontext(Path("/tmp/clone")))
     @patch.object(be, "run")

@@ -18,9 +18,9 @@ input device through the guest, GPU, display and audio output.
 - Use the [measurement protocol](#measurement-protocol) and
   [guest acceptance criteria](#guest-acceptance) to qualify a machine.
 
-## Proposed Adamanium targets
+## Proposed Adamantium targets
 
-These are proposed goals for the [three profiles](../../../ADAMANIUM.md).
+These are proposed goals for the [three profiles](../../../ADAMANTIUM.md).
 They are unqualified until the workload runs on the intended hardware.
 Keep the platform, firmware, guest software, CPU count and test inputs
 fixed. Report each device path and load condition separately.

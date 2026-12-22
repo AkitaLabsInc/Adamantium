@@ -1,18 +1,25 @@
-# FreeBSD workstation and bhyve host
+# Adamantium
+
+Adamantium is a FreeBSD-derived bhyve host with a headless Core profile
+and an optional integrated Workstation desktop.
 
 Run Plasma, ZFS, jails and daily applications on FreeBSD. Use bhyve for
 guests that need their own kernel or hardware drivers. For gaming, run
 CachyOS, the NVIDIA driver, Steam and Proton **inside the Linux guest**.
 Keep a working display, keyboard and network connection on the host.
 
-The [Adamanium roadmap](ADAMANIUM.md) covers Workstation, headless
+The [Adamantium roadmap](ADAMANTIUM.md) covers Workstation, headless
 [Core](usr.sbin/bsdinstall/desktop/README.md#headless-core) and a future
-Edge profile. Current source includes [Adamanium Control](usr.sbin/bsdinstall/desktop/README.md#adamanium-control)
+Edge profile. Current source includes [Adamantium Control](usr.sbin/bsdinstall/desktop/README.md#adamantium-control)
 for host inventory, placement previews, guest management and staged
 ZFS package updates. These additions postdate R11. The
-[performance targets](usr.sbin/bsdinstall/desktop/PERFORMANCE.md#proposed-adamanium-targets)
+[performance targets](usr.sbin/bsdinstall/desktop/PERFORMANCE.md#proposed-adamantium-targets)
 define how to evaluate the design. The current development tree remains
 FreeBSD 16.0-CURRENT.
+
+The [engineering phase reconciliation](tools/adamantium/ROADMAP.md)
+tracks the proposed Core-first release gates against this checkout.
+The [logo and loader kits](logos/README.md) use the corrected product identity.
 
 **Testing status · December 22, 2026.** R11 is an amd64 test image for
 disposable machines. **Do not install R9 or the R10 draft.** R9 can erase

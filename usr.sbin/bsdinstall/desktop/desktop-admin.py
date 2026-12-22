@@ -8,7 +8,7 @@ import sys
 
 
 CTL = "/usr/local/sbin/desktopctl"
-CONTROL = "/usr/local/sbin/adamaniumctl"
+CONTROL = "/usr/local/sbin/adamantiumctl"
 INTERFACE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}")
 NODE = re.compile(r"ubt[0-9]+hci")
 PROVIDER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
