@@ -110,6 +110,46 @@ under guest pressure and complete its disk integrity checks and shutdown.
 `pressure.log` records the polling interval number, guest, guest available
 bytes, target bytes, actual bytes and cumulative resident bytes reclaimed.
 
+## Guest disks and console
+
+Use the installed workstation test disk and trusted Linux cloud images
+with cloud-init and systemd. The outer VM uses temporary disk snapshots
+and no external networking. Give each run a new output directory. Use
+the same CPU overrides and offline FreeBSD Python packages as above.
+
+```sh
+python3 -B tools/regression/bsdinstall/guest_storage.py \
+    /path/to/disk.qcow2 /path/to/debian.raw /path/to/new-storage-output \
+    --bhyve-uefi /path/to/BHYVE_UEFI.fd
+
+python3 -B tools/regression/bsdinstall/guest_console.py \
+    /path/to/disk.qcow2 /path/to/fedora.raw /path/to/new-console-output \
+    --bhyve-uefi /path/to/BHYVE_UEFI.fd \
+    --python-pkg indexinfo.pkg --python-pkg expat.pkg --python-pkg libffi.pkg \
+    --python-pkg mpdecimal.pkg --python-pkg readline.pkg --python-pkg gettext-runtime.pkg \
+    --python-pkg python312.pkg --python-pkg python3.pkg
+```
+
+The storage test needs e2fsprogs and fio in Linux. Use `--fio-dir DIR`
+to supply a self-contained directory containing the executable `fio` and
+its dependencies. Two 192 MiB scratch disks are identified by serial and
+size. The guest verifies random writes, unmounts, rebinds the block driver
+and checks queue counts and digests. FreeBSD then forces the guest off
+during a separate write workload. Boot two checks both filesystems and
+the synced control files. Only the guest loses power.
+
+Run the console test with both Debian and Fedora. It starts the guest's
+qemu-guest-agent service or uses a self-contained `qemu-ga` executable
+and its dependencies under `--agent-dir DIR` if the service is absent.
+It checks framebuffer reception before and after a truncated RFB greeting,
+socket permissions, guest identity, CPU count and both agent reboot and
+shutdown. Save `serial.log` and the exit status for each run.
+
+On disposable FreeBSD with Python 3 and `e2fsprogs-core` installed, run
+`sudo python3 -B tools/regression/bsdinstall/disk_manager.py` from a
+trusted checkout. It allocates its own 192 MiB memory disk and detaches
+it on completion. It accepts no physical disk argument.
+
 ## Repeating sleep and hibernation on the installed UEFI disk
 
 Use the GPT/UFS disk from the installer regression and matching amd64
@@ -135,6 +175,24 @@ python3 -B tools/regression/hibernate/s4/resume_test.py \
     --firmware "$code" --variables "$vars" --cycles 3 \
     --storage nvme --sector-size 4096 --log s4-nvme.log
 ```
+
+For a longer S3 run, build the test-only driver in
+`tools/regression/hibernate/s3/veto` using the matching kernel build
+directory (`KERNBUILDDIR`). Load it only in this disposable VM. Prepare
+a current Linux smoke image using `tools/regression/vmm/linux-smoke/make-image.sh`.
+
+```sh
+python3 -B tools/regression/hibernate/s3/resume_test.py \
+    --disk "$disk" --kernel "$disc/boot/kernel/kernel" \
+    --firmware "$code" --variables "$vars" --cycles 100 --smp 4 --nvme \
+    --network --veto /path/to/s3veto.ko --linux-image /path/to/linux-boot.raw \
+    --bhyve-uefi /path/to/BHYVE_UEFI.fd --log s3-100.log
+```
+
+Use `--cpu` as above for nested virtualization. The test checks rollback
+after a driver rejects suspend, then changes virtual link state and pings
+the restricted QEMU gateway after every wake. It launches bhyve after
+the last wake. Physical firmware and suspend-to-idle need separate tests.
 
 For the VirtIO hibernation test use `--storage virtio --sector-size 512`
 and a separate log. S3 verifies the test kernel boot path, checks that

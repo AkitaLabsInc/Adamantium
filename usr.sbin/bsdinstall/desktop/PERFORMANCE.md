@@ -163,6 +163,27 @@ The samples showed no swap-out, allocation stalls or OOM kills. Those
 counter responses have unit tests. Real host exhaustion, passthrough
 workloads and physical desktop responsiveness need separate measurements.
 
+### Storage recovery and console
+
+The [guest regressions](../../../tools/regression/bsdinstall/README.md#guest-disks-and-console)
+ran inside an installed four-vCPU FreeBSD VM on KVM. Debian 13 used
+two 192 MiB ext4 test disks. On each disk two concurrent fio jobs wrote
+8 MiB each at queue depth 8 with direct 64 KiB random writes and CRC32C
+verification. After unmounting and rebinding each block driver, the guest
+reported one legacy queue and two modern queues. All four file digests
+matched. FreeBSD then forced bhyve to power off during separate direct
+writes. Both journals replayed, read-only filesystem checks passed and all
+four durable files matched after reboot. This test covers guest failure
+while the host and its storage remain powered.
+
+The installed console client received 1024×768 frames in raw and compressed
+modes and reconnected after a partial client greeting. Both guest boots
+passed socket access checks. The client obtained the operating system and
+two vCPUs, requested a reboot and verified shutdown on the next boot.
+Fedora 45 used its packaged guest agent 11.1.2. Debian 13 used a supplied
+11.1.4 agent. These are functional checks. They do not measure display or
+input latency.
+
 ## Guest acceptance
 
 Run the matching workload and device inventory in CachyOS, Fedora, Debian

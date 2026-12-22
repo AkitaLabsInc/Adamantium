@@ -94,7 +94,7 @@ class Console:
         size = 1 if loader else 12
         for start in range(0, len(data), size):
             self.process.stdin.write(data[start:start + size])
-            time.sleep(0.035)
+            time.sleep(0.065 if loader else 0.035)
 
     def command(self, line, timeout=90):
         self.send(f'( {line} ); printf "\\n__STATUS__%s\\n" "$?"')
@@ -109,16 +109,23 @@ class Console:
         for line in ("set console=comconsole", "set bsdinstall.multicons_disable=YES"):
             self.send(line, loader=True)
             self.expect(rb"OK ")
-        self.send("boot" if install else "boot -s", loader=True)
+        # A busy OVMF serial console can lose a character. Only retry a
+        # rejected command after the loader explicitly returns to its prompt.
+        target = rb"Console type \[vt100\]:" if install else rb"Enter full pathname of shell"
+        for attempt in range(3):
+            self.send("boot" if install else "boot -s", loader=True)
+            if self.expect(target + rb"|unknown command[\r\n]+OK ", 180)[0].startswith(b"unknown"):
+                continue
+            break
+        else:
+            raise RuntimeError("Firmware repeatedly rejected the boot command")
         if install:
-            self.expect(rb"Console type \[vt100\]:", 180)
             self.send("xterm")
             self.expect(rb"Welcome to FreeBSD! Would you like to")
             self.expect(rb"ive System")
             self.process.stdin.write(b"\t\r")
             self.expect(rb"When finished, type 'exit' to return to the installer.")
         else:
-            self.expect(rb"Enter full pathname of shell", 180)
             self.send("")
         self.expect(rb"# ")
 
@@ -146,6 +153,8 @@ def check_system(c, roam_round_trips):
               "test -r /boot/firmware/iwlwifi-QuZ-a0-hr-b0-77.ucode")
     c.command(f"cd {assets} && test -f monitor.py && sh -n linuxbox-net.sh && sh -n desktopctl.sh "
               "&& grep -q restore_input disks.py && tar tf vm-bhyve-source.tar.gz | grep -x lib/vm-native")
+    c.command(f"cd {assets} && test -s linuxbox_exchange.py && grep -q linuxbox_exchange.py setup.sh "
+              "&& grep -q exchange_profiles vmcenter.py && grep -q copy_verified disks.py")
     c.command("mount -t cd9660 /dev/cd0 /mnt && "
               "install -m 0555 /mnt/wtap /mnt/vis_map /mnt/pmf_test /mnt/att_test /tmp/")
     c.command("kldload -n ng_hci && btgatt 2>&1 | grep controller-add && /tmp/att_test")

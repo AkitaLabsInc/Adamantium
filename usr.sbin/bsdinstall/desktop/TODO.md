@@ -613,8 +613,13 @@ results required before declaring the workstation production-ready.
 - [x] Back up supported GPT layouts and restore to idle disks with matching
   geometry and no partition table. Exercise the generated gpart input on a
   FreeBSD memory disk and reject existing tables.
-- [ ] Add additional filesystems, shrinking and partition movement to Disk
-  Manager using native filesystem tools and GEOM.
+- [x] Format GPT data partitions as FAT12, FAT16 or ext2/3/4. Exercise all
+  five formats on a disposable FreeBSD GEOM memory disk.
+- [x] Shrink offline ext filesystems before reducing the GPT partition.
+  Verify ext4 contents across a 64 to 48 MiB resize with e2fsprogs.
+- [x] Move idle, unflagged UFS, Linux data or Microsoft basic data partitions
+  to disjoint free space. Verify the copy before GPT commit and exercise
+  rollback on an injected copy failure using a FreeBSD memory disk.
 - [x] Native dark VM Center with profile inventory, authenticated launch,
   preflight, logs, device recovery, guest-agent shutdown/reboot, local
   viewer, fullscreen and input release, automatic console reconnect,
@@ -640,9 +645,13 @@ results required before declaring the workstation production-ready.
 - [x] Root-restricted QEMU guest-agent management channel for lifecycle,
   operating system, vCPU and network address discovery. CachyOS setup includes
   the guest agent and available Sunshine package.
-- [ ] Guest agent file/clipboard integration and native-feeling individual
-  GUI surfaces for LinuxBox VM applications with an appropriate display
-  protocol.
+- [x] Send and receive files through an unprivileged LinuxBox SSH helper.
+  Verify a Debian VM round trip and reject corruption and existing targets.
+- [x] Offer explicit clipboard transfers in VM Center and LinuxBox. Exercise
+  UTF-8 text in both directions over SSH between isolated X11 displays and
+  reject a changed VM Center account selection.
+- [x] Forward individual Wayland application windows from a VM via Waypipe.
+  Render a Debian guest's shared-memory client in headless Weston on Linux.
 - [ ] Validate proprietary applications and Linux compatibility gaps
   (system calls, ioctl interfaces, namespaces, sandboxing, graphics and IPC).
 - [ ] Validate native Vulkan for host applications and current Linux Steam,
@@ -790,11 +799,13 @@ results required before declaring the workstation production-ready.
   guest shutdown. The environment is nested in KVM.
 - [ ] Exercise full guest Vulkan execution and accelerated scanout on the
   FreeBSD renderer. Repeat on a physical FreeBSD host with passthrough.
-- [ ] On installed FreeBSD, exercise the native console through firmware,
-  guest installation, resize, disconnect, reconnect, guest reboot and
-  malformed-client recovery. Verify wheel-only console permissions,
-  root-only guest-agent access and agent lifecycle controls in CachyOS,
-  Fedora, Debian and Windows with compatible VirtIO drivers.
+- [x] On installed FreeBSD under KVM, receive firmware and OS frames in
+  the native console client, reconnect after a truncated RFB greeting, check
+  wheel console and root-only agent access and use agent reboot and shutdown
+  with Debian 13 and Fedora 45 on bhyve.
+- [ ] Exercise GUI guest installation, live resize and further malformed
+  clients. Repeat console and agent lifecycle checks in full CachyOS and
+  Windows installations with compatible VirtIO drivers.
 - [ ] Verify actual NVIDIA/AMD guest encoding and host hardware decoding
   with Sunshine/Moonlight at 1080p/1440p/4K, high refresh rates and supported
   HDR/audio modes. Compare end-to-end input, capture, encode, transport,
@@ -837,12 +848,20 @@ results required before declaring the workstation production-ready.
   least 100 start/stop/reboot/crash-recovery cycles and validate IOMMU isolation.
 - [ ] Benchmark the same GPU, CPU, disk and input devices natively on Linux
   and in bhyve with matching settings. Compare tail latency and frame times.
-- [ ] Test parallel storage requests with fio, filesystem integrity and
-  power-loss recovery. Exercise guest queue resets and both VirtIO transports.
+- [x] Run parallel verified fio jobs on legacy single-queue and modern
+  two-queue bhyve VirtIO disks. Rebind the Debian block driver and check
+  queue counts and file digests after each device reset.
+- [x] Force guest poweroff during concurrent writes. Replay both ext4
+  journals, check the filesystems and verify the durable files on reboot.
+  This exercises guest power loss inside a FreeBSD VM on KVM.
+- [ ] Test loss of host power with physical storage and device write caches.
 - [ ] Compare host desktop responsiveness and ZFS ARC reclaim during wired
   memory allocation and running gaming/development guests.
-- [ ] Exercise at least 100 S3/suspend-to-idle cycles and test failed driver
-  recovery, network reconnect and next guest launch after resume.
+- [x] Recover from a driver veto and run 100 consecutive S3 cycles on
+  FreeBSD under KVM. Verify VirtIO and NVMe filesystem I/O and network
+  reconnect after each wake, then boot the CachyOS kernel fixture in bhyve.
+- [ ] Repeat 100 cycles on physical firmware for S3 and suspend-to-idle,
+  including driver rollback, wireless reconnect and the next guest launch.
 - [ ] Exercise Quest VR headset, DualSense, joysticks, SpaceMouse, webcams,
   USB sound and Bluetooth devices on the host or in the passthrough guest.
 - [ ] Verify desktop login, sudo, dark theme, PipeWire audio/video, Bluetooth,

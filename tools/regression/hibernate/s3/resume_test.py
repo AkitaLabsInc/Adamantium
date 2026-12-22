@@ -12,6 +12,7 @@ import selectors
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -70,8 +71,9 @@ class Guest:
             raise RuntimeError(f"guest command failed ({status!r}): {command}")
         self.expect(b"# ")
 
-    def qmp(self, command):
-        self.monitor.write(json.dumps({"execute": command}).encode() + b"\n")
+    def qmp(self, command, **arguments):
+        request = {"execute": command, "arguments": arguments}
+        self.monitor.write(json.dumps(request).encode() + b"\n")
         while True:
             response = json.loads(self.monitor.readline())
             if "return" in response:
@@ -79,7 +81,27 @@ class Guest:
             if "error" in response:
                 raise RuntimeError(response)
 
-    def sleep_cycle(self, cycle):
+    def veto(self):
+        self.command("kldload /mnt/s3veto.ko && sysctl debug.s3veto_arm=1")
+        self.send("acpiconf -s 3")
+        self.expect(b"s3veto0: refusing test suspend", 30)
+        self.expect(b"# ")
+        self.command('test "$(sysctl -n debug.s3veto_arm)" = 0 && '
+                     'test "$(sysctl -n debug.s3veto_resumes)" = 1 && '
+                     'test "$(sysctl -n hw.acpi.sleep_failures)" = 1 && '
+                     'test "$(sysctl -n hw.acpi.sleep_successes)" = 0 && '
+                     'test "$(sysctl -n hw.acpi.resume_pending)" = 0')
+        print("Device veto rolled back the suspended sibling", flush=True)
+        self.command("sleep 6")
+
+    def reconnect(self):
+        self.qmp("set_link", name="wake-net", up=False)
+        self.command("i=0; until ifconfig vtnet0 | grep -q 'status: no carrier'; do "
+                     "i=$((i+1)); test $i -lt 10 || break; sleep 1; done; test $i -lt 10")
+        self.qmp("set_link", name="wake-net", up=True)
+        self.command("ping -n -o -c 5 10.0.2.2")
+
+    def sleep_cycle(self, cycle, veto):
         self.send("acpiconf -s 3")
         until = time.monotonic() + 30
         while time.monotonic() < until:
@@ -90,13 +112,16 @@ class Guest:
             raise RuntimeError(f"S3 entry failed in cycle {cycle}")
         self.qmp("system_wakeup")
         self.expect(b"# ")
+        resumed = time.monotonic()
         self.command(f'test "$(sysctl -n hw.acpi.sleep_successes)" = {cycle}')
-        self.command('test "$(sysctl -n hw.acpi.sleep_failures)" = 0')
+        self.command(f'test "$(sysctl -n hw.acpi.sleep_failures)" = {int(veto)}')
+        if veto:
+            self.command(f'test "$(sysctl -n debug.s3veto_resumes)" = {cycle + 1}')
         self.command('test "$(sysctl -n hw.acpi.resume_pending)" = 0')
         self.command('printf "wake test\\n" >/tmp/s3-test && sync && '
                      'test "$(cat /tmp/s3-test)" = "wake test" && rm /tmp/s3-test')
         print(f"S3 wake {cycle} and disk I/O passed", flush=True)
-        self.command("sleep 6")
+        return resumed
 
 
 def main():
@@ -108,6 +133,11 @@ def main():
     parser.add_argument("--variables", type=Path, help="matching OVMF variable store template")
     parser.add_argument("--log", type=Path, help="save guest serial output")
     parser.add_argument("--qemu", default="qemu-system-x86_64")
+    parser.add_argument("--cpu", default="host")
+    parser.add_argument("--veto", type=Path, help="test module built from s3/veto")
+    parser.add_argument("--network", action="store_true", help="cycle an isolated VirtIO link after wake")
+    parser.add_argument("--linux-image", type=Path, help="boot a nested linux-smoke guest after wake")
+    parser.add_argument("--bhyve-uefi", type=Path, help="matching bhyve UEFI firmware")
     parser.add_argument("--cycles", type=int, default=3)
     parser.add_argument("--smp", type=int, default=2)
     parser.add_argument("--nvme", action="store_true",
@@ -117,6 +147,8 @@ def main():
         parser.error("cycles and smp must be positive")
     if bool(args.firmware) != bool(args.variables):
         parser.error("supply --firmware and --variables together")
+    if bool(args.linux_image) != bool(args.bhyve_uefi):
+        parser.error("supply --linux-image and --bhyve-uefi together")
 
     log_file = args.log.open("xb") if args.log else nullcontext()
     with log_file as log, tempfile.TemporaryDirectory(prefix="freebsd-s3-") as temp:
@@ -124,17 +156,27 @@ def main():
         payload = directory / "payload"
         payload.mkdir()
         shutil.copyfile(args.kernel, payload / "kernel")
+        if args.veto:
+            shutil.copyfile(args.veto, payload / "s3veto.ko")
+        if args.linux_image:
+            shutil.copyfile(args.linux_image, payload / "linux.raw")
+            shutil.copyfile(args.bhyve_uefi, payload / "BHYVE_UEFI.fd")
         iso = directory / "payload.iso"
         subprocess.run(["xorriso", "-as", "mkisofs", "-quiet", "-R", "-o",
                         str(iso), str(payload)], check=True, stdout=subprocess.DEVNULL)
         qmp_path = directory / "qmp.sock"
-        command = [args.qemu, "-enable-kvm", "-cpu", "host", "-smp", str(args.smp),
+        command = [args.qemu, "-enable-kvm", "-cpu", args.cpu, "-smp", str(args.smp),
                    "-m", "3072", "-machine", "q35", "-drive",
                    f"file={args.disk.resolve()},format=qcow2,if=none,id=rootdisk,snapshot=on",
                    "-device", "virtio-blk-pci,drive=rootdisk,bootindex=1",
                    "-drive", f"file={iso},format=raw,media=cdrom,readonly=on",
-                   "-nic", "none", "-nographic", "-monitor", "none", "-serial", "stdio",
+                   "-nographic", "-monitor", "none", "-serial", "stdio",
                    "-qmp", f"unix:{qmp_path},server=on,wait=off"]
+        if args.network:
+            command += ["-netdev", "user,id=wake-net,restrict=on",
+                        "-device", "virtio-net-pci,netdev=wake-net"]
+        else:
+            command += ["-nic", "none"]
         if args.firmware:
             variables = directory / "vars.fd"
             shutil.copyfile(args.variables, variables)
@@ -166,20 +208,45 @@ def main():
                     guest.send("reboot")
                     guest.boot()
                     guest.command('test "$(sysctl -n kern.bootfile)" = /boot/s3test/kernel')
+                    if args.veto or args.linux_image:
+                        guest.command("mount -t cd9660 /dev/cd0 /mnt")
+                    if args.linux_image:
+                        # nextboot points the module search path at s3test,
+                        # which contains just the replacement kernel.
+                        guest.command("sysctl 'kern.module_path=/boot/s3test;/boot/kernel' && "
+                                      "kldload -n vmm")
+                    if args.network:
+                        guest.command("ifconfig vtnet0 inet 10.0.2.15/24 up && ping -n -o -c 5 10.0.2.2")
                     if args.nvme:
                         guest.command("if test -c /dev/nda0; then WAKE_DISK=nda0; "
                                       "else WAKE_DISK=nvd0; fi; test -c /dev/$WAKE_DISK")
                         guest.command("newfs -U /dev/$WAKE_DISK && mkdir -p /tmp/s3data && "
                                       "mount /dev/$WAKE_DISK /tmp/s3data")
                     guest.command("sync; sleep 6")
+                    if args.veto:
+                        guest.veto()
+                        if args.network:
+                            guest.reconnect()
                     for cycle in range(1, args.cycles + 1):
-                        guest.sleep_cycle(cycle)
+                        resumed = guest.sleep_cycle(cycle, bool(args.veto))
                         if args.nvme:
                             guest.command(f'printf "NVMe wake {cycle}\\n" > /tmp/s3data/state && sync && '
                                           f'test "$(cat /tmp/s3data/state)" = "NVMe wake {cycle}"')
                             print(f"S3 wake {cycle} NVMe filesystem I/O passed", flush=True)
+                        if args.network:
+                            guest.reconnect()
+                            print(f"S3 wake {cycle} network reconnect passed", flush=True)
+                        # Respect ACPI_MINIMUM_AWAKETIME, including time spent
+                        # checking the devices that just resumed.
+                        if cycle < args.cycles:
+                            time.sleep(max(0, resumed + 6 - time.monotonic()))
+                    if args.linux_image:
+                        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bsdinstall"))
+                        from workstation_iso import check_linux
+                        check_linux(guest, "tap", False, False)
                     guest.send("halt -p")
-                    process.wait(timeout=30)
+                    if process.wait(timeout=30):
+                        raise RuntimeError("QEMU failed to power off cleanly")
                     guest.selector.close()
         finally:
             if process.poll() is None:

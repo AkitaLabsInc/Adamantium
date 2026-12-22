@@ -23,7 +23,7 @@ and input while the FreeBSD desktop remains available.
 | Wireless and Bluetooth | Offline wireless firmware and package bootstrap, verified installer association, directed access point switching, modern and compatibility radio modes, HE/EHT station negotiation, WPA3 SAE, OWE and BIP-CMAC/GMAC protection, secure 6 GHz admission and 320 MHz channel geometry, MLO association admission and switch preparation, HaLow channel inventory and Morse SDIO firmware staging, Bluetooth 7.0 HCI tracking, bonded HID input, private-address rediscovery, stereo and duplex LC3 over connected ISO, and automatic PipeWire routing |
 | Power and recovery | Managed guest shutdown before host sleep, durable workspace journal, PCI readiness and device retry after wake, checked filesystem freeze, VirtIO and NVMe storage restoration, dedicated GPT hibernation storage, reserved-memory polled modern VirtIO and NVMe writes with DMA fencing, durable SHA-256 image commits, one-shot EFI boot selection tied to PCI endpoint identity and a memory restore trampoline |
 | Performance validation | Reproducible frame-time, input latency, HID report timing, OpenVR compositor statistics, shared-memory, fio and iperf3 comparisons with hardware inventories. A release acceptance matrix covers five guest operating systems, GPU rendering, native/guest capture provenance and repeated device recovery. |
-| Linux applications | LinuxBox with Linux ABI, Debian jails with optional VNET, on-demand SSH/VM application launch and package-manager integration |
+| Linux applications | LinuxBox with Linux ABI, Debian jails with optional VNET, on-demand SSH/VM application launch, per-app Wayland windows, file and clipboard transfers from VM Center and guest package managers |
 | Communications | Independently assignable wireless and USB radio profiles, Wireshark, MeshCore, Meshtastic, Reticulum and Linux radio gateway integration |
 
 ## Getting started
@@ -78,7 +78,9 @@ The NVMe writer also completed actual poweroff and cold restoration with
 filesystem on the same NVMe namespace, including two additional cycles on
 the synced legacy `nvd` stack. Three
 consecutive S3 wake cycles restored both the VirtIO root disk and NVMe data
-disk. EFI resume requests now bind the original PCI topology, which the loader
+disk. A longer KVM run verified driver rollback, both disks and network
+reconnection over 100 S3 cycles, then launched the CachyOS kernel fixture
+under bhyve. EFI resume requests now bind the original PCI topology, which the loader
 verifies before image consumption. The loader fences endpoint DMA after EFI
 boot services exit. With the revised EFI allocation logic, four additional
 NVMe and three VirtIO cold-restoration cycles passed, including recovery from
@@ -91,11 +93,14 @@ mapping and S1G geometry checks, LE private-address resolution against
 persisted bonds and ASCS endpoint states. Native scan results now carry beacon
 TSF and age, and the SDIO bridge passed a simulated multi-function card's
 attachment, register and FIFO transfers, interrupt dispatch and detach.
-All 74 desktop Python regressions and 14 companion vm-bhyve regression
+All 81 desktop Python regressions and 14 companion vm-bhyve regression
 scripts passed on the CachyOS build host. VM Center can provision and manage
 standalone jails and select a configured monitor input. FreeBSD VM tests
-covered VNET restart, GPT layout restoration on a memory disk and station
-SA Query logic. Monitor commands and Bluetooth resolving-list operations
+covered VNET restart, station SA Query logic, GPT layout restoration, FAT
+and ext formatting, offline ext4 shrink, verified partition moves and
+rollback on a memory disk. In nested bhyve, Debian recovered both legacy
+and modern VirtIO disks after forced guest poweroff during writes.
+Monitor commands and Bluetooth resolving-list operations
 were tested with simulated replies. Physical interoperability remains open.
 An isolated real PipeWire and
 WirePlumber session selected the new LE Audio sink and source automatically
