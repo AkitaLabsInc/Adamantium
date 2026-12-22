@@ -229,6 +229,69 @@ class DesktopAuthorization(unittest.TestCase):
         setting.deleteLater()
         app.processEvents()
 
+    def test_enterprise_wifi(self):
+        try:
+            from PyQt6.QtWidgets import QApplication, QDialog, QFileDialog, QLineEdit
+        except ImportError:
+            self.skipTest("PyQt6 unavailable")
+        gui = load("hostsettings", "hostsettings.py")
+        app = QApplication.instance() or QApplication([])
+        choices = gui.wifi_choices("4142 enterprise 5180 -65\n4142 enterprise6 5955 -51\n", False)
+        self.assertEqual(list(choices.values()), [("4142", "enterprise6"), ("4142", "enterprise")])
+        window = gui.Workstation(initial_refresh=False)
+        window.wifi.addItem("wlan0")
+        dialog = gui.EnterpriseNetwork(window, "enterprise6")
+        self.assertEqual(dialog.password.echoMode(), QLineEdit.EchoMode.Password)
+        dialog.identity.setText("user@example.org")
+        dialog.password.setText("a $secret")
+        dialog.method.setCurrentIndex(1)
+        for domain in ("", "x..org", "*.org", "-radius.org", "x.org;other", "x." + "a" * 64):
+            dialog.domain.setText(domain)
+            with self.assertRaises(ValueError):
+                dialog.credentials()
+        dialog.domain.setText("radius.example.org")
+        expected = "a $secret\nuser@example.org\nTTLS\nradius.example.org\n"
+        self.assertEqual(dialog.credentials(), expected + "system\n")
+        dialog.trust.setCurrentIndex(1)
+        with tempfile.TemporaryDirectory() as temp:
+            ca = Path(temp) / "private-ca.pem"
+            ca.write_text("-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----\n")
+            with patch.object(QFileDialog, "getOpenFileName", return_value=(str(ca), "")):
+                self.assertEqual(dialog.credentials(), expected + "YWJj\n")
+                ca.write_text(ca.read_text() + "-----BEGIN PRIVATE KEY-----\n")
+                with self.assertRaises(ValueError):
+                    dialog.credentials()
+        dialog.trust.setCurrentIndex(0)
+        with patch.object(gui, "EnterpriseNetwork", return_value=dialog), \
+                patch.object(dialog, "exec", return_value=QDialog.DialogCode.Accepted), \
+                patch.object(window, "privileged") as run:
+            window.join_network("wlan0", "4142", "enterprise6")
+            run.assert_called_once_with("wifi", "join", "wlan0",
+                                        input_data=("4142 enterprise6 0\n" + expected + "system\n").encode())
+            self.assertEqual(dialog.password.text(), "")
+        window.timer.stop()
+        window.deleteLater()
+        app.processEvents()
+
+    def test_wifi_negotiated_security(self):
+        script = ROOT.parent / "scripts" / "wlanconfig.subr"
+        def matches(mode, key, freq, extra=""):
+            status = f"wpa_state=COMPLETED\nssid=AB\nkey_mgmt={key}\nfreq={freq}\n{extra}"
+            result = subprocess.run(["sh", "-c", '. "$1"; wlan_connection_matches 4142 "$2" "$3"',
+                                     "sh", str(script), mode, status])
+            return result.returncode == 0
+        self.assertTrue(matches("sae", "SAE", 5955, "pmf=2\nsae_h2e=1"))
+        self.assertFalse(matches("sae", "SAE", 0, "pmf=2"))
+        self.assertFalse(matches("sae", "SAE", 5955, "pmf=2\nsae_h2e=0"))
+        self.assertFalse(matches("transition", "WPA2-PSK", 5955, "pmf=2"))
+        self.assertTrue(matches("transition", "WPA2-PSK", 5180))
+        self.assertFalse(matches("owe", "OWE", 5955))
+        self.assertTrue(matches("owe", "OWE", 5955, "pmf=2"))
+        self.assertTrue(matches("enterprise6", "WPA2-EAP-SHA256", 5955, "pmf=2"))
+        self.assertFalse(matches("enterprise6", "WPA2-EAP-SHA256", 5955, "pmf=1"))
+        self.assertFalse(matches("enterprise6", "WPA2/IEEE 802.1X/EAP", 5955, "pmf=2"))
+        self.assertTrue(matches("enterprise", "WPA2/IEEE 802.1X/EAP", 2412))
+
     def test_gui_updates(self):
         try:
             from PyQt6.QtWidgets import QApplication

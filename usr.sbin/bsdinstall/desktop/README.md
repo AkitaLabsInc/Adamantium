@@ -833,15 +833,26 @@ interface, then choose **Join network** or **Hidden network**. The list
 shows the security mode, frequency and signal for the strongest matching
 access point. Use **Saved networks** to reconnect or forget a desktop
 profile. The dialog supports WPA2 personal, WPA3 SAE, transition mode,
-enhanced open and open networks. Keep administrator-managed networks,
-including enterprise credentials, in the main supplicant configuration.
+enhanced open, open networks and enterprise authentication.
+
+For enterprise Wi-Fi, choose PEAP with MSCHAPv2 or TTLS with PAP. Use
+the identity, authentication server domain and certificate authority
+specified by your network administrator. Choose system trust or select
+one PEM certificate. The desktop reads the certificate as the signed-in
+user and stores it with that network's profile. Forgetting the network
+removes the embedded certificate. The system trust store stays unchanged.
+The 6 GHz enterprise profile requires SHA-256 key management and PMF.
 
 Desktop setup creates a root-only `/etc/desktop-wifi` directory.
 The rc service loads an extra file for each wireless interface unless
 an administrator has already supplied `-I`. The desktop passes the
 password over standard input to the authorized helper. A trial profile
 stays under `/var/run/desktop-wifi` until the supplicant reports the
-selected profile, SSID and key management method. Failure restores the
+selected profile, SSID, active frequency and key management method.
+The BSD driver reports the station channel on association and reassociation.
+The profile checks reject an unknown frequency, missing PMF on protected
+modes, and a 6 GHz connection reporting legacy SAE password derivation.
+Failure restores the
 previous networks. Only interfaces configured for DHCP trigger a lease
 restart. Forgetting a desktop network leaves the primary configuration
 untouched, so an independently configured entry there can still connect.
@@ -853,7 +864,9 @@ put `wtap` and `vis_map` on the root shell's search path, and run
 `sh tools/regression/net80211/assoc/desktop_wifi.sh` from the source root.
 It starts a WPA2/CCMP access point and two stations, tests independent
 profiles, restarts the supplicant, and verifies that an incorrect password
-leaves the working credentials intact.
+leaves the working credentials intact. It then runs an enterprise AP with
+a temporary CA, verifies TTLS and PEAP, rejects a mismatched server domain,
+and checks the saved profile and frequency after reconnecting.
 
 The installer requests Wireshark, MeshCore CLI, Reticulum, serial tools and
 pipx from Ports. The Meshtastic launcher installs the Python CLI in a

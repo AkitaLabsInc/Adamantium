@@ -32,7 +32,7 @@ cleanup()
 			echo "Restart wpa_supplicant on $iface to reload the saved networks." >&2
 		fi
 	fi
-	rm -f "$work/original" "$work/new" "$work/selected" "$work/networks"
+	rm -f "$work/original" "$work/new" "$work/selected" "$work/networks" "$work/ca.der"
 	rmdir "$work"
 }
 
@@ -113,16 +113,43 @@ awk -v action="$action" -v ssid="$ssid" -v selected="$work/selected" '
 ' "$work/original" > "$work/networks"
 case "$action" in
 join)
-	case "$mode" in psk|sae|transition|owe|open) ;; *) fail 'Unsupported security mode.' ;; esac
+	case "$mode" in psk|sae|transition|owe|open|enterprise|enterprise6) ;; *) fail 'Unsupported security mode.' ;; esac
 	IFS= read -r secret || fail 'Missing credential input.'
-	wlan_config_network "$ssid" "$mode" "$hidden" "$secret" > "$work/new" ||
+	identity= method= domain= ca=
+	case "$mode" in
+	enterprise|enterprise6)
+		IFS= read -r identity && IFS= read -r method && IFS= read -r domain &&
+		    IFS= read -r trust || fail 'Missing enterprise authentication settings.'
+		[ "${#identity}" -le 253 ] && [ "${#secret}" -le 253 ] ||
+		    fail 'The enterprise identity or password is too long.'
+		case "$trust" in
+		system)
+			ca=/etc/ssl/cert.pem
+			[ -s "$ca" ] || fail 'The system CA bundle is unavailable.' ;;
+		''|*[!A-Za-z0-9+/=]*) fail 'Invalid CA certificate encoding.' ;;
+		*)
+			# The unprivileged desktop reads the file. Never open a
+			# caller-selected path as root. Store only the parsed certificate.
+			[ "${#trust}" -le 32768 ] || fail 'CA certificate too large.'
+			printf '%s' "$trust" | openssl base64 -d -A |
+			    openssl x509 -inform DER -outform DER -out "$work/ca.der" 2>/dev/null ||
+			    fail 'Invalid CA certificate.'
+			ca="blob://desktop_ca_$ssid" ;;
+		esac ;;
+	esac
+	wlan_config_network "$ssid" "$mode" "$hidden" "$secret" "$identity" "$method" "$domain" "$ca" > "$work/new" ||
 	    fail 'Check the password and security mode.'
-	unset secret
+	unset secret identity
 	printf '# desktop %s %s\n' "$ssid" "$mode" > "$work/selected"
 	awk -v id="desktop_$ssid" '
 	    /^network=\{/ { print; print "\tid_str=\"" id "\""; next }
 	    { print }
 	' "$work/new" >> "$work/selected"
+	if [ -s "$work/ca.der" ]; then
+		printf 'blob-base64-desktop_ca_%s={\n' "$ssid" >> "$work/selected"
+		openssl base64 -in "$work/ca.der" >> "$work/selected"
+		printf '}\n' >> "$work/selected"
+	fi
 	;;
 connect|forget)
 	[ -s "$work/selected" ] || fail 'The selected network is no longer saved.'
@@ -150,7 +177,12 @@ if [ "$action" != forget ]; then
 		fi
 		sleep 1
 	done
-	[ "$connected" = yes ] || fail 'Association failed. Check the security mode and password.'
+	if [ "$connected" != yes ]; then
+		case "$mode" in
+		enterprise|enterprise6) fail 'Association failed. Check the EAP method, server domain, CA and credentials.' ;;
+		*) fail 'Association failed. Check the security mode and password.' ;;
+		esac
+	fi
 fi
 cmp -s "$work/new" "$live" || fail 'The wireless service restarted during this operation.'
 install -S -m 0600 "$work/new" "$saved"

@@ -932,6 +932,7 @@ bsd_wireless_event_receive(int sock, void *ctx, void *sock_ctx)
 		case RTM_IEEE80211_REASSOC:
 			if (drv->is_ap)
 				break;
+			event.assoc_info.reassoc = ifan->ifan_what == RTM_IEEE80211_REASSOC;
 #ifdef IEEE80211_IOC_STA_ASSOC_INFO
 			if (rtm->rtm_msglen >= sizeof(*ifan) +
 			    sizeof(struct ieee80211_assoc_event)) {
@@ -944,14 +945,24 @@ bsd_wireless_event_receive(int sock, void *ctx, void *sock_ctx)
 				    sizeof(bssid)) != sizeof(bssid) ||
 				    os_memcmp(bssid, assoc->iev_addr, ETH_ALEN) != 0)
 					break;
-				event.assoc_info.reassoc = ifan->ifan_what == RTM_IEEE80211_REASSOC;
 				event.assoc_info.resp_ies = assoc->iev_ies;
 				event.assoc_info.resp_ies_len = len;
-				wpa_supplicant_event(drv->ctx, EVENT_ASSOC, &event);
-				break;
 			}
 #endif
-			wpa_supplicant_event(drv->ctx, EVENT_ASSOC, NULL);
+#if defined(__FreeBSD__) && defined(IEEE80211_IOC_CURCHAN)
+			/* Use this station's actual channel after association or
+			 * roaming. The scan candidate may be on a different band. */
+			{
+				struct ieee80211_channel channel;
+
+				if (get80211var(drv, IEEE80211_IOC_CURCHAN, &channel,
+				    sizeof(channel)) == sizeof(channel))
+					event.assoc_info.freq = channel.ic_freq;
+			}
+#endif
+			wpa_supplicant_event(drv->ctx, EVENT_ASSOC,
+			    event.assoc_info.resp_ies || event.assoc_info.freq ?
+			    &event : NULL);
 			break;
 #ifdef RTM_IEEE80211_ASSOC_REJECT
 		case RTM_IEEE80211_ASSOC_REJECT: {

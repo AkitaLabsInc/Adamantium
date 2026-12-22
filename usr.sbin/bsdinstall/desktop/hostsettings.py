@@ -3,15 +3,19 @@
 """Native desktop hardware and power settings using the FreeBSD interfaces."""
 
 import argparse
+import base64
 import json
 import os
 import re
 import shutil
+import ssl
+import stat
 import sys
 
 from PyQt6.QtCore import Qt, QProcess, QSettings, QTimer
 from PyQt6.QtGui import QIcon
-from PyQt6.QtWidgets import (QApplication, QComboBox, QFormLayout, QGroupBox,
+from PyQt6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBox,
+                             QFileDialog, QFormLayout, QGroupBox,
                              QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
                              QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
                              QScrollArea, QTabWidget, QVBoxLayout, QWidget)
@@ -21,6 +25,7 @@ CTL = "/usr/local/sbin/desktopctl"
 ADMIN = "/usr/local/libexec/freebsd-desktop/desktop-admin"
 PAGES = ("system", "network", "sound", "power")
 WIFI_MODES = {"sae": "WPA3", "transition": "WPA2/WPA3", "psk": "WPA2",
+              "enterprise": "WPA2/WPA3 Enterprise", "enterprise6": "6 GHz Enterprise",
               "owe": "Enhanced Open", "open": "Open"}
 
 
@@ -63,6 +68,66 @@ def label(text=""):
     result.setWordWrap(True)
     result.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
     return result
+
+
+def read_wifi_ca(path):
+    # Only the desktop user handles this path. Pass one public certificate
+    # to the helper without forwarding any trailing private key material.
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as source:
+        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+            raise ValueError("Select a regular certificate file.")
+        data = source.read(32769)
+    if len(data) > 32768 or data.count(b"-----BEGIN ") != 1:
+        raise ValueError("Select one PEM certificate up to 32 KiB.")
+    der = ssl.PEM_cert_to_DER_cert(data.decode("ascii").strip())
+    return base64.b64encode(der).decode("ascii")
+
+
+class EnterpriseNetwork(QDialog):
+    def __init__(self, parent, mode):
+        super().__init__(parent)
+        self.setWindowTitle(WIFI_MODES[mode])
+        form = QFormLayout(self)
+        form.addRow(label("Use the authentication server domain and CA supplied by your network administrator."))
+        self.method = QComboBox()
+        self.method.addItem("PEAP / MSCHAPv2", "PEAP")
+        self.method.addItem("TTLS / PAP", "TTLS")
+        self.identity = QLineEdit()
+        self.password = QLineEdit()
+        self.password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.domain = QLineEdit()
+        self.domain.setPlaceholderText("radius.example.org")
+        self.trust = QComboBox()
+        self.trust.addItem("System certificate authorities", "system")
+        self.trust.addItem("Choose a PEM certificate…", "file")
+        for name, field in (("EAP method", self.method), ("Identity", self.identity),
+                            ("Password", self.password), ("Server domain", self.domain),
+                            ("Trusted CA", self.trust)):
+            form.addRow(name, field)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok |
+                                   QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+
+    def credentials(self):
+        secret, identity = self.password.text(), self.identity.text()
+        domain = self.domain.text().strip()
+        for value in (secret, identity):
+            if not 1 <= len(value.encode()) <= 253 or any(c in value for c in "\r\n\0"):
+                raise ValueError("Enter a single-line identity and password of up to 253 bytes each.")
+        if len(domain) > 253 or any(not re.fullmatch(
+                r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", part)
+                for part in domain.split(".")):
+            raise ValueError("Enter the server domain as a DNS name.")
+        trust = self.trust.currentData()
+        if trust == "file":
+            path, _ = QFileDialog.getOpenFileName(self, "Trusted CA certificate", "",
+                                                  "PEM certificate (*.crt *.pem);;All files (*)")
+            if not path:
+                return None
+            trust = read_wifi_ca(path)
+        return f"{secret}\n{identity}\n{self.method.currentData()}\n{domain}\n{trust}\n"
 
 
 class Workstation(QMainWindow):
@@ -441,7 +506,7 @@ class Workstation(QMainWindow):
         choices = wifi_choices(output, saved)
         if not choices:
             self.details.appendPlainText("No desktop networks saved on this interface." if saved else
-                                         "No supported networks found. For enterprise networks use Wi-Fi manager.")
+                                         "No supported networks found.")
             return
         selected, ok = QInputDialog.getItem(self, "Saved networks" if saved else "Join network",
                                             f"Network on {iface}", list(choices), 0, False)
@@ -476,6 +541,23 @@ class Workstation(QMainWindow):
             self.join_network(iface, name.encode().hex(), modes[title], hidden=True)
 
     def join_network(self, iface, ssid, mode, hidden=False):
+        if mode in ("enterprise", "enterprise6"):
+            dialog = EnterpriseNetwork(self, mode)
+            try:
+                while dialog.exec() == QDialog.DialogCode.Accepted:
+                    try:
+                        credentials = dialog.credentials()
+                    except (OSError, ValueError) as exc:
+                        QMessageBox.warning(self, "Enterprise Wi-Fi", str(exc))
+                        continue
+                    if credentials and iface == self.wifi.currentText():
+                        payload = f"{ssid} {mode} {int(hidden)}\n{credentials}".encode()
+                        self.privileged("wifi", "join", iface, input_data=payload)
+                    break
+            finally:
+                dialog.password.clear()
+                dialog.deleteLater()
+            return
         secret = ""
         if mode == "open":
             if QMessageBox.question(self, "Open network", "Connect without wireless encryption?",

@@ -145,8 +145,8 @@ def check_system(c):
     c.command("mount -t cd9660 /dev/cd0 /mnt && "
               "install -m 0555 /mnt/wtap /mnt/vis_map /mnt/pmf_test /mnt/att_test /tmp/")
     c.command("kldload -n ng_hci && btgatt 2>&1 | grep controller-add && /tmp/att_test")
-    c.command("/tmp/pmf_test && PATH=/tmp:$PATH sh /mnt/desktop_wifi.sh", 240)
-    print("Installed Bluetooth, PMF and simulated WPA2 regressions passed", flush=True)
+    c.command("/tmp/pmf_test && PATH=/tmp:$PATH sh /mnt/desktop_wifi.sh", 360)
+    print("Installed Bluetooth, PMF, WPA2 personal and enterprise regressions passed", flush=True)
     c.command("kldload -n if_bridge && kldload -n if_epair && "
               f"sh /mnt/linuxbox_vnet.sh {assets}")
     c.command('disk=$(mdconfig -a -t swap -s 64m) && gpart restore -l "$disk" < /mnt/layout.gpt && '

@@ -17,8 +17,9 @@ and a separate CD with the test tools. QEMU has no network adapter. It installs
 GPT/UFS, checks the distribution hashes, installs the Intel wireless and
 Bluetooth firmware packages, and boots the disk with fresh EFI variables
 and the installer CD removed. The second boot checks the desktop assets,
-Bluetooth HCI module and ATT regression, PMF, wtap WPA2 association and
-saved networks, VNET restart and GPT restoration on a separate memory disk.
+Bluetooth HCI module and ATT regression, PMF, wtap WPA2 personal and
+enterprise association, failed server-domain verification, saved networks,
+VNET restart and GPT restoration on a separate memory disk.
 The output directory retains both serial logs and the disk for investigation.
 
 The resulting disk is a disposable test installation. It has no login

@@ -45,6 +45,8 @@ cleanup()
 	    /var/run/desktop-wifi/wlan2.lock
 	rmdir /etc/desktop-wifi /var/run/desktop-wifi
 	rm -f "$work/ap.pid" "$work/ap.conf" "$work/primary" "$work/known"
+	rm -f "$work/ca.key" "$work/ca.pem" "$work/ap.key" "$work/ap.csr" \
+	    "$work/ap.pem" "$work/extensions" "$work/users"
 	rmdir "$work"
 }
 wifi()
@@ -116,3 +118,79 @@ echo "$ssid" | wifi forget
 [ ! -s "$saved" ] && [ ! -s "$live" ] || exit 1
 cmp "$primary" "$work/primary"
 echo 'Desktop wireless profiles passed'
+
+# Restart the AP on the same simulated radios with enterprise authentication.
+service wpa_supplicant onestop wlan1
+kill "$(cat "$work/ap.pid")"
+sleep 1
+rm -f "$work/ap.pid"
+ifconfig wlan0 destroy
+ifconfig wlan0 create wlandev wtap0 wlanmode hostap
+ifconfig wlan0 ssid beta-assoc channel 1 up
+# Run the AP's built-in EAP server with a one-use test CA.
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=wtap-ca \
+    -addext basicConstraints=critical,CA:TRUE -keyout "$work/ca.key" \
+    -out "$work/ca.pem" 2>/dev/null
+openssl req -new -newkey rsa:2048 -nodes -subj /CN=radius.wtap.test \
+    -keyout "$work/ap.key" -out "$work/ap.csr" 2>/dev/null
+printf 'subjectAltName=DNS:radius.wtap.test\nextendedKeyUsage=serverAuth\n' > "$work/extensions"
+openssl x509 -req -in "$work/ap.csr" -CA "$work/ca.pem" -CAkey "$work/ca.key" \
+    -set_serial 10 -days 1 -extfile "$work/extensions" -out "$work/ap.pem"
+certificate=$(openssl x509 -in "$work/ca.pem" -outform DER | openssl base64 -A)
+cat > "$work/users" <<EOF
+*	TTLS,PEAP
+"tester"	TTLS-PAP,MSCHAPV2	"testpass123"	[2]
+EOF
+cat > "$work/ap.conf" <<EOF
+interface=wlan0
+driver=bsd
+ssid=beta-assoc
+wpa=2
+wpa_key_mgmt=WPA-EAP
+rsn_pairwise=CCMP
+ieee8021x=1
+eap_server=1
+eap_user_file=$work/users
+ca_cert=$work/ca.pem
+server_cert=$work/ap.pem
+private_key=$work/ap.key
+EOF
+hostapd -B -P "$work/ap.pid" "$work/ap.conf"
+ifconfig wlan1 up
+found=no
+for attempt in 1 2 3; do
+	if wifi nearby | grep -q "^$ssid enterprise 2412 "; then
+		found=yes
+		break
+	fi
+done
+[ "$found" = yes ]
+enterprise_join()
+{
+	printf '%s enterprise 0\ntestpass123\ntester\n%s\n%s\n%s\n' "$ssid" "$1" "$2" "$certificate" | wifi join
+}
+enterprise_join TTLS wtap.test
+wpa_cli -i wlan1 status | grep -qx 'freq=2412'
+wpa_cli -i wlan1 status | grep -q 'selectedMethod=.*EAP-TTLS'
+[ "$(wifi saved)" = "$ssid enterprise" ]
+grep -q "^blob-base64-desktop_ca_${ssid}={" "$saved"
+cp "$saved" "$work/known"
+if enterprise_join TTLS wrong.test; then
+	echo 'Accepted a certificate for the wrong authentication server' >&2
+	exit 1
+fi
+cmp "$saved" "$work/known"
+cmp "$live" "$work/known"
+enterprise_join PEAP radius.wtap.test
+wpa_cli -i wlan1 status | grep -q 'selectedMethod=.*EAP-PEAP'
+service wpa_supplicant restart wlan1
+for attempt in $(jot 30); do
+	wlan_connection_matches "$ssid" enterprise "$(wpa_cli -i wlan1 status)" && break
+	sleep 1
+done
+wlan_connection_matches "$ssid" enterprise "$(wpa_cli -i wlan1 status)"
+wpa_cli -i wlan1 status | grep -qx 'freq=2412'
+echo "$ssid" | wifi forget
+[ ! -s "$saved" ] && [ ! -s "$live" ] || exit 1
+cmp "$primary" "$work/primary"
+echo 'Enterprise TTLS, certificate rejection, PEAP and reconnect passed'

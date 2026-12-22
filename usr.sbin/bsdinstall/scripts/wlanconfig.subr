@@ -104,6 +104,15 @@ update_config=0
 EOF
 }
 
+wlan_valid_domain()
+{
+	[ -n "$1" ] && [ "${#1}" -le 253 ] || return 1
+	case "$1" in
+	*[!A-Za-z0-9.-]*|.*|*.|*..*|-*|*-|*.-*|*-.*) return 1 ;;
+	esac
+	printf '%s\n' "$1" | awk -F '[.]' '{ for (i = 1; i <= NF; i++) if (length($i) > 63) exit 1 }'
+}
+
 wlan_config_network()
 {
 	local ssid=$1 mode=$2 hidden=$3 password=${4:-} key passhex
@@ -141,10 +150,12 @@ wlan_config_network()
 	enterprise|enterprise6)
 		[ -n "$identity" ] && [ -n "$password" ] && [ -n "$domain" ] || return 1
 		case "$method" in PEAP|TTLS) ;; *) return 1 ;; esac
-		case "$domain" in *[!A-Za-z0-9.-]*) return 1 ;; esac
-		# The caller places the CA in a trusted file with this fixed name.
-		case "$ca" in /*) ;; *) return 1 ;; esac
-		case "$ca" in *[!A-Za-z0-9_./-]*) return 1 ;; esac
+		wlan_valid_domain "$domain" || return 1
+		case "$ca" in
+		"blob://desktop_ca_$ssid") ;;
+		/*) case "$ca" in *[!A-Za-z0-9_./-]*) return 1 ;; esac ;;
+		*) return 1 ;;
+		esac
 		;;
 	owe|open) ;;
 	*) return 1 ;;
@@ -189,16 +200,38 @@ wlan_config_network()
 
 wlan_connection_matches()
 {
-	local expected=$1 mode=$2 status=$3 ssid key actual
+	local expected=$1 mode=$2 status=$3 ssid key actual freq pmf
 
 	printf '%s\n' "$status" | grep -qx 'wpa_state=COMPLETED' || return 1
 	ssid=$(printf '%s\n' "$status" | sed -n 's/^ssid=//p')
 	actual=$(wlan_ssid_hex "$ssid") || return 1
 	[ "$actual" = "$expected" ] || return 1
 	key=$(printf '%s\n' "$status" | sed -n 's/^key_mgmt=//p')
-	case "$mode:$key" in
-	sae:*SAE*|transition:*SAE*|transition:*PSK*|psk:*PSK*|owe:OWE*|enterprise:*EAP*|enterprise6:*EAP*|open:NONE|wep:NONE)
-		return 0 ;;
+	freq=$(printf '%s\n' "$status" | sed -n 's/^freq=//p')
+	pmf=$(printf '%s\n' "$status" | sed -n 's/^pmf=//p')
+	case "$freq" in ''|*[!0-9]*|??????*) return 1 ;; esac
+	[ "$freq" -gt 0 ] || return 1
+	# Check the negotiated mode too. The same SSID may span several bands.
+	if [ "$freq" -ge 5925 ] && [ "$freq" -le 7125 ]; then
+		[ "$pmf" = 2 ] || return 1
+		case "$key" in
+		SAE|SAE-EXT-KEY)
+			# A cached session may omit the SAE exchange details.
+			if printf '%s\n' "$status" | grep -qx 'sae_h2e=0'; then
+				return 1
+			fi ;;
+		OWE|WPA2-EAP-SHA256) ;;
+		*) return 1 ;;
+		esac
+	fi
+	case "$key" in
+	SAE|SAE-EXT-KEY|OWE) case "$pmf" in 1|2) ;; *) return 1 ;; esac ;;
 	esac
-	return 1
+	case "$mode:$key" in
+	enterprise6:WPA2-EAP-SHA256) [ "$pmf" = 1 ] || [ "$pmf" = 2 ] ;;
+	enterprise:'WPA2/IEEE 802.1X/EAP'|enterprise:WPA2-EAP-SHA256|sae:SAE|sae:SAE-EXT-KEY|\
+	transition:SAE|transition:SAE-EXT-KEY|transition:WPA2-PSK|psk:WPA2-PSK|psk:WPA-PSK|owe:OWE|open:NONE|wep:NONE)
+		return 0 ;;
+	*) return 1 ;;
+	esac
 }

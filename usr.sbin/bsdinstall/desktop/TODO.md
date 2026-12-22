@@ -532,6 +532,12 @@ results required before declaring the workstation production-ready.
   and removal on FreeBSD wtap. Join and forget the same network on a second
   simulated adapter while preserving the first connection and primary
   supplicant configuration. Handle station mode explicitly in wtap.
+- [x] Join and save per-interface enterprise profiles from Workstation
+  Settings with a required server domain and system or embedded CA.
+  Report the station frequency on association and reassociation and check
+  negotiated security before saving. Test TTLS/PAP, rejection of an
+  incorrect server domain, rollback, PEAP/MSCHAPv2, reconnection and removal
+  with the native FreeBSD supplicant and hostapd on wtap at 2412 MHz.
 - [ ] Validate wireless roaming, captive portals, WPA3 and multi-adapter
   selection across physical Wi-Fi drivers.
 - [x] Native LE Secure Connections SMP initiator with P-256 ECDH, numeric
