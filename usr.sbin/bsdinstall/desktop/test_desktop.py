@@ -270,7 +270,7 @@ class LinuxBoxTests(unittest.TestCase):
         ensure.assert_called_once_with(self.profile)
         self.assertEqual(json.loads(out.getvalue()), report)
         args = run.call_args.args[0]
-        for flag in ("-x", "ForwardAgent=no", "ClearAllForwardings=yes"):
+        for flag in ("-x", "-T", "ControlPath=none", "ForwardAgent=no", "ClearAllForwardings=yes"):
             self.assertIn(flag, args)
         self.assertEqual(args[-2], "developer@fedora-dev")
         remote = shlex.split(args[-1])
@@ -454,6 +454,8 @@ class LinuxBoxTests(unittest.TestCase):
         with patch.object(linuxbox.subprocess, "run", return_value=ready) as run:
             linuxbox.ensure_vm(profile)
             self.assertEqual(run.call_count, 1)
+            for flag in ("-x", "-T", "ControlPath=none", "ForwardAgent=no", "ClearAllForwardings=yes"):
+                self.assertIn(flag, run.call_args.args[0])
 
     def test_linux_jail_user_environment(self):
         profile = {"backend": "jail", "target": "debian", "user": "developer",

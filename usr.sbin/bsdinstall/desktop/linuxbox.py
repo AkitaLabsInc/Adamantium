@@ -22,6 +22,10 @@ DATA = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
 SUDO = "/usr/local/bin/sudo"
 JEXEC = "/usr/sbin/jexec"
 SSH = "/usr/bin/ssh"
+# Both readiness and capability probes must use a fresh transport. An
+# existing control socket could already be forwarding the desktop agent.
+SSH_PROBE_OPTIONS = ("-T", "-o", "ControlPath=none", "-o", "ForwardAgent=no",
+                     "-o", "ClearAllForwardings=yes")
 WAYPIPE = "/usr/local/bin/waypipe"
 EXCHANGE = Path("/usr/local/libexec/freebsd-desktop/linuxbox_exchange.py")
 if Path(__file__).name == "linuxbox.py":
@@ -153,7 +157,7 @@ def ensure_vm(profile):
     if not start:
         return
     destination = profile["user"] + "@" + profile["target"]
-    probe = [SSH, "-x", "-o", "BatchMode=yes", "-o", "ConnectTimeout=2",
+    probe = [SSH, "-x", *SSH_PROBE_OPTIONS, "-o", "BatchMode=yes", "-o", "ConnectTimeout=2",
              "-o", "ConnectionAttempts=1", destination, "true"]
 
     def ready():
@@ -274,7 +278,7 @@ def diagnose(name, required, as_json):
     probe = EXCHANGE.with_name("linuxbox_diagnostics.py").read_text(encoding="utf-8")
     cmd = command(profile, ["python3", "-I", "-B", "-c", probe])
     if profile["backend"] == "vm":
-        cmd[1:1] = ["-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes"]
+        cmd[1:1] = SSH_PROBE_OPTIONS
     output = subprocess.run(cmd, stdout=subprocess.PIPE, timeout=45, check=True)
     result = json.loads(output.stdout)
     if (not isinstance(result, dict) or type(result.get("uid")) is not int or result["uid"] <= 0
