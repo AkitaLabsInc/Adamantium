@@ -213,6 +213,10 @@ results required before declaring the workstation production-ready.
 - [x] Serialize root launches with a memory reserve through memory setup,
   accounting for completed wired allocations by earlier guests.
 - [x] Adjustable disk parallelism and prefetch ordering for SSD/HDD workloads.
+- [x] Keep the FreeBSD VirtIO block request header, data and status byte
+  separate across DMA direction changes, including flushes with adjacent
+  header and status allocations. Detect rejected descriptor chains in the
+  nested installation and concurrent guest tests.
 - [x] Use bhyve's wired guest memory, CPU affinity and host/guest NUMA policy
   infrastructure for exclusive passthrough profiles.
 - [x] Coalesce contiguous wired guest memory for IOMMU mappings and implement
@@ -235,8 +239,13 @@ results required before declaring the workstation production-ready.
 - [ ] Host resource broker coordinating multiple VMs, jails and desktop
   workloads. Track admission/reservations for concurrent starts, per-domain
   memory pressure, CPU ownership/topology, and I/O prioritization.
-- [ ] NUMA-local memory placement for automatically pinned guests, huge-page
-  coverage in guest CPU mappings and AMD-Vi large-page mappings.
+- [x] Prefer local guest memory for automatic CPU placement. Rank eligible
+  domains by free and inactive memory above the host target in vmprofile and
+  vm-bhyve. Recheck pins in bhyve, preserve explicit policies and test both
+  directions of wired allocation and planner response to memory pressure
+  on a two-domain FreeBSD KVM guest.
+- [ ] Measure huge-page coverage in guest CPU mappings and implement AMD-Vi
+  large-page mappings.
 - [x] Modern VirtIO balloon with a configurable inflation size, free-page
   reporting, bounded asynchronous request processing, and a kernel RAM
   reclaim ioctl. Skip busy and temporarily wired pages, exclude device
@@ -542,6 +551,10 @@ results required before declaring the workstation production-ready.
   negotiated security before saving. Test TTLS/PAP, rejection of an
   incorrect server domain, rollback, PEAP/MSCHAPv2, reconnection and removal
   with the native FreeBSD supplicant and hostapd on wtap at 2412 MHz.
+- [x] Complete supplicant-directed roaming between two simulated WPA2
+  access points. Tear down the old driver station before switching BSS,
+  verify the selected radio in Workstation Settings, retain credentials
+  and test automatic recovery when the second AP disappears.
 - [ ] Validate wireless roaming, captive portals, WPA3 and multi-adapter
   selection across physical Wi-Fi drivers.
 - [x] Native LE Secure Connections SMP initiator with P-256 ECDH, numeric

@@ -54,6 +54,8 @@ def payload(args):
     if args.linux_image:
         shutil.copyfile(args.linux_image, directory / "linux.raw")
         shutil.copyfile(args.bhyve_uefi, directory / "BHYVE_UEFI.fd")
+    if args.numa:
+        shutil.copyfile(ROOT / "tools/regression/vmm/numa/placement.sh", directory / "placement.sh")
     if args.balloon:
         shutil.copyfile(ROOT / "tools/regression/vmm/reclaim/pressure.sh", directory / "pressure.sh")
         for path in ("tools/regression/vmm/reclaim/reclaim", "usr.sbin/bhyve/tests/virtio_balloon_test"):
@@ -82,6 +84,8 @@ class Console:
                 self.log.write(data)
                 self.log.flush()
                 self.buffer = self.buffer[-65536:] + data
+                if b"qemu-system-x86_64: virtio-blk missing headers" in self.buffer:
+                    raise RuntimeError("QEMU rejected a FreeBSD VirtIO block descriptor chain")
         raise RuntimeError(f"Expected {pattern!r}. Last serial output {self.buffer[-400:]!r}")
 
     def send(self, line, loader=False):
@@ -135,7 +139,7 @@ def install_system(c):
     print("UEFI install and offline Intel firmware passed", flush=True)
 
 
-def check_system(c):
+def check_system(c, roam_round_trips):
     assets = "/usr/share/bsdinstall/desktop"
     c.command("mount -uw / && test -f /root/workstation-iso-test && uname -a")
     c.command("pkg info -e wifi-firmware-iwlwifi-kmod-22000 && pkg info -e iwmbt-firmware && "
@@ -145,8 +149,10 @@ def check_system(c):
     c.command("mount -t cd9660 /dev/cd0 /mnt && "
               "install -m 0555 /mnt/wtap /mnt/vis_map /mnt/pmf_test /mnt/att_test /tmp/")
     c.command("kldload -n ng_hci && btgatt 2>&1 | grep controller-add && /tmp/att_test")
-    c.command("/tmp/pmf_test && PATH=/tmp:$PATH sh /mnt/desktop_wifi.sh", 360)
-    print("Installed Bluetooth, PMF, WPA2 personal and enterprise regressions passed", flush=True)
+    c.command("/tmp/pmf_test && PATH=/tmp:$PATH "
+              f"ROAM_ROUND_TRIPS={roam_round_trips} sh /mnt/desktop_wifi.sh",
+              360 + (roam_round_trips - 1) * 30)
+    print("Installed Bluetooth, PMF, WPA2 personal, roaming and enterprise regressions passed", flush=True)
     c.command("kldload -n if_bridge && kldload -n if_epair && "
               f"sh /mnt/linuxbox_vnet.sh {assets}")
     c.command('disk=$(mdconfig -a -t swap -s 64m) && gpart restore -l "$disk" < /mnt/layout.gpt && '
@@ -155,8 +161,13 @@ def check_system(c):
     print("VNET restart and GPT restore passed", flush=True)
 
 
-def check_linux(c, network, balloon):
+def check_linux(c, network, balloon, numa):
     c.command("kldload -n vmm && cp /mnt/linux.raw /tmp/linux.raw && truncate -s 4m /tmp/scratch.raw")
+    placement = ""
+    if numa:
+        c.command("sh /mnt/placement.sh")
+        print("NUMA profile, vm-bhyve, overrides and live wired allocations passed", flush=True)
+        placement = "-p 0:4 -p 1:6 -o memory.numa_local=true -o io.cpuset=0,1 "
     c.command("ifconfig tap0 create && ifconfig tap0 inet 192.0.2.1/24 up && sysctl net.link.tap.up_on_open=1")
     if network == "vale":
         c.command("valectl -h vale0:tap0")
@@ -175,7 +186,7 @@ def check_linux(c, network, balloon):
         c.command("sh /mnt/pressure.sh </dev/null >/tmp/pressure.log 2>&1 & :")
     # bhyve leaves the console nonblocking. Keep teardown in the same
     # shell command so sh can reset its terminal before the next input.
-    c.send("( bhyve -c 2 -m 768M -AHP -s 0,hostbridge -s 1,lpc "
+    c.send(f"( bhyve -c 2 -m 768M -AHP {placement}-s 0,hostbridge -s 1,lpc "
            "-s 2,virtio-blk,/tmp/linux.raw,modern=true,num_queues=2 "
            "-s 3,virtio-blk,/tmp/scratch.raw,modern=true,num_queues=2 "
            f"-s 4,virtio-net,{backend} {device}"
@@ -196,12 +207,21 @@ def check_linux(c, network, balloon):
     print(f"Nested bhyve Linux boot, memory, storage, {network} queue changes and ICMP passed", flush=True)
 
 
+def numa_topology(first_mib, second_mib):
+    return ["-smp", "8,sockets=2,cores=2,threads=2",
+            "-object", f"memory-backend-ram,id=mem0,size={first_mib}M",
+            "-object", f"memory-backend-ram,id=mem1,size={second_mib}M",
+            "-numa", "node,nodeid=0,memdev=mem0,cpus=0-3",
+            "-numa", "node,nodeid=1,memdev=mem1,cpus=4-7"]
+
+
 def run(args, install):
     work = args.output
     stage = "installer" if install else "installed"
     variables = work / f"{stage}.fd"
     shutil.copyfile(args.vars, variables)
-    command = ["qemu-system-x86_64", "-enable-kvm", "-cpu", args.cpu, "-smp", "4", "-m", "4096",
+    topology = numa_topology(1536, 2560) if args.numa else ["-smp", "4"]
+    command = ["qemu-system-x86_64", "-enable-kvm", "-cpu", args.cpu, *topology, "-m", "4096",
                "-machine", "q35", "-nic", "none", "-nographic", "-monitor", "none", "-serial", "stdio",
                "-drive", f"if=pflash,format=raw,readonly=on,file={args.code}",
                "-drive", f"if=pflash,format=raw,file={variables}",
@@ -215,9 +235,12 @@ def run(args, install):
         try:
             console = Console(process, selector, log)
             console.boot(install)
-            (install_system if install else check_system)(console)
-            if not install and args.linux_image:
-                check_linux(console, args.network, args.balloon)
+            if install:
+                install_system(console)
+            else:
+                check_system(console, args.roam_round_trips)
+                if args.linux_image:
+                    check_linux(console, args.network, args.balloon, args.numa)
             console.send("sync; halt -p")
             if process.wait(timeout=60):
                 raise RuntimeError("QEMU exited abnormally")
@@ -232,6 +255,10 @@ def main():
     parser.add_argument("obj", type=Path, help="amd64.amd64 build directory")
     parser.add_argument("output", type=Path, help="new directory for the disposable installation")
     parser.add_argument("--linux-image", type=Path, help="optional VMM linux-smoke boot image")
+    parser.add_argument("--numa", action="store_true",
+                        help="exercise wired and pinned guests using two unequal host NUMA nodes")
+    parser.add_argument("--roam-round-trips", type=int, default=1,
+                        help="number of round trips between simulated access points (1 to 100)")
     parser.add_argument("--balloon", action="store_true",
                         help="verify guest memory reports using a BHYVE_BALLOON=1 Linux image")
     parser.add_argument("--network", choices=("tap", "vale"), default="tap",
@@ -247,6 +274,10 @@ def main():
         parser.error("VALE requires --linux-image")
     if args.balloon and not args.linux_image:
         parser.error("--balloon requires --linux-image")
+    if args.numa and not args.linux_image:
+        parser.error("--numa requires --linux-image")
+    if not 1 <= args.roam_round_trips <= 100:
+        parser.error("--roam-round-trips must be between 1 and 100")
     for path in (args.iso, args.code, args.vars, args.output):
         if "," in str(path):
             parser.error("QEMU drive paths cannot contain commas")

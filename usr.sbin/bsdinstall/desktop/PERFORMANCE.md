@@ -126,6 +126,22 @@ shared memory and bypasses the virtual NIC. These results cannot establish
 an RSS speedup, physical input latency or frame delivery performance.
 Repeat on a physical host under matched CPU placement and workload.
 
+### Local memory for pinned guests
+
+The [installer regression](../../../tools/regression/bsdinstall/README.md)
+with `--numa` exposed two FreeBSD memory domains under QEMU/KVM. Each
+domain had two SMT pairs. A 1280 MiB wired guest reduced the larger
+domain's free count by 327,680 pages. A separate 512 MiB wired guest
+reduced the other domain's free count by 131,066 pages. Both tests placed
+the I/O workers on the opposite domain. The counters include changes from
+other processes and the kernel.
+
+With the same CPU masks, vm-bhyve recommended the 2560 MiB domain before
+the first guest started, the 1536 MiB domain while the guest was wired,
+and the larger domain again after release. These checks measure placement
+and planner behavior. Measure memory latency, frame pacing and throughput
+on a physical multi-domain host before drawing performance conclusions.
+
 ### Concurrent guest memory pressure
 
 The [two-guest regression](../../../tools/regression/bsdinstall/README.md#concurrent-guest-memory-pressure)

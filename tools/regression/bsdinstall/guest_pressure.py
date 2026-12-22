@@ -9,7 +9,7 @@ import selectors
 import shutil
 import subprocess
 
-from workstation_iso import Console
+from workstation_iso import Console, numa_topology
 
 
 # The guest stays below its floor for several controller intervals. Use a
@@ -76,6 +76,20 @@ python3 -I -u /usr/share/bsdinstall/desktop/vmpressure.py run >/tmp/policy 2>&1 
 controller=$!
 ifconfig lo0 inet 127.0.0.1 up
 sysctl net.link.tap.up_on_open=1
+placement=${1:-default}
+if [ "$placement" = numa ]; then
+    test "$(sysctl -n vm.ndomains)" = 2
+    mkdir /tmp/planner
+    tar -C /tmp/planner -xf /usr/share/bsdinstall/desktop/vm-bhyve-source.tar.gz lib/vm-perf
+    . /tmp/planner/lib/vm-perf
+    groups=$(perf::topology)
+    domains=$(perf::domains)
+    requests=$(printf 'debian 2 1610612736\nfedora 2 1610612736\n')
+    plan=$(perf::allocate "$groups" "" "$requests" 1 0 "$domains" yes)
+    io=$(printf '%s\n' "$plan" | awk '$1 == "@host" {print $2}')
+    test "$io" = 0,1
+    previous=
+fi
 for vm in debian fedora; do
     case "$vm" in
     debian) id=1 ;;
@@ -84,9 +98,24 @@ for vm in debian fedora; do
     cp /mnt/seed.iso /tmp/$vm.iso
     ifconfig tap$id create
     ifconfig tap$id up
+    set --
+    if [ "$placement" = numa ]; then
+        pins=$(printf '%s\n' "$plan" | awk -v vm="$vm" '$1 == vm {print $2}')
+        domain=$(perf::common_domain "$pins" "$domains")
+        test -n "$domain" && test "$domain" != "$previous" || exit 1
+        previous=$domain
+        options=$(perf::pin_options "$pins" 2 "$groups")
+        set -- $options -o memory.numa_local=true -o "io.cpuset=$io"
+        rc=0
+        bhyve -c 2 -m 1536M "$@" -o config.dump=true -o config.validate=true \
+            "$vm" >"/tmp/$vm.placement" || rc=$?
+        test "$rc" = 1
+        grep -Fxq "domains.0.domain_policy=prefer:$domain" "/tmp/$vm.placement"
+        echo "NUMA $vm domain=$domain pins=$pins io=$io"
+    fi
     (
         rc=0
-        bhyve -c 2 -m 1536M -AHP -s 0,hostbridge -s 1,lpc \
+        bhyve -c 2 -m 1536M "$@" -AHP -s 0,hostbridge -s 1,lpc \
             -s 2,virtio-blk,/dev/vtbd$id,modern=true,num_queues=2 \
             -s 4,virtio-net,tap$id,modern=true,queues=2,mac=02:00:00:00:02:02 \
             -s 5,virtio-balloon,balloon_size=0,page_reporting=true \
@@ -191,6 +220,8 @@ def main():
     parser.add_argument("--python-pkg", type=Path, action="append", default=[],
                         help="offline FreeBSD Python package, repeat in dependency order")
     parser.add_argument("--cpu", default="host")
+    parser.add_argument("--numa", action="store_true",
+                        help="use vm-bhyve to plan two guests on separate host memory domains")
     parser.add_argument("--code", type=Path, default=Path("/usr/share/OVMF/x64/OVMF_CODE.4m.fd"))
     parser.add_argument("--vars", type=Path, default=Path("/usr/share/OVMF/x64/OVMF_VARS.4m.fd"))
     args = parser.parse_args()
@@ -202,7 +233,8 @@ def main():
     make_payload(args)
     variables = args.output / "vars.fd"
     shutil.copyfile(args.vars, variables)
-    command = ["qemu-system-x86_64", "-enable-kvm", "-cpu", args.cpu, "-smp", "6", "-m", "6144",
+    topology = numa_topology(3072, 3072) if args.numa else ["-smp", "6"]
+    command = ["qemu-system-x86_64", "-enable-kvm", "-cpu", args.cpu, *topology, "-m", "6144",
                "-machine", "q35", "-nic", "none", "-nographic", "-monitor", "none", "-serial", "stdio",
                "-drive", f"if=pflash,format=raw,readonly=on,file={args.code.absolute()}",
                "-drive", f"if=pflash,format=raw,file={variables}"]
@@ -215,7 +247,8 @@ def main():
         try:
             console = Console(process, selector, log)
             console.boot(False)
-            console.command("mount -uw / && mount -t cd9660 /dev/cd0 /mnt && sh /mnt/test.sh", 720)
+            mode = "numa" if args.numa else "default"
+            console.command(f"mount -uw / && mount -t cd9660 /dev/cd0 /mnt && sh /mnt/test.sh {mode}", 720)
             console.send("sync; halt -p")
             if process.wait(timeout=60):
                 raise RuntimeError("QEMU exited abnormally")

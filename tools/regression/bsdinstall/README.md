@@ -19,8 +19,15 @@ Bluetooth firmware packages, and boots the disk with fresh EFI variables
 and the installer CD removed. The second boot checks the desktop assets,
 Bluetooth HCI module and ATT regression, PMF, wtap WPA2 personal and
 enterprise association, failed server-domain verification, saved networks,
+directed roaming between two same-SSID access points and automatic recovery,
 VNET restart and GPT restoration on a separate memory disk.
 The output directory retains both serial logs and the disk for investigation.
+
+Use `--roam-round-trips 50` for 100 directed handoffs. Each switch must
+finish authentication on the requested BSSID without changing either
+profile file. The test then makes one final switch and takes that AP down
+to check automatic recovery. Both simulated APs use channel 1. Physical
+cross-channel, multi-band and driver-specific handoffs need separate tests.
 
 The resulting disk is a disposable test installation. It has no login
 password configured. Keep it isolated. The test does not download Plasma,
@@ -49,6 +56,15 @@ Use `--network vale` to run the same test with two independently scheduled
 netmap rings and a TAP peer attached to the virtual switch. The default
 uses one TAP descriptor for the two guest queue pairs.
 
+Add `--numa` to expose two unequal memory domains and four SMT core pairs.
+The installed-system test exercises vmprofile and the packaged vm-bhyve
+planner, verifies explicit memory policy precedence and checks the change in
+per-domain free pages for 1280 MiB and 512 MiB wired guests. It checks the
+manager's recommendation under pressure and again after release, then boots
+the Linux fixture with vCPUs and memory on the larger domain. Run this test
+only on the isolated host created by the harness. Per-domain page counts
+include unrelated allocations on a busy workstation.
+
 For the live memory regression, build `tools/regression/vmm/reclaim` and
 the `virtio_balloon_test` target in `usr.sbin/bhyve/tests` in the same
 FreeBSD build environment. Build the Linux image with `BHYVE_BALLOON=1`
@@ -64,6 +80,14 @@ images to raw disks using `qemu-img convert -f qcow2 -O raw`. Use fresh
 images with cloud-init, Python 3, systemd and VirtIO balloon support.
 The test boots all three disks with QEMU disposable writes and no external
 network interface. It needs nested KVM and at least 6 GiB for QEMU.
+
+With `--numa`, the pressure test uses two 3 GiB host domains and the
+installed vm-bhyve planner to generate both sets of vCPU pins. It requires
+separate guest domains, checks the effective bhyve memory preferences, and
+runs the same balloon and storage checks with host I/O on a reserved core.
+The separate backing disks also exercise the outer FreeBSD VirtIO block
+driver on cache flushes. A missing request header reported by QEMU fails
+the run immediately. Retain the QEMU log if either guest stalls.
 
 Supply matching FreeBSD Python packages from a trusted repository with
 `--python-pkg` in dependency order. The example assumes these archives
@@ -85,6 +109,40 @@ reclamation. Each guest must reach 128 MiB inflation, return to zero
 under guest pressure and complete its disk integrity checks and shutdown.
 `pressure.log` records the polling interval number, guest, guest available
 bytes, target bytes, actual bytes and cumulative resident bytes reclaimed.
+
+## Repeating sleep and hibernation on the installed UEFI disk
+
+Use the GPT/UFS disk from the installer regression and matching amd64
+release files. Set `disc` to the staged installation tree and `base` to
+the unpacked base distribution. The tests use disposable disk writes,
+private copies of the EFI variables and temporary storage devices. Allow
+space for a second disk larger than the VM's memory for hibernation.
+
+```sh
+disk=/path/to/test-directory/disk.qcow2
+disc=/path/to/disc1
+base=/path/to/dist/base
+code=/usr/share/OVMF/x64/OVMF_CODE.4m.fd
+vars=/usr/share/OVMF/x64/OVMF_VARS.4m.fd
+
+python3 -B tools/regression/hibernate/s3/resume_test.py \
+    --disk "$disk" --kernel "$disc/boot/kernel/kernel" \
+    --firmware "$code" --variables "$vars" --cycles 3 --nvme --log s3-nvme.log
+
+python3 -B tools/regression/hibernate/s4/resume_test.py \
+    --disk "$disk" --kernel "$disc/boot/kernel/kernel" \
+    --loader "$disc/boot/loader.efi" --zzz "$base/usr/sbin/zzz" \
+    --firmware "$code" --variables "$vars" --cycles 3 \
+    --storage nvme --sector-size 4096 --log s4-nvme.log
+```
+
+For the VirtIO hibernation test use `--storage virtio --sector-size 512`
+and a separate log. S3 verifies the test kernel boot path, checks that
+QEMU enters suspend, wakes it over QMP and verifies filesystem I/O.
+Choose a fresh S3 log path for each run. Each S4 cycle starts a fresh QEMU process
+after poweroff, checks the restored shell PID and in-memory marker and
+verifies writes on both mounted filesystems. Repeat on the target hardware
+before relying on firmware wake or physical device restoration.
 
 ## Testing VNET separately
 

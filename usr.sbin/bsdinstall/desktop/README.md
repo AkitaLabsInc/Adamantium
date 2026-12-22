@@ -206,6 +206,14 @@ placement for the actual host and backing storage.
 Root VM launches with a configured memory reserve serialize admission and
 memory setup. The check accounts for wired allocations by earlier guests.
 
+On multi-domain hosts the `host_cores` planner and vm-bhyve prefer a single
+NUMA domain with enough eligible CPUs and the most estimated memory
+headroom. Run `vm perf audit` to inspect each domain's CPUs and estimated
+bytes. For a fully pinned guest, `memory.numa_local=true` lets bhyve verify
+the pins and prefer local RAM even with separate host I/O CPUs. Explicit
+guest memory domains and existing process memory policies take precedence.
+Locality is a preference and the kernel can allocate elsewhere under pressure.
+
 Both managers serialize their ownership records under `/var/run/bhyve-profile`.
 They exchange guest names, PCI reservations, file identities and CPU placement
 information. vm-bhyve uses the running bhyve configuration schema to enable
@@ -883,6 +891,7 @@ desktopctl wifi status
 desktopctl wifi capabilities wlan0
 sudo desktopctl wifi nearby wlan0
 sudo desktopctl wifi saved wlan0
+sudo desktopctl wifi access-points wlan0
 sudo desktopctl wifi scan wlan0
 sudo desktopctl wifi scan6 wlan0
 sudo desktopctl wifi reconnect wlan0
@@ -892,6 +901,18 @@ desktop-meshtastic --port /dev/cuaU1 --info
 desktop-meshtastic --update-client
 rnstatus
 ```
+
+For a saved protected desktop network, use **Network & Bluetooth → Switch
+access point** to choose a specific radio on the same network by BSSID,
+frequency and signal level. The connection may pause while the station
+authenticates again. The selection is temporary. The command-line
+`access-points` action lists the hexadecimal SSID, current BSSID, candidate
+BSSID, frequency in MHz and signal in dBm. Pass the first three fields of a
+chosen row on standard input to `sudo desktopctl wifi roam wlan0`. The
+helper rescans, checks the original connection and requires the supplicant
+to confirm a recent observation of the destination. It verifies the new
+BSSID, profile, authentication method and management frame protection after
+association. It leaves saved profiles and normal automatic roaming intact.
 
 Native wireless scans now decode HE channel maps, 6 GHz operation, EHT
 operation and multi-link advertisements, and recognize sub-GHz (HaLow)

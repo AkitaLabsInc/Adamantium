@@ -14,13 +14,13 @@ and input while the FreeBSD desktop remains available.
 | Area | Implementation |
 | --- | --- |
 | GPU and devices | Journalled PCI ownership, dedicated NVIDIA secondary-bus and link reset recovery with bounded retries, per-function PCI identity verification and DMA isolation, Resizable BAR reporting, opt-in write-combining GPU apertures with guest PAT support, IOMMU large pages, interrupt placement and dedicated USB-controller assignment. Managed single-device USB assignment includes physical configuration and alternate-interface changes, two in-flight isochronous batches per endpoint and SuperSpeedPlus reporting. |
-| Guest performance | Modern VirtIO block, input, network and console, parallel storage queues, direct TAP reception, optional network multiqueue and RSS, per-pair netmap/VALE rings, physical-core placement, wired memory admission, and live VirtIO balloon control and free-page reclamation for unwired guests |
+| Guest performance | Modern VirtIO block, input, network and console, parallel storage queues, direct TAP reception, optional network multiqueue and RSS, per-pair netmap/VALE rings, physical-core placement with preferred local NUMA memory, wired memory admission, and live VirtIO balloon control and free-page reclamation for unwired guests |
 | VM management | Companion [vm-bhyve](https://github.com/sh4un-dot-com/vm-bhyve) Plasma manager, session D-Bus VM controls, live panel and tray actions, workspace shortcuts, suspend inhibition, native capability detection, optimized Linux templates, shared PCI/USB, storage and CPU reservations, guest-agent lifecycle control, coordinated sleep and a local VirtIO GPU or IVSHMEM capture viewer |
 | Guest display | Native VM Center with local RFB console, modern VirtIO GPU 2D, isolated VirGL OpenGL and experimental Venus Vulkan rendering, host-visible DMA-BUF, SHM and renderer-owned memory mappings, EGL import of GPU-only linear DMA-BUF scanouts, asynchronous context/queue fences, PCI aperture relocation, scanout up to 4K, integrated input, shared GPU capture, fullscreen display selection and Moonlight/Sunshine streaming |
 | Shared memory | Private VirtIO GPU scanout and IVSHMEM regions, latest-frame publication with checked sequence counters, Linux ScreenCast capture and native-versus-guest round-trip measurement. Device regions and VirtIO GPU resource pools are included in host memory admission. |
 | Storage | ZFS snapshots and boot environments, read working-set learning and ARC warming, file-backed disk and firmware-variable locks, profile storage and network reservations |
 | Desktop | Current or LTS Plasma installer, SDDM login, Breeze Dark, sudo, PolicyKit Workstation Settings, integrated VM panel, PipeWire, WirePlumber, configurable audio buffers, Vulkan and GEOM Disk Manager |
-| Wireless and Bluetooth | Offline wireless firmware and package bootstrap, verified installer association, modern and compatibility radio modes, HE/EHT station negotiation, WPA3 SAE, OWE and BIP-CMAC/GMAC protection, secure 6 GHz admission and 320 MHz channel geometry, MLO association admission and switch preparation, HaLow channel inventory and Morse SDIO firmware staging, Bluetooth 7.0 HCI tracking, bonded HID input, private-address rediscovery, stereo and duplex LC3 over connected ISO, and automatic PipeWire routing |
+| Wireless and Bluetooth | Offline wireless firmware and package bootstrap, verified installer association, directed access point switching, modern and compatibility radio modes, HE/EHT station negotiation, WPA3 SAE, OWE and BIP-CMAC/GMAC protection, secure 6 GHz admission and 320 MHz channel geometry, MLO association admission and switch preparation, HaLow channel inventory and Morse SDIO firmware staging, Bluetooth 7.0 HCI tracking, bonded HID input, private-address rediscovery, stereo and duplex LC3 over connected ISO, and automatic PipeWire routing |
 | Power and recovery | Managed guest shutdown before host sleep, durable workspace journal, PCI readiness and device retry after wake, checked filesystem freeze, VirtIO and NVMe storage restoration, dedicated GPT hibernation storage, reserved-memory polled modern VirtIO and NVMe writes with DMA fencing, durable SHA-256 image commits, one-shot EFI boot selection tied to PCI endpoint identity and a memory restore trampoline |
 | Performance validation | Reproducible frame-time, input latency, HID report timing, OpenVR compositor statistics, shared-memory, fio and iperf3 comparisons with hardware inventories. A release acceptance matrix covers five guest operating systems, GPU rendering, native/guest capture provenance and repeated device recovery. |
 | Linux applications | LinuxBox with Linux ABI, Debian jails with optional VNET, on-demand SSH/VM application launch and package-manager integration |
@@ -91,7 +91,8 @@ mapping and S1G geometry checks, LE private-address resolution against
 persisted bonds and ASCS endpoint states. Native scan results now carry beacon
 TSF and age, and the SDIO bridge passed a simulated multi-function card's
 attachment, register and FIFO transfers, interrupt dispatch and detach.
-All 59 desktop Python regressions passed. VM Center can provision and manage
+All 74 desktop Python regressions and 14 companion vm-bhyve regression
+scripts passed on the CachyOS build host. VM Center can provision and manage
 standalone jails and select a configured monitor input. FreeBSD VM tests
 covered VNET restart, GPT layout restoration on a memory disk and station
 SA Query logic. Monitor commands and Bluetooth resolving-list operations
@@ -114,8 +115,11 @@ stereo duplex LC3 transport through the native HCI ISO interface. The
 workstation ISO booted through UEFI in QEMU/KVM and the live installer
 completed a WPA2/CCMP association between two simulated native radios.
 Plasma Workstation Settings can join, remember, reconnect to and forget
-personal networks separately on each interface. Simulated FreeBSD radios
-passed the restart and incorrect-password rollback tests.
+personal networks separately on each interface. It can also switch between
+access points on a saved network. Two simulated WPA2 access points on
+channel 1 passed 101 directed handoffs followed by automatic recovery when
+the selected access point disappeared. The restart and incorrect-password
+rollback tests also passed.
 An isolated PipeWire and WirePlumber session also exchanged stereo
 playback and microphone PCM concurrently.
 The test ISO installed onto a new GPT/UFS virtual disk, installed pkg,
@@ -124,7 +128,9 @@ and booted from its installed EFI partition. The installed bhyve and VMM
 passed nested CachyOS kernel, shared-memory, SMP, VirtIO storage and network
 checks. Installed Debian 13 and Fedora 45 cloud guests also initialized
 the VirtIO GPU framebuffer and USB tablet, switched queue counts and
-reprogrammed RSS. Both missed some 1 kHz shared-memory deadlines. See
+reprogrammed RSS. Both missed some 1 kHz shared-memory deadlines. Tests on
+two virtual NUMA nodes verified physical page placement for pinned, wired
+guests and the manager's response to changes in available host memory. See
 [guest measurements and limits](usr.sbin/bsdinstall/desktop/PERFORMANCE.md#nested-linux-guest-results).
 The local test release omits the bundled compiler toolchain,
 32-bit compatibility libraries, manual pages, test distributions and
