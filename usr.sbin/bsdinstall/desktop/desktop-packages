@@ -1,6 +1,6 @@
 # The installer and offline release builder use the same package groups.
 bootstrap pkg ca_root_nss sudo
-desktop konsole sddm xorg xwayland dbus pipewire wireplumber pulseaudio wifimgr vulkan-loader vulkan-tools mesa-dri python3 debootstrap xauth consolekit2 polkit
+desktop konsole sddm xorg xwayland dbus pipewire wireplumber pulseaudio wifimgr vulkan-loader vulkan-tools mesa-dri python3 debootstrap xauth consolekit2 polkit xdg-desktop-portal
 # Dolphin depends on current Plasma's KDE CLI tools, which conflict with LTS.
 latest plasma6-plasma plasma6-ksshaskpass plasma6-polkit-kde-agent-1 plasma6-xdg-desktop-portal-kde dolphin
 lts plasma6lts-plasma plasma6lts-ksshaskpass plasma6lts-polkit-kde-agent-1 plasma6lts-xdg-desktop-portal-kde plasma6lts-kwin-x11 krusader

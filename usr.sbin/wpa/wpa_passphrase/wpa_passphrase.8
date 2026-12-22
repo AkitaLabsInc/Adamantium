@@ -38,7 +38,8 @@
 The
 .Nm
 utility is a small program for generating a 256-bit pre-shared WPA key
-from an ASCII passphrase and a given SSID. The output is formatted for
+from an ASCII passphrase and a given SSID.
+The output is formatted for
 inclusion in
 .Xr wpa_supplicant.conf 5 .
 .Pp
@@ -49,7 +50,8 @@ passphrase on standard input.
 .Pp
 The
 .Fl H
-form accepts an SSID encoded as 2 to 64 hexadecimal digits. It reads the
+form accepts an SSID encoded as 2 to 64 hexadecimal digits.
+It reads the
 passphrase on standard input and writes only the derived hexadecimal PSK.
 This allows the installer to preserve arbitrary SSID bytes without exposing
 the passphrase in process arguments or command output.

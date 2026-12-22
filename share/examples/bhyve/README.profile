@@ -1,6 +1,17 @@
 Desktop VM profiles
 ===================
 
+These examples are for the workstation fork. Start with a stopped,
+installed guest and keep the host display and management link available.
+Review every PCI address, USB identity, storage path and CPU set before
+using a sample. The addresses refer to the example system only.
+
+On the companion manager, run `vm desktop features -T` to inspect the
+running kernel and userland. Capabilities describe available interfaces.
+For hardware and latency qualification see the source tree's
+tools/regression/bsdinstall/VALIDATION.md and
+usr.sbin/bsdinstall/desktop/PERFORMANCE.md.
+
 vmprofile.sh runs a prepared UEFI bhyve VM, temporarily binds selected PCI
 functions to ppt, optionally resets dedicated PCIe links and returns the
 devices to their original FreeBSD drivers when the VM exits.  It can also
@@ -13,7 +24,8 @@ File-backed disks and profile resource ownership
 ------------------------------------------------
 
 Regular backing files acquire a nonblocking shared read lock or an exclusive
-write lock when opened by bhyve. Manual bhyve launches can set file_lock=false for administrator-configured
+write lock when opened by bhyve. Manual bhyve launches can set
+file_lock=false for administrator-configured
 shared writable file storage. Managed profiles reserve writable paths.
 Optical media is opened read-only so installation ISOs can be shared.
 Writable UEFI variable files are exclusively locked for the VM lifetime.

@@ -29,7 +29,7 @@
 .\" ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 .\" POSSIBILITY OF SUCH DAMAGE.
 .\"
-.Dd December 20, 2026
+.Dd December 22, 2026
 .Dt BSDINSTALL 8
 .Os
 .Sh NAME
@@ -145,11 +145,11 @@ Provides the installer's interactive guided disk partitioner for single-disk
 installations.
 Defaults to UFS.
 .It Cm bootconfig
-Detects an appropriate partition and installs UEFI boot loader files.
+Installs the UEFI loaders on the primary EFI system partition and on
+the secondary partitions recorded by this installation.
+Failure to mount a required partition or copy a loader stops installation.
 .It Cm zfsboot
-Provides a ZFS-only automatic interactive disk partitioner.
-Creates a single
-.Ic zpool
+Partitions the selected disks and creates a ZFS root pool
 with separate datasets for
 .Pa /home ,
 .Pa /tmp ,
@@ -161,6 +161,12 @@ and
 Optionally can set up
 .Xr geli 8
 to encrypt the disk.
+Before partitioning, the installer rejects repeated or busy disks and
+pool names that conflict with an imported pool.
+The first selected disk supplies the primary EFI system partition.
+Before exporting a pool, the installer compares its GUID and alternate
+root with the values recorded for this installation.
+These checks do not protect data on an idle disk selected for installation.
 .It Cm partedit
 Provides the installer's interactive manual disk partitioner with an interface
 identical to
@@ -259,10 +265,16 @@ to
 .Ev BSDINSTALL_DISTDIR
 from
 .Ev BSDINSTALL_DISTSITE .
-.It Cm checksum
+.It Cm checksum Op Fl -strict
 Verifies the checksums of the distributions listed in
 .Ev DISTRIBUTIONS
 against the distribution manifest.
+With
+.Fl -strict ,
+each selected archive must have exactly one matching manifest entry.
+The default local distribution path on full workstation media runs
+this check before partitioning.
+This does not authenticate the installation medium.
 .It Cm distextract
 Extracts the distributions listed in
 .Ev DISTRIBUTIONS
@@ -282,7 +294,8 @@ option is passed, no kernel is installed, and the
 .Dq jail
 variant of each package set will be selected where applicable.
 .It Cm firmware
-executes
+Installs detected firmware from the local firmware bundle when available.
+For remaining devices, invokes
 .Xr fwget 8
 inside the
 .Ev BSDINSTALL_CHROOT
@@ -298,6 +311,10 @@ The optional graphics selection is one of
 .Cm auto , nvidia , intel , amd , radeon ,
 or
 .Cm none .
+Automatic detection ignores display controllers already attached to
+.Dq ppt .
+For a dual-GPU host, select the host driver explicitly before assigning
+the other controller to a guest.
 Set
 .Ev BSDINSTALL_CHROOT
 to
@@ -365,7 +382,8 @@ See
 of
 the
 .Sx TARGETS
-section for format details. If this variable is unset, the installer will
+section for format details.
+If this variable is unset, the installer will
 use the default partitioning as in
 .Cm autopart .
 Default: unset
@@ -436,6 +454,11 @@ Absolute path to a mounted offline desktop package repository.
 By default,
 .Pa /usr/freebsd-desktop
 is used if present.
+The installer stages a private copy of the repository under the target's
+.Pa /var/tmp
+and runs the package manager inside the installed system.
+Allow temporary space for the entire repository in addition to the
+installed packages.
 Set to
 .Cm online
 to use the configured online repositories.
@@ -841,9 +864,9 @@ pool and the remainder of each line contains the options to be set on each datas
 If multiple options are given, they can be separated by either commas or whitespace;
 everything following a pound/hash character is ignored as a comment.
 .Ss BUILDING AUTOMATIC INSTALL MEDIA
-If building automatic install media, use tar to extract a release ISO:
+Use tar to extract a matching release ISO into a new directory.
 .Dl mkdir release-media
-.Dl tar -C release-media -xvf FreeBSD-13.0-RELEASE-amd64-disc1.iso
+.Dl tar -C release-media -xvf disc1.iso
 .Pp
 Then place a script as above in
 .Pa etc/installerconfig
@@ -852,8 +875,8 @@ This directory can then be used directly as an NFS root for
 .Xr diskless 8
 installations or it can be rebuilt into an ISO image using the release scripts in
 .Pa /usr/src/release .
-For example, on amd64:
-.Dl sh /usr/src/release/amd64/mkisoimages.sh -b '13_0_RELEASE_AMD64_CD' output.iso release-media
+On amd64, the following command builds a bootable image.
+.Dl sh /usr/src/release/amd64/mkisoimages.sh -b FREEBSD_INSTALL output.iso release-media
 .Sh HISTORY
 This version of
 .Nm

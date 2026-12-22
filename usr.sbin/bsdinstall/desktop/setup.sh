@@ -34,14 +34,9 @@ case "$session" in auto|wayland|x11) ;; *) fail 'invalid Plasma session choice' 
 
 # Resolve the intended graphics backend before choosing Plasma. Current SDDM
 # only presents Wayland sessions when a DRM device is available at login.
+. "$assets/plasma-select.sh"
 if [ "$graphics" = auto ]; then
-	graphics=$(pciconf -l 2>/dev/null | awk '
-	    /class=0x03/ && /vendor=0x10de/ { nvidia = 1 }
-	    /class=0x03/ && /vendor=0x8086/ { intel = 1 }
-	    /class=0x03/ && /vendor=0x1002/ { amd = 1 }
-	    END { if (intel) print "intel"; if (amd) print "amd";
-	          if (nvidia) print "nvidia"; }')
-	graphics=${graphics:-none}
+	graphics=$(pciconf -l 2>/dev/null | desktop_graphics_drivers)
 fi
 drm_expected=no
 for node in /dev/dri/card*; do
@@ -224,7 +219,6 @@ if [ "$driver_failed" -ne 0 ]; then
 	echo 'Graphics driver package unavailable. Selecting a session using the remaining graphics devices.' >&2
 	extra_failed=1
 fi
-. "$assets/plasma-select.sh"
 selection=$(select_plasma "$flavor" "$session" "$drm_expected" "$arch")
 plasma=${selection%% *}
 session=${selection#* }
@@ -279,6 +273,24 @@ if [ -n "$repo_work" ]; then
 	trap - EXIT HUP INT TERM
 fi
 in_target /usr/local/bin/python3 -c 'from PyQt6 import QtWidgets'
+# Historical signed media can still install offline. Identify affected
+# builds without replacing packages or relaxing the repository checks.
+portal_version=$(in_target /usr/sbin/pkg query '%v' xdg-desktop-portal) ||
+    fail 'unable to identify the installed desktop portal'
+case "$(in_target /usr/sbin/pkg version -t "$portal_version" 1.22.2)" in
+'>'|'=') ;;
+*) echo "Warning: xdg-desktop-portal $portal_version may crash on login. Update to 1.22.2 or newer before desktop testing." >&2 ;;
+esac
+case " $graphics_packages " in
+*' nvidia-drm-kmod '*)
+	nv_module=/boot/modules/nvidia.ko
+	nv_digest=$(in_target /sbin/sha256 -q "$nv_module") ||
+	    fail "cannot verify the installed NVIDIA module $nv_module"
+	if [ "$nv_digest" = ca9fc60f7a144ed83e7c07f0c1fac70d7a6d8475703f0fa63ed32ee9e640d9b2 ]; then
+		echo 'Warning: affected NVIDIA 620.85.02 module. Keep WITNESS enabled and avoid live unload. See tools/tools/nvidia-witness in the updated source tree.' >&2
+	fi
+	;;
+esac
 # D-Bus launches privileged system services through this helper. A package
 # install that resolved groups against the live ISO can leave it root:wheel.
 dbus_helper=/usr/local/libexec/dbus-daemon-launch-helper
@@ -409,6 +421,9 @@ if [ ! -e "$target/etc/wpa_supplicant.conf" ] && [ ! -L "$target/etc/wpa_supplic
 fi
 install -m 0555 "$assets/leaudio.py" "$localbase/bin/desktop-leaudio"
 install -m 0555 "$assets/plasma-login.py" "$localbase/libexec/freebsd-desktop/plasma-login"
+if [ "$plasma" = plasma6lts ]; then
+	sh "$assets/install-plasma-x11.sh" --root "${target:-/}"
+fi
 if [ -f "$localbase/share/plasma/plasmoids/org.freebsd.vmbhyve/metadata.json" ]; then
 	updates="$localbase/share/plasma/shells/org.kde.plasma.desktop/contents/updates"
 	install -d -m 0755 "$updates"

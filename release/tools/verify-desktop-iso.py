@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
+import re
 import subprocess
 import tarfile
 import tempfile
@@ -19,16 +20,27 @@ INSTALLER.update({
                  "fetchmissingdists", "firmware", "mount", "offline-firmware.subr",
                  "script", "umount", "zfsboot", "zfsboot.subr")
 })
+DESKTOP_FILES = ("setup.sh", "desktop-packages", "plasma-select.sh",
+                 "install-plasma-x11.sh", "plasma-x11.sh", "plasma-agent-stop.sh",
+                 "README.md", "PERFORMANCE.md", "TODO.md")
 RELEASE_SOURCES = {
     "etc/mtree/BSD.usr.dist",
     "release/amd64/mkisoimages.sh",
+    "release/tools/desktop-usb-image.py",
     "release/tools/verify-desktop-iso.py",
     "sys/dev/acpica/acpi.c",
     "sys/kern/sys_generic.c",
     "sys/sys/errno.h",
     "tools/regression/bsdinstall/desktop_profile.py",
+    "tools/regression/bsdinstall/efi_usb_probe.c",
+    "tools/regression/bsdinstall/nvidia_module.py",
+    "tools/regression/bsdinstall/usb_boot.py",
     "tools/regression/bsdinstall/workstation_iso.py",
-    "usr.sbin/bsdinstall/desktop/setup.sh",
+    "tools/tools/nvidia-witness/README.md",
+    "tools/tools/nvidia-witness/nv_rwclass.h",
+    "tools/tools/nvidia-witness/prepare.py",
+    "usr.sbin/bsdinstall/Makefile",
+    *("usr.sbin/bsdinstall/desktop/" + file for file in DESKTOP_FILES),
     "usr.sbin/bsdinstall/scripts/Makefile",
     *INSTALLER.values(),
 }
@@ -36,7 +48,7 @@ EXPECTED = {
     "base.txz": ("usr/bin/cc", "usr/bin/clang", "usr/bin/ld.lld",
                  "libexec/ld-elf32.so.1",
                  "usr/sbin/bhyve", *INSTALLER,
-                 ASSETS + "/setup.sh", ASSETS + "/desktop-packages",
+                 *(ASSETS + "/" + file for file in DESKTOP_FILES),
                  ASSETS + "/vm-bhyve-source.tar.gz"),
     "kernel.txz": ("boot/kernel/kernel", "boot/kernel/vmm.ko",
                    "boot/kernel/linux64.ko", "boot/kernel/linux.ko"),
@@ -58,6 +70,42 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def desktop_components(root, records):
+    """Identify the actual frontend and kernel module on full install media."""
+    components = {}
+    for name in ("xdg-desktop-portal", "nvidia-kmod"):
+        entries = [entry for entry in records if entry.get("name") == name]
+        require(len(entries) == 1, f"Expected one {name} archive")
+        entry = entries[0]
+        path = root / entry["file"]
+        manifest = json.loads(subprocess.check_output(
+            ["bsdtar", "-xOf", path, "+COMPACT_MANIFEST"]))
+        require(manifest["name"] == name and manifest["version"] == entry["version"],
+                f"Incorrect package identity for {name}")
+        components[name] = manifest["version"]
+        if name == "nvidia-kmod":
+            with subprocess.Popen(["bsdtar", "-xOf", path, "/boot/modules/nvidia.ko"],
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+                checksum = hashlib.file_digest(proc.stdout, "sha256").hexdigest()
+                require(proc.wait() == 0 and checksum != hashlib.sha256().hexdigest(),
+                        "Cannot read nvidia.ko from the driver package")
+                components["nvidia.ko_sha256"] = checksum
+    return components
+
+
+def known_issues(components):
+    problems = []
+    version = components["xdg-desktop-portal"]
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:_\d+)?(?:,\d+)?", version)
+    if not match or tuple(map(int, match.groups())) < (1, 22, 2):
+        problems.append(f"xdg-desktop-portal {version} lacks a verified 1.22.2 crash fix")
+    # Check the exact failing module. A local rebuild can have the same pkg version.
+    if components["nvidia.ko_sha256"] == (
+            "ca9fc60f7a144ed83e7c07f0c1fac70d7a6d8475703f0fa63ed32ee9e640d9b2"):
+        problems.append("R11 nvidia.ko triggers a WITNESS warning and leaks memory on unload")
+    return problems
+
+
 def verify_packages(root):
     manifest = json.loads((root / "bundle.json").read_text())
     require(manifest["version"] == 1, "Unknown desktop bundle format")
@@ -72,7 +120,7 @@ def verify_packages(root):
         names.add(relative)
     for name in ("meta.conf", "data.pkg", "packagesite.pkg"):
         require(PurePosixPath(name) in names, f"Missing catalogue {name}")
-    return len(names) - 3
+    return len(names) - 3, desktop_components(root, manifest["files"])
 
 
 def verify_live(live, key, data, executable=False):
@@ -158,8 +206,11 @@ def main():
     parser.add_argument("iso", type=Path)
     parser.add_argument("--source", type=Path)
     parser.add_argument("--manager", type=Path)
-    parser.add_argument("--firmware-only", action="store_true",
-                        help="verify a smaller engineering ISO without full desktop packages")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--firmware-only", action="store_true",
+                      help="verify a smaller engineering ISO without full desktop packages")
+    mode.add_argument("--qualification", action="store_true",
+                      help="also reject known desktop and kernel module regressions")
     args = parser.parse_args()
     iso = args.iso.absolute()
     boot = subprocess.check_output(
@@ -191,6 +242,8 @@ def main():
             _, name, sha = line.split()
             require(Path(name).name == name and digest(firmware_root / name) == sha,
                     f"Firmware archive changed: {name}")
+        count, components = (0, {}) if args.firmware_only else verify_packages(root / "freebsd-desktop")
+        issues = known_issues(components) if components else []
         report = {
             "iso": str(iso),
             "bytes": iso.stat().st_size,
@@ -200,10 +253,14 @@ def main():
                                         full=not args.firmware_only, live=live),
             "live_installer_verified": live is not None,
             "firmware_archives": len(firmware),
-            "desktop_archives": 0 if args.firmware_only else verify_packages(root / "freebsd-desktop"),
+            "desktop_archives": count,
+            "desktop_components": components,
+            "known_issues": issues,
             "bios_uefi_hybrid": True,
         }
         print(json.dumps(report, indent=2))
+        if args.qualification and issues:
+            raise SystemExit("Desktop qualification failed: " + ", ".join(issues))
 
 
 if __name__ == "__main__":

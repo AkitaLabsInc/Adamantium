@@ -84,6 +84,26 @@ class GuestCommandError(RuntimeError):
     """The guest shell returned an unsuccessful command status."""
 
 
+# Device attach messages on the serial port can split the middle of
+# init's prompt. Either complete half identifies the single-user shell.
+SINGLE_USER_PROMPT = rb"(?:Enter full pathname of shell|or RETURN for /bin/sh:)"
+
+
+def check_console(path):
+    """A successful shell command or QEMU exit can hide a kernel diagnostic."""
+    failure = re.compile(
+        rb"panic: |Fatal trap \d+|lock order reversal:|acquiring duplicate lock of same type:"
+        rb"|Warning: memory type \S+ leaked memory on destroy"
+        rb"|pid \d+ \([^)]+\).*exited on signal \d+"
+        rb"|GEOM: .*secondary GPT header is not in the last LBA")
+    with path.open("rb") as log:
+        for number, line in enumerate(log, 1):
+            match = failure.search(line)
+            if match:
+                detail = line[match.start():].strip().decode(errors="replace")
+                raise RuntimeError(f"{path}:{number}: {detail}")
+
+
 class Console:
     def __init__(self, process, selector, log):
         self.process, self.selector, self.log = process, selector, log
@@ -107,6 +127,8 @@ class Console:
                 self.log.write(data)
                 self.log.flush()
                 self.buffer = self.buffer[-65536:] + data
+                if b"KDB: enter: panic" in self.buffer:
+                    raise RuntimeError("FreeBSD entered the kernel debugger after a panic")
                 if b"qemu-system-x86_64: virtio-blk missing headers" in self.buffer:
                     raise RuntimeError("QEMU rejected a FreeBSD VirtIO block descriptor chain")
         raise RuntimeError(f"Expected {pattern!r}. Last serial output {self.buffer[-400:]!r}")
@@ -180,7 +202,7 @@ class Console:
                 raise RuntimeError("Could not confirm single-user mode in the loader")
         # A busy OVMF serial console can lose a character. Only retry a
         # rejected command after the loader explicitly returns to its prompt.
-        target = rb"Console type \[vt100\]:" if install else rb"Enter full pathname of shell"
+        target = rb"Console type \[vt100\]:" if install else SINGLE_USER_PROMPT
         for attempt in range(3):
             self.send("boot", loader=True)
             if self.expect(target + rb"|unknown command[\r\n]+OK ", 180)[0].startswith(b"unknown"):
@@ -360,6 +382,7 @@ def run(args, install):
             console.send("sync; halt -p")
             if console.wait_for_exit(60):
                 raise RuntimeError("QEMU exited abnormally")
+            check_console(work / f"{stage}.log")
         finally:
             if process.poll() is None:
                 try:

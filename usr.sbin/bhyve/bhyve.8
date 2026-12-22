@@ -51,7 +51,7 @@
 .Oo Fl f\~
 .Ar name Cm \&,
 .Oo
-.Cm string No | Cm file
+.Cm string No \&| Cm file
 .Oc
 .Cm \&= Ar data
 .Sm on
@@ -187,7 +187,7 @@ Force
 .Nm
 to exit when a guest issues an access to an I/O port that is not emulated.
 This is intended for debug purposes and only applies to the amd64 platform.
-.It Fl f Ar name Ns Cm \&, Ns Oo Cm string Ns No | Ns Cm file Ns Oc Ns Cm \&= Ns Ar data
+.It Fl f Ar name Ns Cm \&, Ns Oo Cm string Ns No \&| Ns Cm file Ns Oc Ns Cm \&= Ns Ar data
 Add a fw_cfg file
 .Ar name
 to the fw_cfg interface.
@@ -299,8 +299,7 @@ Run the VM in
 mode.
 In this mode, a guest reboot does not cause the bhyve process to exit.
 Instead, bhyve will restart the VM.
-Once the bhyve process exits or is killed, the VM will be destroyed automatically.
-.Pp
+The VM is destroyed when the bhyve process exits.
 .It Fl n Ar id Ns Cm \&, Ns Ar size Ns Cm \&, Ns Ar cpus Ns Op Cm \&, Ns Ar domain_policy
 Configure guest NUMA domains.
 This option applies only to the amd64 platform.
@@ -993,16 +992,16 @@ QEMU's fw_cfg interface as well.
 .It
 .Cm ppt Ar N Oo , Ar passthru-device-options Oc
 .It
-.Ns Ar bus Cm \&/ Ar slot Cm \&/ Ar function
+.Ar bus Cm \&/ Ar slot Cm \&/ Ar function
 .Op , Ar passthru-device-options
 .It
-.Cm pci Ar bus Cm : Ar slot Cm : Ns Ar function
+.Cm pci Ar bus Cm \&: Ar slot Cm \&: Ar function
 .Op , Ar passthru-device-options
 .El
 .Sm on
 .Pp
-Connect to a PCI device on the host either named ppt
-.Ns Ar N
+Connect to a PCI device on the host either by name
+.Cm ppt Ns Ar N
 or at the selector described by
 .Ar slot ,
 .Ar bus ,
@@ -1356,7 +1355,8 @@ Use
 to make
 .Nm
 dump a configuration file representing the used flags and arguments to
-stdout. You can pipe the output into a file to persist the generated settings.
+standard output.
+Redirect the output to a file to save the generated settings.
 .Pp
 Make sure to remove the
 .Ar config.dump

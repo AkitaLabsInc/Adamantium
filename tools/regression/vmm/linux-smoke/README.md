@@ -1,5 +1,11 @@
 # Linux kernel boot smoke test
 
+This test runs a minimal initramfs with the selected Linux kernel.
+It exercises the guest boot and VirtIO paths. To validate an installed
+desktop, follow the [CachyOS Wayland procedure](../../bsdinstall/README.md#installed-cachyos-wayland-guest).
+For the host image and remaining physical tests, see the
+[workstation validation record](../../bsdinstall/VALIDATION.md).
+
 Build a disposable EFI boot image on a Linux workstation with an installed
 kernel. This requires a static C toolchain, systemd-boot EFI binary, kmod,
 cpio, mtools, dosfstools and util-linux. Compressed kernel modules require
@@ -10,7 +16,9 @@ sh make-image.sh /tmp/bhyve-linux-test
 ```
 
 Copy `linux-boot.raw` to a FreeBSD test host with the VMM loaded and the
-`edk2-bhyve` firmware package installed. Use a dedicated temporary directory,
+`BHYVE_UEFI.fd` firmware installed. The desktop profile uses
+`bhyve-firmware` on amd64. Confirm the installed firmware path before
+launch. Use a dedicated temporary directory,
 VM name and unbridged TAP interface for the test.
 
 ```sh

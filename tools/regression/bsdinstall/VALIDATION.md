@@ -1,0 +1,137 @@
+# Workstation release validation
+
+**Decision on December 22, 2026 — isolated testing only.** Use a blank VM
+or spare hardware. Disconnect unrelated storage. Keep a tested backup
+before installing. The [checklist](../../../usr.sbin/bsdinstall/desktop/TODO.md)
+records the remaining release work.
+
+## Identify the image
+
+| Image | Decision | Evidence |
+| --- | --- | --- |
+| R9 | Withdrawn | A multi-disk test replaced a different imported ZFS pool with the requested name, detached an unrelated GELI provider and missed the primary ESP when a label was taken. |
+| R10 | Rejected draft | The D-Bus activation helper was installed with the wrong group. ConsoleKit activation failed. |
+| R11 | Disposable tests | The installer checked the selected archives, protected the other devices and ran package scripts in the target chroot. The desktop still needs the checks below. |
+
+The local full R11 image is
+`FreeBSD-16.0-CURRENT-desktop-amd64-20261222-r11-full-test.iso`
+(4,693,991,424 bytes). Its SHA-256 is
+`c45ae59f0ae9ea4f270ec14fb6aa3843f42ef2c5031510b30c526b93c2c995ae`.
+The digest identifies this particular build. Rebuilding the same sources
+can produce a different digest.
+
+| Component | R11 revision |
+| --- | --- |
+| FreeBSD installer and source distribution | `48e74864767b589678811d9236aec216007a0b92` |
+| Companion vm-bhyve | `3f27543b07bcd8e83901f0e4e7ec1d3246acac08` |
+| Reused amd64 world and GENERIC build | Kernel reports `main-n293109-ee761c5748d6` with WITNESS enabled |
+
+R11 reused the compiled world and kernel. The installer scripts, base and
+source archives, manifest and hybrid image were regenerated. For historical
+verification run `verify-desktop-iso.py` **from the R11 revision** with
+the matching source and manager checkouts. The newer verifier requires
+additional files. Comparing an older ISO against today's checkout can
+correctly report a mismatch.
+
+## What ran on R11
+
+The host ran CachyOS. The FreeBSD machines ran under QEMU/KVM with
+disposable disks. Linux ran under bhyve inside one of those machines.
+
+| Check | Observed result | Coverage limit |
+| --- | --- | --- |
+| Boot and packaging | BIOS and UEFI reached the installer. The five distribution manifests, 1,087 desktop archives and 53 firmware and bootstrap archives verified. | Physical USB firmware remains untested. |
+| Storage safety | Missing or corrupt sets, duplicate disks, mounted targets and imported pool conflicts stopped installation. A separate pool, encrypted provider and ESP survived the successful ZFS install. Both mirrored disks received loaders. | Selecting an idle disk still authorizes its erasure. |
+| Desktop | Plasma LTS on X11 accepted a password through SDDM. Breeze Dark, PipeWire OSS nodes, the VM widget, D-Bus, graphical authorization and sudo worked. | The KDE authorization agent crashed on logout. |
+| Current Plasma | The Intel and NVIDIA package paths installed Plasma 6.8.4. The driver modules loaded in single-user mode. | No physical GPU was assigned. NVIDIA 620.85.02 triggered a duplicate `os.rwlock_sx` warning at `nvidia_os.c:862`. |
+| Networking and Bluetooth | The UFS installation loaded offline Intel firmware packages. Simulated radios exercised WPA2, SAE H2E, OWE, protected management frames, enterprise certificate rejection and roaming. ATT tests passed. | Firmware presence and protocol tests do not establish RF performance or interoperability. |
+| Nested virtualization | A 7.3.9-1-cachyos kernel passed SMP, memory, VirtIO disk, multiqueue TAP, ICMP, balloon inflation and deflation, and guest poweroff. | This was a minimal kernel fixture. See the [installed guest measurements](../../../usr.sbin/bsdinstall/desktop/PERFORMANCE.md#installed-cachyos-wayland-guest) for a separate test. |
+
+## Changes after R11
+
+These changes are in the source checkout. They do not modify the R11 ISO.
+
+- [USB image preparation](../../../usr.sbin/bsdinstall/desktop/README.md#preparing-a-usb-image)
+  moved the backup GPT to the final LBA of a 16 GiB image. The image booted
+  from emulated USB under UEFI with automatic discovery and an explicit
+  boot index. FreeBSD reported a clean partition table in both cases.
+  A byte-for-byte R11 copy on the same oversized medium reported `[CORRUPT]`.
+  Use the [USB boot regression](README.md#removable-usb-boot) to repeat both modes.
+- QEMU 11.1.4 and edk2-ovmf 202611-1 intermittently reported `Not Found`
+  on xHCI before the loader. The same failure occurred with only an EFI
+  marker program on a separate FAT volume. Slowing the port did not
+  reliably help. An EHCI control completed 20 of 20 standalone boots.
+  Confining the disposable xHCI VM to one host CPU completed 100 of 100
+  standalone boots in two batches, then 10 of 10 in the new regression
+  runner. The prepared 16 GiB image passed six full xHCI boots under this
+  scheduling policy, three per selection mode. This is a test workaround.
+  Unrestricted scheduling, physical firmware and bhyve performance are
+  separate questions. Moving the backup GPT fixes a different issue.
+- Automatic graphics selection skips display devices bound to `ppt` and
+  distinguishes a controller's PCI vendor from its subsystem vendor.
+  A same-vendor host and guest still require explicit PCI ownership.
+- A fresh ZFS install used the R11 boot media and packages with the updated
+  desktop scripts mounted over the live installer's assets. Automatic
+  graphics selection chose the generic framebuffer path. The installer
+  preserved the unrelated pool, GELI provider and EFI partition. The new
+  system passed Plasma LTS login, desktop portals, audio, sudo, VM D-Bus
+  and logout. A second boot with that installed disk as the backing file
+  passed the same session checks. A rebuilt ISO still needs archive
+  verification and an installation without the overlay.
+- The [login test](README.md#full-offline-desktop-installation) now exercises
+  desktop portals and logout. It reproduced the original agent failure
+  even when QEMU powered off normally. The runner also accepts a shell
+  prompt split by a CD-ROM attach message.
+- The [Plasma LTS workaround](../../../usr.sbin/bsdinstall/desktop/README.md#plasma-lts-logout-on-r11)
+  was tested on separate copies of the installed R11 ZFS disk under KVM.
+  The unmodified control logged a KDE Polkit agent signal 10. Patched X11
+  sessions with a clean home and a returning user both reached SDDM after
+  logout without that signal. A separate run authenticated through the
+  graphical agent and `pkexec --disable-internal-agent /usr/bin/id -u`
+  returned 0. The tested LTS agent was version 6.6.7. Wayland and other
+  versions remain unverified.
+- R11's portal frontend 1.22.1_2 logged signal 10 during a previous
+  login and signal 11 in a second control run with the new Polkit hook.
+  [Version 1.22.2](https://github.com/flatpak/xdg-desktop-portal/releases/tag/1.22.2)
+  fixes a caller-disconnect crash. The old log does not establish that
+  exact cause. A native FreeBSD build of the 1.22.2 frontend replaced
+  only that executable in disposable disk overlays. Two Plasma LTS X11
+  runs of five and six login/logout cycles passed. The latter checked
+  both Polkit and portal bus owners, FileChooser, Settings, OpenURI and
+  return to SDDM each time. The package database still reported 1.22.1_2.
+  An earlier accelerated logout test recorded `plasmashell` signals 11 and
+  6 in the third session. Four later `--early-logout` cycles passed. Keep
+  the prior failure open. The regular test waits for the splash to
+  close and the desktop to settle.
+- The original NVIDIA 620.85.02 package produced a duplicate
+  `os.rwlock_sx` diagnostic on load and leaked 16 bytes on each unload.
+  A separate unpatched build with GENERIC assertions panicked when
+  destroying an idle mutex. The [local patch generator](../../tools/nvidia-witness/README.md)
+  produced a module that passed startup, 50 reloads and final unload
+  with matching modeset and NVIDIA DRM modules. The test checked
+  `debug.witness.watch=1` and the observed 8 → 11 and 8 → 9 lock-order
+  edges. The VM had no NVIDIA PCI device. This leaves actual rendering,
+  GPU resets, driver packaging and hardware-specific lock paths open.
+- The package portion of `verify-desktop-iso.py --qualification` identified
+  both affected components in the archived R11 package set. The matching
+  installer warnings also ran inside a FreeBSD test disk overlay. The
+  module and frontend used in the successful experiments are absent
+  from the signed R11 packages.
+
+## Before wider testing
+
+1. Verify the new full image with `--qualification`, then run the
+   [installer regressions](README.md) on that exact image. Keep
+   the two serial logs, screenshots, image hash, kernel revision and manager
+   revision. Check cold boot without the installation media.
+2. Use a spare physical machine to repeat wireless association, reconnect,
+   Bluetooth pairing, stereo playback and duplex capture across sleep.
+   Record the hardware IDs, firmware versions, negotiated mode and band.
+3. Test repeated authorization and logout on X11 and Wayland. Record the
+   original kernel messages for any process signal, panic or WITNESS report.
+4. Validate FreeBSD PCI assignment using `ppt`. Keep a host
+   display and input path. Exercise resets after guest crashes, then test
+   native versus guest latency with the [same devices and workload](../../../usr.sbin/bsdinstall/desktop/PERFORMANCE.md#measurement-protocol).
+5. Track hardware wake, hibernation, 6 GHz, MLO, HaLow, LE Audio, Venus
+   and installed guest compatibility separately. A successful synthetic
+   check is evidence only for the code path it exercised.

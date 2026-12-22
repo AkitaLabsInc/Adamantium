@@ -308,8 +308,9 @@ are:
 .Sh EXIT STATUS
 .Ex -std
 .Sh EXAMPLES
-Make the blutooth LE host, ubt0hci, scannable through
-.Xr hccontrol 8 commands:
+Make the Bluetooth LE host
+.Pa ubt0hci
+scannable with the following commands.
 .Bd -literal -offset indent
 hccontrol -n ubt0hci le_set_advertising_enable disable
 hccontrol -n ubt0hci le_set_advertising_param

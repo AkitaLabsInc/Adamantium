@@ -5,6 +5,19 @@ development, Debian services, Windows and OpenBSD guests. The guest owns its
 GPU drivers and gaming runtime. Measure the complete path from the physical
 input device through the guest, GPU, display and audio output.
 
+## Reading the results
+
+- The [release checks](../../../tools/regression/bsdinstall/VALIDATION.md)
+  cover the installer and specific virtual devices. The GENERIC test
+  kernel enables WITNESS. Record the kernel configuration for comparisons.
+- [Nested Linux results](#nested-linux-guest-results) include scheduling
+  by both KVM and bhyve. Use them to compare options within the same test.
+- [Vulkan measurements](#vulkan-readback-and-presentation) distinguish
+  host renderer tests from guest presentation. Measure games with the
+  physical display, input path and GPU assigned to the Linux guest.
+- Use the [measurement protocol](#measurement-protocol) and
+  [guest acceptance criteria](#guest-acceptance) to qualify a machine.
+
 ## Lessons from the reviewed projects
 
 | Project and technique | Application to this fork |
@@ -41,8 +54,9 @@ input device through the guest, GPU, display and audio output.
   flush-driven scanout updates and a native cursor. Optional isolated VirGL
   uses directly mapped guest resources and real host renderer fences, with
   explicit context creation and event-driven fence completion when supported.
-  Measure scanout and fence latency on physical render nodes. Venus requires
-  host-visible GPU resource mapping and further queue integration.
+  Venus implements host-visible resource mappings and queue fences.
+  Validate the complete guest path, opaque allocation lifetime, BAR
+  relocation and GPU-only presentation on a physical FreeBSD render node.
   [VirtIO GPU specification](https://docs.oasis-open.org/virtio/virtio/v1.3/virtio-v1.3.html),
   [QEMU GPU rendering backends](https://www.qemu.org/docs/master/system/devices/virtio-gpu.html).
 - Local shared GPU display with the latest-frame IVSHMEM protocol, native Qt

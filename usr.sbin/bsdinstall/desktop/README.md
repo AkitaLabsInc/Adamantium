@@ -1,21 +1,47 @@
 # FreeBSD desktop host
 
-This installation profile pairs a native Plasma desktop with FreeBSD jails,
-bhyve guests and Linux ABI applications. The host keeps its own desktop and
-input hardware while assigned PCI functions are owned by a guest. The
-[project checklist](TODO.md) records implementation and hardware-validation
-work for this configuration.
+Use Plasma on FreeBSD for daily work. Run services in jails, try LinuxBox
+for compatible userland applications, and install a full guest for a Linux
+kernel, GPU driver or gaming runtime. Reserve a separate host display and
+input path before assigning hardware to a guest.
+
+**R11 is for isolated tests. Do not install R9 or R10.** Read the
+[validation record](../../../tools/regression/bsdinstall/VALIDATION.md)
+for the image revisions, known failures and the scope of the results.
+If you are reading the installed copy in `/usr/share/bsdinstall/desktop`,
+open `/usr/src/usr.sbin/bsdinstall/desktop/README.md` in the matching
+source distribution for links to the build and test tools.
+
+| Goal | Guide |
+| --- | --- |
+| Install and verify the machine | [Media](#workstation-test-installation-media) · [First boot](#first-boot) · [Audio and updates](#audio-graphics-and-updates) |
+| Run a guest | [Profiles](#native-and-virtual-desktops) · [VM Center](#vm-center-and-guest-display) · [Monitor switching](#switching-a-physical-monitor) |
+| Plan capacity | [Admission](#shared-workload-admission) · [Memory management](#automatic-guest-memory-management) · [Performance](PERFORMANCE.md) |
+| Configure services | [LinuxBox](#linuxbox) · [Jails](#private-networking-and-standalone-jails) · [Power and disks](#power-networking-and-disks) |
+| Connect devices | [Wi-Fi, Bluetooth and mesh](#wireless-and-mesh-communications) · [Hardware checklist](TODO.md) |
 
 ## Installation
 
-Build and install this source tree using the usual FreeBSD buildworld,
-buildkernel and release procedures. On amd64 and aarch64, interactive
-`bsdinstall auto` offers the current Plasma desktop by default, a Plasma LTS
-desktop, and the base profile in the installation menu. Choose the FreeBSD
-desktop graphics driver separately so a second adapter can be reserved
-for guest assignment. A full amd64 workstation ISO carries the desktop
-package repository. Images without that repository need a working network
-connection for desktop setup.
+1. Back up data and disconnect unrelated drives. The selected installation
+   disks will be erased. Check the model, capacity and device name before
+   confirming a layout. Use a blank virtual disk for the first test.
+2. Boot the medium and choose **Install**. On amd64 and aarch64, the
+   interactive installer offers **Desktop**, **Plasma LTS** and **Base**.
+   The full amd64 image includes both desktop package sets. Other images
+   may require network access. Choose LTS for X11 on a generic framebuffer.
+3. Choose a disk layout. For ZFS, use a pool name distinct from existing
+   pools. On R11 allow about 3.2 GiB of additional working space under
+   `/var/tmp` for the temporary package repository.
+4. Create a non-root account. Add it to `video` and `audio` for local devices
+   and to `wheel` only if it should have administrative access. Choose
+   `dialer` for users who need serial devices.
+5. Select the graphics driver for the host. If using an Intel iGPU for
+   Plasma and a separate NVIDIA card for CachyOS, choose **Intel**.
+   Automatic detection can select more than one driver. Choosing a desktop
+   driver does not reserve the guest GPU. Bind guest functions to `ppt`
+   separately.
+6. Wait for package installation and unmounting to complete. Remove the
+   installation media before booting the installed system.
 
 ### Workstation test installation media
 
@@ -34,22 +60,54 @@ python3 release/tools/fetch-desktop-firmware.py /path/to/firmware \
 make -C release NOPKGBASE=yes NOPKG=yes NOPORTS=yes \
     DESKTOP_FIRMWARE_DIR=/path/to/firmware disc1.iso
 python3 release/tools/verify-desktop-iso.py /path/to/disc1.iso \
-    --source /path/to/freebsd-src --manager /path/to/vm-bhyve
+    --source /path/to/freebsd-src --manager /path/to/vm-bhyve --qualification
 ```
 
-Build world and GENERIC first using the standard release prerequisites.
+Run these commands from the FreeBSD source root after building world and
+GENERIC with the standard release prerequisites. The verifier compares files
+byte for byte. Use the exact source and manager revisions that produced the
+image, including any local modifications. The verification output alone
+does not establish trust in the origin of the image.
+
+Use `--qualification` before distributing a test candidate. It reads the
+actual package manifests, checks the portal version and hashes the NVIDIA
+module inside its package. It rejects the R11 module and portal releases
+older than 1.22.2. Without that option the JSON still lists known issues,
+allowing inspection of engineering media. A different module digest still
+requires the [module regression](../../../tools/tools/nvidia-witness/README.md#verify-before-deployment).
+Refresh the signed package set as a unit. Editing individual archives
+breaks the signed catalogue.
+
 Include the native compiler and linker, amd64 lib32, manual pages and
 tests for full workstation media. Python 3 and libarchive's bsdtar are
 required for the optional firmware and desktop package bundle. The test
 media uses traditional base and kernel distribution sets together with
 the optional source and compatibility sets.
 
-**Do not install R9.** The multi-disk regression exposed destructive
-handling of imported pools, unrelated GELI devices and conflicting EFI
-partition labels. The R10 draft misassigned the D-Bus activation helper's
-group. Use R11 on disposable hardware. Verify both the ISO
-digest and the target drive identity before installing. Disconnect any
-disks you need to preserve. The selected target will be erased.
+### Preparing a USB image
+
+Verify the ISO against a trusted digest. A raw copy to a larger stick leaves
+the backup GPT at the image boundary. GEOM can then mark the installer
+`[CORRUPT]` even though the ISO boots. On drives with 512-byte logical
+sectors, build an image matching the exact byte capacity first. Check the
+device identity, sector size and media size with `diskinfo -v` on FreeBSD
+or `lsblk -b -o NAME,MODEL,SERIAL,SIZE,LOG-SEC` on Linux.
+
+This example assumes exactly 16 GiB. Substitute the measured byte count.
+
+```sh
+python3 release/tools/desktop-usb-image.py disc1.iso workstation.img --bytes 17179869184
+```
+
+The tool reads the amd64 hybrid image and creates a **new regular file**.
+It preserves the boot partitions, moves the secondary GPT and checks
+both copies. It never opens a drive for writing. Write the entire resulting
+image to the verified USB stick with a raw image writer. The output may be
+sparse and has a different digest from the ISO. A GPT warning on the
+installation **target** requires separate investigation. To test the image
+file before writing any stick, run the [USB boot regression](../../../tools/regression/bsdinstall/README.md#removable-usb-boot).
+
+### Offline installation safeguards
 
 The default offline path verifies the selected distribution sets before
 partitioning. A conflicting imported ZFS pool name stops the install.
@@ -73,15 +131,6 @@ enables modern Wi-Fi modes. The firmware installation step installs the
 detected packages from local archives before attempting a network fetch.
 Unattended installations also install the available detected firmware,
 pkg and root certificates from the bundle.
-The amd64 test ISO booted in QEMU/KVM, completed a fresh GPT/UFS install,
-installed the Intel wireless and Bluetooth packages from the local
-archives and rebooted from the target disk. Its live installer completed
-a native WPA2/CCMP association using simulated radios. The installed
-bhyve booted the CachyOS kernel fixture and passed storage, memory and
-network checks. A separate installed CachyOS test guest ran Weston on
-VirtIO GPU 2D, exchanged keyboard and tablet events with the viewer and
-passed agent reboot and shutdown. See the
-[software display measurements](PERFORMANCE.md#installed-cachyos-wayland-guest).
 
 During network setup, select the wireless adapter, then choose the SSID
 and security mode. The installer waits for the selected network to
@@ -91,6 +140,8 @@ workflow. Hidden networks can be entered manually. Change the regulatory
 region if necessary or select compatibility mode for an adapter or access
 point that encounters HE/EHT problems. With the full ISO, network
 configuration can also be deferred and completed from Plasma after boot.
+
+### Adding Plasma to an installed system
 
 On an installed system built from this tree, run the desktop installer as an
 administrator.
@@ -113,7 +164,9 @@ with `BSDINSTALL_DESKTOP_PROFILE=desktop` or `desktop-lts` and
 `BSDINSTALL_DESKTOP_GRAPHICS` in the installation preamble.
 
 The optional argument `nvidia`, `intel`, `amd`, `radeon` or `none` overrides
-automatic graphics-vendor detection. For example, a modern NVIDIA desktop
+automatic graphics-vendor detection. The updated source ignores controllers
+already attached to `ppt` and matches the PCI vendor field. R11 predates
+that change. Use an explicit selection on multi-GPU hosts. A modern NVIDIA desktop
 uses `bsdinstall desktop --installed nvidia`. The installed driver
 packages must match the running FreeBSD kernel ABI. On a custom CURRENT
 kernel, build the matching driver port when binary modules are unavailable
@@ -121,6 +174,14 @@ or incompatible. The installer offers firmware installation using `fwget(8)`.
 Installing the desktop on an existing system also runs PCI and USB firmware
 discovery. Intel USB Bluetooth controllers supported by `iwmbtfw` now select
 `iwmbt-firmware`, including the 8087:0026 controller paired with the AX201.
+
+For a dedicated gaming GPU, bind the intended PCI functions to `ppt`
+before loading host graphics drivers. The R11 FreeBSD NVIDIA 620.85.02
+module triggers a duplicate WITNESS lock diagnostic and leaks memory on
+unload. Keep WITNESS enabled. Avoid live unload on an active desktop.
+See the [local build and validation procedure](../../../tools/tools/nvidia-witness/README.md)
+for the experimental host driver changes. They have no effect on the
+NVIDIA driver running in a Linux guest.
 
 The profile installs sudo and enables password-authenticated administration
 for wheel members. Desktop account creation in the installer suggests the
@@ -159,7 +220,9 @@ workspace profiles. Keep the two source checkouts adjacent when building
 FreeBSD. The build bundles the matching manager sources when
 `../vm-bhyve/lib/vm-native` exists. Use `VM_BHYVE_SRCDIR=/path/to/vm-bhyve`
 to select another checkout. On an existing system, set
-`BSDINSTALL_VM_BHYVE_SOURCE=/path/to/vm-bhyve` when running `bsdinstall desktop`.
+`BSDINSTALL_VM_BHYVE_SOURCE=/path/to/vm-bhyve` when running
+`bsdinstall desktop --installed` as root. Use a trusted checkout because
+the installer runs its Makefile as root.
 The installer builds and installs the manager, provisions its Python/Qt and
 authorization dependencies, and initializes a dedicated ZFS dataset or
 directory for new installations. Its existing configuration is reused. The
@@ -183,6 +246,87 @@ vm-bhyve-plasma --profile gaming
 vm-bhyve-plasma --page devices
 desktop-settings --page power
 ```
+
+## First boot
+
+Log in through SDDM as the new user and open Konsole. Run the following
+checks in the graphical session so that they use its audio and D-Bus sockets.
+
+```sh
+id
+sysrc sddm_enable dbus_enable
+wpctl status
+pactl info
+desktopctl wifi status
+desktopctl devices
+```
+
+Check that playback and capture appear in WirePlumber. Verify that the
+PulseAudio interface identifies PipeWire. Test password authentication
+with `sudo -k id -u` only for an administrator. With the companion manager
+installed, open **Virtual Machines** and inspect `vm desktop features -T`.
+Missing features can reflect a mismatch between installed tools and the
+running kernel. Test sign-out, a second login and shutdown before passthrough.
+
+If an authorization dialog fails, check `service dbus status` and
+`stat -f '%Su:%Sg:%Mp%Lp' /usr/local/libexec/dbus-daemon-launch-helper`.
+The bundled D-Bus package requires `root:messagebus:4750`. Use a matching
+package installation to restore ownership. Record any crashes from
+`/var/log/messages`, even if the greeter returns.
+
+### Plasma LTS logout on R11
+
+On R11, the KDE Polkit agent can exit on signal 10 during X11 logout.
+The current desktop installer includes a workaround. To update an existing
+R11 test machine, use a trusted copy of the **updated** source tree. The
+copy on the original ISO predates these files. Run from the source root
+as an administrator with the desktop user logged out.
+
+```sh
+sudo sh usr.sbin/bsdinstall/desktop/install-plasma-x11.sh --installed
+```
+
+Log in through SDDM with Plasma X11. Run
+`pkexec --disable-internal-agent /usr/bin/id -u` from Konsole
+using an account authorized to administer the machine. Check the command
+shown in the graphical prompt before approving it. Expect a result of `0`.
+Log out, return to SDDM and inspect `/var/log/messages` for process failures.
+
+The hook starts the packaged agent outside X11 session management and
+stops it on confirmed logout using its session bus identity. It leaves the
+package's autostart file intact. A user override or a changed vendor entry
+disables the workaround. To disable it manually, move
+`/usr/local/etc/X11/xinit/xinitrc.d/95-freebsd-plasma.sh` out of
+`xinitrc.d` before the next login.
+
+### Desktop portal updates
+
+R11 carries `xdg-desktop-portal` 1.22.1_2. The installer now requests the
+frontend explicitly for both Plasma profiles and warns about older builds.
+[Upstream 1.22.2](https://github.com/flatpak/xdg-desktop-portal/releases/tag/1.22.2)
+fixes a crash when a caller disconnects while a method is running. The
+cause of each past login crash could not be established from the logs.
+
+Use the configured trusted repository. Review the planned package
+transaction, including the selected Plasma flavor. Check for version
+1.22.2 or later before proceeding.
+
+```sh
+pkg query '%n-%v' xdg-desktop-portal
+sudo pkg update
+pkg rquery '%n-%v' xdg-desktop-portal
+sudo pkg upgrade -n xdg-desktop-portal
+```
+
+With graphical users logged out, run `sudo pkg upgrade xdg-desktop-portal`
+from a console if the candidate is suitable. If the ABI repository still
+offers the older build, use a matching signed build from
+[deskutils/xdg-desktop-portal](https://github.com/freebsd/freebsd-ports/tree/main/deskutils/xdg-desktop-portal)
+or keep that image in isolated testing. Start a new session, check
+`/usr/local/libexec/xdg-desktop-portal --version` and exercise file selection,
+settings and links. Inspect the entire session log even if D-Bus recovered
+automatically. See the [validation record](../../../tools/regression/bsdinstall/VALIDATION.md#changes-after-r11)
+for the exact scope of the locally rebuilt frontend test.
 
 ## Audio, graphics and updates
 
@@ -234,6 +378,25 @@ updated from this tree using the usual FreeBSD workflow. Restart the desktop
 or reboot after graphics kernel-module upgrades as appropriate. Steam's own
 Linux/Proton downloads and the software repositories inside Linux guests have
 independent update schedules.
+
+### Updating a workstation
+
+1. Record `freebsd-version -kru`, `vm version`, `sysrc vm_dir` and
+   `vm desktop features -T`. Save host configuration and back up guest
+   data separately. A root boot environment can exclude guest datasets,
+   separate filesystems and the EFI system partition.
+2. Stop guests and release assigned hardware before changing the host kernel
+   or drivers. Review [UPDATING](../../../UPDATING) in the source revision
+   you plan to install. Keep kernel, modules, userland and bhyve in sync.
+3. For changes to desktop assets, use the installed version of
+   `bsdinstall desktop --installed` after updating the base system. This
+   reapplies the profile and can change packages and service settings.
+   For just the [R11 logout issue](#plasma-lts-logout-on-r11), use the
+   narrower procedure above.
+4. After reboot, repeat the [first login checks](#first-boot). Confirm
+   the datastore and guest list with `sysrc vm_dir` and `sudo vm list`,
+   then compare the feature report and test a guest with virtual devices.
+   Restore passthrough workloads only after verifying device ownership.
 
 ## Native and virtual desktops
 

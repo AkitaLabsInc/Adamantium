@@ -28,7 +28,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd December 20, 2026
+.Dd December 22, 2026
 .Dt IFCONFIG 8
 .Os
 .Sh NAME
@@ -137,7 +137,6 @@ The
 and their associated
 .Ar format
 strings are:
-.Pp
 .Bl -tag -width default
 .It Cm addr
 Adjust the display of inet and inet6 addresses:
@@ -212,7 +211,6 @@ Resets all formats to their default values.
 Shortcut notation for
 .Cm inet:cidr,inet6:cidr .
 .El
-.Pp
 .It Fl G Ar groupname
 Exclude members of the specified
 .Ar groupname
@@ -447,7 +445,7 @@ Since an interface can receive transmissions in differing protocols
 with different naming schemes, specifying the address family is recommended.
 The address or protocol families currently
 supported are:
-.Bl -tag
+.Bl -tag -width "ether"
 .It Cm ether
 Synonymous with
 .Cm link
@@ -1439,7 +1437,7 @@ The full set of flags specified following a
 .Dq Cm \&:
 are:
 .Pp
-.Bl -tag -compact
+.Bl -tag -width "ht40" -compact
 .It Cm a
 802.11a
 .It Cm b
@@ -1466,7 +1464,7 @@ The full set of channel widths following a
 .Cm \&/
 are:
 .Pp
-.Bl -tag -compact
+.Bl -tag -width "320" -compact
 .It Cm 5
 5MHz aka quarter-rate channel
 .It Cm 10
@@ -1694,10 +1692,11 @@ To re-enable the broadcast of the SSID etc., use
 .It Cm he
 Enable High Efficiency (802.11ax) negotiation in station mode when supported
 by the driver and channel.
-This is disabled by default.
+Workstation profiles can enable negotiation as part of wireless setup.
 The status word
 .Li he
-reports configuration; use
+reports the requested configuration.
+Use
 .Cm list sta
 to inspect negotiated HE state.
 .It Fl he
@@ -1705,8 +1704,11 @@ Disable High Efficiency and Extremely High Throughput negotiation.
 .It Cm eht
 Enable experimental Extremely High Throughput (802.11be) station negotiation
 on an HE-capable driver and channel.
-The initial implementation supports a single unpunctured link up to 80 MHz
-in the 2.4 and 5 GHz bands.
+The negotiated channel width and puncturing depend on the access point,
+the driver and regulatory permission for the channel.
+On capable LinuxKPI devices the managed 6 GHz path checks the complete
+channel, including all constituent frequencies, before admitting 320 MHz.
+An advertised multi-link capability does not establish additional links.
 Enabling this option also enables HE negotiation.
 Use
 .Cm list sta
@@ -2687,7 +2689,8 @@ address is seen on a different interface.
 .It Cm deladdr Ar address Op Cm vlan Ar vlan-id
 Delete
 .Ar address
-from the address cache.  If
+from the address cache.
+If
 .Ar vlan-id
 is specified, the entry is deleted from that VLAN's address table,
 otherwise it is deleted from the VLAN 0 address table.
@@ -3088,10 +3091,10 @@ Another name for the
 parameter.
 .It Cm noclamp
 This flag prevents the MTU from being clamped to 1280 bytes, the
-minimum MTU for IPv6, when the outer protocol is IPv6.  When the
-flag is set, the MTU value configured on the interface will be
-used instead of the fixed length of 1280 bytes. For more details,
-please refer to the
+minimum MTU for IPv6, when the outer protocol is IPv6.
+When the flag is set, the MTU value configured on the interface will be
+used instead of the fixed length of 1280 bytes.
+For more details, see the
 .Ar MTU Configuration and Path MTU Discovery
 section in
 .Xr gif 4 .
@@ -3206,7 +3209,7 @@ must both be set at the same time.
 Set the VLAN encapsulation protocol to
 .Ar vlan_proto .
 Supported encapsulation protocols are currently:
-.Bl -tag
+.Bl -tag -width "802.1Q"
 .It Cm 802.1Q
 Default.
 .It Cm 802.1ad

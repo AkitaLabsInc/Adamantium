@@ -1,6 +1,78 @@
-# Workstation installer regression
+# Workstation test procedures
 
-Run from the source root on an amd64 Linux host with KVM, Python 3.10 or later,
+Start with the [validation record](VALIDATION.md) for image identifiers,
+known issues and the test boundaries. R11 remains a disposable test image.
+The procedures here describe the current checkout.
+
+| Test | Prerequisite |
+| --- | --- |
+| [Removable USB](#removable-usb-boot) | Prepared USB image file, KVM, QEMU and OVMF |
+| [NVIDIA lifecycle](../../tools/nvidia-witness/README.md#verify-before-deployment) | Matching driver stack and a test kernel with WITNESS enabled |
+| [Full desktop](#full-offline-desktop-installation) | Signed offline package set, base compiler, lib32 and the bundled manager |
+| [Nested Linux](#booting-a-linux-kernel-under-the-installed-bhyve) | Nested virtualization and a disposable EFI Linux image |
+| [Memory](#concurrent-guest-memory-pressure) and [storage](#guest-disks-and-console) | Previously installed guest disks and overlay space |
+| [CachyOS desktop](#installed-cachyos-wayland-guest) and [graphics](#controller-identity-vulkan-and-proton) | Installed Linux userspace and matching guest tools |
+| [Sign-in and audio](#sign-in-and-audio) and [sleep](#repeating-sleep-and-hibernation-on-the-installed-uefi-disk) | Isolated session or disposable VM with matching firmware |
+
+## Local checks
+
+Run the source tests from the checkout root. These commands do not partition
+drives or start a physical host installation.
+
+```sh
+python3 -B -m unittest discover -s tools/regression/bsdinstall
+QT_QPA_PLATFORM=offscreen python3 -B -m unittest discover -s usr.sbin/bsdinstall/desktop
+make -C ../vm-bhyve test
+```
+
+The first suite also checks the local workstation guides for broken file
+links, missing headings, invalid JSON and shell syntax errors. It parses
+the command examples without running them. The manager suite requires the
+adjacent companion checkout.
+
+## Removable USB boot
+
+Prepare a [USB image file](../../../usr.sbin/bsdinstall/desktop/README.md#preparing-a-usb-image)
+from verified full amd64 media. Use a new output directory. The runner
+creates two temporary qcow2 overlays, each with fresh OVMF variables, and
+attaches one at a time to an emulated USB controller.
+
+```sh
+python3 -B tools/regression/bsdinstall/usb_boot.py workstation.img new-usb-boot
+```
+
+The first run uses firmware discovery. The second sets `bootindex=1`.
+Both runs require a live installer shell, a clean GPT on `da0`, boot and
+EFI partitions, the distribution manifest, desktop bundle and modern Wi-Fi
+setting. Inspect `discovery/serial.log` and `priority/serial.log`.
+
+The xHCI test uses Linux `taskset` to keep all threads of that QEMU process
+on one allowed CPU. This reduced intermittent failures before the loader.
+It applies only to these disposable boots. The runner records the setting
+in `affinity.txt`. Select `--boot-cpu N` for a specific allowed CPU,
+or `--boot-cpu unrestricted` to measure the unmodified scheduling behavior.
+EHCI defaults to unrestricted. For repeated cold boots use `--rounds N`.
+Each round starts both modes with fresh firmware state. The first failure
+stops the run and preserves its log.
+
+```sh
+python3 -B tools/regression/bsdinstall/usb_boot.py workstation.img new-ehci --controller ehci
+python3 -B tools/regression/bsdinstall/usb_boot.py workstation.img new-baseline --boot-cpu unrestricted
+python3 -B tools/regression/bsdinstall/usb_boot.py --efi-probe new-control --rounds 5
+```
+
+The standalone control requires Clang, lld-link, dosfstools and mtools.
+It builds a 64 MiB FAT volume containing only an x86-64 EFI application.
+The program emits a marker to a QEMU debug port before returning. Require
+that exact marker for each boot. A missing marker isolates the failure
+to a path that requires neither FreeBSD nor GPT. Retain `marker.log` and
+`serial.log` with QEMU, OVMF, controller and affinity details. Test physical
+media and motherboard boot menus separately. Never reuse the boot test's
+CPU setting for hypervisor performance measurements.
+
+## Offline UFS installation
+
+Run from the source root on an amd64 Linux host with KVM, Python 3.11 or later,
 QEMU, OVMF and xorriso. Build the workstation ISO with its [offline firmware
 bundle](../../../usr.sbin/bsdinstall/desktop/README.md#workstation-test-installation-media).
 Build `tools/tools/wtap`, `tools/regression/net80211/pmf` and
@@ -59,6 +131,11 @@ python3 -B tools/regression/bsdinstall/desktop_profile.py \
     /path/to/disc1.iso /path/to/new-profile-directory --filesystem zfs
 ```
 
+The graphical runner also needs Pillow and OpenSSL. Use a new, private
+output directory for each run. Allow space for the installer image, the
+virtual disk and package staging. A temporary filesystem can reach its
+quota even when system memory remains available.
+
 The profile regression boots a new isolated 48 GiB virtual disk, installs
 Plasma LTS from the medium with its network adapter disabled, compiles and
 runs 64-bit and 32-bit C programs, and checks the ZFS guest datastore. It
@@ -68,8 +145,38 @@ directory, the dark theme, WirePlumber, the PipeWire PulseAudio server,
 Python Qt bindings, VM manager D-Bus and sudo. The test also checks
 the D-Bus activation helper's owner, group and mode inside the installed
 system, removal of the temporary package repository and ConsoleKit
-activation at login. The output directory retains
-serial logs and graphical screenshots.
+activation at login. It records the portal package and executable versions,
+checks FileChooser, Settings and OpenURI on the session bus and checks for
+changes of the portal or Polkit D-Bus owner as the splash exits. It
+requests logout through KDE, waits for the shell and Polkit
+agent to exit and checks for the returning greeter. The runner includes
+new system messages from this login in `installed.log`. A kernel panic,
+process crash, WITNESS lock diagnostic or misplaced backup GPT fails the
+test even when the guest powers off normally. Keep the serial logs and
+screenshots, including those from unsuccessful runs.
+
+To repeat login without reinstalling, use only a disk created by this
+runner. The overlay uses the existing disk as a read-only backing file.
+The account setup resets passwords inside that disposable overlay.
+
+```sh
+python3 -B tools/regression/bsdinstall/desktop_profile.py \
+    /path/to/disc1.iso /path/to/new-login-directory --filesystem zfs \
+    --installed-disk /path/to/new-profile-directory/disk.qcow2 --login-cycles 5
+```
+
+Each cycle uses the same test account and a new SDDM session. Later
+screenshots go in `login-02` and subsequent directories. A crash earlier
+in the run fails the test even if every later session worked. Repeat in
+a separate output directory with `--early-logout` to exercise logout
+without waiting for splash completion and five seconds of idle time.
+Keep those results separate. An overlay tests the packages and scripts
+already on its backing disk.
+Use a fresh install to qualify newly built media. In a separate interactive
+run, test a graphical authorization prompt, cancel once, then authorize
+`pkexec --disable-internal-agent /usr/bin/id -u` and check for UID 0.
+Sign out and inspect the current boot's messages for a Polkit or portal
+crash. Verify another login before declaring the session stable.
 
 The ZFS run first checks that missing media, a duplicate target and an
 imported pool name collision fail before the empty test disk receives a

@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import time
 
-from workstation_iso import Console, GuestCommandError
+from workstation_iso import Console, GuestCommandError, check_console
 from rfbclient import ConsoleSession
 
 
@@ -76,6 +76,45 @@ for attempt in $(jot 60); do
     sleep 1
 done
 grep -x 'plugin=org.freebsd.vmbhyve' "$applets"
+bus_owner()
+{
+    timeout 5 dbus-send --session --print-reply=literal --dest=org.freedesktop.DBus \\
+        /org/freedesktop/DBus org.freedesktop.DBus.GetNameOwner \\
+        "string:$1"
+}
+agent=org.kde.polkit-kde-authentication-agent-1
+for attempt in $(jot 30); do
+    agent_owner=$(bus_owner "$agent") && test -n "$agent_owner" && break
+    sleep 1
+done
+test -n "$agent_owner"
+owner=
+for portal in FileChooser Settings OpenURI; do
+    timeout 15 dbus-send --session --print-reply --dest=org.freedesktop.portal.Desktop \\
+        /org/freedesktop/portal/desktop org.freedesktop.DBus.Properties.Get \\
+        string:org.freedesktop.portal.$portal string:version | grep 'uint32'
+    current=$(bus_owner org.freedesktop.portal.Desktop)
+    test -n "$current"
+    test -z "$owner" || test "$current" = "$owner"
+    owner=$current
+done
+# An autostart entry can finish before the first usable desktop frame.
+# Check both the running shell and the same portal instance after startup.
+shell=$(pgrep -U "$(id -u)" -x plasmashell)
+if [ "$1" = settled ]; then
+    for attempt in $(jot 60); do
+        pgrep -U "$(id -u)" -x ksplashqml >/dev/null || break
+        sleep 1
+    done
+    ! pgrep -U "$(id -u)" -x ksplashqml >/dev/null || exit 1
+    sleep 5
+fi
+test "$(pgrep -U "$(id -u)" -x plasmashell)" = "$shell"
+test "$(bus_owner org.freedesktop.portal.Desktop)" = "$owner"
+test "$(bus_owner "$agent")" = "$agent_owner"
+set +x
+umask 077
+printf '%s\\n' "$DBUS_SESSION_BUS_ADDRESS" > "$HOME/desktop-test-bus"
 echo DESKTOP_SESSION_PASSED
 """
 
@@ -112,7 +151,6 @@ test -f /root/workstation-iso-test
 printf '%s\\n' {shlex.quote(password_hash)} | pw usermod root -H 0
 if pw usershow {USER} >/dev/null 2>&1; then
     printf '%s\\n' {shlex.quote(password_hash)} | pw usermod {USER} -H 0
-    rm -f {HOME_DIR}/desktop-profile.log
 else
     printf '%s\\n' {shlex.quote(password_hash)} | pw useradd -n {USER} \\
         -d {HOME_DIR} -m -s /bin/sh -G wheel,video,audio,dialer -H 0
@@ -125,10 +163,11 @@ install -d -o {USER} -g {USER} -m 0700 {HOME_DIR}/.config {HOME_DIR}/.config/aut
 install -m 0600 -o {USER} -g {USER} /mnt/probe.desktop {HOME_DIR}/.config/autostart/
 """)
     (stage / "profile-session").write_text(SESSION_PROBE)
-    (stage / "probe.desktop").write_text("""[Desktop Entry]
+    timing = "early" if args.early_logout else "settled"
+    (stage / "probe.desktop").write_text(f"""[Desktop Entry]
 Type=Application
 Name=Desktop profile regression
-Exec=/usr/local/libexec/desktop-profile-test
+Exec=/usr/local/libexec/desktop-profile-test {timing}
 OnlyShowIn=KDE;
 Terminal=false
 """)
@@ -167,9 +206,10 @@ def machine(args, disk, install=False):
             console = Console(process, selector, log)
             console.boot(install)
             yield console
-            console.send("sync; halt -p")
+            console.send("sync; halt -p" if install else "sync; shutdown -p now")
             if console.wait_for_exit(90):
                 raise RuntimeError("QEMU did not shut down cleanly")
+            check_console(out / (stage + ".log"))
         except Exception:
             # Preserve diagnostic logs and the package database when the
             # test shell is still responsive after an assertion failure.
@@ -260,6 +300,73 @@ def check_other_disks(c):
     print("Unrelated pool, GELI and ESP preserved, primary EFI loaders installed", flush=True)
 
 
+def check_logout(c, marker):
+    # Do not source the test account's environment in the root shell.
+    command = ('export DBUS_SESSION_BUS_ADDRESS=$(cat "$HOME/desktop-test-bus"); '
+               'timeout 20 dbus-send --session --print-reply --dest=org.kde.Shutdown '
+               '/Shutdown org.kde.Shutdown.logout')
+    c.command(f"su - {USER} -c {shlex.quote(command)}")
+    # Waiting for the greeter alone misses crashes during session teardown.
+    settled = (f"! pgrep -x -U {USER} plasmashell >/dev/null && "
+               f"! pgrep -U {USER} -f '/polkit-kde-authentication-agent-1' >/dev/null && "
+               "pgrep -f '^/usr/local/bin/sddm-greeter' >/dev/null")
+    c.command(f"for i in $(jot 60); do {settled} && break; sleep 1; done; "
+              f"{settled} && sleep 2 && grep -q '{marker}' /var/log/messages && "
+              f"sed -n '/{marker}/,$p' /var/log/messages")
+
+
+def check_session(args, c, password, screens):
+    # Only the synthetic account should change files inside its home.
+    c.command(f"su - {USER} -c 'rm -f desktop-profile.log desktop-test-bus'")
+    # Overlays reuse /var/log/messages from the previous boot.
+    marker = "profile-begin-" + secrets.token_hex(6)
+    c.command(f"logger -p user.notice -t desktop-profile {marker}")
+    c.command("for i in $(jot 90); do test -S /tmp/.X11-unix/X0 && "
+              "pgrep -f '^/usr/local/bin/sddm-greeter' >/dev/null && break; sleep 1; done; "
+              "(test -S /tmp/.X11-unix/X0 && pgrep -f '^/usr/local/bin/sddm-greeter') || "
+              "{ ps axww | grep -E 'sddm|Xorg|dbus'; "
+              "tail -100 /var/log/sddm.log /var/log/Xorg.0.log; exit 1; }", 120)
+    reader = ConsoleSession(args.output / "vnc.sock")
+    reader.start()
+    try:
+        for attempt in range(3):
+            snapshot(reader, screens / "sddm.png", timeout=120, greeter=True)
+            time.sleep(2)
+            reader.key(0xffe3, True)
+            keys(reader, [ord("a")])
+            reader.key(0xffe3, False)
+            keys(reader, [ord(letter) for letter in password] + [0xff0d])
+            try:
+                c.command("for i in $(jot 40); do "
+                          "pgrep -f '^/usr/local/bin/sddm-greeter' >/dev/null || break; "
+                          "sleep 1; done; "
+                          "! pgrep -f '^/usr/local/bin/sddm-greeter' >/dev/null", 120)
+                break
+            except GuestCommandError:
+                if attempt == 2:
+                    raise
+                c.command("pgrep -f '^/usr/local/bin/sddm-greeter'")
+        c.command(f"for i in $(jot 180); do if pgrep -U {USER} -x plasmashell >/dev/null; "
+                  f"then break; fi; sleep 1; done; pgrep -U {USER} -x plasmashell", 300)
+        c.command("ck-list-sessions")
+        c.command(f"pgrep -U {USER} -f '/polkit-kde-authentication-agent-1' >/dev/null")
+        c.command(f"for i in $(jot 240); do grep -qs '^DESKTOP_SESSION_STATUS=' "
+                  f"{HOME_DIR}/desktop-profile.log && break; sleep 1; done; "
+                  f"cat {HOME_DIR}/desktop-profile.log && "
+                  f"grep -x DESKTOP_SESSION_PASSED {HOME_DIR}/desktop-profile.log", 330)
+        snapshot(reader, screens / "plasma.png")
+    finally:
+        reader.stop()
+        reader.join(timeout=10)
+    # Supply the password with echo off, never in a logged shell command.
+    c.send(f"su - {USER} -c 'sudo -k -p %p-authenticate: /usr/bin/id -u'")
+    c.expect(rb"desktoptest-authenticate:")
+    c.send(password)
+    c.expect(rb"\r?\n0\r?\n")
+    c.expect(rb"# ")
+    check_logout(c, marker)
+
+
 def check_login(args, disk, password):
     with machine(args, disk) as c:
         c.command("mount -uw / && test -f /root/workstation-iso-test")
@@ -274,7 +381,9 @@ def check_login(args, disk, password):
                       "/tmp/desktop-cc32", 120)
         c.command("mount -t cd9660 /dev/iso9660/DESKTOP_PROFILE_TEST /mnt && "
                   "sh /mnt/account.sh && umount /mnt")
-        c.command("pkg info -e plasma6lts-plasma && pkg info -e pipewire && "
+        c.command("pkg query '%n-%v' xdg-desktop-portal && "
+                  "/usr/local/libexec/xdg-desktop-portal --version && "
+                  "pkg info -e plasma6lts-plasma && pkg info -e pipewire && "
                   "pkg info -e sudo && /usr/local/sbin/visudo -c")
         c.command("stat -f '%Su:%Sg:%Mp%Lp' /usr/local/libexec/dbus-daemon-launch-helper | "
                   "grep -x root:messagebus:4750 && "
@@ -293,49 +402,15 @@ def check_login(args, disk, password):
         c.expect(rb"[Pp]assword:")
         c.send(password)
         c.expect(rb"# ")
-        c.command("for i in $(jot 90); do test -S /tmp/.X11-unix/X0 && "
-                  "pgrep -f '^/usr/local/bin/sddm-greeter' >/dev/null && break; sleep 1; done; "
-                  "(test -S /tmp/.X11-unix/X0 && pgrep -f '^/usr/local/bin/sddm-greeter') || "
-                  "{ ps axww | grep -E 'sddm|Xorg|dbus'; "
-                  "tail -100 /var/log/sddm.log /var/log/Xorg.0.log; exit 1; }", 120)
-        reader = ConsoleSession(args.output / "vnc.sock")
-        reader.start()
-        try:
-            for attempt in range(3):
-                snapshot(reader, args.output / "sddm.png", timeout=120, greeter=True)
-                time.sleep(2)
-                reader.key(0xffe3, True)
-                keys(reader, [ord("a")])
-                reader.key(0xffe3, False)
-                keys(reader, [ord(letter) for letter in password] + [0xff0d])
-                try:
-                    c.command("for i in $(jot 40); do "
-                              "pgrep -f '^/usr/local/bin/sddm-greeter' >/dev/null || break; "
-                              "sleep 1; done; "
-                              "! pgrep -f '^/usr/local/bin/sddm-greeter' >/dev/null", 120)
-                    break
-                except GuestCommandError:
-                    if attempt == 2:
-                        raise
-                    c.command("pgrep -f '^/usr/local/bin/sddm-greeter'")
-            c.command(f"for i in $(jot 180); do if pgrep -U {USER} -x plasmashell >/dev/null; "
-                      f"then break; fi; sleep 1; done; pgrep -U {USER} -x plasmashell", 300)
-            c.command("ck-list-sessions")
-            c.command(f"for i in $(jot 240); do grep -qs '^DESKTOP_SESSION_STATUS=' "
-                      f"{HOME_DIR}/desktop-profile.log && break; sleep 1; done; "
-                      f"cat {HOME_DIR}/desktop-profile.log && "
-                      f"grep -x DESKTOP_SESSION_PASSED {HOME_DIR}/desktop-profile.log", 330)
-            snapshot(reader, args.output / "plasma.png")
-        finally:
-            reader.stop()
-            reader.join(timeout=10)
-        # Supply the password with echo off, never in a logged shell command.
-        c.send(f"su - {USER} -c 'sudo -k -p %p-authenticate: /usr/bin/id -u'")
-        c.expect(rb"desktoptest-authenticate:")
-        c.send(password)
-        c.expect(rb"\r?\n0\r?\n")
-        c.expect(rb"# ")
-        print("Password-authenticated Plasma session, audio, sudo and VM D-Bus passed", flush=True)
+        for cycle in range(1, args.login_cycles + 1):
+            screens = args.output
+            if cycle > 1:
+                screens = screens / f"login-{cycle:02d}"
+                screens.mkdir()
+            check_session(args, c, password, screens)
+            print(f"Returned to SDDM after login {cycle}/{args.login_cycles}", flush=True)
+    print("Authenticated Plasma login, portals, audio, sudo, VM D-Bus and logout passed",
+          flush=True)
 
 
 def main():
@@ -345,10 +420,16 @@ def main():
     parser.add_argument("--filesystem", default="zfs", choices=("zfs", "ufs"))
     parser.add_argument("--installed-disk", type=Path,
                         help="test login on a temporary overlay of an existing regression disk")
+    parser.add_argument("--login-cycles", type=int, default=1,
+                        help="repeat complete SDDM login and logout on the same boot")
+    parser.add_argument("--early-logout", action="store_true",
+                        help="stress startup by skipping the splash and desktop settling wait")
     parser.add_argument("--cpu", default="host")
     parser.add_argument("--code", type=Path, default=Path("/usr/share/OVMF/x64/OVMF_CODE.4m.fd"))
     parser.add_argument("--vars", type=Path, default=Path("/usr/share/OVMF/x64/OVMF_VARS.4m.fd"))
     args = parser.parse_args()
+    if args.login_cycles < 1:
+        parser.error("--login-cycles must be positive")
     args.output = args.output.absolute()
     if any("," in str(p) for p in (args.output, args.iso, args.code, args.vars)):
         parser.error("QEMU paths must not contain commas")

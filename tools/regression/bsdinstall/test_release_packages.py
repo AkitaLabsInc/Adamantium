@@ -5,11 +5,16 @@ import importlib.util
 import hashlib
 import io
 import json
+import struct
+import subprocess
 from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+import zlib
 from unittest.mock import patch
+
+import usb_boot
 
 
 ROOT = Path(__file__).resolve().parents[3] / "release/tools"
@@ -25,9 +30,171 @@ def module(name, file):
 fetch = module("fetch_desktop", "fetch-desktop-firmware.py")
 stage = module("stage_desktop", "stage-desktop-firmware.py")
 verify = module("verify_desktop", "verify-desktop-iso.py")
+usb = module("desktop_usb", "desktop-usb-image.py")
+
+
+class USBImage(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.source = Path(tmp.name) / "disc.iso"
+        self.target = Path(tmp.name) / "stick.img"
+        self.capacity = 512 * 512
+        data = bytearray(256 * 512)
+        data[510:512] = b"\x55\xaa"
+        data[450] = 0xee
+        struct.pack_into("<II", data, 454, 1, 255)
+        data[32768:32775] = b"\x01CD001\x01"
+        struct.pack_into("<I", data, 32768 + 80, 55)
+        struct.pack_into(">I", data, 32768 + 84, 55)
+        table = bytearray(32 * 512)
+        for offset, kind, first, last in ((0, usb.BOOT, 34, 58), (128, usb.EFI, 80, 100)):
+            struct.pack_into("<16s16xQQ", table, offset, kind, first, last)
+        for here, other, entries in ((1, 255, 2), (255, 1, 223)):
+            fields = [b"EFI PART", 65536, 92, 0, 0, here, other, 34, 222,
+                      bytes(range(16)), entries, 128, 128, zlib.crc32(table)]
+            fields[3] = zlib.crc32(usb.HEADER.pack(*fields))
+            usb.HEADER.pack_into(data, here * 512, *fields)
+            data[entries * 512:(entries + 32) * 512] = table
+        self.source.write_bytes(data)
+
+    def test_relocate_backup_and_preserve_payload(self):
+        original = self.source.read_bytes()
+        usb.create(self.source, self.target, self.capacity)
+        result = self.target.read_bytes()
+        self.assertEqual(len(result), self.capacity)
+        self.assertEqual(usb.HEADER.unpack_from(result, 512)[5:9], (1, 511, 34, 478))
+        self.assertEqual(usb.HEADER.unpack_from(result, -512)[5:9], (511, 1, 34, 478))
+        self.assertEqual(result[1024:223 * 512], original[1024:223 * 512])
+        self.assertEqual(result[223 * 512:256 * 512], bytes(33 * 512))
+        self.assertEqual(self.source.read_bytes(), original)
+
+    def test_equal_capacity_and_one_sector_larger(self):
+        # Old and new backup tables overlap when enlarged by one sector.
+        original = self.source.read_bytes()
+        for delta in (0, 512):
+            path = self.target.with_suffix(f".{delta}")
+            usb.create(self.source, path, len(original) + delta)
+            image = path.read_bytes()
+            self.assertEqual(image[1024:223 * 512], original[1024:223 * 512])
+            self.assertEqual(image[-33 * 512:-512], original[-33 * 512:-512])
+            self.assertEqual(usb.HEADER.unpack_from(image, -512)[5], len(image) // 512 - 1)
+            if delta == 0:
+                self.assertEqual(image, original)
+
+    def test_boot_affinity_respects_allowed_cpus(self):
+        with patch.object(usb_boot.os, "sched_getaffinity", return_value={7, 4}, create=True), \
+                patch.object(usb_boot.shutil, "which", return_value="/usr/bin/taskset"):
+            self.assertEqual(usb_boot.affinity("xhci", "auto"), ["taskset", "-c", "4"])
+            self.assertEqual(usb_boot.affinity("xhci", "unrestricted"), [])
+            self.assertEqual(usb_boot.affinity("ehci", "auto"), [])
+            self.assertEqual(usb_boot.affinity("xhci", "7"), ["taskset", "-c", "7"])
+            for arg in ("-1", "0", "1-7"):
+                with self.assertRaises(ValueError):
+                    usb_boot.affinity("xhci", arg)
+
+    def test_usb_stop_on_failed_boot(self):
+        output = self.target.parent / "results"
+        argv = ["usb_boot", str(self.source), str(output), "--rounds", "3",
+                "--boot-cpu", "unrestricted"]
+        with patch("sys.argv", argv), patch("builtins.print"), \
+                patch.object(usb_boot, "boot", side_effect=[None, RuntimeError]) as boot:
+            with self.assertRaises(RuntimeError):
+                usb_boot.main()
+            self.assertEqual([call.args[1:] for call in boot.call_args_list],
+                             [("round-01-discovery", False), ("round-01-priority", True)])
+
+    def test_efi_control_uses_its_own_image(self):
+        output = self.target.parent / "efi-test"
+        argv = ["usb_boot", "--efi-probe", str(output), "--boot-cpu", "unrestricted"]
+        with patch("sys.argv", argv), patch("builtins.print"), \
+                patch.object(usb_boot, "probe_image", return_value=self.source) as build, \
+                patch.object(usb_boot, "boot") as boot:
+            usb_boot.main()
+            build.assert_called_once_with(output)
+            self.assertEqual([call.args[1:] for call in boot.call_args_list],
+                             [("discovery", False), ("priority", True)])
+            self.assertEqual(boot.call_args.args[0].image, self.source)
+
+    def test_never_overwrite_and_reject_invalid_size(self):
+        for value in (4096, self.capacity + 1):
+            with self.assertRaises(ValueError):
+                usb.create(self.source, self.target, value)
+        self.assertFalse(self.target.exists())
+        self.target.symlink_to(self.source)
+        with self.assertRaises(FileExistsError):
+            usb.create(self.source, self.target, self.capacity)
+        with self.assertRaises(FileExistsError):
+            usb.create(self.source, self.source, self.capacity)
+
+    def test_reject_damage_and_remove_partial_output(self):
+        data = bytearray(self.source.read_bytes())
+        for position in (510, 528, 1024, 32768, -1024, -512):
+            data[position] ^= 1
+            self.source.write_bytes(data)
+            with self.subTest(offset=position), self.assertRaises(ValueError):
+                usb.create(self.source, self.target, self.capacity)
+            self.assertFalse(self.target.exists())
+            data[position] ^= 1
+        self.source.write_bytes(data)
+        with patch.object(usb.os, "fsync", side_effect=OSError), self.assertRaises(OSError):
+            usb.create(self.source, self.target, self.capacity)
+        self.assertFalse(self.target.exists())
 
 
 class ReleasePackages(unittest.TestCase):
+    def test_qualification_checks_actual_package_versions_and_module(self):
+        components = {"xdg-desktop-portal": "1.22.1_2", "nvidia-kmod": "620.85.02.1600033",
+                      "nvidia.ko_sha256": "ca9fc60f7a144ed83e7c07f0c1fac70d7a6d8475703f0fa63ed32ee9e640d9b2"}
+        self.assertEqual(len(verify.known_issues(components)), 2)
+        setup = (ROOT.parents[1] / "usr.sbin/bsdinstall/desktop/setup.sh").read_text()
+        self.assertIn(components["nvidia.ko_sha256"], setup)
+        self.assertIn("1.22.2", setup)
+        components["nvidia.ko_sha256"] = "a" * 64
+        for version in ("1.22.1_10", "1.22.2rc1", "unknown"):
+            components["xdg-desktop-portal"] = version
+            self.assertEqual(len(verify.known_issues(components)), 1)
+        for version in ("1.22.2", "1.22.2_1,1", "1.23.0"):
+            components["xdg-desktop-portal"] = version
+            self.assertEqual(verify.known_issues(components), [])
+
+    def test_package_identity_comes_from_archive(self):
+        frontend = dict(name="xdg-desktop-portal", version="1.22.2", file="frontend.pkg")
+        with patch.object(subprocess, "check_output", return_value=json.dumps(
+                {**frontend, "version": "1.22.1_2"}).encode()):
+            with self.assertRaisesRegex(ValueError, "Incorrect package identity"):
+                verify.desktop_components(ROOT, [frontend])
+        for entries in ([], [frontend, frontend]):
+            with self.assertRaisesRegex(ValueError, "Expected one"):
+                verify.desktop_components(ROOT, entries)
+
+    def test_required_desktop_assets_are_installed_and_verified(self):
+        installer = ROOT.parents[1] / "usr.sbin/bsdinstall"
+        makefile = (installer / "Makefile").read_text().split()
+        for filename in verify.DESKTOP_FILES:
+            with self.subTest(filename=filename):
+                self.assertTrue((installer / "desktop" / filename).is_file())
+                self.assertIn("desktop/" + filename, makefile)
+                self.assertIn(verify.ASSETS + "/" + filename, verify.EXPECTED["base.txz"])
+                source = "usr/src/usr.sbin/bsdinstall/desktop/" + filename
+                self.assertIn(source, verify.EXPECTED["src.txz"])
+
+    def test_graphics_detection_excludes_guest_and_subvendor(self):
+        script = ROOT.parents[1] / "usr.sbin/bsdinstall/desktop/plasma-select.sh"
+
+        def drivers(rows):
+            return subprocess.check_output(
+                ["sh", "-c", '. "$1"; desktop_graphics_drivers', "sh", script],
+                text=True, input=rows).split()
+
+        guest = ("ppt0@pci0:2:0:0: class=0x030000 vendor=0x10de subvendor=0x1002\n"
+                 "hdac0@pci0:2:0:1: class=0x040300 vendor=0x10de\n")
+        host = "vgapci0@pci0:0:2:0: class=0x030000 vendor=0x8086 subvendor=0x10de\n"
+        self.assertEqual(drivers(guest), ["none"])
+        self.assertEqual(drivers(guest + host), ["intel"])
+        self.assertEqual(drivers(host + host + guest.replace("ppt0", "vgapci1")),
+                         ["intel", "nvidia"])
+
     def test_dependency_versions_are_pinned(self):
         catalogue = {
             "app": {"version": "1", "deps": {"lib": {"version": "2"}}},

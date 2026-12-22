@@ -12,10 +12,34 @@ from unittest.mock import Mock, patch
 
 import guest_console
 import nested_guest
-from workstation_iso import Console
+from workstation_iso import Console, SINGLE_USER_PROMPT, check_console
 
 
 class GuestConsoleTest(unittest.TestCase):
+    def test_interleaved_shell_prompt(self):
+        self.assertRegex(b"Enter full pathncd1 at ahcich2\r\n"
+                         b"ame of shell or RETURN for /bin/sh: ", SINGLE_USER_PROMPT)
+        self.assertRegex(b"Enter full pathname of shell or RETURN for /bin/sh: ",
+                         SINGLE_USER_PROMPT)
+        self.assertNotRegex(b"root login: ", SINGLE_USER_PROMPT)
+
+    def test_shutdown_and_startup_diagnostics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "serial.log"
+            log.write_bytes(b"syslogd: exiting on signal 15\r\nAll buffers synced.\r\n")
+            check_console(log)
+            for symptom in (b"pid 17 (polkit-kde-authenti), jid 0, uid 1001: exited on signal 10",
+                            b"pid 2772 (xdg-desktop-portal), jid 0, uid 1001: exited on signal 11",
+                            b"pid 4715 (plasmashell), jid 0, uid 1001: exited on signal 6",
+                            b"acquiring duplicate lock of same type: os.rwlock_sx",
+                            b"Warning: memory type nvidia leaked memory on destroy",
+                            b"lock order reversal:", b"panic: bad state", b"Fatal trap 12",
+                            b"GEOM: da0: the secondary GPT header is not in the last LBA."):
+                log.write_bytes(b"__STATUS__0\r\n" + symptom + b"\r\nAll buffers synced.\r\n")
+                with self.subTest(symptom=symptom), self.assertRaisesRegex(
+                        RuntimeError, "serial.log:2:"):
+                    check_console(log)
+
     def test_controller_probe_delivery(self):
         # The cloud seed is not mounted by the desktop guest. Its copy of
         # the same probe must be accessible to the FreeBSD guest agent client.
@@ -114,6 +138,13 @@ class GuestConsoleTest(unittest.TestCase):
         console = Console(process, selector, io.BytesIO())
         with patch("workstation_iso.time.monotonic", side_effect=[0, 0, 2]):
             self.assertEqual(console.expect(rb"OK ", 1)[0], b"OK ")
+
+    def test_kernel_debugger_terminates_wait(self):
+        process = SimpleNamespace(stdout=io.BytesIO(b"er: panic\r\n"))
+        console = Console(process, Mock(), io.BytesIO())
+        console.buffer = b"KDB: ent"
+        with self.assertRaisesRegex(RuntimeError, "kernel debugger"):
+            console.expect(rb"__STATUS__", 60)
 
     def test_shutdown_drains_full_serial_pipe(self):
         payload = b"x" * (256 * 1024)

@@ -1,79 +1,27 @@
-# Desktop host development checklist
+# Workstation engineering checklist
 
-Checked items have an implementation in this source tree or an integrated
-Ports/base-system component. The validation lists track the hardware and guest
-results required before declaring the workstation production-ready.
+**Isolated testing only.** R9 and R10 are withdrawn. Use the
+[validation record](../../../tools/regression/bsdinstall/VALIDATION.md)
+to distinguish R11 from later source changes. A checked entry records the
+specific implementation or test described. Hardware and end-to-end results
+remain open until someone runs them on the target system.
 
-## December 22 workstation acceptance batch
+## Release priorities
 
-These are the first 25 open entries at `b8922b883db6`. The numbering stays
-fixed for this batch. A software or nested test only covers the paths it
-exercised. See the [test procedures](../../../tools/regression/bsdinstall/README.md)
-and [graphics results](PERFORMANCE.md#vulkan-readback-and-presentation).
+| Area | Next evidence needed |
+| --- | --- |
+| [Installer and login](#beta-release-readiness) | Repeat the interactive install on a spare disk and check login, authorization, portals, logout and a second login on X11 and Wayland. |
+| [Devices and graphics](#bhyve-devices-and-latency) | Resolve the NVIDIA lock diagnostic, complete physical reset cycles, verify Venus scanout and test USB, VR and real monitor switching. |
+| [CPU, memory and storage](#cpu-memory-storage-and-resource-management) | Measure pressure and tail latency on a physical workstation. Repeat the [two-guest storage tests](PERFORMANCE.md#two-linux-guests-on-one-zfs-pool) before changing defaults. |
+| [Power](#suspend-and-resume) | Validate wake, device restoration, image protection and interrupted transitions across storage controllers and firmware. |
+| [Radios and audio](#desktop-installation-and-hardware-management) | Complete MLO and HaLow driver work. Validate physical 6 GHz, roaming, Bluetooth bonding, LE Audio and microphone reconnect. |
+| [Linux applications](#linux-application-integration) | Validate Steam and Proton on the target drivers. Use a full Linux guest for applications that require Linux kernel services. |
+| [Guest matrix](#acceptance-and-verification) | Resolve the intermittent nested Debian failure. Exercise installed guests and record native versus guest frame times, input and VR latency. |
 
-| # | Scope | Verified work or remaining requirement |
-| ---: | --- | --- |
-| 1 | Physical installation | Install on hardware, log in to Plasma, validate drivers and wake. |
-| 2 | Radios and power | Exercise target adapters, firmware, suspend and interrupted power. |
-| 3 | Guest matrix | Finish installed OS, upgrade, GPU, VR and latency checks. |
-| 4 | Host networking | Implement supported zero-copy paths and compare real interrupt moderation. |
-| 5 | Posted interrupts | Measure hardware counters and implement IOMMU remapping. |
-| 6 | USB reattachment | Synthetic controller tests leave streams, physical reset and VR open. |
-| 7 | NVIDIA recovery | Complete 100 physical crash and reset cycles. |
-| 8 | Venus | Verify opaque memory, BAR changes, pacing and GPU-only scanout on FreeBSD DRM. |
-| 9 | Windows display | Test capture, interrupts, HDR, input, sound and physical DDC switching. |
-| 10 | Device networking | Measure physical NIC and USB radio assignment with management traffic. |
-| 11 | Latency | Fence timings cover a single operation. Measure input-to-display and VR on hardware. |
-| 12 | Integrated viewer | Serial rejection and gamepad events passed on Debian, Fedora and CachyOS across reboot. CachyOS also passed two-boot Wayland presentation. Finish Venus and live recovery under load. |
-| 13 | Host pressure | Exercise swap and OOM recovery on physical FreeBSD. |
-| 14 | Sleep | Repeat S3 and suspend-to-idle across hardware and firmware. |
-| 15 | Hibernation | Complete image protection, quiescence and chipset and storage restoration. |
-| 16 | Workspace restoration | Exercise recovery through real firmware transitions and failures. |
-| 17 | 6 GHz | Verify H2E, enterprise, PMF and 320 MHz with a capable AP and radio. |
-| 18 | MLO | Complete association, link keys, channel contexts and driver scheduling. |
-| 19 | HaLow | Complete native S1G MAC, chip boot, calibration and physical SDIO validation. |
-| 20 | Wi-Fi management | Verify roaming, portals and multi-adapter behavior on target NICs. |
-| 21 | Bluetooth | Exercise hardware bonding, HID, audio routing, transport and wake. |
-| 22 | Linux applications | **Validation complete.** Sandboxed Edge needs a full Linux guest. See the compatibility results below. |
-| 23 | Graphics runtimes | FreeBSD Vulkan, Steam ELF loading and two CachyOS Proton graphics runs passed. Finish Steam client, game and driver release comparisons. |
-| 24 | Satmux | Measure downloads and development traffic on an actual high-delay link. |
-| 25 | Guest Vulkan | Verify the FreeBSD Venus renderer with accelerated scanout and repeat with physical passthrough. |
-
-## Previous December workstation acceptance batch
-
-These numbers follow the first 25 open entries at `80e4993ea7f8`, in
-order. They stay fixed as entries close. The detailed checkboxes below
-remain the source of truth. [Reproduction steps](../../../tools/regression/bsdinstall/README.md)
-use a CachyOS build host, disposable FreeBSD instances and isolated test
-services. Physical acceptance is still required before a beta release.
-
-| # | Area | Result or next evidence needed |
-| ---: | --- | --- |
-| 1 | Workstation install | Install on hardware and verify Plasma, native drivers and wake. |
-| 2 | Radios and hibernation | Exercise target radios and physical power interruption. |
-| 3 | Guest acceptance | Finish the installed OS, GPU, VR, latency and upgrade matrix. |
-| 4 | Networking | Implement supported zero-copy paths and measure physical CPU and tail latency. |
-| 5 | Posted interrupts | Validate hardware counters and implement IOMMU remapping. |
-| 6 | USB identity and reattachment | Serial selection passed after a virtual replug. Live reattachment, streams, timing and VR remain open. |
-| 7 | NVIDIA recovery | Run at least 100 physical crash and reset cycles. |
-| 8 | Venus | Validate Linux on FreeBSD DRM, GPU-only presentation and opaque allocations. |
-| 9 | Windows capture | Implement and verify shared capture, input, sound, HDR and physical display switching. |
-| 10 | Native radios and NICs | Benchmark whole-device passthrough and private management links. |
-| 11 | Gaming latency | Measure input-to-present, frame pacing and VR against native hardware. |
-| 12 | Integrated viewer | Complete cross-guest USB, evdev, Venus and recovery under load. |
-| 13 | Workload admission | **Passed** with competing launches, per-domain pressure, two live VMs and a jail. |
-| 14 | Host pressure | Measure physical swap, desktop contention and OOM recovery. |
-| 15 | ZFS storage | **Passed** four [two-guest comparisons](PERFORMANCE.md#two-linux-guests-on-one-zfs-pool), including interrupted writes. |
-| 16 | Sleep | Repeat S3 and suspend-to-idle on target firmware. |
-| 17 | Hibernation | Finish protected images, DMA quiescence and physical storage restoration. |
-| 18 | Workspace wake | Validate device and application recovery after successful and failed firmware transitions. |
-| 19 | 6 GHz | Verify physical H2E, enterprise, PMF, regulatory operation and 320 MHz. |
-| 20 | MLO | Implement association, per-link security, channel contexts and radio scheduling. |
-| 21 | HaLow | Complete S1G MAC, chip boot, calibration and physical SDIO transport. |
-| 22 | Wi-Fi management | Repeat roaming, portal and adapter selection on real NICs. |
-| 23 | Bluetooth | Private reconnect and route tests passed. Controller work and physical HID, bonding and audio remain open. |
-| 24 | Audio backends | **Passed** virtual USB playback, six-channel JACK and simultaneous desktop capture and duplex audio. |
-| 25 | LinuxBox | **Passed** signed Debian provisioning, VNET apt and private application state on Fedora and CachyOS. |
+Use the [regression procedures](../../../tools/regression/bsdinstall/README.md)
+and [measurement protocol](PERFORMANCE.md#measurement-protocol) when
+reporting results. Record the exact builds, device identities, setup and
+failure logs.
 
 ## Beta release readiness
 
@@ -120,7 +68,7 @@ services. Physical acceptance is still required before a beta release.
   a fresh ZFS desktop installation, authenticated SDDM login, PipeWire
   and WirePlumber, the VM manager's session D-Bus interface, and native
   compiler and multilib execution. Repeat the installed bhyve and radio
-  regression with the full release media. R9 passed the BIOS, UEFI and
+  regression with the full release media. R11 passed the BIOS, UEFI and
   removable USB boot checks, all five distribution sets, 1,087 desktop
   archives and 53 firmware and bootstrap archives. The fresh ZFS desktop
   exposed real OSS playback and capture nodes, persisted the VM panel
@@ -140,12 +88,37 @@ services. Physical acceptance is still required before a beta release.
   draft used `pkg-static --rootdir` and installed the D-Bus activation
   helper with the wrong group. Check the helper's owner, group and mode,
   staging cleanup, and ConsoleKit activation after a real Plasma login.
-- [ ] Check USB boot on physical firmware with both default discovery and
-  explicit device selection. OVMF intermittently timed out with an explicit
-  QEMU USB boot index. Check an oversized stick separately from its target.
-- [ ] Investigate the NVIDIA kernel module's duplicate `os.rwlock_sx` lock
-  diagnostic during virtual driver loading. Repeat with a physical GPU and
-  retain WITNESS logs through driver load, display startup and recovery.
+- [x] Prepare a 16 GiB USB image from the R11 hybrid ISO, validate both
+  GPT copies and reach the live installer under UEFI without a GEOM warning
+  using both automatic discovery and an explicit boot index.
+- [x] Exclude display devices bound to `ppt` and match the PCI vendor field
+  exactly during automatic graphics selection.
+- [x] Reproduce the KDE authorization agent fault on logout. Fail the
+  regression for kernel crash messages even when SDDM returns normally.
+- [x] Keep the packaged KDE Polkit agent out of X11 session management on
+  Plasma LTS. Check graphical authorization and verify logout for a fresh
+  home and an existing profile on [patched R11 test disks](../../../tools/regression/bsdinstall/VALIDATION.md#changes-after-r11).
+- [x] Run a fresh ZFS installation with the updated installer scripts
+  mounted over R11's live assets. Test automatic graphics selection, the
+  generated X11 startup and logout hooks, and return to SDDM under KVM.
+- [ ] Rebuild full media with these assets, verify the live files, base
+  and source sets, and repeat the fresh install directly from that image.
+- [x] Exercise a rebuilt 1.22.2 portal frontend across repeated Plasma LTS
+  X11 logins and logouts. Check D-Bus owner continuity, the returning greeter
+  and session logs. Flag older portals and the affected R11 NVIDIA binary
+  during setup and reject them in `verify-desktop-iso.py --qualification`.
+- [ ] Retest both profiles using complete signed packages. Investigate the
+  separate `plasmashell` failure during rapid logout. Repeat on Wayland.
+- [x] Isolate the pre-loader OVMF failure using a standalone EFI application.
+  Exercise default discovery and explicit selection on xHCI with the
+  [boot test scheduling workaround](../../../tools/regression/bsdinstall/README.md#removable-usb-boot).
+- [ ] Qualify unrestricted xHCI with updated firmware and QEMU. Test
+  physical USB firmware independently using both selection modes.
+- [x] Reproduce NVIDIA duplicate lock and unload diagnostics. Exercise the
+  [local 620.85.02 changes](../../../tools/tools/nvidia-witness/README.md)
+  through 50 NVIDIA stack reloads with WITNESS enabled in a disposable VM.
+- [ ] Qualify a packaged host driver on physical hardware. Retain WITNESS
+  logs through display startup, sleep, guest crashes and recovery.
 - [x] Synchronize the current source with FreeBSD upstream main. Cross-build
   amd64 world with external Clang and the bundled toolchain disabled, plus
   GENERIC and the VMM, wireless, SDIO, USB and Bluetooth modules. Verify both
@@ -162,7 +135,7 @@ services. Physical acceptance is still required before a beta release.
   management frames, BLE bond reuse and private-address resolution, actual
   evdev HID delivery, connected HCI ISO and LC3 PCM exchange, configured CIG
   tracking, versioned native scan timing and a simulated multi-function
-  LinuxKPI SDIO card. Pass 59 desktop Python regressions on CachyOS, including
+  LinuxKPI SDIO card. Run the desktop Python regressions on CachyOS, including
   Wi-Fi credential handling, LE Audio routes and the acceptance report evaluator.
 - [x] Publish playback and capture LE Audio nodes in real PipeWire and
   WirePlumber, select them automatically and exchange nonzero PCM with
@@ -198,7 +171,7 @@ services. Physical acceptance is still required before a beta release.
 - [x] Add an installer regression mode that runs the AMD-Vi, TAP, adaptive
   batching, MLO and simulated SDIO checks on the installed system and
   starts the nested Linux network test with adaptive batching enabled.
-- [ ] Install the synced beta image on a physical FreeBSD workstation. Verify
+- [ ] Install the current test image on a physical FreeBSD workstation. Verify
   Plasma login and native driver/firmware attachment, repeat S3 and S4, verify
   filesystem integrity, and exercise native Wi-Fi and Bluetooth pairing,
   reconnect and concurrent guest operation on the AX201 and Intel controller.
@@ -1012,11 +985,11 @@ services. Physical acceptance is still required before a beta release.
   rejection of changed images and duplicate partition UUIDs.
 - [x] Cross-build the updated EFI loader, GENERIC kernel and modules, bhyve,
   libvmmapi, isolated renderer, ifconfig, wpa_supplicant, btgatt, hccontrol and
-  the changed regression executables. Run all 34 desktop Python tests.
+  the changed regression executables. Run the desktop Python tests.
 - [x] Merge FreeBSD upstream main and complete the amd64 cross-buildworld
   and GENERIC buildkernel on CachyOS with external Clang and the target C++
   headers. Validate both standard Lua and Forth EFI loader builds, standalone
-  wireless headers, and the native LC3 audio utility. Pass 16 desktop
+  wireless headers, and the native LC3 audio utility. Pass desktop
   integration/power tests, three additional S3 cycles and the native wireless,
   hibernation image, BLE HID and ISO/LC3 regressions.
 - [x] Build and install the companion vm-bhyve core in a disposable FreeBSD
@@ -1050,7 +1023,7 @@ services. Physical acceptance is still required before a beta release.
   Install Plasma 6.6 LTS and X11 on the generic VGA KVM workstation and verify
   the selected SDDM session, authenticated Plasma desktop login, default dark
   panel, VM widget and tray, and classic Bluetooth daemon startup.
-  Pass all 40 desktop Python regressions and the companion shell/UI and D-Bus
+  Pass the desktop Python regressions and the companion shell/UI and D-Bus
   tests on CachyOS, including the Plasma QML module's live API and the panel
   seeding script.
 - [x] Exercise actual L2 guest vCPU execution and local/remote shared-memory
@@ -1099,8 +1072,6 @@ services. Physical acceptance is still required before a beta release.
   write-combining with supported NVIDIA/AMD hardware and compare actual
   framebuffer and PCIe bandwidth, frame times and reset behavior.
 
-- [ ] Boot and install an amd64 desktop image from this source tree on actual
-  FreeBSD hardware with the selected GPU driver and package repository.
 - [x] Boot installed Debian 13 and Fedora 45 cloud images on the nested
   FreeBSD host. Verify two vCPUs, VirtIO disk fsync and readback, switching
   network channels 2→1→2 with ICMP, a 128-entry RSS table rewrite, VirtIO
@@ -1156,8 +1127,9 @@ services. Physical acceptance is still required before a beta release.
   including driver rollback, wireless reconnect and the next guest launch.
 - [ ] Exercise Quest VR headset, DualSense, joysticks, SpaceMouse, webcams,
   USB sound and Bluetooth devices on the host or in the passthrough guest.
-- [ ] Verify desktop login, sudo, dark theme, PipeWire audio/video, Bluetooth,
-  Wi-Fi, LinuxBox application launch and Disk Manager on installed FreeBSD.
+- [ ] Repeat login, sudo and dark theme checks on a physical desktop. Test
+  PipeWire audio/video, Bluetooth, Wi-Fi, LinuxBox application launch and
+  Disk Manager with real devices.
 - [ ] Validate simultaneous CachyOS GPU passthrough and Linux radio gateway
   passthrough with independent devices. Test modern Wi-Fi modes, HaLow, BLE,
   MeshCore, Meshtastic, Reticulum and Wireshark using real supported radios.
