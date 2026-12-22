@@ -1,6 +1,6 @@
 .\" Based on PR#2411
 .\"
-.Dd January 13, 2020
+.Dd December 21, 2026
 .Dt TAP 4
 .Os
 .Sh NAME
@@ -185,6 +185,15 @@ The argument should be a pointer to a
 Retrieve network interface information (line speed, MTU and type).
 The argument should be a pointer to a
 .Va struct tapinfo .
+.It Dv TAPGFRAMEPREFIX
+For a readable descriptor in raw Ethernet mode, return a
+.Vt struct tap_frame_prefix
+with the full length of the first queued frame and its first 256 bytes,
+zero padded.
+An empty queue returns length zero.
+The operation does not consume the frame or reserve it against another reader.
+When VirtIO header processing is enabled the request fails with
+.Er EOPNOTSUPP .
 .It Dv TAPSDEBUG
 The argument should be a pointer to an
 .Va int ;

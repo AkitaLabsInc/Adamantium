@@ -57,6 +57,13 @@
 #define	TAPGIFNAME		TUNGIFNAME
 #define	TAPSVNETHDR		_IOW('t', 91, int)
 #define	TAPGVNETHDR		_IOR('t', 94, int)
+
+/* Inspect a queued Ethernet header without consuming the packet. */
+struct tap_frame_prefix {
+	unsigned int	length;		/* full frame size, zero if empty */
+	unsigned char	data[256];
+};
+#define	TAPGFRAMEPREFIX		_IOR('t', 100, struct tap_frame_prefix)
 #define	TAPSTRANSIENT		TUNSTRANSIENT
 #define	TAPGTRANSIENT		TUNGTRANSIENT
 

@@ -1483,6 +1483,25 @@ test_console(void)
 	pthread_mutex_destroy(&con.vsc_vs.vs_isr_mtx);
 }
 
+static void
+test_adaptive_batch(void)
+{
+	struct vtnet_moderation rx = {0}, tx = {0};
+	unsigned int i, limit;
+
+	for (i = 1; i <= 32; i *= 2) {
+		limit = vtnet_batch_limit(&rx, i * 100, 31);
+		assert(limit == MIN(i, 31U));
+		vtnet_batch_finish(&rx, limit, limit, 31);
+	}
+	assert(vtnet_batch_limit(&tx, 4000, 31) == 1);
+	vtnet_batch_finish(&rx, 3, 31, 31);
+	assert(vtnet_batch_limit(&rx, 5000, 31) == 15);
+	assert(vtnet_batch_limit(&rx, 1005000, 31) == 1);
+	vtnet_batch_finish(&rx, 1, 1, 1);
+	assert(vtnet_batch_limit(&rx, 1005010, 1) == 1);
+}
+
 int
 main(void)
 {
@@ -1494,6 +1513,7 @@ main(void)
 	test_block_queues();
 	test_block_reset();
 	test_network();
+	test_adaptive_batch();
 	test_network_multiqueue();
 	test_network_rss();
 	test_network_parallel_rx();

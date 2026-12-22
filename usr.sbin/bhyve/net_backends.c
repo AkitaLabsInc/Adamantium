@@ -94,7 +94,7 @@ tap_init(struct net_backend *be, const char *devname,
 
 #ifndef WITHOUT_CAPSICUM
 	cap_rights_t rights;
-	cap_ioctl_t cmds[] = { FIONREAD };
+	cap_ioctl_t cmds[] = { FIONREAD, TAPGFRAMEPREFIX };
 #endif
 
 	if (cb == NULL) {
@@ -148,6 +148,7 @@ tap_init(struct net_backend *be, const char *devname,
 		errx(EX_OSERR, "Unable to limit tap receive ioctls");
 #endif
 
+	priv->peek_prefix = priv->direct_rx;
 	memset(priv->bbuf, 0, sizeof(priv->bbuf));
 	priv->bbuflen = 0;
 
@@ -212,10 +213,20 @@ ssize_t
 tap_peek_prefix(struct net_backend *be, void *buf, size_t len)
 {
 	struct tap_priv *priv = NET_BE_PRIV(be);
+	struct tap_frame_prefix prefix;
 	ssize_t n;
 
-	/* A direct TAP read cannot peek packet bytes. Buffer this frame for
-	 * the flow classifier, and retain it until netbe_recv consumes it. */
+	/* Keep the payload queued for readv directly into guest buffers. */
+	if (priv->bbuflen == 0 && priv->direct_rx && priv->peek_prefix) {
+		if (ioctl(be->fd, TAPGFRAMEPREFIX, &prefix) == 0) {
+			len = MIN(len, MIN(prefix.length, sizeof(prefix.data)));
+			memcpy(buf, prefix.data, len);
+			return (len);
+		}
+		if (errno != EINTR)
+			priv->peek_prefix = false;
+	}
+	/* Older TAP drivers need a buffered frame for flow classification. */
 	if (priv->bbuflen == 0) {
 		n = read(be->fd, priv->bbuf, sizeof(priv->bbuf));
 		if (n <= 0)

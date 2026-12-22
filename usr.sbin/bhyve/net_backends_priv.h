@@ -140,6 +140,7 @@ SET_DECLARE(net_backend_set, struct net_backend);
 struct tap_priv {
 	struct mevent *mevp;
 	bool direct_rx;
+	bool peek_prefix;
 	/*
 	 * A bounce buffer that allows us to implement the peek_recvlen
 	 * callback. In the future we may get the same information from

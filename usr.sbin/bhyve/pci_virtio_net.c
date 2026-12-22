@@ -46,6 +46,7 @@
 #include <stdatomic.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
 #include <unistd.h>
 #include <assert.h>
 #include <pthread.h>
@@ -94,6 +95,7 @@
 static const struct config_option vtnet_config_options[] = {
 	{ "modern", CONFIG_OPTION_BOOL },
 	{ "batch_size", CONFIG_OPTION_INTEGER },
+	{ "adaptive_batch", CONFIG_OPTION_BOOL },
 	{ "queues", CONFIG_OPTION_INTEGER },
 };
 
@@ -144,6 +146,11 @@ static int pci_vtnet_debug;
 
 struct pci_vtnet_softc;
 
+struct vtnet_moderation {
+	uint64_t last;
+	unsigned int limit;
+};
+
 struct vtnet_pair {
 	struct pci_vtnet_softc *sc;
 	unsigned int index;
@@ -152,6 +159,7 @@ struct vtnet_pair {
 	pthread_mutex_t tx_mtx;
 	pthread_cond_t tx_cond;
 	bool tx_in_progress, tx_started, tx_failed, stop;
+	struct vtnet_moderation tx_batch;
 };
 
 struct vtnet_backend {
@@ -160,6 +168,7 @@ struct vtnet_backend {
 	pthread_mutex_t tx_mtx;
 	size_t vhdrlen;
 	int waiting_pair;
+	struct vtnet_moderation rx_batch;
 };
 
 struct pci_vtnet_softc {
@@ -175,6 +184,7 @@ struct pci_vtnet_softc {
 	_Atomic uint64_t flows[VTNET_FLOW_SLOTS];
 	uint64_t	backend_caps;
 	unsigned int	batch_size;
+	bool		adaptive_batch;
 	uint64_t	generation;	/* updated with every queue lock held */
 
 	bool	features_negotiated;	/* protected by RX and TX locks */
@@ -282,9 +292,12 @@ pci_vtnet_reset(void *vsc)
 	memset(&sc->rss, 0, sizeof(sc->rss));
 	sc->rx_failed = false;
 	sc->rx_started = false;
-	for (unsigned int i = 0; i < sc->nbackends; i++)
+	for (unsigned int i = 0; i < sc->nbackends; i++) {
 		sc->backends[i].waiting_pair = -1;
+		sc->backends[i].rx_batch = (struct vtnet_moderation){0};
+	}
 	for (unsigned int i = 0; i < sc->max_pairs; i++) {
+		sc->pairs[i].tx_batch = (struct vtnet_moderation){0};
 		sc->pairs[i].tx_failed = false;
 		sc->pairs[i].tx_started = false;
 	}
@@ -519,6 +532,40 @@ struct virtio_mrg_rxbuf_info {
 	uint32_t len;
 };
 
+/*
+ * Publish the first packet after a quiet interval immediately.  Increase
+ * the notification budget only for consecutive full batches.  Never
+ * wait for another packet or change the guest's event index policy.
+ */
+static unsigned int
+vtnet_batch_limit(struct vtnet_moderation *state, uint64_t now,
+    unsigned int maximum)
+{
+	if (state->limit == 0 || now - state->last >= 1000000)
+		state->limit = 1;
+	state->last = now;
+	return (MIN(state->limit, maximum));
+}
+
+static unsigned int
+vtnet_batch_start(struct pci_vtnet_softc *sc, struct vtnet_moderation *state)
+{
+	struct timespec ts;
+
+	if (!sc->adaptive_batch || clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+		return (sc->batch_size);
+	return (vtnet_batch_limit(state, ts.tv_sec * 1000000000ULL +
+	    ts.tv_nsec, sc->batch_size));
+}
+
+static void
+vtnet_batch_finish(struct vtnet_moderation *state, unsigned int count,
+    unsigned int limit, unsigned int maximum)
+{
+	state->limit = count == limit ? MIN(2 * limit, maximum) :
+	    MAX(1U, limit / 2);
+}
+
 /* Publish at most one notification per touched queue in each batch. */
 static void
 pci_vtnet_rx_complete(struct pci_vtnet_softc *sc, uint32_t touched)
@@ -552,7 +599,7 @@ pci_vtnet_rx(struct vtnet_backend *backend)
 	ssize_t plen, rlen;
 	uint16_t buffers;
 	uint32_t ulen, iolen, touched = 0;
-	unsigned int batch, pair;
+	unsigned int batch, pair, limit;
 	int prepend_hdr_len, n, niov, nchains, i;
 	bool valid = true;
 
@@ -561,7 +608,8 @@ pci_vtnet_rx(struct vtnet_backend *backend)
 	backend->waiting_pair = -1;
 	prepend_hdr_len = sc->vhdrlen - backend->vhdrlen;
 
-	for (batch = 0; batch < sc->batch_size; batch++) {
+	limit = vtnet_batch_start(sc, &backend->rx_batch);
+	for (batch = 0; batch < limit; batch++) {
 		plen = netbe_peek_recvlen(backend->be);
 		if (plen <= 0)
 			break;
@@ -684,6 +732,8 @@ done:
 	if (locked != NULL)
 		pthread_mutex_unlock(locked);
 	pci_vtnet_rx_complete(sc, touched);
+	if (sc->adaptive_batch)
+		vtnet_batch_finish(&backend->rx_batch, batch, limit, sc->batch_size);
 	return (valid);
 }
 
@@ -821,7 +871,7 @@ pci_vtnet_tx_thread(void *param)
 	struct vtnet_backend *backend = sc->nbackends != 0 ?
 	    &sc->backends[pair->index % sc->nbackends] : NULL;
 	uint64_t generation;
-	unsigned int batch;
+	unsigned int batch, limit;
 	bool failed;
 
 	pthread_mutex_lock(&pair->tx_mtx);
@@ -851,7 +901,8 @@ pci_vtnet_tx_thread(void *param)
 		if (backend != NULL)
 			pthread_mutex_lock(&backend->tx_mtx);
 		failed = false;
-		for (batch = 0; batch < sc->batch_size && vq_has_descs(vq); batch++) {
+		limit = vtnet_batch_start(sc, &pair->tx_batch);
+		for (batch = 0; batch < limit && vq_has_descs(vq); batch++) {
 			if (!pci_vtnet_proctx(pair, backend, vq)) {
 				failed = true;
 				break;
@@ -863,6 +914,8 @@ pci_vtnet_tx_thread(void *param)
 		if (backend != NULL)
 			pthread_mutex_unlock(&backend->tx_mtx);
 		vq_endchains(vq, !failed && !vq_has_descs(vq));
+		if (sc->adaptive_batch)
+			vtnet_batch_finish(&pair->tx_batch, batch, limit, sc->batch_size);
 
 		pthread_mutex_lock(&pair->tx_mtx);
 		pair->tx_in_progress = false;
@@ -1046,6 +1099,8 @@ pci_vtnet_init(struct pci_devinst *pi, nvlist_t *nvl)
 		    VIRTIO_RING_F_EVENT_IDX;
 	}
 	sc->batch_size = VTNET_BATCH_DEFAULT;
+	sc->adaptive_batch = get_config_bool_node_default(nvl, "adaptive_batch",
+	    false);
 	value = get_config_value_node(nvl, "batch_size");
 	if (value != NULL) {
 		sc->batch_size = strtonum(value, 1, VTNET_BATCH_MAX, &errstr);

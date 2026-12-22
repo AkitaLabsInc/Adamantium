@@ -564,6 +564,13 @@ Other backends share a descriptor and serialize transmit batches.
 Maximum packets processed per RX or TX batch, between 1 and 1024.
 For netmap and VALE, queued transmissions are synchronized at the end of
 each batch or when additional ring space is needed.
+.It Va adaptive_batch Ta bool Ta false Ta
+Start with one packet after at least 1 ms of inactivity.
+Double the budget for each full batch up to
+.Va batch_size
+and halve it after a partial batch.
+Each receive backend and transmit queue tracks its own budget.
+No timer delays delivery.
 .El
 .Ss Network Backend Settings
 Network devices use the following settings to configure their backend.
@@ -591,8 +598,10 @@ The optional boolean
 enables direct reads into guest buffers using the next packet length
 reported by the tap driver.
 It defaults to false.
-With multiple active receive queues, the device buffers incoming frames
-to inspect their headers before selecting a guest queue.
+With multiple active receive queues, the device uses
+.Dv TAPGFRAMEPREFIX
+for steering and reads the payload into guest buffers.
+Older kernels fall back to buffering the frame.
 .It netgraph
 Use a
 .Xr netgraph 4

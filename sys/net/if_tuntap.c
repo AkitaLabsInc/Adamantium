@@ -1661,6 +1661,30 @@ tunioctl(struct cdev *dev, u_long cmd, caddr_t data, int flag,
 			TUN_UNLOCK(tp);
 
 			return (0);
+		case TAPGFRAMEPREFIX: {
+			struct tap_frame_prefix *frame;
+			struct mbuf *m;
+
+			if ((flag & FREAD) == 0)
+				return (EBADF);
+			/* Only raw Ethernet users can interpret this prefix. */
+			TUN_LOCK(tp);
+			ival = tp->tun_vhdrlen;
+			TUN_UNLOCK(tp);
+			if (ival != 0)
+				return (EOPNOTSUPP);
+			frame = (struct tap_frame_prefix *)data;
+			bzero(frame, sizeof(*frame));
+			IFQ_LOCK(&ifp->if_snd);
+			IFQ_POLL_NOLOCK(&ifp->if_snd, m);
+			if (m != NULL) {
+				frame->length = m_length(m, NULL);
+				m_copydata(m, 0, MIN(frame->length,
+				    sizeof(frame->data)), frame->data);
+			}
+			IFQ_UNLOCK(&ifp->if_snd);
+			return (0);
+		}
 		}
 
 		/* Fall through to the common ioctls if unhandled */
