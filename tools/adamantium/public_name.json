@@ -1,0 +1,282 @@
+{
+  "version": 1,
+  "product": "Adamantium",
+  "upstream": "FreeBSD",
+  "replacements": [
+    {
+      "path": "stand/lua/drawer.lua",
+      "find": "\"Welcome to FreeBSD\"",
+      "replace": "\"Welcome to Adamantium\"",
+      "note": "Native loader menu caption"
+    },
+    {
+      "path": "stand/forth/menu.4th",
+      "find": "s\" Welcome to FreeBSD\"",
+      "replace": "s\" Welcome to Adamantium\"",
+      "note": "Legacy Forth loader menu caption"
+    },
+    {
+      "path": "stand/forth/menu.4th.8",
+      "find": "\"Welcome to FreeBSD\"",
+      "replace": "\"Welcome to Adamantium\"",
+      "note": "Manual page for the menu caption"
+    },
+    {
+      "path": "stand/forth/menu-commands.4th",
+      "find": "to start FreeBSD.",
+      "replace": "to start Adamantium.",
+      "note": "Loader prompt shown after leaving the menu"
+    },
+    {
+      "path": "stand/i386/boot2/boot2.c",
+      "find": "\\nFreeBSD/x86 boot\\n",
+      "replace": "\\nAdamantium boot\\n",
+      "max_growth": 0,
+      "note": "boot2 is capped at 7680 bytes, so the banner must not grow"
+    },
+    {
+      "path": "stand/i386/gptboot/gptboot.c",
+      "find": "\\nFreeBSD/x86 boot\\n",
+      "replace": "\\nAdamantium boot\\n",
+      "max_growth": 0
+    },
+    {
+      "path": "stand/i386/isoboot/isoboot.c",
+      "find": "\\nFreeBSD/x86 boot\\n",
+      "replace": "\\nAdamantium boot\\n",
+      "max_growth": 0
+    },
+    {
+      "path": "stand/i386/gptzfsboot/zfsboot.c",
+      "find": "\\nFreeBSD/x86 boot\\n",
+      "replace": "\\nAdamantium boot\\n",
+      "max_growth": 0
+    },
+    {
+      "path": "stand/efi/boot1/boot1.c",
+      "find": "FreeBSD EFI boot block",
+      "replace": "Adamantium EFI boot block"
+    },
+    {
+      "path": "stand/powerpc/boot1.chrp/boot1.c",
+      "find": "FreeBSD/powerpc Open Firmware boot block",
+      "replace": "Adamantium/powerpc Open Firmware boot block"
+    },
+    {
+      "path": "libexec/getty/gettytab",
+      "find": "im=\\r\\n%s/%m (%h) (%t)\\r\\n\\r\\n",
+      "replace": "im=\\r\\nAdamantium (%h) (%t)\\r\\n\\r\\n",
+      "note": "Console login banner. %s would print the kernel ostype."
+    },
+    {
+      "path": "usr.bin/login/motd.template",
+      "find": "Welcome to FreeBSD!",
+      "replace": "Welcome to Adamantium!"
+    },
+    {
+      "path": "libexec/rc/rc.d/os-release",
+      "find": "NAME=FreeBSD",
+      "replace": "NAME=Adamantium"
+    },
+    {
+      "path": "libexec/rc/rc.d/os-release",
+      "find": "PRETTY_NAME=\"FreeBSD $_version\"",
+      "replace": "PRETTY_NAME=\"Adamantium $_version\""
+    },
+    {
+      "path": "usr.sbin/bsdconfig/share/common.subr",
+      "find": "OSNAME:=FreeBSD",
+      "replace": "OSNAME:=Adamantium"
+    },
+    {
+      "path": "usr.sbin/bsdconfig/share/common.subr",
+      "find": "EFI_LABEL_NAME:=FreeBSD",
+      "replace": "EFI_LABEL_NAME:=Adamantium"
+    },
+    {
+      "path": "usr.sbin/bsdinstall/include/Makefile",
+      "find": "OSNAME?=\tFreeBSD",
+      "replace": "OSNAME?=\tAdamantium"
+    },
+    {
+      "path": "usr.sbin/bsdinstall/scripts/pkgbase.in",
+      "find": "\"FreeBSD Installer\"",
+      "replace": "\"Adamantium Installer\""
+    }
+  ],
+  "require": [
+    {
+      "path": "README.md",
+      "text": "<p align=\"center\">"
+    },
+    {
+      "path": "README.md",
+      "text": "logos/Adamantium-Architectural-A-Hypervisor-Logo.png"
+    },
+    {
+      "path": "stand/lua/drawer.lua",
+      "text": "\"Welcome to Adamantium\""
+    },
+    {
+      "path": "stand/forth/menu.4th",
+      "text": "s\" Welcome to Adamantium\""
+    },
+    {
+      "path": "stand/forth/menu.4th.8",
+      "text": "\"Welcome to Adamantium\""
+    },
+    {
+      "path": "stand/forth/menu-commands.4th",
+      "text": "to start Adamantium."
+    },
+    {
+      "path": "stand/i386/boot2/boot2.c",
+      "text": "\\nAdamantium boot\\n"
+    },
+    {
+      "path": "stand/i386/gptboot/gptboot.c",
+      "text": "\\nAdamantium boot\\n"
+    },
+    {
+      "path": "stand/i386/isoboot/isoboot.c",
+      "text": "\\nAdamantium boot\\n"
+    },
+    {
+      "path": "stand/i386/gptzfsboot/zfsboot.c",
+      "text": "\\nAdamantium boot\\n"
+    },
+    {
+      "path": "stand/efi/boot1/boot1.c",
+      "text": "Adamantium EFI boot block"
+    },
+    {
+      "path": "stand/powerpc/boot1.chrp/boot1.c",
+      "text": "Adamantium/powerpc Open Firmware boot block"
+    },
+    {
+      "path": "libexec/getty/gettytab",
+      "text": "im=\\r\\nAdamantium (%h) (%t)\\r\\n\\r\\n"
+    },
+    {
+      "path": "usr.bin/login/motd.template",
+      "text": "Welcome to Adamantium!"
+    },
+    {
+      "path": "libexec/rc/rc.d/motd",
+      "text": "s,^FreeBSD,Adamantium (FreeBSD),"
+    },
+    {
+      "path": "libexec/rc/rc.d/os-release",
+      "text": "NAME=Adamantium"
+    },
+    {
+      "path": "libexec/rc/rc.d/os-release",
+      "text": "PRETTY_NAME=\"Adamantium $_version\""
+    },
+    {
+      "path": "libexec/rc/rc.d/os-release",
+      "text": "ID_LIKE=freebsd"
+    },
+    {
+      "path": "usr.sbin/bsdconfig/share/common.subr",
+      "text": "OSNAME:=Adamantium"
+    },
+    {
+      "path": "usr.sbin/bsdconfig/share/common.subr",
+      "text": "EFI_LABEL_NAME:=Adamantium"
+    },
+    {
+      "path": "usr.sbin/bsdinstall/include/Makefile",
+      "text": "OSNAME?=\tAdamantium"
+    },
+    {
+      "path": "usr.sbin/bsdinstall/scripts/pkgbase.in",
+      "text": "or \"Adamantium\""
+    }
+  ],
+  "protect": [
+    {
+      "path": "sys/conf/newvers.sh",
+      "text": "TYPE=\"FreeBSD\"",
+      "note": "Kernel ostype and uname stay FreeBSD"
+    },
+    {
+      "path": "libexec/rc/rc.d/os-release",
+      "text": "ID=freebsd",
+      "note": "os-release ID stays the FreeBSD ABI"
+    },
+    {
+      "path": "libexec/rc/rc.d/os-release",
+      "text": "cpe:/o:freebsd:freebsd:"
+    },
+    {
+      "path": "usr.sbin/bsdinstall/desktop/setup.sh",
+      "text": "[ \"$(uname -s)\" = FreeBSD ]"
+    },
+    {
+      "path": "tools/boot/install-boot.sh",
+      "text": "EFI/freebsd",
+      "note": "Firmware path used by existing installations"
+    }
+  ],
+  "watch": [
+    {
+      "text": "Welcome to FreeBSD",
+      "allow": []
+    },
+    {
+      "text": "FreeBSD/x86 boot",
+      "allow": []
+    },
+    {
+      "text": "to start FreeBSD.",
+      "allow": []
+    },
+    {
+      "text": "NAME=FreeBSD",
+      "allow": []
+    },
+    {
+      "text": "PRETTY_NAME=\"FreeBSD",
+      "allow": []
+    },
+    {
+      "text": "OSNAME:=FreeBSD",
+      "allow": []
+    },
+    {
+      "text": "OSNAME?=\tFreeBSD",
+      "allow": []
+    },
+    {
+      "text": "EFI_LABEL_NAME:=FreeBSD",
+      "allow": []
+    },
+    {
+      "text": "\"FreeBSD Installer\"",
+      "allow": []
+    },
+    {
+      "text": "FreeBSD EFI boot block",
+      "allow": [
+        "tools/boot/install-boot.sh"
+      ],
+      "note": "Still recognized so an older boot1 image can be replaced"
+    },
+    {
+      "text": "FreeBSD/powerpc Open Firmware boot block",
+      "allow": []
+    }
+  ],
+  "scan": [
+    "stand",
+    "libexec/rc/rc.d/motd",
+    "libexec/rc/rc.d/os-release",
+    "libexec/getty/gettytab",
+    "usr.bin/login/motd.template",
+    "usr.sbin/bsdconfig/share/common.subr",
+    "usr.sbin/bsdinstall",
+    "tools/boot/install-boot.sh",
+    "README.md"
+  ]
+}

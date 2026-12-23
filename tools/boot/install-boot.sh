@@ -124,10 +124,12 @@ make_esp_device() {
     # If it is, remove it to avoid leaving stale files around
     efibootfile="${mntpt}/EFI/BOOT/${efibootname}.efi"
     if [ -f "${efibootfile}" ]; then
-        isboot1=$(strings "${efibootfile}" | grep "FreeBSD EFI boot block")
+        # Match this tree and older FreeBSD boot1 images. The ESP directory
+        # stays EFI/freebsd so existing firmware entries keep working.
+        isboot1=$(strings "${efibootfile}" | grep -E 'FreeBSD EFI boot block|Adamantium EFI boot block')
 
         if [ -n "${isboot1}" ] && [ "$kbfree" -lt "${loadersize}" ]; then
-            echo "Only ${kbfree}KB space remaining: removing old FreeBSD boot1.efi file /EFI/BOOT/${efibootname}.efi"
+            echo "Only ${kbfree}KB space remaining: removing old boot1.efi file /EFI/BOOT/${efibootname}.efi"
             rm "${efibootfile}"
             rmdir "${mntpt}/EFI/BOOT"
         else

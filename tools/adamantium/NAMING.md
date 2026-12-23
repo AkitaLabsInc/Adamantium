@@ -24,6 +24,26 @@ setting names. The host regression uses the prior CLI and update property
 to exercise compatibility. These are the retained old-spelling references
 in current executable code.
 
+## Public name after an upstream merge
+
+[public_name.py](public_name.py) reads [public_name.json](public_name.json).
+Run it from the source root after merging FreeBSD main:
+
+```sh
+python3 -B tools/adamantium/public_name.py check
+python3 -B tools/adamantium/public_name.py apply
+```
+
+`apply` rewrites only listed boot, login, MOTD, os-release and installer
+phrases back to Adamantium. It refuses paths under `sys/`, `contrib/`,
+`crypto/` and `cddl/`. `check` fails when one of those phrases returns,
+when a required public string is gone, or when a protected compatibility
+string changes. Protected strings include `TYPE="FreeBSD"` in
+`newvers.sh`, `ID=freebsd`, the package `uname` check, and the
+`EFI/freebsd` firmware directory. The boot2 banner is not allowed to
+grow, because that loader is capped at 7680 bytes. An older FreeBSD
+`boot1` image is still recognized by `tools/boot/install-boot.sh`.
+
 To reverse the source change, restore the earlier product commit and its
 matching host tools or use the previous boot environment. Existing update
 records remain readable by both versions. To reverse theme staging, use
