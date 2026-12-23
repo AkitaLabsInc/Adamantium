@@ -260,11 +260,26 @@ nav {
   font-size: clamp(1.06rem, 1.5vw, 1.23rem);
 }
 
+.hero-points {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .45rem 1rem;
+  margin: 1.35rem 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: .74rem;
+  letter-spacing: .06em;
+  line-height: 1.4;
+  text-transform: uppercase;
+}
+
 .hero-actions {
   display: flex;
   flex-wrap: wrap;
   gap: .6rem 1.05rem;
-  margin-top: 1.6rem;
+  margin-top: 1.35rem;
 }
 
 .text-link {

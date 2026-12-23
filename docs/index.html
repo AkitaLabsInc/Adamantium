@@ -3,15 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Adamantium is a FreeBSD workstation and hypervisor. Plasma, ZFS and jails stay on the host. Guests run under bhyve and can take a GPU the host does not need.">
+  <meta name="description" content="Adamantium is a desktop hypervisor. Plasma on the metal, a guest with its own GPU and USB controller, ZFS underneath, and bhyve ready when the workload needs a different kernel.">
   <meta name="theme-color" content="#090909" data-light-color="#ffffff">
-  <title>Adamantium | A FreeBSD hypervisor you can live on</title>
+  <title>Adamantium | The desktop hypervisor</title>
   <link rel="canonical" href="https://akitalabsinc.github.io/Adamantium/">
   <link rel="icon" id="favicon" href="./images/symbol-64.png" type="image/png">
   <link rel="stylesheet" href="./style.css">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Adamantium">
-  <meta property="og:description" content="A FreeBSD workstation and hypervisor. The host keeps the desk. The guest gets the hardware.">
+  <meta property="og:description" content="A desktop hypervisor. Plasma on the metal. A guest GPU. ZFS under both.">
   <meta property="og:url" content="https://akitalabsinc.github.io/Adamantium/">
   <meta property="og:image" content="https://akitalabsinc.github.io/Adamantium/images/boot-screen.png">
   <meta property="og:image:alt" content="Adamantium boot menu with the loader options and the A mark">
@@ -20,17 +20,20 @@
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
     "name": "Adamantium",
-    "description": "A FreeBSD workstation and hypervisor. Plasma, ZFS and jails stay on the host. Guests run under bhyve.",
+    "description": "A desktop hypervisor. Plasma on the metal, GPU and USB passthrough for the guest, and ZFS boot environments under both.",
     "applicationCategory": "OperatingSystem",
     "operatingSystem": "FreeBSD",
     "url": "https://akitalabsinc.github.io/Adamantium/",
     "screenshot": "https://akitalabsinc.github.io/Adamantium/images/boot-screen.png",
     "featureList": [
-      "Workstation desktop with Plasma 6",
-      "Headless Core profile",
-      "bhyve guests with GPU and USB passthrough",
-      "ZFS boot environments for package updates",
-      "FreeBSD package ABI"
+      "Plasma 6 workstation on the metal",
+      "Headless Core host",
+      "Dedicated GPU and USB controller passthrough",
+      "CachyOS guest for Steam, Proton and the NVIDIA driver",
+      "CPU, NUMA, cache and IRQ placement",
+      "Multiqueue VirtIO network and disk",
+      "ZFS trial boot environments",
+      "Jails and LinuxBox beside full guests"
     ],
     "publisher": {
       "@type": "Organization",
@@ -48,8 +51,8 @@
         Adamantium
       </a>
       <nav aria-label="Main navigation">
-        <a class="nav-detail" href="#host">Host</a>
-        <a class="nav-detail" href="#install">Install</a>
+        <a class="nav-detail" href="#features">Features</a>
+        <a class="nav-detail" href="#profiles">Profiles</a>
         <a class="nav-detail" href="https://github.com/AkitaLabsInc/Adamantium">Source</a>
         <a class="button button-outline nav-contact" href="#inquire">Contact</a>
         <button class="button button-outline theme-toggle" id="theme-toggle" type="button" aria-label="Switch to light mode" hidden>
@@ -64,16 +67,23 @@
     <section class="hero" aria-labelledby="headline">
       <div class="wrap hero-grid">
         <div class="hero-copy">
-          <h1 id="headline"><span>The host stays up.</span> <em>The guest gets the hardware.</em></h1>
-          <p class="intro">Adamantium is a FreeBSD workstation and hypervisor. Plasma, ZFS and jails stay on the machine. A bhyve guest can take a GPU and a USB controller the host does not need.</p>
+          <h1 id="headline"><span>The desktop is the hypervisor.</span> <em>Pass the GPU. Keep the machine.</em></h1>
+          <p class="intro">Adamantium boots straight onto a Plasma desk, with ZFS under it and bhyve waiting. Give a CachyOS guest its own NVIDIA card and USB controller. Steam and Proton run there. Your screen stays on the host.</p>
+          <ul class="hero-points">
+            <li>GPU passthrough</li>
+            <li>USB controller</li>
+            <li>Plasma 6</li>
+            <li>ZFS boot environments</li>
+            <li>Headless Core</li>
+          </ul>
           <div class="hero-actions">
-            <a class="button button-primary" href="https://github.com/AkitaLabsInc/Adamantium">Read the source <span aria-hidden="true">↗</span></a>
-            <a class="text-link" href="#host">See the split <span aria-hidden="true">↓</span></a>
+            <a class="button button-primary" href="#inquire">Get a workstation <span aria-hidden="true">↓</span></a>
+            <a class="text-link" href="#features">See what it runs <span aria-hidden="true">↓</span></a>
           </div>
         </div>
 
         <figure class="console-preview">
-          <p class="preview-scenario">Loader menu on the metal</p>
+          <p class="preview-scenario">Boot menu, with boot environments on the loader</p>
           <img src="./images/boot-screen.png" alt="Adamantium boot menu. Welcome to Adamantium, boot options, and the A mark beside the words bare-metal hypervisor." width="1600" height="1000" fetchpriority="high">
           <figcaption>
             <div>
@@ -85,53 +95,65 @@
       </div>
     </section>
 
-    <section class="wrap section operations" id="host" aria-labelledby="host-title">
+    <section class="wrap section operations" id="features" aria-labelledby="features-title">
       <div class="section-lead">
-        <h2 id="host-title">Work on the host. Run the hard jobs in a guest.</h2>
-        <p>The machine you sit at is not the machine that takes the GPU reset.</p>
+        <h2 id="features-title">A host with the hardware to back it up.</h2>
+        <p>One boot gives you the desk, the guests, and a storage stack that can undo itself.</p>
       </div>
       <dl class="operations-list">
         <div>
-          <dt>Workstation or Core</dt>
-          <dd>Workstation is Plasma 6, ZFS, bhyve, jails and Adamantium Control. Core is the same host with no display manager. Guest definitions and <code>adamantiumctl</code> are shared.</dd>
+          <dt>Plasma on the metal</dt>
+          <dd>A real workstation. Plasma 6, Wayland on graphics hardware that can take it, and Plasma LTS on X11 when you want the framebuffer. Jails for host services. LinuxBox for Linux programs that do not need a kernel of their own.</dd>
         </div>
         <div>
-          <dt>A GPU that belongs to the guest</dt>
-          <dd>CachyOS, the NVIDIA driver, Steam and Proton run in the guest. The host keeps another display, a keyboard and a network path.</dd>
+          <dt>A guest that owns a GPU</dt>
+          <dd>Pass a dedicated NVIDIA card and a USB controller to CachyOS. The guest runs the vendor driver, Steam, and Proton. You come back to a host display that never left.</dd>
         </div>
         <div>
-          <dt>An update you can leave</dt>
-          <dd>Package updates install into an inactive ZFS clone and boot once as a trial. The environment you were running is still on disk.</dd>
+          <dt>Placement, not hope</dt>
+          <dd>Adamantium Control lines the guest up before it starts: physical cores, cache groups, IRQ masks, NUMA-local memory, PCI locality, and RAM held back for ZFS. VirtIO network and disk run multiqueue.</dd>
+        </div>
+        <div>
+          <dt>More than one guest</dt>
+          <dd>Gaming, development, Fedora, Debian, Windows, OpenBSD. Each profile keeps its own disks, PCI reservations, and lock. Virtual devices for light work. Physical devices when the workload deserves them.</dd>
+        </div>
+        <div>
+          <dt>ZFS you can abandon</dt>
+          <dd>Package updates install onto an inactive clone and boot once as a trial. The loader still offers the environment you were using. A bad update is a reboot.</dd>
+        </div>
+        <div>
+          <dt>The same host with no screen</dt>
+          <dd>Core is headless Adamantium. Same guests, same <code>adamantiumctl</code> commands, no display manager. VM Center on Plasma and the console run the same local actions.</dd>
         </div>
       </dl>
     </section>
 
-    <section class="deployment" id="install" aria-labelledby="install-title">
+    <section class="deployment" id="profiles" aria-labelledby="profiles-title">
       <div class="wrap section">
         <div class="deployment-heading">
-          <h2 id="install-title">Put it on a machine you can wipe.</h2>
-          <p>R11 is an amd64 test image. R9 can destroy an imported ZFS pool that was not the disk you meant. R10 broke desktop D-Bus. Use a spare machine.</p>
+          <h2 id="profiles-title">Pick the machine. Keep the power.</h2>
+          <p>Two GPUs is the layout worth building. One drives the desk. The other belongs to the guest.</p>
         </div>
         <dl class="deployment-list">
           <div>
             <dt>Workstation</dt>
             <dd>
-              <strong>Plasma on the host, guests from the desk</strong>
-              <p>Pick the graphics adapter that drives the host. Leave a second GPU for the guest. Wayland on hardware that has earned it. Plasma LTS on X11 for a generic framebuffer.</p>
+              <strong>The desk you actually use</strong>
+              <p>Plasma, audio, the network, VM Center, and a gaming workspace. Start the guest from the screen you are sitting at. Wayland when the host GPU has earned it.</p>
             </dd>
           </div>
           <div>
             <dt>Core</dt>
             <dd>
-              <strong>The same host, no screen required</strong>
-              <p>Boot without a display, start a guest from the console, and boot the previous ZFS environment when an update is wrong.</p>
+              <strong>The rack, fully armed</strong>
+              <p>No monitor required. Import a guest, start it from the console, and boot the previous ZFS environment when an update is wrong. Same definitions as Workstation.</p>
             </dd>
           </div>
           <div>
-            <dt>Packages</dt>
+            <dt>Passthrough</dt>
             <dd>
-              <strong>The FreeBSD ABI</strong>
-              <p>The kernel reports FreeBSD. Ports and FreeBSD packages install unchanged. Adamantium is the loader, the installer, the login and the host tools.</p>
+              <strong>The card, the controller, the driver</strong>
+              <p>The guest gets the NVIDIA GPU and a USB controller, with write-combining BARs and an interrupt CPU you choose. Reset and reattach are journalled. The host keyboard never had to move.</p>
             </dd>
           </div>
         </dl>
@@ -141,13 +163,13 @@
     <section class="wrap section" id="inquire" aria-labelledby="contact-title">
       <div class="inquiry">
         <div class="inquiry-copy">
-          <h2 id="contact-title">Read the tree, or talk to us.</h2>
-          <p>The source is public. For a workstation build or a pilot on your hardware, write to Akita Labs.</p>
+          <h2 id="contact-title">Put it on your hardware.</h2>
+          <p>Tell us the GPUs, what the guest should run, and whether you want the desk or the headless host.</p>
         </div>
         <div class="inquiry-links">
           <ul class="inquiry-options" aria-label="Next steps">
-            <li><a class="button button-primary" href="https://github.com/AkitaLabsInc/Adamantium">Read the source <span aria-hidden="true">↗</span></a></li>
-            <li><a class="button button-outline" href="mailto:info@pureblack.ca?subject=Adamantium%20workstation&amp;body=Hello%20Akita%20Labs%2C%0D%0A%0D%0AI%27m%20interested%20in%20an%20Adamantium%20workstation.%0D%0A%0D%0AName%3A%0D%0AOrganization%3A%0D%0AWhat%20hardware%20are%20you%20running%3F%0D%0A%0D%0AThank%20you.">Discuss a workstation <span aria-hidden="true">↗</span></a></li>
+            <li><a class="button button-primary" href="mailto:info@pureblack.ca?subject=Adamantium%20workstation&amp;body=Hello%20Akita%20Labs%2C%0D%0A%0D%0AI%27m%20interested%20in%20an%20Adamantium%20workstation.%0D%0A%0D%0AName%3A%0D%0AOrganization%3A%0D%0AWhat%20hardware%20are%20you%20running%3F%0D%0A%0D%0AThank%20you.">Request a workstation <span aria-hidden="true">↗</span></a></li>
+            <li><a class="button button-outline" href="https://github.com/AkitaLabsInc/Adamantium">Read the source <span aria-hidden="true">↗</span></a></li>
             <li><a class="button button-outline" href="mailto:info@pureblack.ca?subject=Adamantium%20pilot&amp;body=Hello%20Akita%20Labs%2C%0D%0A%0D%0AI%27m%20interested%20in%20an%20Adamantium%20pilot.%0D%0A%0D%0AName%3A%0D%0AOrganization%3A%0D%0AWhat%20would%20you%20like%20to%20run%2C%20and%20when%3F%0D%0A%0D%0AThank%20you.">Discuss a pilot <span aria-hidden="true">↗</span></a></li>
           </ul>
           <p class="inquiry-email">These links open your email app. You can also write to <a href="mailto:info@pureblack.ca?subject=Adamantium">info@pureblack.ca</a>.</p>
