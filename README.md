@@ -17,7 +17,9 @@ desk you are sitting at stays on the host.
 The kernel reports FreeBSD. The package ABI is FreeBSD, so the ports
 collection and FreeBSD packages install as they do upstream. Adamantium
 is the loader, the installer, the login and the host tools around that
-base. Source is at [AkitaLabsInc/Adamantium](https://github.com/AkitaLabsInc/Adamantium).
+base. The project page is
+[akitalabsinc.github.io/Adamantium](https://akitalabsinc.github.io/Adamantium/).
+Source is at [AkitaLabsInc/Adamantium](https://github.com/AkitaLabsInc/Adamantium).
 
 ## Workstation and Core
 
