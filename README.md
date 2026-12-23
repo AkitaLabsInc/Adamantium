@@ -21,7 +21,7 @@ base. The project page is
 [akitalabsinc.github.io/Adamantium](https://akitalabsinc.github.io/Adamantium/).
 Source is at [AkitaLabsInc/Adamantium](https://github.com/AkitaLabsInc/Adamantium).
 
-## Breakthrough and modernization features
+## Notable features
 
 - **A host-first hybrid architecture.** The host keeps the display,
   keyboard, network and recovery path while a guest takes a qualified GPU
@@ -39,6 +39,10 @@ Source is at [AkitaLabsInc/Adamantium](https://github.com/AkitaLabsInc/Adamantiu
   supply a separate kernel or GPU driver when needed.
 - **A modern desktop with a fallback.** Plasma 6 uses Wayland on qualified
   graphics hardware, with Plasma LTS on X11 for generic framebuffers.
+- **Updated radios and hardware passthrough.** Modern Wi-Fi modes, enterprise
+  authentication, Bluetooth/BLE firmware discovery and audio support are
+  integrated. Qualified PCI GPUs and dedicated USB controllers can pass
+  through to guests, with host recovery and device ownership preserved.
 - **Modernized virtual I/O.** The bhyve virtio network and block devices
   support opt-in multiqueue for workloads that benefit from parallel
   queues.
