@@ -54,6 +54,10 @@
 #   xargs -n1 | sort | uniq -d;
 # done
 
+# 20261222: remove the base freebsd-tips fortune database
+OLD_FILES+=usr/share/games/fortune/freebsd-tips
+OLD_FILES+=usr/share/games/fortune/freebsd-tips.dat
+
 # 20261213: Move jib and jng from share/examples/jails to usr.sbin
 OLD_FILES+=usr/share/examples/jails/jib
 OLD_FILES+=usr/share/examples/jails/jng

@@ -166,8 +166,9 @@ local function select_components(components, options)
 		table.insert(checklist_items, default)
 	end
 
+	local osname = os.getenv("OSNAME") or "Adamantium"
 	local bsddialog_args = {
-		"--backtitle", "FreeBSD Installer",
+		"--backtitle", osname .. " Installer",
 		"--title", "Select System Components",
 		"--nocancel",
 		"--disable-esc",

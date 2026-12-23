@@ -1,9 +1,10 @@
-# FreeBSD desktop host
+# Adamantium desktop host
 
-Use Plasma on FreeBSD for daily work. Run services in jails, try LinuxBox
+Use Plasma on Adamantium for daily work. Run services in jails, try LinuxBox
 for compatible userland applications, and install a full guest for a Linux
 kernel, GPU driver or gaming runtime. Reserve a separate host display and
-input path before assigning hardware to a guest.
+input path before assigning hardware to a guest. The kernel and package ABI
+remain FreeBSD.
 
 **R11 is for isolated tests. Do not install R9 or R10.** Read the
 [validation record](../../../tools/regression/bsdinstall/VALIDATION.md)

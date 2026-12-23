@@ -104,8 +104,8 @@ def main():
     log.rename(args.output / "branded.log")
 
     def stock(c):
-        c.expect(rb"Welcome to FreeBSD", 120)
-        c.expect(rb"Autoboot in [0-9]+ seconds", 30)
+        c.expect(rb"Welcome to Adamantium", 120)
+        c.expect(rb"\[Space\] to pause", 30)
         c.process.stdin.write(b"3")
         c.expect(rb"OK ")
         prompt(c, "set console=comconsole")

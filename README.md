@@ -1,9 +1,13 @@
+<p align="center">
+  <img src="logos/Adamantium-Architectural-A-Hypervisor-Logo.png" alt="Adamantium" width="480">
+</p>
+
 # Adamantium
 
 Adamantium is a FreeBSD-derived bhyve host with a headless Core profile
 and an optional integrated Workstation desktop.
 
-Run Plasma, ZFS, jails and daily applications on FreeBSD. Use bhyve for
+Run Plasma, ZFS, jails and daily applications on Adamantium. Use bhyve for
 guests that need their own kernel or hardware drivers. For gaming, run
 CachyOS, the NVIDIA driver, Steam and Proton **inside the Linux guest**.
 Keep a working display, keyboard and network connection on the host.
@@ -19,6 +23,11 @@ FreeBSD 16.0-CURRENT.
 
 The [engineering phase reconciliation](tools/adamantium/ROADMAP.md)
 tracks the proposed Core-first release gates against this checkout.
+The [FreeBSD 15.2 candidate baseline](tools/adamantium/RELEASE_BASE.md)
+records authenticated release inputs, a tested Core installation and a
+native VMM module backport that resolves the nested CachyOS startup fault.
+Integrating the full development delta and qualifying physical hardware
+remain release gates.
 The [logo and loader kits](logos/README.md) use the corrected product identity.
 
 **Testing status · December 22, 2026.** R11 is an amd64 test image for
@@ -74,24 +83,22 @@ repeatable hardware sleep and recovery still need testing. The source tree
 includes experimental features. Check the running host with
 `vm desktop features -T` when the companion manager is installed.
 
-## FreeBSD source
+## Source tree
 
-This is the top level of the FreeBSD source directory.
-
-FreeBSD is an operating system used to power modern servers, desktops, and embedded platforms.
-A large community has continually developed it for more than thirty years.
-Its advanced networking, security, and storage features have made FreeBSD the platform of choice for many of the busiest web sites and most pervasive embedded networking and storage devices.
+This is the top level of the Adamantium source tree. The kernel, userland,
+package ABI and `uname` remain FreeBSD so ports, packages and existing
+hosts keep working. Copyright notices and upstream licence text stay
+with their authors.
 
 For copyright information, please see [the file COPYRIGHT](COPYRIGHT) in this directory.
 Additional copyright information also exists for some sources in this tree - please see the specific source directories for more information.
 
-The Makefile in this directory supports a number of targets for building components (or all) of the FreeBSD source tree.
-See build(7), config(8), [FreeBSD handbook on building userland](https://docs.freebsd.org/en/books/handbook/cutting-edge/#makeworld), and [Handbook for kernels](https://docs.freebsd.org/en/books/handbook/kernelconfig/) for more information, including setting make(1) variables.
+The Makefile in this directory supports a number of targets for building components (or all) of the source tree.
+See build(7), config(8), the [FreeBSD handbook on building userland](https://docs.freebsd.org/en/books/handbook/cutting-edge/#makeworld), and the [handbook for kernels](https://docs.freebsd.org/en/books/handbook/kernelconfig/) for more information, including setting make(1) variables.
 
-For information on the CPU architectures and platforms supported by FreeBSD, see the [FreeBSD
-website's Platforms page](https://www.freebsd.org/platforms/).
+For the CPU architectures and platforms supported by the FreeBSD base, see the [FreeBSD Platforms page](https://www.freebsd.org/platforms/).
 
-For official FreeBSD bootable images, see the [release page](https://download.freebsd.org/ftp/releases/ISO-IMAGES/).
+Adamantium installation media is built from this tree. Upstream FreeBSD images remain at the [FreeBSD release page](https://download.freebsd.org/ftp/releases/ISO-IMAGES/).
 
 ## Source roadmap
 | Directory | Description |
@@ -120,4 +127,4 @@ For official FreeBSD bootable images, see the [release page](https://download.fr
 | usr.bin | User commands. |
 | usr.sbin | System administration commands. |
 
-For information on synchronizing your source tree with one or more of the FreeBSD Project's development branches, please see [FreeBSD Handbook](https://docs.freebsd.org/en/books/handbook/cutting-edge/#current-stable).
+For information on synchronizing this tree with upstream FreeBSD development branches, see the [FreeBSD Handbook](https://docs.freebsd.org/en/books/handbook/cutting-edge/#current-stable).

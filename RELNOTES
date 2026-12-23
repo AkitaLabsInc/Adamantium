@@ -1,3 +1,7 @@
+Release notes for the FreeBSD 16.0 base used by Adamantium.
+Product direction is recorded in ADAMANTIUM.md. This file tracks the
+upstream base.
+
 Release notes for FreeBSD 16.0.
 
 This file describes new user-visible features, changes and updates relevant to

@@ -223,7 +223,7 @@ def transition(action, name, state, root):
 
 
 def update(action, name=None):
-    require(os.geteuid() == 0 and sys.platform.startswith("freebsd"), "requires root on FreeBSD")
+    require(os.geteuid() == 0 and sys.platform.startswith("freebsd"), "requires root on Adamantium")
     require(run("/sbin/sysctl", "-n", "security.jail.jailed").strip() == "0", "requires a host session")
     if action == "status":
         return status()

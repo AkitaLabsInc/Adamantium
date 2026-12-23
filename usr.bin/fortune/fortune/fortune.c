@@ -354,9 +354,8 @@ form_file_list(char **files, int file_cnt)
 		/*
 		 * Prefer a database named "fortunes" so a port that
 		 * restores that file keeps the historic default.  If
-		 * it is absent (the base system has shipped only
-		 * freebsd-tips since the other datfiles left src),
-		 * use every database in the search path.  LOCALBASE
+		 * it is absent, use every database in the search path.
+		 * The base system does not ship a database.  LOCALBASE
 		 * stays on that path; port cookies are not moved.
 		 */
 		pstr = Fortune_path_arr;

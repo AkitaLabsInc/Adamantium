@@ -1,0 +1,33 @@
+Subject: amd64/vmm: mask unsupported extended features on Intel hosts
+
+Backport of 3535f90bd83d4ce882140ef69f82e163094a96b2 (CPUID portion).
+Adapt FreeBSD review D61316 by hayzam to the 15.2 x86.c implementation.
+A nested Intel host can advertise AMD IBPB and other extended features.
+The legacy VMM does not provide their corresponding speculation MSRs.
+Keep the same CPUID 80000008 EBX allowlist for VMX and SVM.
+
+Base: FreeBSD releng/15.2 188a89823921121b43c933fdee8060a1775d8dab
+
+--- a/sys/amd64/vmm/x86.c
++++ b/sys/amd64/vmm/x86.c
+@@ -131,13 +131,14 @@
+ 			break;
+ 		case CPUID_8000_0008:
+ 			cpuid_count(func, param, regs);
++			/*
++			 * Other hypervisors can expose AMD speculation-control
++			 * bits on Intel CPUs, including IBPB.  The corresponding
++			 * MSRs are not implemented by the legacy VMM, so apply the
++			 * same feature mask regardless of the host CPU vendor.
++			 */
++			regs[1] &= AMDFEID_CLZERO | AMDFEID_XSAVEERPTR;
+ 			if (vmm_is_svm()) {
+-				/*
+-				 * As on Intel (0000_0007:0, EDX), mask out
+-				 * unsupported or unsafe AMD extended features
+-				 * (8000_0008 EBX).
+-				 */
+-				regs[1] &= AMDFEID_CLZERO | AMDFEID_XSAVEERPTR;
+ 
+ 				vm_get_topology(vm, &sockets, &cores, &threads,
+ 				    &maxcpus);

@@ -231,6 +231,20 @@ class ReleasePackages(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing"):
             fetch.dependency_closure(catalogue, {"absent"})
 
+    def test_core_closure_does_not_require_desktop_packages(self):
+        groups = {
+            "bootstrap": ["pkg", "ca_root_nss", "sudo"],
+            "guest": ["bhyve-firmware"],
+            "desktop": ["plasma", "xorg"],
+        }
+        catalogue = {name: {"version": "1"} for name in
+                     ("pkg", "ca_root_nss", "sudo", "python3", "python312", "bhyve-firmware")}
+        catalogue["python3"]["deps"] = {"python312": {"version": "1"}}
+        self.assertEqual(fetch.core_selection(catalogue, groups), set(catalogue))
+        del catalogue["python312"]
+        with self.assertRaisesRegex(ValueError, "Unresolved dependency"):
+            fetch.core_selection(catalogue, groups)
+
     def test_package_paths_and_digest(self):
         self.assertEqual(fetch.package_path({"path": "All/Hashed/test-1~2$abcd.pkg"}),
                          "All/Hashed/test-1~2$abcd.pkg")

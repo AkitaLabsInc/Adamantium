@@ -43,7 +43,7 @@ BRAND_ASSETS = {"Adamantium-" + name for name in (
     "Boot.txt", "Loader.zip", "Logo-Kit.zip", "Logo.svg")}
 
 
-def git(root, *args, optional=False):
+def git(root, *args, optional=False, raw=False):
     # Status need not refresh the index on disk. Disable configured
     # filesystem monitors and external diffs during discovery.
     environment = os.environ.copy()
@@ -53,7 +53,8 @@ def git(root, *args, optional=False):
     result = subprocess.run(
         ["git", "--no-pager", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", *args],
         cwd=root, env=environment, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-        timeout=90, encoding="utf-8", errors="replace", check=False)
+        timeout=90, encoding=None if raw else "utf-8",
+        errors=None if raw else "replace", check=False)
     if result.returncode:
         if optional:
             return None

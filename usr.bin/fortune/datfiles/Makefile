@@ -1,4 +1,6 @@
-DB=	freebsd-tips
+# The base system does not ship a fortune database. Ports may still install
+# databases under /usr/local/share/games/fortune.
+DB=
 
 BLDS=	${DB:S/$/.dat/}
 FILES=	${DB} ${BLDS}

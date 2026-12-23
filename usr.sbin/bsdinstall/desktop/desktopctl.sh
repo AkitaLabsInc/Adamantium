@@ -14,7 +14,7 @@ fail()
 root_required()
 {
 	[ "$(id -u)" -eq 0 ] || fail 'run this operation using sudo'
-	[ "$(uname -s)" = FreeBSD ] || fail 'requires FreeBSD'
+	[ "$(uname -s)" = FreeBSD ] || fail 'requires Adamantium'
 }
 
 usage()

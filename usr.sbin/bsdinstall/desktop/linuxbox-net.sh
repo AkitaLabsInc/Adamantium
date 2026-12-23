@@ -12,7 +12,7 @@ fail()
 	exit 1
 }
 
-[ "$(id -u)" = 0 ] && [ "$(uname -s)" = FreeBSD ] || fail 'requires root on FreeBSD'
+[ "$(id -u)" = 0 ] && [ "$(uname -s)" = FreeBSD ] || fail 'requires root on Adamantium'
 [ "$#" -ge 2 ] || fail 'missing action or jail name'
 action=$1
 name=$2

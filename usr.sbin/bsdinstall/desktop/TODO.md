@@ -35,8 +35,23 @@ These items track the shared platform work.
 - [x] Produce the reusable P0.01 source and build inventory and exercise
   it on a real checkout and fixtures. Retain review and release gates
   in the phase reconciliation.
-- [ ] Independently review P0.01 and record a supported release pin
-  with the exact Ports, firmware and module inputs (P0.02).
+- [x] Lock the signed FreeBSD 15.2 release revision, quarterly Ports tree,
+  Core and firmware packages, native toolchain and stock ABI module
+  candidates. Verify the [89 input artifacts](../../../tools/adamantium/core-15.2.lock.json)
+  on clean worker checkouts and reject a modified artifact (P0.02).
+- [x] Audit the development delta against 15.2 and record each patch,
+  affected area and integration conflict in the
+  [backport ledger](../../../tools/adamantium/backport-15.2.json).
+- [x] Install the stock 15.2 packaged base and Core userspace, build the
+  15.2 legacy CPUID backport in FreeBSD, boot the same CachyOS kernel that
+  failed on stock bhyve, and restore the stock VMM module.
+- [ ] Independently review P0.01 and P0.02, confirm Release ownership and
+  approve the [candidate baseline](../../../tools/adamantium/RELEASE_BASE.md).
+- [ ] Resolve the 53 conflicting paths on the supported release line and
+  rebuild the complete fork against its pinned ABI. Retain upstream
+  security fixes and repeat the source and guest compatibility tests.
+- [ ] Resolve the pinned Workstation package closure and qualify the
+  required Plasma, Qt, portal and out-of-tree kernel module builds.
 - [x] On a disposable R11/Core child, stage the corrected Lua theme,
   exercise its video and serial menus, wait for autoboot, verify normal
   login, then disable and remove the theme and verify login again.
@@ -57,8 +72,9 @@ These items track the shared platform work.
   Recheck optional cache, PCI and IRQ constraints during managed admission.
 - [ ] Compare the actual vm-bhyve and I/O thread masks, IRQ delivery and
   physical device ownership with the preview under sustained load.
-- [ ] Compare 15.2 and 16-CURRENT on a separate build line. Verify matching
-  kernel modules, bhyve interfaces, package ABI and installer assets.
+- [ ] Compare the fully integrated 15.2 and 16-CURRENT build lines. Verify
+  matching kernel modules, bhyve interfaces, package ABI and installer
+  assets. The initial stock 15.2 comparison is recorded in the release baseline.
 - [x] Install [Core](README.md#headless-core) with the manager's
   `install-core` target. Test offline installation, normal console login,
   the vm-bhyve CLI and a nested CachyOS kernel with VirtIO multiqueue.

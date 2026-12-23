@@ -177,7 +177,7 @@ Terminal=false
 
 
 @contextmanager
-def machine(args, disk, install=False, boot_handler=None):
+def machine(args, disk, install=False, boot_handler=None, *, headless=False):
     out = args.output
     stage = "installer" if install else "installed"
     firmware = out / (stage + ".fd")
@@ -186,16 +186,17 @@ def machine(args, disk, install=False, boot_handler=None):
            "-smp", "4", "-m", "8192", "-machine", "q35",
            "-nic", "none", "-display", "none", "-monitor", "none",
            "-serial", "stdio", "-vga", "std",
-           "-device", "qemu-xhci", "-device", "usb-tablet",
-           "-device", "ich9-intel-hda", "-device", "hda-duplex,audiodev=noaudio",
-           "-audiodev", "none,id=noaudio",
            "-drive", f"if=pflash,format=raw,readonly=on,file={args.code}",
            "-drive", f"if=pflash,format=raw,file={firmware}",
            "-drive", f"if=virtio,format=qcow2,file={disk}"]
+    if not headless:
+        cmd += ["-device", "qemu-xhci", "-device", "usb-tablet",
+                "-device", "ich9-intel-hda", "-device", "hda-duplex,audiodev=noaudio",
+                "-audiodev", "none,id=noaudio"]
     if install:
         cmd += ["-drive", f"file={args.iso},format=raw,media=cdrom,readonly=on",
                 "-boot", "order=d"]
-    else:
+    elif not headless:
         cmd += ["-vnc", f"unix:{out / 'vnc.sock'}"]
     cmd += ["-drive", f"file={out / 'payload.iso'},format=raw,media=cdrom,readonly=on"]
     with (selectors.DefaultSelector() as selector,

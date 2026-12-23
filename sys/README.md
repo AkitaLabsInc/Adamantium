@@ -1,6 +1,9 @@
 FreeBSD Kernel Source:
 ----------------------
 
+Adamantium uses this kernel. The public product name is Adamantium.
+`uname` and the kernel ostype remain FreeBSD.
+
 This directory contains the source files and build glue that make up the FreeBSD
 kernel and its modules, including both original and contributed software.
 

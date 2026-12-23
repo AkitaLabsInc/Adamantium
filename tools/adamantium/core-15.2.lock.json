@@ -1,0 +1,1764 @@
+{
+  "artifacts": {
+    "backport-plan.json": {
+      "bytes": 206647,
+      "sha256": "2a7257e1848a0ba26bef3467966a0363b055b8f5d398e373cb95b84d35bb1130"
+    },
+    "downloads/CHECKSUM.SHA256.asc": {
+      "bytes": 2090,
+      "sha256": "25550a67bb2d617050f1520b9b5019725874ff14d30e4e8e02503dc2ae22dd45"
+    },
+    "downloads/FreeBSD-15.2-RELEASE-amd64-disc1.iso": {
+      "bytes": 1343555584,
+      "sha256": "ca434b4ab155ac8d68938ef19bcbbda18041dd7b67e3c9ce2ffa5ac2d5185b7a"
+    },
+    "downloads/FreeBSD-15.2-RELEASE-amd64-disc1.iso.xz": {
+      "bytes": 877411944,
+      "sha256": "4b1356a777473000754780522abb20a20918a6d0a768ad4f614188fc29c7da29"
+    },
+    "downloads/release-key.asc": {
+      "bytes": 8810,
+      "sha256": "bf008c62946ed639639694d9ca3ffdbba1bd53234ce23d4899082bbf1010782b"
+    },
+    "evaluation/0001-vmm-legacy-cpuid.patch": {
+      "bytes": 1238,
+      "sha256": "759b6e07fdb1ca5cc026d72b94b122780502ddcad4c94d25d599c4fc104a0a31"
+    },
+    "firmware/OVMF_CODE.4m.fd": {
+      "bytes": 3653632,
+      "sha256": "cbabb20bb33d960f9106e0d76cd0668000ffc5bbcc2de3717eb4db7806532801"
+    },
+    "firmware/OVMF_VARS.4m.fd": {
+      "bytes": 540672,
+      "sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+    },
+    "firmware/ovmf.json": {
+      "bytes": 95,
+      "sha256": "69b92d09f7b7c07edcb72c2f48db5f367af29ac8698d547c748e71dc5bb214ea"
+    },
+    "fork.delta": {
+      "bytes": 5678222,
+      "sha256": "55c365c11e536a20c11ba53521f9f4de3d32175a086540a62cbdfdf6781479b8"
+    },
+    "kmods-quarterly-2/All/Hashed/drm-612-kmod-6.12.110.1502000_4~2$ywq6t3rg.pkg": {
+      "bytes": 4615135,
+      "sha256": "758fa838b54d64ffb148ef358e625be95e56809514a6f537274cbe364889bc23"
+    },
+    "kmods-quarterly-2/All/Hashed/nvidia-drm-612-kmod-620.85.02.1502000_1~2$3mfdb453.pkg": {
+      "bytes": 61351,
+      "sha256": "eeb0bf1bf97b07831844979d546026e7a0cf79cfe2afb0751482347bc92b95cc"
+    },
+    "kmods-quarterly-2/All/Hashed/nvidia-kmod-620.85.02.1502000~2$wmr6t7ab.pkg": {
+      "bytes": 135715602,
+      "sha256": "4b922f68427ed2d487c298a0c8bac82fb3e6769224aa9e49e7c7305db4ad9a42"
+    },
+    "kmods-quarterly-2/data.pkg": {
+      "bytes": 45504,
+      "sha256": "4d978c4fc1d8b88e3f0a17defd3b4559e1827c4e7ee2f73a0e79f1eb9b0a6be0"
+    },
+    "kmods-quarterly-2/meta.conf": {
+      "bytes": 168,
+      "sha256": "ca7f091a4f9eccbf537a966a0d4d555cdfc4de34ad5be5c96a12c4485130664c"
+    },
+    "kmods-quarterly-2/packagesite.pkg": {
+      "bytes": 45441,
+      "sha256": "93165788fd9722edc7309be19c7d99a8203c548bfdcdf2788aa4358a90cc4208"
+    },
+    "kmods-quarterly-2/selected.json": {
+      "bytes": 453,
+      "sha256": "bbf32763d57390dd7398801999982f27d9fd8677e3af443ef980b6c0dbede0ee"
+    },
+    "packages/ca_root_nss-3.135.pkg": {
+      "bytes": 224984,
+      "sha256": "0fdc4776ea84cc4711747989bdb49f2b98812b346cc5c1c5cddf9dcbb0289d63"
+    },
+    "packages/desktop-ports/All/Hashed/bhyve-firmware-1.0_2~2$kbsshk7m.pkg": {
+      "bytes": 1129,
+      "sha256": "88076fef1cae0096201e0f462eb102d7fde46ba01af306e35a7e3bcfff1398cf"
+    },
+    "packages/desktop-ports/All/Hashed/ca_root_nss-3.135~2$s6t6jwzd.pkg": {
+      "bytes": 224984,
+      "sha256": "0fdc4776ea84cc4711747989bdb49f2b98812b346cc5c1c5cddf9dcbb0289d63"
+    },
+    "packages/desktop-ports/All/Hashed/edk2-bhyve-g202508_4~2$6e84t86z.pkg": {
+      "bytes": 1352150,
+      "sha256": "42b076acee9fec8532711c6a1207027effccdfea75e862bcd86cb81b80fe8dec"
+    },
+    "packages/desktop-ports/All/Hashed/expat-2.10.0_1~2$i9m7n9tr.pkg": {
+      "bytes": 141362,
+      "sha256": "fb7b131236827932f8bfa6be76d9c19f8ed0253d593d7753554e12f994f1f164"
+    },
+    "packages/desktop-ports/All/Hashed/gettext-runtime-1.0_2~2$ai88pxa1.pkg": {
+      "bytes": 308150,
+      "sha256": "cd2fecbdc2bcd7fc77a3b960b302a1f0b5c9830ed9c508cd876d9afd5a0effd0"
+    },
+    "packages/desktop-ports/All/Hashed/indexinfo-0.3.1_1~2$n4e1h9s5.pkg": {
+      "bytes": 6046,
+      "sha256": "151be866dd125ec4135b0e0bfc318ae9abeac8fe0fb2355609d280d3f1f1fd5c"
+    },
+    "packages/desktop-ports/All/Hashed/libffi-3.8.0_1~2$mnsrusig.pkg": {
+      "bytes": 57644,
+      "sha256": "506931175589afc702d6c4d42f50f0e538b1e8649425f650b15fe268c7fa8269"
+    },
+    "packages/desktop-ports/All/Hashed/mpdecimal-4.0.1~2$dink8f89.pkg": {
+      "bytes": 160284,
+      "sha256": "259d4d6350613ac8016a78690e5bb7c91ec13595dd4d1867b4db7cf87b94ec1a"
+    },
+    "packages/desktop-ports/All/Hashed/pkg-2.9.2~2$76zdwajo.pkg": {
+      "bytes": 6358801,
+      "sha256": "0c793911cc8f2898c48e19590fcde7573cb32c01642619a6625f71d8aedc3aaa"
+    },
+    "packages/desktop-ports/All/Hashed/python3-3_4~2$4uexmjy8.pkg": {
+      "bytes": 1546,
+      "sha256": "ca1eb839bd836c9081c6b33024501b7d8ad5487bd36b3659b822cd6f38a2c251"
+    },
+    "packages/desktop-ports/All/Hashed/python312-3.12.16_1~2$uxwm59dg.pkg": {
+      "bytes": 38429448,
+      "sha256": "f6fb2b3f16961e09d0802ee77d05edbfae6f4db30267de60be8bb9d4c3834c9a"
+    },
+    "packages/desktop-ports/All/Hashed/readline-8.3.6_1~2$41ss793z.pkg": {
+      "bytes": 489317,
+      "sha256": "ec5cbed51ba0f4a6665dc31569ff1ca6cdd36594e7096a156b0bd2f7a65554b5"
+    },
+    "packages/desktop-ports/All/Hashed/sudo-1.9.17p2_3~2$85t9gris.pkg": {
+      "bytes": 1835438,
+      "sha256": "52ff8a86d459d1837272769b484b11e1fd5d1902742b30d35ac67dd79b878475"
+    },
+    "packages/desktop-ports/bundle.json": {
+      "bytes": 3261,
+      "sha256": "05abb910a7321202f78c3e337c97375ae154c35629b2ea7c885fd895dee7be56"
+    },
+    "packages/desktop-ports/data.pkg": {
+      "bytes": 9527135,
+      "sha256": "39f091decf75270baec497f699255770dec51f83aeab025a6b8f43f6c17d20c6"
+    },
+    "packages/desktop-ports/meta.conf": {
+      "bytes": 168,
+      "sha256": "ca7f091a4f9eccbf537a966a0d4d555cdfc4de34ad5be5c96a12c4485130664c"
+    },
+    "packages/desktop-ports/packagesite.pkg": {
+      "bytes": 9527484,
+      "sha256": "0979dfe927b17a22644cd36f6152b15edec52cd75ff13d78cd9f3b3a080f0792"
+    },
+    "packages/iwmbt-firmware-20251111.pkg": {
+      "bytes": 4958816,
+      "sha256": "acc531b306e93a1c98dc9c5f5b849638e5946cd6915ccca0b4db5a93cb93d1a9"
+    },
+    "packages/packages.json": {
+      "bytes": 15179,
+      "sha256": "1ea85ab41504e8d897cbd9c9a4b6af2ee882f06e02daf66398b4f6e971ab6c3c"
+    },
+    "packages/packagesite.pkg": {
+      "bytes": 9527484,
+      "sha256": "0979dfe927b17a22644cd36f6152b15edec52cd75ff13d78cd9f3b3a080f0792"
+    },
+    "packages/pkg-2.9.2.pkg": {
+      "bytes": 6358801,
+      "sha256": "0c793911cc8f2898c48e19590fcde7573cb32c01642619a6625f71d8aedc3aaa"
+    },
+    "packages/wifi-firmware-ath10k-kmod-qca4019_hw10-20260410.pkg": {
+      "bytes": 478588,
+      "sha256": "2d7f3ca1c57c779f0e887f0651b1da904165157de72da4dc66524244724cf5b1"
+    },
+    "packages/wifi-firmware-ath10k-kmod-qca6174_hw21-20260410.pkg": {
+      "bytes": 321716,
+      "sha256": "0e741b478b20f01d322db9baf3c52a62b7551a4a707a1174da6ae10928d92816"
+    },
+    "packages/wifi-firmware-ath10k-kmod-qca6174_hw30-20260410.pkg": {
+      "bytes": 959083,
+      "sha256": "8a9470b6fbd105d6fe649bf762642c641162d1da977ac7995bd9d3499673d694"
+    },
+    "packages/wifi-firmware-ath10k-kmod-qca9377_hw10-20260410.pkg": {
+      "bytes": 1012624,
+      "sha256": "69f6feecd42d231b9ebe8188739166357d6eb694e4c2430bbe3ea48827444e9e"
+    },
+    "packages/wifi-firmware-ath10k-kmod-qca9887_hw10-20260410.pkg": {
+      "bytes": 211684,
+      "sha256": "c32f93afe81746b6dd839fd20a9e9c657a19f876330c07940722833833496ded"
+    },
+    "packages/wifi-firmware-ath10k-kmod-qca9888_hw20-20260410.pkg": {
+      "bytes": 521128,
+      "sha256": "8002c2bbe4e51197cb6283ab9fa9a701fea419b067fe073af6b601c6dad7ff49"
+    },
+    "packages/wifi-firmware-ath10k-kmod-qca988x_hw20-20260410.pkg": {
+      "bytes": 291319,
+      "sha256": "9287dcf72942025e17671cb827962b0d648523c25a13b670cb5a0facb94ceb9c"
+    },
+    "packages/wifi-firmware-ath10k-kmod-qca9984_hw10-20260410.pkg": {
+      "bytes": 514302,
+      "sha256": "975f4625f326951b90119c1c6d81383fdba286747f42e3beb826b0c087dd4027"
+    },
+    "packages/wifi-firmware-ath10k-kmod-qca99x0_hw20-20260410.pkg": {
+      "bytes": 371257,
+      "sha256": "b603cd10f3d06c07f6c437e52def03ca4fe16bafed378637eb2d393baedd7f1a"
+    },
+    "packages/wifi-firmware-ath10k-kmod-wcn3990_hw10-20260410.pkg": {
+      "bytes": 3450759,
+      "sha256": "55180ea0dd7406700c2848857b124171895b9e5c57683b4e3f4b070857d9586a"
+    },
+    "packages/wifi-firmware-ath11k-kmod-ipq5018_hw10-20260410.pkg": {
+      "bytes": 2001952,
+      "sha256": "fb2f446322aa45ec884d475c3f9d41eb094e87e3cca4115a4881928a181ffaad"
+    },
+    "packages/wifi-firmware-ath11k-kmod-ipq6018_hw10-20260410.pkg": {
+      "bytes": 2093355,
+      "sha256": "1f314f8c7e2a360ce09121b6775792ca5ad6cc5d1cdcb089d12172fc9ee14259"
+    },
+    "packages/wifi-firmware-ath11k-kmod-ipq8074_hw20-20260410.pkg": {
+      "bytes": 2556672,
+      "sha256": "d73817ddd4791da7064467b9cf307f65ada5654c8e8bf4d4c8078ccd10ee2e8f"
+    },
+    "packages/wifi-firmware-ath11k-kmod-qca2066_hw21-20260410.pkg": {
+      "bytes": 2295811,
+      "sha256": "240c210c67ff5d55fada3fb5a9e6dcd57cc95631f36e3acc70a2bf84d0a350ed"
+    },
+    "packages/wifi-firmware-ath11k-kmod-qca6390_hw20-20260410.pkg": {
+      "bytes": 1608738,
+      "sha256": "3fb36899e485c4128a6bfcb39561d4e8a9be3f517cf5f6534f032e9c2df50a57"
+    },
+    "packages/wifi-firmware-ath11k-kmod-qca6698aq_hw21-20260410.pkg": {
+      "bytes": 2229246,
+      "sha256": "42cc64d0624c64ec51309efeda4ab25d8cd8ba5451876ccf0e336d6da3708c6e"
+    },
+    "packages/wifi-firmware-ath11k-kmod-qcn9074_hw10-20260410.pkg": {
+      "bytes": 2088122,
+      "sha256": "efc64570c3a77ca269f2bb8174795db3c831663ec4add7b665f543d59bc28770"
+    },
+    "packages/wifi-firmware-ath11k-kmod-wcn6750_hw10-20260410.pkg": {
+      "bytes": 5589071,
+      "sha256": "44cb5657a4801b3264731f0f52b1836ab9249ee4c8508fca722c59dc3e37654a"
+    },
+    "packages/wifi-firmware-ath11k-kmod-wcn6855_hw20-20260410.pkg": {
+      "bytes": 4204312,
+      "sha256": "cb9a3d1a277d09f325c4de768b6eac653661fdefb3ab5c73400a936853127e9b"
+    },
+    "packages/wifi-firmware-ath12k-kmod-qcn9274_hw20-20260410.pkg": {
+      "bytes": 4095244,
+      "sha256": "1a9b973c057ebe52f68f338cee65e7ddf8ca7a74f2adebe657bbf6342aba4b68"
+    },
+    "packages/wifi-firmware-ath12k-kmod-wcn7850_hw20-20260410.pkg": {
+      "bytes": 5963822,
+      "sha256": "1d8604b73042e314269de39ebd3024f558db9fa6da916ed0cd86e2ac813bfc3f"
+    },
+    "packages/wifi-firmware-iwlwifi-kmod-22000-20260410.pkg": {
+      "bytes": 798104,
+      "sha256": "3f53a3a5a53f3a1bd290eca0afda14494f24763257741457a999d72db5c4a253"
+    },
+    "packages/wifi-firmware-iwlwifi-kmod-7000-20260410.pkg": {
+      "bytes": 852484,
+      "sha256": "63c12de46caabaa54bb188659373a635cd6964709ed64949ba41df466063a910"
+    },
+    "packages/wifi-firmware-iwlwifi-kmod-8000-20260410.pkg": {
+      "bytes": 534745,
+      "sha256": "971983ba28f8de10fae7fd037102159bc30af4030db22c9d2263e541c0b7b0cb"
+    },
+    "packages/wifi-firmware-iwlwifi-kmod-9000-20260410.pkg": {
+      "bytes": 565319,
+      "sha256": "b6688d4debabea75a840f66fc84bda88eba9a112323c5d3271087e61da817166"
+    },
+    "packages/wifi-firmware-iwlwifi-kmod-ax210-20260410.pkg": {
+      "bytes": 2334658,
+      "sha256": "f3864e858c3ef542ecfd6bcca53db2e07914bf6e10d3d620f8b9e59d2932fac4"
+    },
+    "packages/wifi-firmware-iwlwifi-kmod-bz-20260410.pkg": {
+      "bytes": 1880027,
+      "sha256": "c9122859bc76c3d9a7bded5714d7939e74aed424b1c66ae50c07d365ecb827ea"
+    },
+    "packages/wifi-firmware-iwlwifi-kmod-sc-20260410.pkg": {
+      "bytes": 1158197,
+      "sha256": "2513b0c0813c355e172d2f6e4a33f2fb20bd53bb415a7c812bbcf5d6a05775a4"
+    },
+    "packages/wifi-firmware-kmod-release-20260410.pkg": {
+      "bytes": 1277,
+      "sha256": "32e3b1a1c0ec979683f8420d0dfa970f3ff7f685d80db085e001c140135687c1"
+    },
+    "packages/wifi-firmware-mt76-kmod-mt7615-20260410.pkg": {
+      "bytes": 552528,
+      "sha256": "7ebc6cc3a671c2cd1449ab5253ce2db8393ed412562151c732a88150175ea056"
+    },
+    "packages/wifi-firmware-mt76-kmod-mt7915-20260410.pkg": {
+      "bytes": 1622864,
+      "sha256": "f05beb707650f74560de398c4044d13865680130da4b60cb7a312a3e667ac195"
+    },
+    "packages/wifi-firmware-mt76-kmod-mt7921-20260410.pkg": {
+      "bytes": 1456141,
+      "sha256": "6f85f0979264e9bc2f407803913a74e5192e0d701c41dbce84075c3959823e15"
+    },
+    "packages/wifi-firmware-mt76-kmod-mt7925-20260410.pkg": {
+      "bytes": 1353752,
+      "sha256": "f617e05ea20ce0a99bf7aeb7522b993dacb037067d033d59f1efc2006d4e559e"
+    },
+    "packages/wifi-firmware-mt76-kmod-mt7996-20260410.pkg": {
+      "bytes": 11544716,
+      "sha256": "e6a857786ed4c78c8a356ca172d1e6c745e92578c50072401c03cbae21d3235c"
+    },
+    "packages/wifi-firmware-mt76-kmod-mtk_wed-20260410.pkg": {
+      "bytes": 51290,
+      "sha256": "5140fd9a9098ce0bc838b89f3e4937dbd04067f71349514fb4feae867f1fcbd9"
+    },
+    "packages/wifi-firmware-mt7601u-kmod-20260410.pkg": {
+      "bytes": 28680,
+      "sha256": "f436affb6f58e5d1744bab61e0d5a5d55f397ca4e238265d1d778599c02eb65b"
+    },
+    "packages/wifi-firmware-rtw88-kmod-rtw8703b-20260410.pkg": {
+      "bytes": 28619,
+      "sha256": "835c352471ead2e085c02eb5ad71cd8c7f46d5731b48b8f973a9ebedcade098c"
+    },
+    "packages/wifi-firmware-rtw88-kmod-rtw8723d-20260410.pkg": {
+      "bytes": 21730,
+      "sha256": "6f11ba7f95133dff830613987fd39816c43859edae7ceba8c0b43db4e0b4be89"
+    },
+    "packages/wifi-firmware-rtw88-kmod-rtw8812a-20260410.pkg": {
+      "bytes": 20564,
+      "sha256": "fa0c42871e47fbd3bff2f53244fed6202a89cc93cb60ad3a220da5dece0b9f69"
+    },
+    "packages/wifi-firmware-rtw88-kmod-rtw8814a-20260410.pkg": {
+      "bytes": 39931,
+      "sha256": "0fa8dde38559dda5c1d6b9b5577cf405a91504556005e8f3619843d64421adc6"
+    },
+    "packages/wifi-firmware-rtw88-kmod-rtw8821a-20260410.pkg": {
+      "bytes": 23404,
+      "sha256": "95f3f22365f850e19a4d2421c1e201b0680c0fffbe5faf1b6d85c327d975fd5a"
+    },
+    "packages/wifi-firmware-rtw88-kmod-rtw8821c-20260410.pkg": {
+      "bytes": 57631,
+      "sha256": "f42972401945ce556a8fc10b7fb31a5bf0e16d8e4c1543d645ea39bac99d52f2"
+    },
+    "packages/wifi-firmware-rtw88-kmod-rtw8822b-20260410.pkg": {
+      "bytes": 85898,
+      "sha256": "fc78d40b6ba99f1b19ccb8d3a9cf4c723c5c9121f2ff5fa87c30934e9fa51b57"
+    },
+    "packages/wifi-firmware-rtw88-kmod-rtw8822c-20260410.pkg": {
+      "bytes": 128884,
+      "sha256": "b8e0bc23a9cbf60c469f2c1b15fa3f93366e8e7deddcb129af243f7db5b4ec3e"
+    },
+    "packages/wifi-firmware-rtw89-kmod-rtw8851b-20260410.pkg": {
+      "bytes": 245183,
+      "sha256": "cda4f3ea3145d25b4239642b89fd80859510d2f92d606ecf4045681a4371ddd5"
+    },
+    "packages/wifi-firmware-rtw89-kmod-rtw8852a-20260410.pkg": {
+      "bytes": 259953,
+      "sha256": "410b7b3950e69ac960d64cb3b437c677381df519d41b7f50a0e82989386eca40"
+    },
+    "packages/wifi-firmware-rtw89-kmod-rtw8852b-20260410.pkg": {
+      "bytes": 354561,
+      "sha256": "566209a0ef75c2dcba1ff66727ba4f137c1e5d5f00e465e863dc9e9c3c004cef"
+    },
+    "packages/wifi-firmware-rtw89-kmod-rtw8852bt-20260410.pkg": {
+      "bytes": 306606,
+      "sha256": "fea4bd48563e133dc67e9bf191365cd560ceebe39c396fa0049e8d4a884d27e2"
+    },
+    "packages/wifi-firmware-rtw89-kmod-rtw8852c-20260410.pkg": {
+      "bytes": 567315,
+      "sha256": "ef38c5f978a0e1ae01cd2c868082a102b968c72631be616f5172a646c56f0d0e"
+    },
+    "packages/wifi-firmware-rtw89-kmod-rtw8922a-20260410.pkg": {
+      "bytes": 800098,
+      "sha256": "7628637b4a5c778db83304edc096b67901a5646ba6d3deab6710c7748e51ed08"
+    }
+  },
+  "backport": {
+    "conflicts": [
+      "libexec/rc/rc.suspend",
+      "sbin/dhclient/dhclient-script",
+      "sbin/ifconfig/ifconfig.8",
+      "share/man/man4/vmm.4",
+      "stand/efi/loader/Makefile",
+      "sys/amd64/acpica/acpi_wakeup.c",
+      "sys/amd64/amd64/cpu_switch.S",
+      "sys/amd64/vmm/amd/amdvi_hw.c",
+      "sys/amd64/vmm/intel/vmx.c",
+      "sys/amd64/vmm/intel/vtd.c",
+      "sys/amd64/vmm/io/ppt.c",
+      "sys/amd64/vmm/vmm.c",
+      "sys/amd64/vmm/vmm_cpuid.c",
+      "sys/compat/linuxkpi/common/include/linux/mod_devicetable.h",
+      "sys/compat/linuxkpi/common/src/linux_80211.c",
+      "sys/compat/linuxkpi/common/src/linux_acpi.c",
+      "sys/dev/acpica/acpi.c",
+      "sys/dev/acpica/acpivar.h",
+      "sys/dev/nvme/nvme_sim.c",
+      "sys/dev/pci/pci.c",
+      "sys/dev/pci/pci_pci.c",
+      "sys/dev/sdio/sdio_subr.c",
+      "sys/dev/sdio/sdiob.c",
+      "sys/dev/usb/usb_generic.c",
+      "sys/dev/usb/usb_ioctl.h",
+      "sys/dev/virtio/block/virtio_blk.c",
+      "sys/dev/vmm/vmm_dev.c",
+      "sys/dev/vmm/vmm_vm.h",
+      "sys/dev/wtap/if_wtap.c",
+      "sys/dev/xen/control/control.c",
+      "sys/kern/subr_power.c",
+      "sys/kern/vfs_mount.c",
+      "sys/sys/power.h",
+      "sys/x86/include/pci_cfgreg.h",
+      "usr.sbin/bhyve/bhyve.8",
+      "usr.sbin/bhyve/bhyve_config.5",
+      "usr.sbin/bhyve/bhyverun.c",
+      "usr.sbin/bhyve/block_if.c",
+      "usr.sbin/bhyve/config_schema.c",
+      "usr.sbin/bhyve/pci_virtio_console.c",
+      "usr.sbin/bhyve/pci_virtio_console.h",
+      "usr.sbin/bhyve/pci_virtio_input.c",
+      "usr.sbin/bhyve/rfb.c",
+      "usr.sbin/bhyve/tests/Makefile",
+      "usr.sbin/bhyve/tests/bhyve_test.sh",
+      "usr.sbin/bhyve/virtio.c",
+      "usr.sbin/bhyvectl/bhyvectl.8",
+      "usr.sbin/bhyvectl/bhyvectl.c",
+      "usr.sbin/bluetooth/hccontrol/hccontrol.8",
+      "usr.sbin/bsdinstall/scripts/checksum",
+      "usr.sbin/rtsold/rtsol.c",
+      "usr.sbin/zzz/zzz.8",
+      "usr.sbin/zzz/zzz.c"
+    ],
+    "evaluation_patch": "evaluation/0001-vmm-legacy-cpuid.patch",
+    "patch_sha256": "55c365c11e536a20c11ba53521f9f4de3d32175a086540a62cbdfdf6781479b8",
+    "status": "requires backport"
+  },
+  "base": {
+    "commit": "188a89823921121b43c933fdee8060a1775d8dab",
+    "tree": "40b4104b1afbd28bb7cbf93fb0d3dc3f70788b1c"
+  },
+  "development": {
+    "commit": "0f6d394d0caa7ce24b8770ff4c0ff63b384a8642",
+    "tree": "3986fe57380b2c676f793ff93747d59e16602ec6"
+  },
+  "development_upstream": {
+    "commit": "6519d8446943554ca39889ce6f60412062da3abf",
+    "tree": "cf5c52a07428d0fdb59c8440349dc530c4839a02"
+  },
+  "kernel_packages": {
+    "packages": [
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": null,
+        "catalogue_digest": "2$ywq6t3rg16q93ckeof3z8ckgyr95c5cqwqoxbdmcrpz4yykwc7k9kth5f738ybbqmus44axddwwwnwaub64pzs9rhsaino6dnqhoahb",
+        "dependencies": {},
+        "file": "kmods-quarterly-2/All/Hashed/drm-612-kmod-6.12.110.1502000_4~2$ywq6t3rg.pkg",
+        "licenses": [
+          "BSD2CLAUSE",
+          "GPLv2",
+          "MIT"
+        ],
+        "name": "drm-612-kmod",
+        "origin": "graphics/drm-612-kmod",
+        "osreldate": "1502000",
+        "port_git_hash": null,
+        "ports_top_git_hash": null,
+        "version": "6.12.110.1502000_4"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": null,
+        "catalogue_digest": "2$3mfdb453t7fonexwx4fscetb4prrqtparey1x4e7y1fauhm1i77b8qw4a9kam6t5dxmp1p9uybehgooy3fxqnt8muiiauggwnh1ypyb",
+        "dependencies": {
+          "drm-612-kmod": "6.12.110.1502000_4",
+          "nvidia-kmod": "620.85.02.1502000"
+        },
+        "file": "kmods-quarterly-2/All/Hashed/nvidia-drm-612-kmod-620.85.02.1502000_1~2$3mfdb453.pkg",
+        "licenses": [
+          "NVIDIA"
+        ],
+        "name": "nvidia-drm-612-kmod",
+        "origin": "graphics/nvidia-drm-612-kmod",
+        "osreldate": "1502000",
+        "port_git_hash": null,
+        "ports_top_git_hash": null,
+        "version": "620.85.02.1502000_1"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": null,
+        "catalogue_digest": "2$wmr6t7abfy7qhwom9ogoee8ke8bcnaqex7h4xckjwrnk99ttpd3i3einbsa7pukiricnkauedrwbnnj35gkru8acrqy588x1kb3ycbd",
+        "dependencies": {},
+        "file": "kmods-quarterly-2/All/Hashed/nvidia-kmod-620.85.02.1502000~2$wmr6t7ab.pkg",
+        "licenses": [
+          "NVIDIA"
+        ],
+        "name": "nvidia-kmod",
+        "origin": "x11/nvidia-kmod",
+        "osreldate": "1502000",
+        "port_git_hash": null,
+        "ports_top_git_hash": null,
+        "version": "620.85.02.1502000"
+      }
+    ],
+    "qualification": "stock ABI candidates; rebuild and test against the integrated kernel",
+    "repository": "https://pkg.FreeBSD.org/FreeBSD:15:amd64/kmods_quarterly_2/",
+    "signer_sha256": "b0170035af3acc5f3f3ae1859dc717101b4e6c1d0a794ad554928ca0cbb2f438"
+  },
+  "manager": {
+    "commit": "bd8007a4187c8db7f1d231147ce9293e44bcea6f",
+    "tree": "9292f888ffb8ceac2feff756e7b39b8cb1bc2e4a"
+  },
+  "media": {
+    "base_packages": {
+      "usr/freebsd-packages/offline/FreeBSD-bhyve-15.2.pkg": {
+        "bytes": 271866,
+        "sha256": "c17c3dfb0a1930105bad59e3c9f469998e544c0aae6406fc9a9e97f116ddc595"
+      },
+      "usr/freebsd-packages/offline/FreeBSD-clang-15.2.pkg": {
+        "bytes": 36369277,
+        "sha256": "2deec038d0b2a4dde95ccec6c034040898baf0db229728387032fec0e3d8ca8f"
+      },
+      "usr/freebsd-packages/offline/FreeBSD-clang-dev-15.2.pkg": {
+        "bytes": 15496926,
+        "sha256": "323faa1ab283c393950955580b2604b6cf57b0d340590625f24d3cfb086d45eb"
+      },
+      "usr/freebsd-packages/offline/FreeBSD-kernel-generic-15.2.pkg": {
+        "bytes": 48411634,
+        "sha256": "ebc6b62a4018896a9d2db0557d6fe5f5d2464c580ed4a2ae194aeb32b41ab16e"
+      },
+      "usr/freebsd-packages/offline/FreeBSD-lld-15.2.pkg": {
+        "bytes": 803205,
+        "sha256": "987a2e3290f8101eeeeff68e18e35d3caf05b34b253c6ecdaeb984458bc9d6d7"
+      },
+      "usr/freebsd-packages/offline/FreeBSD-set-devel-15.2.pkg": {
+        "bytes": 1043,
+        "sha256": "b177b256b8a4745344b805a0667a75c7019eca811bb1d82a07aa63bebceaf1f5"
+      },
+      "usr/freebsd-packages/offline/FreeBSD-set-src-15.2.pkg": {
+        "bytes": 436,
+        "sha256": "1c8917649a95f977ffcc71cea53be53c286573b5036788aa5f338cecc6b9a746"
+      },
+      "usr/freebsd-packages/offline/FreeBSD-src-15.2.pkg": {
+        "bytes": 145639766,
+        "sha256": "1e9eab3ca4617452b865ce76813036527e0590d10970f5b2299b9b5107867a5d"
+      },
+      "usr/freebsd-packages/offline/FreeBSD-src-sys-15.2.pkg": {
+        "bytes": 93369528,
+        "sha256": "b005c788bd0668becfa366ceea83b78eaa6ffbab75e1d42a4809b10e54609da3"
+      },
+      "usr/freebsd-packages/offline/FreeBSD-toolchain-15.2.pkg": {
+        "bytes": 572716,
+        "sha256": "9b7af26fe0f1ff3035c0f8d55a9434005527b37d23cee48485ea69254cf636d2"
+      },
+      "usr/freebsd-packages/offline/FreeBSD-toolchain-dev-15.2.pkg": {
+        "bytes": 20276,
+        "sha256": "046f18b313a71c649bf70084bb12bd92d694078cab5fca9333c08d003e3eac51"
+      },
+      "usr/freebsd-packages/offline/pkg-2.9.2.pkg": {
+        "bytes": 6375642,
+        "sha256": "9ef18d5682af5dccafc9acd0b93574ae9ea6b1b02804b22efc69fa1086fb1df1"
+      },
+      "usr/local/sbin/pkg-static": {
+        "bytes": 11773344,
+        "sha256": "f3a8fba0102d42c47ce1a67087223bcc953b64ad2f759ee7e31f8e6c6f8d8659"
+      }
+    },
+    "checksum_signature": "downloads/CHECKSUM.SHA256.asc",
+    "compressed": "downloads/FreeBSD-15.2-RELEASE-amd64-disc1.iso.xz",
+    "image": "downloads/FreeBSD-15.2-RELEASE-amd64-disc1.iso",
+    "public_key": "downloads/release-key.asc",
+    "release_tag": "24b945f579714d73bae1d2438323e1f003797074",
+    "signer": "82563B84D0620EDC0DFB86413897F2E22E65AD3F"
+  },
+  "ovmf": {
+    "origin": "CachyOS installed package",
+    "package": "edk2-ovmf",
+    "version": "202611-1"
+  },
+  "ports": {
+    "commit": "54f7cb3eea7486315e381fc3afdbc47b506ee8f9",
+    "tree": "bb533ef081ee3e99cda80130814a93f9f2485d9c"
+  },
+  "ports_binary_build_ancestors": [
+    "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+    "571a8219e06ae2361f9c1a356a07cc24bc987916"
+  ],
+  "ports_branch": "2026Q4",
+  "ports_packages": {
+    "core": [
+      {
+        "abi": "FreeBSD:15:*",
+        "build_timestamp": "2026-12-03T08:39:21+0000",
+        "catalogue_digest": "2$kbsshk7mocamkba5rg5pnst7h6x8k1eygj4fwgrtjsj9nx7zud9hourpba3tz8u9abcqr5k3zysh54f1rbj6h61tuxi414yt74xz4ay",
+        "dependencies": {
+          "edk2-bhyve": "g202508_4"
+        },
+        "file": "packages/desktop-ports/All/Hashed/bhyve-firmware-1.0_2~2$kbsshk7m.pkg",
+        "licenses": [
+          "NA"
+        ],
+        "name": "bhyve-firmware",
+        "origin": "sysutils/bhyve-firmware",
+        "osreldate": null,
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "1.0_2"
+      },
+      {
+        "abi": "FreeBSD:15:*",
+        "build_timestamp": "2026-12-08T01:09:21+0000",
+        "catalogue_digest": "2$s6t6jwzdahp1y51uy7onaro4b9z1zdxrpwerzo7wootwscgxuxi3oq1dzgxey5nz8ib7zbfysp9dkh7zhsoyd3xbcizjd41rbryucqb",
+        "dependencies": {},
+        "file": "packages/desktop-ports/All/Hashed/ca_root_nss-3.135~2$s6t6jwzd.pkg",
+        "licenses": [
+          "MPL20"
+        ],
+        "name": "ca_root_nss",
+        "origin": "security/ca_root_nss",
+        "osreldate": null,
+        "port_git_hash": "3dbf5f1ece11abdbfc60cf7677d725edb4eca20c",
+        "ports_top_git_hash": "571a8219e06ae2361f9c1a356a07cc24bc987916",
+        "version": "3.135"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T08:08:43+0000",
+        "catalogue_digest": "2$6e84t86zeixfcc4xp9bbdx46swa41e5zfn5bffsa4yqtnjmz9s3jcjbbi67cajpsdunaz49mb5b6fx3nr41wdu6u7ydiiogyaz8t1yn",
+        "dependencies": {},
+        "file": "packages/desktop-ports/All/Hashed/edk2-bhyve-g202508_4~2$6e84t86z.pkg",
+        "licenses": [
+          "BSD3CLAUSE"
+        ],
+        "name": "edk2-bhyve",
+        "origin": "sysutils/edk2",
+        "osreldate": "1501000",
+        "port_git_hash": "43a930d1935447a3b8fc24edbdf8d04b6f569682",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "g202508_4"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T01:08:07+0000",
+        "catalogue_digest": "2$i9m7n9tr5r6py4zb33o33ixcdr4jme5aj47btu51b47qip8zmufa3r98o3a1g6ecmgq5futpqcaig4tdekbtipie4r5bc3qw7okyaun",
+        "dependencies": {},
+        "file": "packages/desktop-ports/All/Hashed/expat-2.10.0_1~2$i9m7n9tr.pkg",
+        "licenses": [
+          "MIT"
+        ],
+        "name": "expat",
+        "origin": "textproc/expat2",
+        "osreldate": "1501000",
+        "port_git_hash": "43a930d1935447a3b8fc24edbdf8d04b6f569682",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "2.10.0_1"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T01:08:08+0000",
+        "catalogue_digest": "2$ai88pxa1oewdtp6cit9m89jrwazjpnnphe8oj3xfbnzkwtapjeptbw9mte5g7esuocirq4h6ythchxqdu6tmwfke9nsznpjfpmctckd",
+        "dependencies": {
+          "indexinfo": "0.3.1_1"
+        },
+        "file": "packages/desktop-ports/All/Hashed/gettext-runtime-1.0_2~2$ai88pxa1.pkg",
+        "licenses": [
+          "GPLv3+",
+          "LGPL21+"
+        ],
+        "name": "gettext-runtime",
+        "origin": "devel/gettext-runtime",
+        "osreldate": "1501000",
+        "port_git_hash": "43a930d1935447a3b8fc24edbdf8d04b6f569682",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "1.0_2"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T01:08:06+0000",
+        "catalogue_digest": "2$n4e1h9s58hkr9k39smcyjpg5k4uny73m1365k8dq14nfnj6p1s9ntunacdf9azk1ppw9rh9p1gs7wquzmc9j44pehph5hq7a8y3w4gy",
+        "dependencies": {},
+        "file": "packages/desktop-ports/All/Hashed/indexinfo-0.3.1_1~2$n4e1h9s5.pkg",
+        "licenses": [
+          "BSD2CLAUSE"
+        ],
+        "name": "indexinfo",
+        "origin": "print/indexinfo",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "0.3.1_1"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T01:08:08+0000",
+        "catalogue_digest": "2$mnsrusigc5yzcwkchzh6w3jg8pwmsqbkwhxzw4k9do8m8fj85wdex9758xbd13erdq5ch64rsfqngy9owruc5y4mzbtshte61zgp6tb",
+        "dependencies": {
+          "indexinfo": "0.3.1_1"
+        },
+        "file": "packages/desktop-ports/All/Hashed/libffi-3.8.0_1~2$mnsrusig.pkg",
+        "licenses": [
+          "MIT"
+        ],
+        "name": "libffi",
+        "origin": "devel/libffi",
+        "osreldate": "1501000",
+        "port_git_hash": "43a930d1935447a3b8fc24edbdf8d04b6f569682",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "3.8.0_1"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T01:10:15+0000",
+        "catalogue_digest": "2$dink8f89f5itmr1rbazjp81nsbmant7wq53cssxd8g1kitpzxnakjitnky98ic5w8msd9gnebw5d49djbu3gpcg5gkejencyjchxm1y",
+        "dependencies": {},
+        "file": "packages/desktop-ports/All/Hashed/mpdecimal-4.0.1~2$dink8f89.pkg",
+        "licenses": [
+          "BSD2CLAUSE"
+        ],
+        "name": "mpdecimal",
+        "origin": "math/mpdecimal",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "4.0.1"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T01:06:38+0000",
+        "catalogue_digest": "2$76zdwajoeygpuqtggwh8y7bcgzhdqigwjd58kkyujhxoffixe1mw8u6z5smqoy4x3ffxoaw13ca71ccmafwqdduoj4wm45kkeizfrub",
+        "dependencies": {},
+        "file": "packages/desktop-ports/All/Hashed/pkg-2.9.2~2$76zdwajo.pkg",
+        "licenses": [
+          "BSD2CLAUSE"
+        ],
+        "name": "pkg",
+        "origin": "ports-mgmt/pkg",
+        "osreldate": "1501000",
+        "port_git_hash": "a5644ebf5eca9ff55e9b96fdce9fcb56267b9c04",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "2.9.2"
+      },
+      {
+        "abi": "FreeBSD:15:*",
+        "build_timestamp": "2026-12-03T01:57:51+0000",
+        "catalogue_digest": "2$4uexmjy8gdshsmsdzpkrk3g348rforcibxanz94p7k63pkmyw5hq8kdqtwwqhhfbur434f4h73i5oao64bpagyfkdhngst9z47se5cd",
+        "dependencies": {
+          "python312": "3.12.16_1"
+        },
+        "file": "packages/desktop-ports/All/Hashed/python3-3_4~2$4uexmjy8.pkg",
+        "licenses": [],
+        "name": "python3",
+        "origin": "lang/python3",
+        "osreldate": null,
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "3_4"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T01:10:32+0000",
+        "catalogue_digest": "2$uxwm59dg8jh849zpwn4yjkwwy5q7tiyzfbsydxzjhhegw3sukdah6gjfs4fdzi5ihbpnr699t45tycaom49wrtgot7scqdgeqac75an",
+        "dependencies": {
+          "expat": "2.10.0_1",
+          "gettext-runtime": "1.0_2",
+          "libffi": "3.8.0_1",
+          "mpdecimal": "4.0.1",
+          "readline": "8.3.6_1"
+        },
+        "file": "packages/desktop-ports/All/Hashed/python312-3.12.16_1~2$uxwm59dg.pkg",
+        "licenses": [
+          "PSFL"
+        ],
+        "name": "python312",
+        "origin": "lang/python312",
+        "osreldate": "1501000",
+        "port_git_hash": "43a930d1935447a3b8fc24edbdf8d04b6f569682",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "3.12.16_1"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T01:08:08+0000",
+        "catalogue_digest": "2$41ss793z1b3eioiqt8ewgiieo3snpijq3am19xoh6bi4ywtpbepfmw8fgxg8xjeiooxrd518smbbq6a4z3ifc5t5mbi39kjnbhayfsb",
+        "dependencies": {
+          "indexinfo": "0.3.1_1"
+        },
+        "file": "packages/desktop-ports/All/Hashed/readline-8.3.6_1~2$41ss793z.pkg",
+        "licenses": [
+          "GPLv3"
+        ],
+        "name": "readline",
+        "origin": "devel/readline",
+        "osreldate": "1501000",
+        "port_git_hash": "43a930d1935447a3b8fc24edbdf8d04b6f569682",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "8.3.6_1"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T01:29:07+0000",
+        "catalogue_digest": "2$85t9grisd7p8jonx41bdfro1tnna1s6cg7rrtao9brzqx4z13gd7n9rgb5ygu3mtchssztw4wu4kr6k6ctf5sp84ji5wapuotozdtgy",
+        "dependencies": {
+          "gettext-runtime": "1.0_2"
+        },
+        "file": "packages/desktop-ports/All/Hashed/sudo-1.9.17p2_3~2$85t9gris.pkg",
+        "licenses": [
+          "sudo"
+        ],
+        "name": "sudo",
+        "origin": "security/sudo",
+        "osreldate": "1501000",
+        "port_git_hash": "43a930d1935447a3b8fc24edbdf8d04b6f569682",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "1.9.17p2_3"
+      }
+    ],
+    "firmware": [
+      {
+        "abi": "FreeBSD:15:*",
+        "build_timestamp": "2026-12-08T01:09:21+0000",
+        "catalogue_digest": "2$s6t6jwzdahp1y51uy7onaro4b9z1zdxrpwerzo7wootwscgxuxi3oq1dzgxey5nz8ib7zbfysp9dkh7zhsoyd3xbcizjd41rbryucqb",
+        "dependencies": {},
+        "file": "packages/ca_root_nss-3.135.pkg",
+        "licenses": [
+          "MPL20"
+        ],
+        "name": "ca_root_nss",
+        "origin": "security/ca_root_nss",
+        "osreldate": null,
+        "port_git_hash": "3dbf5f1ece11abdbfc60cf7677d725edb4eca20c",
+        "ports_top_git_hash": "571a8219e06ae2361f9c1a356a07cc24bc987916",
+        "version": "3.135"
+      },
+      {
+        "abi": "FreeBSD:15:*",
+        "build_timestamp": "2026-12-06T10:12:59+0000",
+        "catalogue_digest": "2$8mhb69pnw45pwgt95b7faqu6mczta68qkw78eshxwufi7okc154h4n5n5iqwkm4unxudu9skty4tcyiyz399qrfxzp8xgjb79uhxutd",
+        "dependencies": {},
+        "file": "packages/iwmbt-firmware-20251111.pkg",
+        "licenses": [
+          "INTEL"
+        ],
+        "name": "iwmbt-firmware",
+        "origin": "comms/iwmbt-firmware",
+        "osreldate": null,
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20251111"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T01:06:38+0000",
+        "catalogue_digest": "2$76zdwajoeygpuqtggwh8y7bcgzhdqigwjd58kkyujhxoffixe1mw8u6z5smqoy4x3ffxoaw13ca71ccmafwqdduoj4wm45kkeizfrub",
+        "dependencies": {},
+        "file": "packages/pkg-2.9.2.pkg",
+        "licenses": [
+          "BSD2CLAUSE"
+        ],
+        "name": "pkg",
+        "origin": "ports-mgmt/pkg",
+        "osreldate": "1501000",
+        "port_git_hash": "a5644ebf5eca9ff55e9b96fdce9fcb56267b9c04",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "2.9.2"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T02:11:18+0000",
+        "catalogue_digest": "2$9bsgy5nz6trxxfu7h3j8ed9qrwmzfi8hotztoghsn6dug5b586seaidbkq7ssparbtjemuypnyzy8kex5ziewecutkims4qp6yfhecb",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-ath10k-kmod-qca4019_hw10-20260410.pkg",
+        "licenses": [
+          "extra1",
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-ath10k-kmod-qca4019_hw10",
+        "origin": "net/wifi-firmware-ath10k-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T12:18:23+0000",
+        "catalogue_digest": "2$ayjkipbyp45cj5861dkme368hn9ixyog3dgipmawosoewfexbeojsthrdnjsg567ezxrnuh6r7i6kuab9kt8s47mztfz5iejip4a4zn",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-ath10k-kmod-qca6174_hw21-20260410.pkg",
+        "licenses": [
+          "extra1",
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-ath10k-kmod-qca6174_hw21",
+        "origin": "net/wifi-firmware-ath10k-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T02:06:30+0000",
+        "catalogue_digest": "2$9anqwue4szogxr96zf9qt8yqjake1jqodagqq3czbxhi45zxfcsqgaa9q5xnsjdiambbicezez6b8iggxnrwteqaomn6rwd89h5om3y",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-ath10k-kmod-qca6174_hw30-20260410.pkg",
+        "licenses": [
+          "extra1",
+          "extra2",
+          "extra3",
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-ath10k-kmod-qca6174_hw30",
+        "origin": "net/wifi-firmware-ath10k-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T12:11:06+0000",
+        "catalogue_digest": "2$e4qj7orjbnkx88g4zfkbap9hajurp8qg8m61pjbap8uj5yor4nqebp56x5gxsbwz8fg1t4r6bqmhbysxk4fm9hxbihgs1p9ph41dcmb",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-ath10k-kmod-qca9377_hw10-20260410.pkg",
+        "licenses": [
+          "extra1",
+          "extra2",
+          "extra3",
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-ath10k-kmod-qca9377_hw10",
+        "origin": "net/wifi-firmware-ath10k-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T02:09:37+0000",
+        "catalogue_digest": "2$gnosefmtn5ec5dk8y59s9rx5nppdd66sig8n6n6bbhtgdd9rquinqjqa5nii9buz6y3afbh3onmn4zrhrs5ykrkm8n8aeyqrekd7ezy",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-ath10k-kmod-qca9887_hw10-20260410.pkg",
+        "licenses": [
+          "extra1",
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-ath10k-kmod-qca9887_hw10",
+        "origin": "net/wifi-firmware-ath10k-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T12:23:05+0000",
+        "catalogue_digest": "2$udgyobd6pnknh5to16i4uo9b3x1nes56rzu93bb7j8kb5iyfyz1xszd65rajrtyepqbhoexo9iku1pdrdytptrpdxu49t34prryjxun",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-ath10k-kmod-qca9888_hw20-20260410.pkg",
+        "licenses": [
+          "extra1",
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-ath10k-kmod-qca9888_hw20",
+        "origin": "net/wifi-firmware-ath10k-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T10:03:00+0000",
+        "catalogue_digest": "2$sk8hfhyamiiw8n1hx17ketd8xz65x7s7pa4ge4maji64nnocz6m35or45jtpzeuuyunws1guhpchxpwbgqfom4tajjg9rgh7qe7ibby",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-ath10k-kmod-qca988x_hw20-20260410.pkg",
+        "licenses": [
+          "extra1",
+          "extra2",
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-ath10k-kmod-qca988x_hw20",
+        "origin": "net/wifi-firmware-ath10k-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T10:28:09+0000",
+        "catalogue_digest": "2$hqz4mccpouqxhpkjbq8fohw6jr6xdes37jo8iu9815jbq1znc1zyhut5jox5c17463i7mucrkxru57eqmg6aq5po5nypxqzhj4qwkpn",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-ath10k-kmod-qca9984_hw10-20260410.pkg",
+        "licenses": [
+          "extra1",
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-ath10k-kmod-qca9984_hw10",
+        "origin": "net/wifi-firmware-ath10k-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T11:38:14+0000",
+        "catalogue_digest": "2$5zdgn7ih3qg5ng4fehxgxkbsynqih7dmykumi84r3b4qxkpaqddwkk7zw4imxzerhugpeog3immg4x699j5w9dc1syukgjk5t6zijtd",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-ath10k-kmod-qca99x0_hw20-20260410.pkg",
+        "licenses": [
+          "extra1",
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-ath10k-kmod-qca99x0_hw20",
+        "origin": "net/wifi-firmware-ath10k-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T10:43:53+0000",
+        "catalogue_digest": "2$nfzteia56f3c418rjha94bkebu1pipqkoyxhada7gpu6n91wonio5w78xi84yckd7ii157m7qfzn8tbxpq3cqy196y5xz9nqfhxgt4d",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-ath10k-kmod-wcn3990_hw10-20260410.pkg",
+        "licenses": [
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-ath10k-kmod-wcn3990_hw10",
+        "origin": "net/wifi-firmware-ath10k-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T01:56:51+0000",
+        "catalogue_digest": "2$6mbewb46bfmbr8ex4jaf8he59rk7e4dfc3inpphed6b5mmm97w98zajycjihu6rok43ky9hxyxpqd46yi55yzm93z1ki4griak8k86d",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-ath11k-kmod-ipq5018_hw10-20260410.pkg",
+        "licenses": [
+          "extra1",
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-ath11k-kmod-ipq5018_hw10",
+        "origin": "net/wifi-firmware-ath11k-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T12:39:30+0000",
+        "catalogue_digest": "2$ifwt43b385ec9rzame7wb7zrkp14kzo3odje99q68fyak49bst6a4rsz93yemtd7ggb93dbu435gk5ayffuzr1wgrhjb3k1b5knpm5b",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-ath11k-kmod-ipq6018_hw10-20260410.pkg",
+        "licenses": [
+          "extra1",
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-ath11k-kmod-ipq6018_hw10",
+        "origin": "net/wifi-firmware-ath11k-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T11:46:40+0000",
+        "catalogue_digest": "2$4ts8ptop9nby7qffbjcq8xsuunk8dxiduqoy3tfx8rxtt48k3u74ue94cxke3tih1esduxe1yjiywd1stih8cpustm39ym9bspaqfnn",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-ath11k-kmod-ipq8074_hw20-20260410.pkg",
+        "licenses": [
+          "extra1",
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-ath11k-kmod-ipq8074_hw20",
+        "origin": "net/wifi-firmware-ath11k-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T02:15:03+0000",
+        "catalogue_digest": "2$9co4km94oxyzjcxrofbjr9f4ae4dp3e5tujhiagyiqt8xih1mb1ajb38gybjebwe86194m1x1a33wnc9gaoeyyzk36w6rfew36j9k4b",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-ath11k-kmod-qca2066_hw21-20260410.pkg",
+        "licenses": [
+          "extra1",
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-ath11k-kmod-qca2066_hw21",
+        "origin": "net/wifi-firmware-ath11k-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T02:05:23+0000",
+        "catalogue_digest": "2$uoq4jctx6dt1py7wky8cknsu8nxu7nj7qp1i5ny8n98e1hntbjcc9j4itmfg9zoa4jdi8do8pkzxyocdc3pezmfuxeu6ojopyoehgab",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-ath11k-kmod-qca6390_hw20-20260410.pkg",
+        "licenses": [
+          "extra1",
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-ath11k-kmod-qca6390_hw20",
+        "origin": "net/wifi-firmware-ath11k-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T11:00:59+0000",
+        "catalogue_digest": "2$818ud88aijdt4ppwmjz3qhdbnuxc1f4igwet9jadn3xd4osoo996dfmh6mbcmunwgpfio9ej1jqdwpgwqeou1tjnndnkzte5ahzi5dn",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-ath11k-kmod-qca6698aq_hw21-20260410.pkg",
+        "licenses": [
+          "extra1",
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-ath11k-kmod-qca6698aq_hw21",
+        "origin": "net/wifi-firmware-ath11k-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T10:59:48+0000",
+        "catalogue_digest": "2$e3asn8ogte74m8bingqwiwqg8wxnabqop387ipn6s49jgbxy38se889rzsrwr3u8kh5c5ghnpgzejb5acznec8upcjudoyfq4ggohny",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-ath11k-kmod-qcn9074_hw10-20260410.pkg",
+        "licenses": [
+          "extra1",
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-ath11k-kmod-qcn9074_hw10",
+        "origin": "net/wifi-firmware-ath11k-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T01:54:43+0000",
+        "catalogue_digest": "2$ahezpjaa8eabukzsgdforn9s8d4fb3658yysddbp78xidujtcmabm9ts363cxnghjzq46h3g6xo6sdzy8ipyzkywr3ihmqshnd7sk1b",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-ath11k-kmod-wcn6750_hw10-20260410.pkg",
+        "licenses": [
+          "extra1",
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-ath11k-kmod-wcn6750_hw10",
+        "origin": "net/wifi-firmware-ath11k-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T12:37:17+0000",
+        "catalogue_digest": "2$1nw79pkaxyxajah9ffckma6p95s5j55zhku5p8io3mccd7nse6zi7ebp1m3tpg89upna3mdik1pp8pqdzamk9iupedqiw31es9fwfun",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-ath11k-kmod-wcn6855_hw20-20260410.pkg",
+        "licenses": [
+          "extra1",
+          "extra2",
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-ath11k-kmod-wcn6855_hw20",
+        "origin": "net/wifi-firmware-ath11k-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T10:51:19+0000",
+        "catalogue_digest": "2$94gg3946udrstyircdif3g1uog88ma36kdjtbj498biyuaidjxfqeuqmsgtnbsrxkgibh8axub5zsb8um3t4kwwmhi5t5tcsn6h139y",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-ath12k-kmod-qcn9274_hw20-20260410.pkg",
+        "licenses": [
+          "extra1",
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-ath12k-kmod-qcn9274_hw20",
+        "origin": "net/wifi-firmware-ath12k-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T11:55:09+0000",
+        "catalogue_digest": "2$mhrupxm1g537sz9mfemsoefnz7i6ctx7ojx6recwkoxpxs1184ee3xm7ri5cb9j4qrjsk9occ3p7qxcubk5rzeetiyur66z966pa83n",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-ath12k-kmod-wcn7850_hw20-20260410.pkg",
+        "licenses": [
+          "extra1",
+          "extra2",
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-ath12k-kmod-wcn7850_hw20",
+        "origin": "net/wifi-firmware-ath12k-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T01:55:41+0000",
+        "catalogue_digest": "2$9qfo56oiaizceonabccixo5dij1u6denfcacpm8y8jj7q6dbqahe6sg8hjsad5cs4remw7fzre93q887bym4ok5jzpckx1bnu7qxaqb",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-iwlwifi-kmod-22000-20260410.pkg",
+        "licenses": [
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-iwlwifi-kmod-22000",
+        "origin": "net/wifi-firmware-iwlwifi-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T02:15:03+0000",
+        "catalogue_digest": "2$1edmyex6kmf4j1uxi1aeg69odza8yxjfc4cthnjoccenggixdri8qefz35r5dnpkgqrfkruq3d63ezowwi4ihebahxsozgdek1fh5ny",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-iwlwifi-kmod-7000-20260410.pkg",
+        "licenses": [
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-iwlwifi-kmod-7000",
+        "origin": "net/wifi-firmware-iwlwifi-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T02:09:53+0000",
+        "catalogue_digest": "2$jkkkyi143upeyizhh4bx7zdaudctm4ogg7cbhdet1chq4w6d1qatxukef9f91be5n57q3mpwdzqh8zuuqujknz65tgm8ipct4gp4zqb",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-iwlwifi-kmod-8000-20260410.pkg",
+        "licenses": [
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-iwlwifi-kmod-8000",
+        "origin": "net/wifi-firmware-iwlwifi-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T01:56:14+0000",
+        "catalogue_digest": "2$tqmze4u1i1c59xizcc59644dsczksmou1n9iyee1oj7e3iq14xtb1d9ckxas3dk4d3hma3qk9fcr49j5abmdnpkcrd1xjt4na6x3uzb",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-iwlwifi-kmod-9000-20260410.pkg",
+        "licenses": [
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-iwlwifi-kmod-9000",
+        "origin": "net/wifi-firmware-iwlwifi-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T11:43:16+0000",
+        "catalogue_digest": "2$usfdqhf531mzw53mg5shu1sm76zoki4qffstg64a4cpnzxcwsynbpoc6sw9y9p8rkd5oj97shbnmo3mhnbpumhqzwfb6pbkkjzcgmen",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-iwlwifi-kmod-ax210-20260410.pkg",
+        "licenses": [
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-iwlwifi-kmod-ax210",
+        "origin": "net/wifi-firmware-iwlwifi-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T01:53:56+0000",
+        "catalogue_digest": "2$wwoh1aeyh4m5fmuogdy4j14nfwbadwjgfxh77m6e6x58i8jjms6ed96orrzy55stson14xtq714wiicmhn8ttn7pyp76eg9uujxzbwn",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-iwlwifi-kmod-bz-20260410.pkg",
+        "licenses": [
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-iwlwifi-kmod-bz",
+        "origin": "net/wifi-firmware-iwlwifi-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T02:00:30+0000",
+        "catalogue_digest": "2$we4o3ncft6bgeztpb9jeq3adfaugsreztdq6rs3jzwsno9131koy1zeh8nbxxb71i6o1zi8s4t94e6ktsi9uk4hfsag3pdx74k7omun",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-iwlwifi-kmod-sc-20260410.pkg",
+        "licenses": [
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-iwlwifi-kmod-sc",
+        "origin": "net/wifi-firmware-iwlwifi-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:*",
+        "build_timestamp": "2026-12-06T11:28:16+0000",
+        "catalogue_digest": "2$h8g69jp78cuo3u6uqxfedd3xt8hyyidnyiudem13hx75tynbe3c8yro47pxcn6zcny47p575n34s8baq6cr1u7k6wp4cwqmtto9onbn",
+        "dependencies": {
+          "wifi-firmware-iwlwifi-kmod-22000": "20260410",
+          "wifi-firmware-iwlwifi-kmod-7000": "20260410",
+          "wifi-firmware-iwlwifi-kmod-8000": "20260410",
+          "wifi-firmware-iwlwifi-kmod-9000": "20260410",
+          "wifi-firmware-iwlwifi-kmod-ax210": "20260410",
+          "wifi-firmware-iwlwifi-kmod-bz": "20260410",
+          "wifi-firmware-iwlwifi-kmod-sc": "20260410",
+          "wifi-firmware-mt7601u-kmod": "20260410",
+          "wifi-firmware-rtw88-kmod-rtw8703b": "20260410",
+          "wifi-firmware-rtw88-kmod-rtw8723d": "20260410",
+          "wifi-firmware-rtw88-kmod-rtw8812a": "20260410",
+          "wifi-firmware-rtw88-kmod-rtw8814a": "20260410",
+          "wifi-firmware-rtw88-kmod-rtw8821a": "20260410",
+          "wifi-firmware-rtw88-kmod-rtw8821c": "20260410",
+          "wifi-firmware-rtw88-kmod-rtw8822b": "20260410",
+          "wifi-firmware-rtw88-kmod-rtw8822c": "20260410",
+          "wifi-firmware-rtw89-kmod-rtw8851b": "20260410",
+          "wifi-firmware-rtw89-kmod-rtw8852a": "20260410",
+          "wifi-firmware-rtw89-kmod-rtw8852b": "20260410",
+          "wifi-firmware-rtw89-kmod-rtw8852bt": "20260410",
+          "wifi-firmware-rtw89-kmod-rtw8852c": "20260410",
+          "wifi-firmware-rtw89-kmod-rtw8922a": "20260410"
+        },
+        "file": "packages/wifi-firmware-kmod-release-20260410.pkg",
+        "licenses": [
+          "NA"
+        ],
+        "name": "wifi-firmware-kmod-release",
+        "origin": "net/wifi-firmware-kmod",
+        "osreldate": null,
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T02:06:07+0000",
+        "catalogue_digest": "2$81453nnbqgx9pehwtmbynp7tbd1cp1yjxzgd3rz3db68g1wpyb8985agx91x8e7gredp3xjspiouph6ztf7p97ggidr8f3igy5d5jad",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-mt76-kmod-mt7615-20260410.pkg",
+        "licenses": [
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-mt76-kmod-mt7615",
+        "origin": "net/wifi-firmware-mt76-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T02:10:52+0000",
+        "catalogue_digest": "2$j4mbdjj3znkua53jb473rzsk9wf6ezjkn7wz9a4obfuuay6foabcho61rkkffygxqk1p395ayfnnat4czfe6kkmdc8rgysiamscputb",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-mt76-kmod-mt7915-20260410.pkg",
+        "licenses": [
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-mt76-kmod-mt7915",
+        "origin": "net/wifi-firmware-mt76-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T12:10:24+0000",
+        "catalogue_digest": "2$ud4moyjyuqemazgceea7nun4mt4fquc6ac6ai1qy6t4k6i1staqfw41r4fg5cgizxd3a3zf43aobzqjp755frt5bh9odhgmbw7r5xgb",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-mt76-kmod-mt7921-20260410.pkg",
+        "licenses": [
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-mt76-kmod-mt7921",
+        "origin": "net/wifi-firmware-mt76-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T10:27:45+0000",
+        "catalogue_digest": "2$ec4ig7uidconpix3easjxmc1uznwhzc3w9445fbnaw7kwmsr1nonszepwuum9ci4h7d89k1pernjpnjdpr434q9esw8nbbk1qh8uspy",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-mt76-kmod-mt7925-20260410.pkg",
+        "licenses": [
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-mt76-kmod-mt7925",
+        "origin": "net/wifi-firmware-mt76-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T11:30:50+0000",
+        "catalogue_digest": "2$49przp7rjj5zyhhwfkje3ziszwp6whj7ctchce8fhctsen96szkb8f4exw8uq676f1q4s1izszjt7beet7uzxjsuur7y4yfo643s39n",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-mt76-kmod-mt7996-20260410.pkg",
+        "licenses": [
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-mt76-kmod-mt7996",
+        "origin": "net/wifi-firmware-mt76-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T07:43:45+0000",
+        "catalogue_digest": "2$444bmnq5yb7g95x83s7aqbppp9c1bp7sznhw3sih4uymxiqyarcsypq7ia4b3j4jxp9xk51oxe6gj94k9n5h98qp61q5efcz886gron",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-mt76-kmod-mtk_wed-20260410.pkg",
+        "licenses": [
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-mt76-kmod-mtk_wed",
+        "origin": "net/wifi-firmware-mt76-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T01:53:38+0000",
+        "catalogue_digest": "2$pa6rqtrab7e19wqazczoso771nfwkukm938yesa1arc89qmyrtht613zg6hahtu9dx4ieha87qmdabx5p5hb5w8dh7ga3j7iksr515d",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-mt7601u-kmod-20260410.pkg",
+        "licenses": [
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-mt7601u-kmod",
+        "origin": "net/wifi-firmware-mt7601u-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T01:53:51+0000",
+        "catalogue_digest": "2$suyrmyy79ei4ssmaw64o5jsxf63rwp5hrqr566jpskmk6qugwna534bjwfom15dijwfx7f1p5ha6pi9ckr6anb8cf5rfeyb3mdc1mcy",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-rtw88-kmod-rtw8703b-20260410.pkg",
+        "licenses": [
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-rtw88-kmod-rtw8703b",
+        "origin": "net/wifi-firmware-rtw88-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T01:56:12+0000",
+        "catalogue_digest": "2$mfpnoh1oegfeyw7sh49emzs1gnepjicjcxwrpt79yci8onpemebda556dgit5m8imeo977juk6nci5sfq6wzafh3cbydz4iwgzpdrdy",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-rtw88-kmod-rtw8723d-20260410.pkg",
+        "licenses": [
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-rtw88-kmod-rtw8723d",
+        "origin": "net/wifi-firmware-rtw88-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T02:16:12+0000",
+        "catalogue_digest": "2$gktykm4mt5qgfpg73hfcrrjm857p9onpuzxnp5w6ni1pnjswkidrq5ps3ratfmodibotynyrwzg7m1ksoafy33g4k6ygfcntx1qrp5d",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-rtw88-kmod-rtw8812a-20260410.pkg",
+        "licenses": [
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-rtw88-kmod-rtw8812a",
+        "origin": "net/wifi-firmware-rtw88-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T11:57:26+0000",
+        "catalogue_digest": "2$1coabx59cseo1m6se3yr4pcz1eh6msurryyj9f1pxw8u7n19n5ozobeed544fjockq1zjmasu95joe4srt5jqdkxromp9h1s8hd3mid",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-rtw88-kmod-rtw8814a-20260410.pkg",
+        "licenses": [
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-rtw88-kmod-rtw8814a",
+        "origin": "net/wifi-firmware-rtw88-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T01:22:53+0000",
+        "catalogue_digest": "2$uik89eei1fnfa79k1zifmpbuw69es79g855kmta3t8ndue376i59t3sr6fqfpsqx1d7nyt49jprpembn3y1tn7w3p33d5r8kh1qruzb",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-rtw88-kmod-rtw8821a-20260410.pkg",
+        "licenses": [
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-rtw88-kmod-rtw8821a",
+        "origin": "net/wifi-firmware-rtw88-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T12:17:52+0000",
+        "catalogue_digest": "2$etw4ejatku1zadqmj33bektmioo5epkirhx6w6g9dr3i8arws5b846sf783jxa7xzrz7an4rxypnpwy6g4tpds6ojgsku9d948ag36y",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-rtw88-kmod-rtw8821c-20260410.pkg",
+        "licenses": [
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-rtw88-kmod-rtw8821c",
+        "origin": "net/wifi-firmware-rtw88-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T02:11:22+0000",
+        "catalogue_digest": "2$hib9un7iz1rqqrq47ize3i67hu9og4m1y3seidcby86howx4ueih8caxkyxkekg161wcjbtsg893h5duakg1i5dr13nonm9n6i6kjgy",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-rtw88-kmod-rtw8822b-20260410.pkg",
+        "licenses": [
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-rtw88-kmod-rtw8822b",
+        "origin": "net/wifi-firmware-rtw88-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T11:45:10+0000",
+        "catalogue_digest": "2$cmfw9bbmjn96hm9b89g87fsdrf7kgnqb9ge6kchmzy6txf3wkyrqhhaprnuranswqhk5d8b5zfriidte9bm9omssshuw1bcyospoesy",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-rtw88-kmod-rtw8822c-20260410.pkg",
+        "licenses": [
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-rtw88-kmod-rtw8822c",
+        "origin": "net/wifi-firmware-rtw88-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T02:13:24+0000",
+        "catalogue_digest": "2$wseab38ikpzq9yiyqitu7renpaexagxe87tcpa6tzm8ag63ed7u4wwar8ccawbi9nphxonjmxemyxiu8hy1i74zw968on6swmai5ydb",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-rtw89-kmod-rtw8851b-20260410.pkg",
+        "licenses": [
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-rtw89-kmod-rtw8851b",
+        "origin": "net/wifi-firmware-rtw89-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T11:36:43+0000",
+        "catalogue_digest": "2$eo5fnmajgzyc41wyhxcqzpn68oruqjt3mg3jqsek5m386hu3pmjkk3eu9w1of7ernggnohhgwerzqmtqn754woxodgthr3j1xs6gixd",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-rtw89-kmod-rtw8852a-20260410.pkg",
+        "licenses": [
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-rtw89-kmod-rtw8852a",
+        "origin": "net/wifi-firmware-rtw89-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T07:57:53+0000",
+        "catalogue_digest": "2$u6sks97fhju57p6xczw6pedzmw9qimyceakx7w7mdbptiwbipxzmmz9brk9hjrihj7pw331b5fkquemh4g6xbth3guq6bmowyiobaby",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-rtw89-kmod-rtw8852b-20260410.pkg",
+        "licenses": [
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-rtw89-kmod-rtw8852b",
+        "origin": "net/wifi-firmware-rtw89-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T02:15:48+0000",
+        "catalogue_digest": "2$edgxwpooyqh3crrdxkdukyae8ni5s5o9mjexxf734sid1ha63bha84dgf5qucwp33jaw9k5anmu9w4adf5zynxop9syuyhappzg176y",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-rtw89-kmod-rtw8852bt-20260410.pkg",
+        "licenses": [
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-rtw89-kmod-rtw8852bt",
+        "origin": "net/wifi-firmware-rtw89-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T01:56:26+0000",
+        "catalogue_digest": "2$dephpskydb46jpnab3ji38q844wawkrf3xbyxz38bsjihyuhrfkjqrhz5kuywnycassb6cgmjqcsq1k6uo3qszozprur3f87bp77bcn",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-rtw89-kmod-rtw8852c-20260410.pkg",
+        "licenses": [
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-rtw89-kmod-rtw8852c",
+        "origin": "net/wifi-firmware-rtw89-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      },
+      {
+        "abi": "FreeBSD:15:amd64",
+        "build_timestamp": "2026-12-03T09:58:20+0000",
+        "catalogue_digest": "2$ixb5mmaqcuwon3xc1zbata8u5kwdcyo9kezsybqczqztdpn3f4dfycs5fez7pdq3gc6biqyebxm1wmahc6ukd5eywwj55o7cfdcgtkd",
+        "dependencies": {},
+        "file": "packages/wifi-firmware-rtw89-kmod-rtw8922a-20260410.pkg",
+        "licenses": [
+          "primary",
+          "whence"
+        ],
+        "name": "wifi-firmware-rtw89-kmod-rtw8922a",
+        "origin": "net/wifi-firmware-rtw89-kmod",
+        "osreldate": "1501000",
+        "port_git_hash": "46cf3d9696491c61d91ecd22db11c7f7c1e62c24",
+        "ports_top_git_hash": "480fa15f70876c7b958c7489d3c2f37c6b9c7e1d",
+        "version": "20260410"
+      }
+    ],
+    "repository": "https://pkg.FreeBSD.org/FreeBSD:15:amd64/quarterly/",
+    "signer_sha256": "b0170035af3acc5f3f3ae1859dc717101b4e6c1d0a794ad554928ca0cbb2f438",
+    "unselected_ambiguous_names": [
+      "openssl"
+    ]
+  },
+  "target": {
+    "abi": "FreeBSD:15:amd64",
+    "architecture": "amd64",
+    "expected_support_end": "2027-09-30",
+    "osreldate": 1502000,
+    "release": "15.2-RELEASE"
+  },
+  "task": "P0.02",
+  "version": 1
+}

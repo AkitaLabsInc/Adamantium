@@ -61,6 +61,7 @@ DESKTOP=	desktop/setup.sh \
 		desktop/wifi-loader.conf \
 		desktop/pulse.conf \
 		desktop/sddm.conf \
+		desktop/login-background.png \
 		desktop/kdeglobals \
 		desktop/gtk-settings.ini \
 		desktop/session.desktop \

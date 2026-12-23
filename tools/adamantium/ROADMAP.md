@@ -1,6 +1,6 @@
 # Engineering roadmap reconciliation
 
-December 22, 2026 · P0.01 · Review requested
+December 22, 2026 · P0.01 and P0.02 · Review requested
 
 Use the existing FreeBSD fork and vm-bhyve manager as the implementation
 reference. The supplied *Adamanium-Development-Roadmap.pdf* revision 1.0
@@ -51,9 +51,11 @@ The upstream project announced FreeBSD 15.2 on December 15, 2026 and
 lists expected release security support through September 30, 2027.
 Its errata still records an installer clock issue for packaged base.
 The read-only upstream Git query on December 22 returned the same
-15.2 commit as the local ref. P0.02 must check applicable notices,
-select the precise patch level, lock a Ports snapshot and prove that the Adamantium delta
-builds against that ABI. Keep 16.0-CURRENT as the development reference.
+15.2 commit as the local ref. [P0.02](RELEASE_BASE.md) verifies the signed
+source tag and official media, records a Ports and package lock, and
+tests the release ABI in isolated FreeBSD workers. The full Adamantium
+delta requires further integration. Keep 16.0-CURRENT as the development
+reference.
 [Release announcement](https://www.freebsd.org/releases/15.2R/announce/) ·
 [Support dates](https://www.freebsd.org/security/) ·
 [15.2 errata](https://www.freebsd.org/releases/15.2R/errata/)
@@ -102,22 +104,22 @@ retained compatibility identifiers and rollback choices are recorded in
 
 ## Phase reconciliation
 
-The dependencies come from the PDF. P0.01 is ready for independent
-review. The other rows identify existing work and the missing acceptance
-evidence. Their formal gates remain pending or blocked. No later phase
-has been signed off by this inventory.
+The dependencies come from the PDF. P0.01 and the P0.02 input lock are
+ready for independent review. The other rows identify existing work and
+the missing acceptance evidence. The full release integration and
+physical qualification gates remain pending.
 
 ### P0 · Baseline
 
 | Task | Requires | Current evidence and remaining gate |
 | --- | --- | --- |
 | P0.01 Map the source tree | Start | **Review**. Inventory utility, fixture checks, source delta, asset checks and identity audit. Independent review remains open. |
-| P0.02 Pin upstream | 0.01 | Local 15.2 reference and published support dates. Freeze patched revision, ports, modules, toolchain, firmware and checksums on a fresh worker. |
+| P0.02 Pin upstream | 0.01 | **Review**. [Signed 15.2 baseline](RELEASE_BASE.md), 89 locked artifacts, clean-checkout verification and deliberate checksum rejection. Core install and native VMM backport passed. Resolve the 53 conflicting paths, complete the Workstation package closure and review the input lock before the release gate. |
 | P0.03 Define profiles | 0.01 | Core and Workstation installer selections exist. Resolve package closures and module/flag contracts. Edge hardware is unknown. |
 | P0.04 Map privilege and data | 0.01 | Fixed Polkit allowlist, sudo and workload broker exist. Map all privileged operations, ownership, auditing and recovery. |
 | P0.05 Inventory hardware | 0.01 | Linux build workstation and KVM available. Record reference FreeBSD hardware, IOMMU, NIC queues, GPU, input and recovery access. |
 | P0.06 Define measurements | 0.05 | Existing wake-up, frame/HID and shared-memory collectors. Freeze workloads and run a matched physical control comparison. |
-| P0.07 Build pipeline | 0.02, 0.03 | Existing cross-build CI and ISO verification. Lock inputs, add reproducible image jobs and explicit physical-lab results. |
+| P0.07 Build pipeline | 0.02, 0.03 | Existing cross-build CI, ISO verification and P0.02 input verifier. Add reproducible image jobs, enforce the approved lock and record explicit physical-lab results. |
 | P0.08 Approve baseline | 0.04, 0.06, 0.07 | Assemble the architecture and release decisions with independently reviewed inputs and control measurements. |
 
 ### P1 · Distribution
@@ -207,12 +209,12 @@ checklist with their current qualification status.
 Use the [current validation record](../regression/bsdinstall/VALIDATION.md),
 [performance methods](../../usr.sbin/bsdinstall/desktop/PERFORMANCE.md)
 and [guest acceptance procedures](../../share/examples/bhyve/README.profile).
-The next eligible milestone after independent P0.01 review is P0.02,
-alongside the profile, privilege and hardware decisions in P0.03–P0.05.
-The required inputs are a current release and Ports lock, a reference
-physical FreeBSD host with recovery access, and the shared kit/tracker
-if team dispatch is desired. Current work can continue on isolated
-CachyOS/KVM fixtures.
+After the independent P0.01 and P0.02 reviews, continue with P0.03 profile
+manifests, alongside the privilege and hardware decisions in P0.04–P0.05.
+The exact release and Ports lock is available for review. The remaining
+inputs include a reference physical FreeBSD host with recovery access
+and the shared kit/tracker if team dispatch is desired. Current work can
+continue on isolated CachyOS/KVM fixtures.
 
 The inventory is read-only. Keep its output with the captured revision
 and working-tree fingerprint. Remove these generated reports or revert

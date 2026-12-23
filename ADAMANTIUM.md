@@ -23,7 +23,7 @@ name, artwork, installed commands and compatibility with earlier tests.
 | Profile | Intended installation | First acceptance test |
 | --- | --- | --- |
 | **Core** | The headless installer uses the manager's `install-core` target and the same CLI, VM configuration and workload policy as Workstation. | Boot without a display, import a Workstation guest definition, start it from a console, recover it and measure idle memory and startup time. |
-| **Workstation** | FreeBSD, ZFS, bhyve, jails, Plasma 6 and the companion VM manager. Prefer Wayland on qualified graphics hardware. Keep the LTS X11 fallback for the generic framebuffer. | Install offline, sign in twice, authorize a VM action, run a guest under load and recover from guest failure without losing host access. |
+| **Workstation** | Adamantium with ZFS, bhyve, jails, Plasma 6 and the companion VM manager. Prefer Wayland on qualified graphics hardware. Keep the LTS X11 fallback for the generic framebuffer. | Install offline, sign in twice, authorize a VM action, run a guest under load and recover from guest failure without losing host access. |
 | **Edge** | Minimal, board-specific selection of drivers, services, jails and optional virtualization. | Name a reference board and its storage and network devices. Test power loss, unattended boot and recovery before adding another platform. |
 
 The source installer offers **Base**, **Desktop** and **Plasma LTS**, plus
@@ -45,11 +45,14 @@ from runtime workspaces such as Gaming and Development.
 ## Release base
 
 Keep the current **16.0-CURRENT** implementation as the development and
-regression reference. Evaluate [15.2-RELEASE](https://www.freebsd.org/releases/15.2R/announce/)
-on a separate branch for a supported release base. Compare the kernel,
-bhyve, libvmmapi, loader, driver interfaces and installer as a set. Rebuild
-world, kernel, packages and media against the chosen ABI. Repeat the same
-tests on both branches before choosing a release line.
+regression reference. The [15.2-RELEASE candidate](tools/adamantium/RELEASE_BASE.md)
+now has an authenticated source tag, exact Ports, firmware and module
+inputs, a fresh-worker checksum verification and a native Core test.
+The standalone VMM backport also passed the CachyOS SMP, memory, disk and
+network smoke test. The [integration ledger](tools/adamantium/backport-15.2.json)
+identifies 53 conflicting paths in the complete development delta.
+Resolve those paths, rebuild world, kernel, packages and media against the
+selected ABI, and repeat the compatibility tests before release approval.
 
 The single-queue examples in the proposal describe the stock 15.2 tree.
 This fork already implements opt-in multiqueue in

@@ -7,7 +7,7 @@ export PATH
 umask 022
 
 if [ "$(uname -s)" != FreeBSD ] || [ "$(id -u)" != 0 ]; then
-	echo 'Run as root on FreeBSD.' >&2
+	echo 'Run as root on Adamantium.' >&2
 	exit 1
 fi
 

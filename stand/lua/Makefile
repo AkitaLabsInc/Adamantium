@@ -29,6 +29,11 @@ FILES=	cli.lua \
 	gfx-orbbw.lua \
 	menu.lua \
 	password.lua \
-	screen.lua
+	screen.lua \
+	adamantium.lua \
+	local.lua
+
+# The boot menu theme lives with the logo kit and is installed into /boot/lua.
+.PATH: ${SRCTOP}/logos/loader/boot/lua
 
 .include <bsd.prog.mk>

@@ -270,7 +270,7 @@ def main():
     parser.add_argument("mode", choices=("check", "preview", "run"))
     args = parser.parse_args()
     if os.geteuid() != 0 or not sys.platform.startswith("freebsd"):
-        parser.error("requires root on FreeBSD")
+        parser.error("requires root on Adamantium")
     controller = Controller(read_config())
     if args.mode == "check":
         return

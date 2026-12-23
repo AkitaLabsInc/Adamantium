@@ -697,7 +697,7 @@ def main():
     if args.bond_id is not None and not BOND_ID.fullmatch(args.bond_id):
         parser.error("invalid saved bond identity")
     if platform.system() != "FreeBSD":
-        parser.error("native LE Audio requires FreeBSD")
+        parser.error("native LE Audio requires Adamantium")
     if args.controller and (os.geteuid() != 0 or args.socket is None):
         parser.error("the controller process requires root and a private audio socket")
 

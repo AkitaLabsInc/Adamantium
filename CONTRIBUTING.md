@@ -1,3 +1,9 @@
+# Contributing to Adamantium
+
+This tree builds Adamantium. Product changes belong here. The sections
+below are the upstream FreeBSD contribution process, which still applies
+when a change should also go into FreeBSD.
+
 # Contribution Guidelines for GitHub
 
 ## General Contributions to FreeBSD

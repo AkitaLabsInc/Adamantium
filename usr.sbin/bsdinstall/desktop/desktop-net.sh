@@ -37,7 +37,7 @@ create)
 esac
 
 [ "$(uname -s)" = FreeBSD ] && [ "$(id -u)" -eq 0 ] ||
-    die 'run on the FreeBSD host as root'
+    die 'run on the Adamantium host as root'
 bridge=$2
 shift 2
 valid_interface "$bridge" bridge || die 'invalid bridge name'

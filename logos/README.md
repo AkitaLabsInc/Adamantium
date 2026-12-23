@@ -31,7 +31,9 @@ revision, interpreter, librsvg and font versions. The two archives
 include their own SHA-256 manifests. The checked-in version uses the
 local 15.2 candidate's Lua source for the terminal captures.
 
-See the [loader guide](loader/README.md) for compatibility, staging and
+The base loader installs this theme. Set `adamantium_theme=NO` in
+`loader.conf` to keep the files and draw the native menu. See the
+[loader guide](loader/README.md) for compatibility, staging and
 removal and the [EFI theme regression](../tools/regression/bsdinstall/README.md#adamantium-efi-theme)
 for a disposable Core image. Use the [inventory and naming record](../tools/adamantium/ROADMAP.md)
 to track qualification against actual release media.

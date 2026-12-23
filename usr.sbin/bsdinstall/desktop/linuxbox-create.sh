@@ -12,7 +12,7 @@ fail()
 	echo "linuxbox-create: $*" >&2
 	exit 1
 }
-[ "$(id -u)" -eq 0 ] && [ "$(uname -s)" = FreeBSD ] || fail 'requires root on FreeBSD'
+[ "$(id -u)" -eq 0 ] && [ "$(uname -s)" = FreeBSD ] || fail 'requires root on Adamantium'
 [ "$#" -eq 4 ] || [ "$#" -eq 7 ] ||
     fail 'usage: linuxbox-create name user uid debian-suite [bridge address gateway]'
 name=$1

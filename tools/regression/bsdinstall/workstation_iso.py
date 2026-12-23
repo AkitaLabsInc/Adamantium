@@ -216,7 +216,7 @@ class Console:
             raise RuntimeError("Firmware repeatedly rejected the boot command")
         if install:
             self.send("xterm")
-            self.expect(rb"Welcome to FreeBSD! Would you like to")
+            self.expect(rb"Welcome to Adamantium! Would you like to")
             self.expect(rb"ive System")
             self.process.stdin.write(b"\t\r")
             self.expect(rb"When finished, type 'exit' to return to the installer.")

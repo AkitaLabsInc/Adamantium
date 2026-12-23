@@ -13,7 +13,7 @@ fail()
 }
 
 [ "$(id -u)" -eq 0 ] && [ "$(uname -s)" = FreeBSD ] ||
-    fail 'run as root on FreeBSD'
+    fail 'run as root on Adamantium'
 [ "$#" -ge 1 ] && [ "$#" -le 2 ] || fail 'usage: setup.sh root [auto|nvidia|intel|amd|radeon|none|core]'
 case "$1" in
 /*) target=${1%/} ;;
@@ -490,6 +490,17 @@ install -m 0644 "$assets/session.desktop" "$localbase/etc/xdg/autostart/freebsd-
 install -m 0644 "$assets/pulse.conf" "$localbase/etc/pulse/client.conf.d/90-desktop.conf"
 if [ ! -e "$localbase/etc/sddm.conf.d/90-desktop.conf" ]; then
 	install -m 0644 "$assets/sddm.conf" "$localbase/etc/sddm.conf.d/90-desktop.conf"
+fi
+# Breeze keeps the login form. The override only replaces its background.
+brand="$localbase/share/adamantium"
+install -d -m 0755 "$brand"
+install -m 0444 "$assets/login-background.png" "$brand/login-background.png"
+breeze="$localbase/share/sddm/themes/breeze"
+if [ -d "$breeze" ] && [ ! -e "$breeze/theme.conf.user" ]; then
+	printf '%s\n' '[General]' \
+	    "background=${brand#"$target"}/login-background.png" \
+	    'type=image' > "$breeze/theme.conf.user"
+	chmod 0644 "$breeze/theme.conf.user"
 fi
 
 # ConsoleKit authenticates the standard Plasma power menu. Preserve local

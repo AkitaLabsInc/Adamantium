@@ -114,14 +114,38 @@ def dependency_closure(packages, selected):
     return selected
 
 
-def desktop_selection(packages):
+def package_groups(text=None):
     path = (Path(__file__).resolve().parents[2] /
             "usr.sbin/bsdinstall/desktop/desktop-packages")
     groups = {}
-    for line in path.read_text().splitlines():
+    if text is None:
+        text = path.read_text()
+    for line in text.splitlines():
         if line.strip() and not line.startswith("#"):
             group, *names = line.split()
             groups[group] = names
+    return groups
+
+
+def core_selection(packages, groups=None):
+    if groups is None:
+        groups = package_groups()
+    return dependency_closure(packages, set(groups["bootstrap"] + groups["guest"] + ["python3"]))
+
+
+def firmware_selection(packages):
+    firmware = {name for name in packages if name.startswith("wifi-firmware-")}
+    # The release meta-package supplies the supported installer drivers.
+    # Include the radio-specific leaves without the duplicate monolithic
+    # firmware families.
+    selected = {"pkg", "ca_root_nss", "iwmbt-firmware", "wifi-firmware-kmod-release"}
+    selected.update(name for name in firmware if not packages[name].get("deps") and
+                    not any(other.startswith(name + "-") for other in firmware))
+    return dependency_closure(packages, selected)
+
+
+def desktop_selection(packages):
+    groups = package_groups()
     python = [name for name in packages["python3"].get("deps", {})
               if re.fullmatch(r"python\d+", name)]
     if len(python) != 1:
@@ -150,8 +174,8 @@ def package_path(entry):
     return relative
 
 
-def fetch_desktop(args, repository, packages, metadata):
-    selected = desktop_selection(packages)
+def fetch_desktop(args, repository, packages, metadata, profile="workstation"):
+    selected = core_selection(packages) if profile == "core" else desktop_selection(packages)
     root = args.directory / "desktop-ports"
     root.mkdir(exist_ok=True)
     # Preserve the original signed catalogues. pkg verifies their signatures
@@ -178,14 +202,15 @@ def fetch_desktop(args, repository, packages, metadata):
         return {"name": name, "version": entry["version"], "file": relative,
                 "sha256": digest}
 
-    print(f"Fetching {len(selected)} desktop packages", flush=True)
+    print(f"Fetching {len(selected)} {profile} packages", flush=True)
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
         records = list(pool.map(one, sorted(selected)))
     for name in ("meta.conf", "data.pkg", "packagesite.pkg"):
         with (root / name).open("rb") as file:
             records.append({"file": name, "sha256": hashlib.file_digest(file, "sha256").hexdigest()})
     (root / "bundle.json").write_text(json.dumps(
-        {"version": 1, "repository": repository, "abi": args.abi, "files": records}, indent=2) + "\n")
+        {"version": 1, "repository": repository, "abi": args.abi,
+         "profile": profile, "files": records}, indent=2) + "\n")
 
 
 def fetch(args):
@@ -198,14 +223,7 @@ def fetch(args):
         download(repository + "packagesite.pkg", metadata)
     contents = subprocess.check_output(["bsdtar", "-xOf", str(metadata), "packagesite.yaml"], text=True)
     packages = {entry["name"]: entry for line in contents.splitlines() if (entry := json.loads(line))}
-    firmware = {name for name in packages if name.startswith("wifi-firmware-")}
-    # The release meta-package supplies the supported installer drivers.
-    # Include the additional radio-specific leaves without downloading
-    # monolithic packages that duplicate the individual firmware families.
-    selected = {"pkg", "ca_root_nss", "iwmbt-firmware", "wifi-firmware-kmod-release"}
-    selected.update(name for name in firmware if not packages[name].get("deps") and
-                    not any(other.startswith(name + "-") for other in firmware))
-    selected = dependency_closure(packages, selected)
+    selected = firmware_selection(packages)
 
     def one(name):
         entry = packages[name]
@@ -224,8 +242,8 @@ def fetch(args):
         records = list(pool.map(one, sorted(selected)))
     (args.directory / "packages.json").write_text(json.dumps(
         {"version": 1, "repository": repository, "abi": args.abi, "packages": records}, indent=2) + "\n")
-    if args.desktop:
-        fetch_desktop(args, repository, packages, metadata)
+    if args.desktop or args.core:
+        fetch_desktop(args, repository, packages, metadata, "core" if args.core else "workstation")
 
 
 def main():
@@ -234,8 +252,11 @@ def main():
     parser.add_argument("--abi", required=True, help="e.g. FreeBSD:16:amd64")
     parser.add_argument("--branch", choices=("latest", "quarterly"), default="latest")
     parser.add_argument("--cached-metadata", action="store_true")
-    parser.add_argument("--desktop", action="store_true",
-                        help="also download the full Plasma and desktop dependency sets")
+    profiles = parser.add_mutually_exclusive_group()
+    profiles.add_argument("--desktop", action="store_true",
+                          help="also download the full Plasma and desktop dependency sets")
+    profiles.add_argument("--core", action="store_true",
+                          help="also download the headless Core dependency set")
     fetch(parser.parse_args())
 
 
