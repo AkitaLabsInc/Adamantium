@@ -4,7 +4,7 @@ Welcome to Adamantium!
 Adamantium is a FreeBSD-derived hypervisor and workstation.
 The kernel still reports itself as FreeBSD so packages and ports match.
 
-Project source:        https://github.com/sh4un-dot-com/freebsd-src
+Project source:        https://github.com/AkitaLabsInc/Adamantium
 Handbook:              https://docs.freebsd.org/en/books/handbook/
 Security advisories:   https://www.freebsd.org/security/
 

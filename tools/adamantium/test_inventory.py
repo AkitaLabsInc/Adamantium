@@ -54,6 +54,9 @@ class RepositoryInventory(unittest.TestCase):
         self.assertEqual(clean["head"], self.head)
         self.assertEqual(clean["upstream"]["merge_base"], self.head)
         self.assertEqual(clean["origin"], "github.com/sh4un-dot-com/freebsd-src")
+        self.assertEqual(
+            inventory.public_remote("https://github.com/AkitaLabsInc/Adamantium.git"),
+            "github.com/AkitaLabsInc/Adamantium")
         self.assertEqual(index.read_bytes(), initial_index)
         self.assertEqual(index.stat().st_mtime_ns, initial_mtime)
 

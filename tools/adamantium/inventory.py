@@ -84,6 +84,7 @@ def public_remote(value):
             return "configured (redacted)"
     path = path.removesuffix(".git")
     if ((host == "github.com" and path in ("freebsd/freebsd-src",
+                                         "AkitaLabsInc/Adamantium",
                                          "sh4un-dot-com/freebsd-src", "sh4un-dot-com/vm-bhyve"))
             or (host == "git.freebsd.org" and path == "src")):
         return f"{host}/{path}"

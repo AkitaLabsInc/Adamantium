@@ -18,10 +18,10 @@ load_rc_config $name
 
 : ${osrelease_file:=/var/run/os-release}
 : ${osrelease_perms:=444}
-: ${osrelease_home_url:="https://github.com/sh4un-dot-com/freebsd-src"}
+: ${osrelease_home_url:="https://github.com/AkitaLabsInc/Adamantium"}
 : ${osrelease_documentation_url:="https://docs.freebsd.org/en/books/handbook/"}
-: ${osrelease_support_url:="https://github.com/sh4un-dot-com/freebsd-src"}
-: ${osrelease_bug_report_url:="https://github.com/sh4un-dot-com/freebsd-src/issues"}
+: ${osrelease_support_url:="https://github.com/AkitaLabsInc/Adamantium"}
+: ${osrelease_bug_report_url:="https://github.com/AkitaLabsInc/Adamantium/issues"}
 
 osrelease_start()
 {
