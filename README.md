@@ -81,11 +81,21 @@ trial. The environment you were running is still on disk.
 Give a PCI device to a guest after the host can reach a screen, an
 input device and the network without that device.
 
-## Install
+## Download and install
 
-R11 is an amd64 image for a machine you can wipe. Leave R9 and the R10
-draft alone. R9 can destroy an imported ZFS pool that was not the
-install disk. R10 broke desktop D-Bus.
+R11 is an amd64 test image for a machine you can wipe. No prebuilt R11
+image is currently published. Download the source from
+[AkitaLabsInc/Adamantium](https://github.com/AkitaLabsInc/Adamantium):
+
+```sh
+git clone https://github.com/AkitaLabsInc/Adamantium.git
+cd Adamantium
+```
+
+Build the media from that checkout, then write it to removable media and
+boot the target machine. Leave R9 and the R10 draft alone. R9 can destroy
+an imported ZFS pool that was not the install disk. R10 broke desktop
+D-Bus.
 
 1. [Build the media](usr.sbin/bsdinstall/desktop/README.md#workstation-test-installation-media)
    from the matching source revision. Unplug every drive that is not
