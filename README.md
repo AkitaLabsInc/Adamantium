@@ -21,6 +21,28 @@ base. The project page is
 [akitalabsinc.github.io/Adamantium](https://akitalabsinc.github.io/Adamantium/).
 Source is at [AkitaLabsInc/Adamantium](https://github.com/AkitaLabsInc/Adamantium).
 
+## Breakthrough and modernization features
+
+- **A host-first hybrid architecture.** The host keeps the display,
+  keyboard, network and recovery path while a guest takes a qualified GPU
+  and USB controller.
+- **Recoverable system updates.** Package updates install into an inactive
+  ZFS clone, boot once as a trial, and leave the running environment
+  available for rollback.
+- **Hardware-aware guest placement.** Adamantium plans around physical
+  cores, IRQ masks, cache groups, NUMA memory, PCI locality and available
+  ZFS ARC headroom.
+- **One management model.** Plasma and `adamantiumctl` call the same local
+  commands, so desktop and console administration stay on the machine.
+- **Native, compatible and full workloads.** FreeBSD services run in jails,
+  LinuxBox provides compatible Linux userland programs, and bhyve guests
+  supply a separate kernel or GPU driver when needed.
+- **A modern desktop with a fallback.** Plasma 6 uses Wayland on qualified
+  graphics hardware, with Plasma LTS on X11 for generic framebuffers.
+- **Modernized virtual I/O.** The bhyve virtio network and block devices
+  support opt-in multiqueue for workloads that benefit from parallel
+  queues.
+
 ## Workstation and Core
 
 Workstation is the machine you live on: ZFS, bhyve, jails, Plasma 6,
