@@ -107,9 +107,13 @@ and the
 ## Source
 
 This is the Adamantium source tree. Development tracks FreeBSD
-16.0-CURRENT. Copyright notices and upstream licence text stay with
-their authors. See [COPYRIGHT](COPYRIGHT). Some directories add notices
-of their own.
+16.0-CURRENT. Original Adamantium work is copyright Akita Labs Inc.
+under the 2-clause BSD terms in [LICENSE](LICENSE). The FreeBSD
+compilation is copyright The FreeBSD Project. The 4.4BSD material is
+copyright The Regents of the University of California. Both of those
+terms are in [COPYRIGHT](COPYRIGHT). Other directories keep the
+licence notices shipped with their files. Contributions are described
+in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 The Makefile here builds the world, the kernel, or a part of either.
 See build(7), config(8), the
