@@ -40,12 +40,32 @@ valid_ap()
 on_ap()
 {
 	local status
+	# A transition roam can leave WPA2-PSK for SAE and raise PMF. The
+	# profile check accepts either negotiated method on this BSSID.
 	status=$(cli status) || return 1
 	printf '%s\n' "$status" | grep -Fxq "bssid=$1" &&
 	    printf '%s\n' "$status" | grep -Fxq "id_str=desktop_$ssid" &&
-	    printf '%s\n' "$status" | grep -Fxq "key_mgmt=$key" &&
-	    { [ -z "$pmf" ] || printf '%s\n' "$status" | grep -Fxq "pmf=$pmf"; } &&
 	    wlan_connection_matches "$ssid" "$mode" "$status"
+}
+
+# Operating modes are media options inside angle brackets. The same words
+# can be an SSID, which is not a mode.
+nonstation_media()
+{
+	awk '
+		/^[[:space:]]*media:/ {
+			line = $0
+			while (match(line, /<[^>]*>/)) {
+				opts = substr(line, RSTART + 1, RLENGTH - 2)
+				count = split(opts, items, ",")
+				for (i = 1; i <= count; i++)
+					if (items[i] ~ /^(hostap|adhoc|ibss|monitor|mesh)$/)
+						found = 1
+				line = substr(line, RSTART + RLENGTH)
+			}
+		}
+		END { exit found ? 0 : 1 }
+	'
 }
 
 # Stay on the current authenticated desktop profile. A cached BSSID by
@@ -61,7 +81,6 @@ access_points()
 	    ("x" $3 == "x" id) { print $4 }' "$saved")
 	origin=$(printf '%s\n' "$status" | sed -n 's/^bssid=//p')
 	key=$(printf '%s\n' "$status" | sed -n 's/^key_mgmt=//p')
-	pmf=$(printf '%s\n' "$status" | sed -n 's/^pmf=//p')
 	valid_ap "$origin" && wlan_connection_matches "$ssid" "$mode" "$status" ||
 	    fail 'Wait for the current network to finish connecting.'
 	if [ "$action" = roam ]; then
@@ -144,8 +163,8 @@ nearby|join|connect|forget|access-points|roam) ;;
 *) exit 1 ;;
 esac
 
-# Avoid taking over an AP or a supplicant started outside the rc service.
-ifconfig "$iface" | grep -Eq '(^|[[:space:]])(hostap|adhoc|monitor|mesh)([[:space:]]|$)' &&
+# Avoid taking over an AP, IBSS, mesh, or monitor interface.
+ifconfig "$iface" | nonstation_media &&
     fail 'Choose a station interface.'
 case "$action" in
 access-points|roam)

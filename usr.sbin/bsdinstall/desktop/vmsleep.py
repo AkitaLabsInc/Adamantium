@@ -20,6 +20,7 @@ RUNTIME = Path("/var/run/bhyve-profile")
 PERSISTENT = Path("/var/db/freebsd-desktop")
 PROFILE_ROOT = Path("/etc/bhyve")
 VMM = Path("/dev/vmm")
+SUSPEND_PID = Path("/var/run/rc.suspend.pid")
 GUARD = "sleep.guard"
 STATE = "sleep.json"
 CTL = "/usr/local/sbin/desktopctl"
@@ -331,10 +332,31 @@ def restart(state, manually=False):
             sync_directory(PERSISTENT)
 
 
+def suspend_preparing():
+    # rc.suspend truncates this file when preparation finishes and leaves it
+    # in place. The lock is the in-progress signal. A leftover file, empty or
+    # still holding a dead pid, must not block the next request.
+    try:
+        # Exclusive lockf needs a writable descriptor, and it conflicts with
+        # the shared lock rc.suspend holds while it is preparing.
+        fd = os.open(SUSPEND_PID, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return False
+    try:
+        try:
+            fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.lockf(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
 def power_ready():
     return (command("/sbin/sysctl", "-n", "kern.power.request_pending") == "0" and
             command("/sbin/sysctl", "-n", "hw.acpi.pending_sleep_type") == "awake" and
-            not Path("/var/run/rc.suspend.pid").exists())
+            not suspend_preparing())
 
 
 def request(mode, allow_guests):

@@ -103,6 +103,14 @@ class PressureTests(unittest.TestCase):
         self.assertEqual(self.cycle(1200, 110, target=496).target, 512)
         self.assertIsNone(self.cycle(1200, 115, target=496, capacity=992))
 
+    def test_above_cap_returns_memory_and_does_not_inflate(self):
+        self.assertIsNone(self.cycle(1200, target=600))
+        change = self.cycle(1200, 105, target=600, available=100)
+        self.assertEqual((change.target, change.reason), (536, "guest pressure"))
+        self.controller = vm.Controller(vm.parse_config(CONFIG))
+        change = self.cycle(2176, target=600)
+        self.assertEqual((change.target, change.reason), (536, "host surplus"))
+
     def test_oom_stalls_and_swap_out(self):
         for counters in ((1, 0, 0), (0, 42, 0), (0, 0, 1)):
             self.setUp()

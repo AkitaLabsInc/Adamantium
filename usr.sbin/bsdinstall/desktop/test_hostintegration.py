@@ -4,6 +4,7 @@
 import importlib.util
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -353,6 +354,52 @@ class DesktopAuthorization(unittest.TestCase):
         self.assertFalse(matches("enterprise6", "WPA2-EAP-SHA256", 5955, "pmf=1"))
         self.assertFalse(matches("enterprise6", "WPA2/IEEE 802.1X/EAP", 5955, "pmf=2"))
         self.assertTrue(matches("enterprise", "WPA2/IEEE 802.1X/EAP", 2412))
+
+    def test_station_check_uses_media_options(self):
+        source = (ROOT / "wifi-profiles.sh").read_text()
+        match = re.search(r"^nonstation_media\(\)\n\{.*?\n\}", source, re.M | re.S)
+        self.assertIsNotNone(match)
+
+        def rejected(text):
+            result = subprocess.run(["sh", "-c", match.group(0) + "\nnonstation_media"],
+                                    input=text, text=True)
+            return result.returncode == 0
+
+        self.assertTrue(rejected("\tmedia: IEEE 802.11 Wireless Ethernet autoselect mode 11ng <hostap>\n"))
+        self.assertTrue(rejected("\tmedia: IEEE 802.11 Wireless Ethernet DS/2Mbps <ibss>\n"))
+        self.assertTrue(rejected("\tmedia: IEEE 802.11 Wireless Ethernet autoselect <adhoc>\n"))
+        self.assertTrue(rejected("\tmedia: IEEE 802.11 Wireless Ethernet autoselect <monitor>\n"))
+        self.assertTrue(rejected("\tmedia: IEEE 802.11 Wireless Ethernet autoselect <mesh,turbo>\n"))
+        station = ("\tssid mesh channel 6 (2437 MHz 11g)\n"
+                   "\tmedia: IEEE 802.11 Wireless Ethernet autoselect mode 11ng\n"
+                   "\tstatus: associated\n")
+        self.assertFalse(rejected(station))
+        self.assertFalse(rejected(station.replace("ssid mesh", "ssid hostap")))
+
+    def test_roam_accepts_transition_akm_change(self):
+        source = (ROOT / "wifi-profiles.sh").read_text()
+        match = re.search(r"^on_ap\(\)\n\{.*?\n\}", source, re.M | re.S)
+        self.assertIsNotNone(match)
+        helper = ROOT.parent / "scripts" / "wlanconfig.subr"
+        body = (f'. "{helper}"\n'
+                "cli() { printf '%s\\n' \"$STATUS\"; }\n"
+                + match.group(0) + "\n"
+                "ssid=4142\nmode=$1\non_ap \"$2\"\n")
+
+        def on(mode, bssid, status):
+            result = subprocess.run(["sh", "-c", body, "sh", mode, bssid],
+                                    input=None, text=True,
+                                    env=dict(os.environ, STATUS=status))
+            return result.returncode == 0
+
+        origin = ("bssid=02:00:00:00:00:01\nfreq=5180\nssid=AB\n"
+                  "id_str=desktop_4142\nwpa_state=COMPLETED\nkey_mgmt=WPA2-PSK\npmf=1\n")
+        sae = origin.replace("02:00:00:00:00:01", "02:00:00:00:00:02").replace(
+            "key_mgmt=WPA2-PSK\npmf=1", "key_mgmt=SAE\npmf=2")
+        self.assertTrue(on("transition", "02:00:00:00:00:01", origin))
+        self.assertTrue(on("transition", "02:00:00:00:00:02", sae))
+        self.assertFalse(on("psk", "02:00:00:00:00:02", sae))
+        self.assertFalse(on("transition", "02:00:00:00:00:01", sae))
 
     def test_gui_updates(self):
         try:

@@ -3,7 +3,12 @@
 
 from pathlib import Path
 import fcntl
+import os
+import re
+import shlex
 import shutil
+import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -11,6 +16,9 @@ from unittest.mock import patch
 
 import vmsleep
 from vmagent import AgentError
+
+REAL_POWER_READY = vmsleep.power_ready
+SLEEP_SCRIPT = Path(__file__).with_name("desktop-sleep.sh")
 
 
 class SleepTests(unittest.TestCase):
@@ -199,6 +207,72 @@ class SleepTests(unittest.TestCase):
         with self.assertRaises(vmsleep.SleepError):
             vmsleep.request("sleep", True)
         self.assertFalse((self.runtime / vmsleep.GUARD).exists())
+
+    def test_leftover_suspend_pid_does_not_block_the_next_request(self):
+        pid = self.root / "rc.suspend.pid"
+        pid.write_text("999999\n")
+
+        def command(*args, timeout=10):
+            return {"kern.power.request_pending": "0",
+                    "hw.acpi.pending_sleep_type": "awake"}[args[-1]]
+
+        with patch.object(vmsleep, "SUSPEND_PID", pid), patch.object(vmsleep, "command", command):
+            self.assertTrue(REAL_POWER_READY())
+            pid.write_text("")
+            self.assertTrue(REAL_POWER_READY())
+            holder = self.root / "hold.py"
+            holder.write_text(
+                "import fcntl, os, sys, time\n"
+                "fd = os.open(sys.argv[1], os.O_RDWR)\n"
+                "fcntl.lockf(fd, fcntl.LOCK_SH)\n"
+                "sys.stdout.write('locked\\n')\n"
+                "sys.stdout.flush()\n"
+                "time.sleep(30)\n")
+            proc = subprocess.Popen([sys.executable, str(holder), str(pid)],
+                                    stdout=subprocess.PIPE, text=True)
+            self.addCleanup(proc.kill)
+            self.assertEqual(proc.stdout.readline(), "locked\n")
+            self.assertFalse(REAL_POWER_READY())
+            proc.kill()
+            proc.wait(timeout=5)
+            proc.stdout.close()
+            self.assertTrue(REAL_POWER_READY())
+
+    def test_failed_resume_scan_keeps_device_inventory(self):
+        source = SLEEP_SCRIPT.read_text()
+        match = re.search(r"^recover_devices\(\)\n\{.*?\n\}", source, re.M | re.S)
+        self.assertIsNotNone(match)
+        log = self.root / "sleep-log"
+        state = self.root / "devices-before"
+        bindir = self.root / "bin"
+        log.mkdir()
+        bindir.mkdir()
+        state.write_text("nvme0 (suspended)\n")
+        marker = self.root / "devinfo-calls"
+        devinfo = bindir / "devinfo"
+        devinfo.write_text(
+            "#!/bin/sh\n"
+            f"if [ -e {shlex.quote(str(marker))} ]; then exit 1; fi\n"
+            f"touch {shlex.quote(str(marker))}\n"
+            "exit 0\n")
+        devinfo.chmod(0o755)
+        script = self.root / "recover.sh"
+        script.write_text(
+            match.group(0) + "\n"
+            f"sleep_log={shlex.quote(str(log))}\n"
+            f"device_state={shlex.quote(str(state))}\n"
+            "recover_devices\n")
+        env = dict(os.environ, PATH=f"{bindir}:/usr/bin:/bin")
+        failed = subprocess.run(["sh", str(script)], env=env, capture_output=True, text=True)
+        self.assertNotEqual(failed.returncode, 0, failed.stderr)
+        self.assertEqual(state.read_text(), "nvme0 (suspended)\n")
+        self.assertFalse((log / "pending.devices").exists())
+        marker.unlink()
+        devinfo.write_text("#!/bin/sh\nexit 0\n")
+        devinfo.chmod(0o755)
+        cleared = subprocess.run(["sh", str(script)], env=env, capture_output=True, text=True)
+        self.assertEqual(cleared.returncode, 0, cleared.stderr)
+        self.assertFalse(state.exists())
 
     def test_manager_record_retired_during_poll(self):
         self.start_manager("fedora")

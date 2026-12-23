@@ -191,7 +191,9 @@ class Controller:
             if self.expected.setdefault(name, target) != target:
                 self.paused.add(name)
             cap = min(limits["limit_mib"], current.capacity // 2)
-            if name in self.paused or target > cap:
+            # Inflation below refuses a target already at the cap. Distress
+            # and host surplus still return memory from a balloon above it.
+            if name in self.paused:
                 continue
             last = previous.get(name)
             if last and last.token == current.token:

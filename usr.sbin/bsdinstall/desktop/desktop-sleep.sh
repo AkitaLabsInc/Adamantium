@@ -141,7 +141,12 @@ recover_devices()
 		done
 		[ "$pass" -eq 3 ] || sleep "$pass"
 	done
-	devinfo -s -v > "$sleep_log/pending.devices"
+	# A failed scan truncates the redirect before devinfo runs. Do not treat
+	# that empty file as proof that every suspended device has resumed.
+	if ! devinfo -s -v > "$sleep_log/pending.devices"; then
+		rm -f "$sleep_log/pending.devices"
+		return 1
+	fi
 	# Keep the pre-sleep inventory available for a subsequent explicit retry.
 	[ -s "$sleep_log/pending.devices" ] || rm -f "$device_state"
 }
