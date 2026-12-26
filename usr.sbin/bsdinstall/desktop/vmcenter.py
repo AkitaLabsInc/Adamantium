@@ -22,7 +22,7 @@ from sharedframe import SharedFrameSession, region_size, shared_endpoint
 from vmagent import valid_name, VIEW_ROOT, VMM_ROOT
 
 from PyQt6.QtCore import (QEvent, QObject, QProcess, QProcessEnvironment, QRect, QRectF,
-                          Qt, QTimer, pyqtSlot)
+                          Qt, QTimer, pyqtSignal, pyqtSlot)
 from PyQt6.QtGui import QColor, QIcon, QImage, QKeySequence, QPainter, QPalette, QShortcut
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame, QHBoxLayout,
@@ -73,6 +73,15 @@ class Guest:
         return (self.managed and self.present and self.phase != "recovering" and
                 (self.settings.get("console") == "managed" or
                  self.settings.get("shared_view") == "managed"))
+
+    @property
+    def quick_action(self):
+        if self.can_tile:
+            return "Open display"
+        if (self.profile and not self.present and not self.managed and
+                not self.phase and not self.devices and not self.jails):
+            return "Start"
+        return "Review"
 
     @property
     def display_identity(self):
@@ -285,6 +294,8 @@ def pointer_buttons(buttons):
 class ConsoleCanvas(QWidget):
     def __init__(self):
         super().__init__()
+        # paintEvent covers every dirty pixel, including the letterbox.
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMouseTracking(True)
         self.setMinimumSize(320, 200)
@@ -300,12 +311,16 @@ class ConsoleCanvas(QWidget):
 
     def show_frame(self, frame):
         # Retain the backing bytes for as long as Qt uses the image.
+        resized = (self.image.width(), self.image.height()) != (frame.width, frame.height)
         self.image = QImage(frame.pixels, frame.width, frame.height,
                             frame.width * 4, QImage.Format.Format_RGB32)
         self.frame_bytes = frame.pixels
-        if not self.fit:
+        if resized and not self.fit:
             self.setFixedSize(frame.width, frame.height)
-        self.update()
+        if resized:
+            self.update()
+        else:
+            self.update(self.target().toAlignedRect())
 
     def clear_frame(self):
         self.image = QImage()
@@ -598,9 +613,95 @@ class DisplayWorkspace(QObject):
         return True
 
 
+class QuickLaunch(QDialog):
+    """Select a local display or profile without opening the full manager."""
+
+    def __init__(self, guests):
+        super().__init__()
+        self.setWindowTitle("Quick Launch")
+        self.setMinimumWidth(440)
+        self.guests = sorted(guests, key=lambda g: (not g.can_tile, g.vm.casefold(), g.key))
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 18, 18, 14)
+        self.search = QLineEdit()
+        self.search.setObjectName("vmSearch")
+        self.search.setPlaceholderText("Search virtual machines and profiles")
+        self.search.setClearButtonEnabled(True)
+        self.search.installEventFilter(self)
+        self.results = QListWidget()
+        self.results.setAccessibleName("Virtual machines")
+        self.empty = QLabel("No matching machines")
+        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.buttons = QDialogButtonBox()
+        manage = self.buttons.addButton("Manage VMs", QDialogButtonBox.ButtonRole.ActionRole)
+        manage.setAutoDefault(False)
+        manage.clicked.connect(self.manage)
+        self.open_button = self.buttons.addButton("Open", QDialogButtonBox.ButtonRole.AcceptRole)
+        self.open_button.setProperty("primary", True)
+        self.open_button.setDefault(True)
+        self.open_button.clicked.connect(self.choose)
+        self.results.itemActivated.connect(self.choose)
+        self.results.currentRowChanged.connect(self.update_action)
+        self.search.textChanged.connect(self.filter)
+        for widget in (self.search, self.results, self.empty, self.buttons):
+            layout.addWidget(widget)
+        self.choice = None
+        self.filter("")
+        self.search.setFocus()
+
+    def filter(self, text):
+        self.results.clear()
+        query = text.strip().casefold()
+        for guest in self.guests:
+            if query not in f"{guest.vm} {guest.profile or ''}".casefold():
+                continue
+            profile = f"  ·  {guest.profile}" if guest.profile and guest.profile != guest.vm else ""
+            item = QListWidgetItem(QIcon.fromTheme("computer" if guest.present else "computer-laptop"),
+                                   f"{guest.vm}{profile}    {guest.status}")
+            item.setData(Qt.ItemDataRole.UserRole, guest)
+            self.results.addItem(item)
+        self.empty.setVisible(not self.results.count())
+        self.results.setCurrentRow(0)
+        self.update_action()
+
+    def eventFilter(self, obj, event):
+        if obj is self.search and event.type() == QEvent.Type.KeyPress:
+            step = {Qt.Key.Key_Up: -1, Qt.Key.Key_Down: 1}.get(event.key())
+            if step:
+                index = self.results.currentRow() + step
+                if 0 <= index < self.results.count():
+                    self.results.setCurrentRow(index)
+                return True
+        return super().eventFilter(obj, event)
+
+    def update_action(self):
+        item = self.results.currentItem()
+        self.open_button.setEnabled(item is not None)
+        self.open_button.setText(item.data(Qt.ItemDataRole.UserRole).quick_action if item else "Open")
+
+    def choose(self):
+        item = self.results.currentItem()
+        if item:
+            self.choice = item.data(Qt.ItemDataRole.UserRole)
+            self.accept()
+
+    def manage(self):
+        self.choice = None
+        self.accept()
+
+
+class DisplayNotifications(QObject):
+    # The reader can finish after its window has closed. Keep the sender
+    # independent of the widget so Qt can safely disconnect the receiver.
+    ready = pyqtSignal(object)
+
+    def publish(self, reader):
+        self.ready.emit(reader)
+
+
 class VMCenter(QMainWindow):
     def __init__(self, initial=None, discovery=discover_guests, start=False, view_vm=None,
-                 workspace=None):
+                 workspace=None, expected_guest=None):
         super().__init__()
         self.setWindowTitle("Adamantium Virtual Machines")
         if view_vm:
@@ -647,7 +748,12 @@ class VMCenter(QMainWindow):
         if not workspace:
             self.refresh_timer.start(1000)
         self.display_timer = QTimer(self)
+        # Reader notifications handle frames. Keep a slow heartbeat for
+        # disconnects, producer restarts and transport statistics.
+        self.display_timer.setInterval(100)
         self.display_timer.timeout.connect(self.display_update)
+        self.notifications = DisplayNotifications()
+        self.notifications.ready.connect(self.frame_available, Qt.ConnectionType.QueuedConnection)
         self.tabs.currentChanged.connect(self.sync_visibility)
         self.metrics_timer = QTimer(self)
         self.metrics_timer.timeout.connect(self.refresh_metrics)
@@ -656,8 +762,15 @@ class VMCenter(QMainWindow):
             self.metrics_timer.start(3000)
             self.refresh_metrics()
         guest = self.current_guest()
-        if start and guest and guest.profile == initial and self.start_button.isEnabled():
-            QTimer.singleShot(0, lambda: self.action("vm-start"))
+        if (start and guest and guest.profile == initial and self.start_button.isEnabled()
+                and (expected_guest is None or expected_guest == guest)):
+            def start_selected():
+                # A discovery refresh or a selection change must not start a
+                # different VM, or claim hardware assigned after selection.
+                if (self.current_guest() == guest and self.start_button.isEnabled() and
+                        guest in self.discovery()):
+                    self.action("vm-start")
+            QTimer.singleShot(0, start_selected)
 
     def make_ui(self):
         root = QWidget()
@@ -1025,8 +1138,7 @@ class VMCenter(QMainWindow):
             endpoint = shared_endpoint(guest.vm, guest.settings.get("shared_device", "ivshmem"))
             if endpoint and size:
                 self.shared_probe = SharedFrameSession(endpoint, size)
-                self.shared_probe.start()
-                self.display_timer.start(16)
+                self.start_reader(self.shared_probe)
         if self.want_console and guest and self.session is None and time.monotonic() >= self.retry_at:
             if self.shared_mode and guest.managed and guest.present:
                 size = region_size(guest.settings.get("shared_size"))
@@ -1167,6 +1279,16 @@ class VMCenter(QMainWindow):
         self.signal.setToolTip(text)
         self.display_info.setToolTip(self.console_status.text())
 
+    def start_reader(self, reader):
+        reader.frame_ready = self.notifications.publish
+        reader.start()
+        self.display_timer.start()
+
+    @pyqtSlot(object)
+    def frame_available(self, reader):
+        if reader is self.session or reader is self.shared_probe:
+            self.display_update()
+
     def open_console(self, endpoint):
         self.session = ConsoleSession(endpoint, self.compression.isChecked())
         self.canvas.session = self.session
@@ -1174,8 +1296,7 @@ class VMCenter(QMainWindow):
         self.last_rates = (0, 0, time.monotonic())
         self.canvas.notice = "Connecting to console…"
         self.canvas.update()
-        self.session.start()
-        self.display_timer.start(16)
+        self.start_reader(self.session)
         self.update_controls()
 
     def open_shared_display(self, endpoint, size):
@@ -1188,8 +1309,7 @@ class VMCenter(QMainWindow):
                               if guest and guest.settings.get("shared_device") == "gpu"
                               else "Waiting for the guest capture producer…")
         self.canvas.update()
-        self.display_timer.start(4)
-        self.session.start()
+        self.start_reader(self.session)
         self.update_controls()
 
     def open_shared_input(self, guest, firmware=None):
@@ -1199,7 +1319,7 @@ class VMCenter(QMainWindow):
         if (guest and guest.settings.get("shared_device") == "gpu" and guest.endpoint):
             if firmware is None:
                 firmware = ConsoleSession(guest.endpoint, display=False)
-                firmware.start()
+                self.start_reader(firmware)
             else:
                 firmware.input_only()
             self.input_session = firmware
@@ -1275,7 +1395,8 @@ class VMCenter(QMainWindow):
         if not paused:
             self.refresh()
             if self.session or self.shared_probe:
-                self.display_timer.start(4 if self.shared_mode else 16)
+                self.display_timer.start()
+                self.display_update()
 
     def display_update(self):
         if self.paused:
@@ -1291,7 +1412,6 @@ class VMCenter(QMainWindow):
                 self.open_shared_input(self.current_guest(), firmware)
                 self.canvas.show_frame(ready.frame)
                 self.last_rates = (ready.updates, ready.wire_bytes, time.monotonic())
-                self.display_timer.setInterval(4)
                 self.update_controls()
             elif not self.shared_probe.is_alive():
                 self.shared_probe = None
@@ -1305,10 +1425,6 @@ class VMCenter(QMainWindow):
             self.input_retry_at = time.monotonic() + 2
             self.update_controls()
         snapshot = self.session.snapshot()
-        if self.shared_mode:
-            interval = 4 if snapshot.connected and snapshot.age < 0.25 else 16
-            if self.display_timer.interval() != interval:
-                self.display_timer.setInterval(interval)
         guest = self.current_guest()
         if (isinstance(self.session, SharedFrameSession) and not snapshot.connected
                 and self.display_source.currentData() == "auto" and guest and guest.endpoint):
@@ -1326,7 +1442,6 @@ class VMCenter(QMainWindow):
                 firmware.resume_display()
                 self.last_rates = (0, 0, time.monotonic())
                 self.canvas.notice = "Returning to firmware console…"
-                self.display_timer.setInterval(16)
                 self.update_controls()
             else:
                 self.open_console(guest.endpoint)
@@ -1753,6 +1868,8 @@ def apply_theme(app):
         }
         QWidget#displayBar QToolButton::menu-indicator { image: none; }
         QFrame#sidebar { background: palette(alternate-base); border-radius: 10px; }
+        QLineEdit#vmSearch { font-size: 13pt; padding: 10px; border-radius: 8px;
+                             background: palette(alternate-base); }
         QLabel[role="title"], QLabel[role="guestTitle"] { font-size: 16pt; font-weight: 600; }
         QLabel[role="section"] { font-size: 11pt; font-weight: 600; }
         QLabel[role="status"] { padding: 5px 12px; background: palette(button); border-radius: 10px; }
@@ -1782,9 +1899,12 @@ def main():
                         help="launch the selected profile if it is stopped")
     parser.add_argument("--view", metavar="VM", help="open a display-only window for a managed VM")
     parser.add_argument("--tile", action="store_true", help="tile running managed guest displays")
+    parser.add_argument("--quick", action="store_true", help="find a VM to start or display")
     parser.add_argument("--manager", action="store_true", help="open the installed vm-bhyve management app")
     parser.add_argument("--gaming", action="store_true", help="open or start the configured gaming workspace")
     args = parser.parse_args()
+    if args.quick and (args.profile or args.start or args.view or args.tile or args.manager or args.gaming):
+        parser.error("use --quick on its own")
     if args.tile and (args.profile or args.start or args.view or args.manager or args.gaming):
         parser.error("use --tile on its own")
     if args.manager or args.gaming:
@@ -1803,6 +1923,20 @@ def main():
     app.setApplicationName("Adamantium Virtual Machines")
     app.setWindowIcon(QIcon.fromTheme("adamantium-vm", QIcon.fromTheme("computer")))
     apply_theme(app)
+    if args.quick:
+        picker = QuickLaunch(discover_guests())
+        if not picker.exec():
+            return 0
+        guest = picker.choice
+        if guest is None:
+            manager = "/usr/local/bin/vm-bhyve-plasma"
+            if os.access(manager, os.X_OK):
+                os.execv(manager, [manager])
+        elif guest.can_tile:
+            args.view = guest.vm
+        else:
+            args.profile = guest.profile or guest.vm
+            args.start = guest.quick_action == "Start"
     if args.tile or args.view:
         workspace = DisplayWorkspace()
         try:
@@ -1812,7 +1946,7 @@ def main():
             QMessageBox.information(None, "Virtual Machines", str(exc))
             return 1
     else:
-        window = VMCenter(args.profile, start=args.start)
+        window = VMCenter(args.profile, start=args.start, expected_guest=guest if args.quick else None)
         window.show()
     return app.exec()
 

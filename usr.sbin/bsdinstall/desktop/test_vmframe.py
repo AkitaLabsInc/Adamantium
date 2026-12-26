@@ -93,6 +93,22 @@ class FrameTests(unittest.TestCase):
         self.assertEqual((frame.width, frame.height), (8, 4))
         self.assertEqual(frame.pixels, b"\x11\x22\x33\xff" * 32)
 
+    def test_coalesce_until_consumed(self):
+        from queue import Queue
+        wakes = Queue()
+        self.session.frame_ready = wakes.put
+        self.publish(4, 4, b"\x11" * 64)
+        self.assertIs(wakes.get(timeout=3), self.session)
+        self.publish(4, 4, b"\x22" * 64)
+        deadline = time.monotonic() + 3
+        while self.session._updates < 2 and time.monotonic() < deadline:
+            time.sleep(.005)
+        self.assertEqual(self.frame().pixels, b"\x22" * 64)
+        self.assertTrue(wakes.empty())
+        self.publish(4, 4, b"\x33" * 64)
+        self.assertIs(wakes.get(timeout=3), self.session)
+        self.assertEqual(self.frame().pixels, b"\x33" * 64)
+
     def test_invalid_dimensions(self):
         # The malformed guest cannot cause an oversized host allocation.
         self.publish(4, 4, b"\0" * 64)

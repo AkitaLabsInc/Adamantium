@@ -75,16 +75,18 @@ fi
 if [ -f /mnt/pkg000.pkg ]; then pkg add -q /mnt/pkg*.pkg; fi
 ifconfig lo0 inet 127.0.0.1 up
 ifconfig tap0 create
+memory=$(cat /mnt/guest-memory)
+echo "Guest RAM: $memory MiB"
 if [ -f /mnt/display_probe.py ]; then
     marker=CACHY
-    set -- -m 2048M -s 3,virtio-gpu,size=32M,width=1280,height=720,resource_memory=64M,viewer=true
+    set -- -m "${memory}M" -s 3,virtio-gpu,size=32M,width=1280,height=720,resource_memory=64M,viewer=true
     if [ -f /mnt/runtime.sh ]; then
         set -- "$@" -s 7,virtio-blk,/dev/vtbd2,ro,modern=true
     fi
 else
     marker=AGENT
     ifconfig tap0 up
-    set -- -m 1536M -s 7,ahci-cd,/tmp/seed.iso
+    set -- -m "${memory}M" -s 7,ahci-cd,/tmp/seed.iso
 fi
 if [ -f /mnt/tablet-serials ]; then
     set -- "$@" -s 4,xhci,tablet=serial=desktop-primary -s 9,xhci,tablet=serial=desktop-spare
@@ -233,10 +235,10 @@ for mode in reboot shutdown; do
     if [ -f /mnt/performance ]; then
         bhyvectl --vm="$name" --get-page-sizes >"$mode.ram"
         cat "$mode.ram"
-        awk -F= -v role="$marker" '
+        awk -F= -v mib="$memory" '
             /^ram_.*_bytes=/ { sum += $2; n++ }
             /^ram_unmapped_bytes=/ { absent = $2 }
-            END { exit !(n == 4 && sum == (role == "CACHY" ? 2048 : 1536) * 1048576 && absent < sum) }
+            END { exit !(n == 4 && sum == mib * 1048576 && absent < sum) }
         ' "$mode.ram"
         for cpu in 0 1; do
             bhyvectl --vm="$name" --cpu="$cpu" --get-stats >"$mode.$cpu.stats"
@@ -326,6 +328,8 @@ def main():
                         help="use two queues for the fixed TAP baseline to isolate batching")
     parser.add_argument("--pin-vcpus", action="store_true",
                         help="pin bhyve vCPUs to separate FreeBSD CPUs 2 and 3")
+    parser.add_argument("--memory-mib", type=int, choices=(1536, 2048), default=2048,
+                        help="guest RAM in MiB, use 1536 to replay the low-memory cloud boot test")
     parser.add_argument("--cycles", type=int, default=1, metavar="N",
                         help="run 1 to 25 reboot/shutdown pairs with fresh snapshots and logs")
     args = parser.parse_args()
@@ -370,6 +374,7 @@ def main():
         shutil.copyfile(args.vulkan32_probe, payload / "vulkan_frames32")
     if args.vulkan_probe:
         shutil.copyfile(args.vulkan_probe, payload / "vulkan_frames")
+    (payload / "guest-memory").write_text(f"{args.memory_mib}\n")
     if args.pin_vcpus:
         (payload / "pin-vcpus").touch()
     if args.fixed_two:

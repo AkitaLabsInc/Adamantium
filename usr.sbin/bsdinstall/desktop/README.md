@@ -892,8 +892,15 @@ jails, guest profiles and host CPU, memory, wired pages and ZFS ARC size.
 
 ### Using several displays
 
-Start the guests in **Virtual Machines**. Choose **Tile Running VMs** from
-its Plasma launcher menu, click **Tile** in a display, or run
+Right-click **Virtual Machines** in the application launcher and choose
+**Quick Launch**, or run `vmcenter --quick`. Type part of a VM or profile
+name. Use the arrow keys to select a match and press Enter. Running local
+displays appear first. Profiles with assigned hardware or jails open for
+review before starting. Press Escape to leave everything as it was.
+
+[![Two independent CachyOS desktops in Adamantium guest windows](../../../docs/images/virtual-machines.png)](../../../docs/images/virtual-machines.png)
+
+Choose **Tile Running VMs** from the Plasma launcher menu, click **Tile** in a display, or run
 `vmcenter --tile`. This opens running guests with managed local displays.
 It does not start a stopped VM or claim a device. The viewer uses the
 current screen's available area and leaves room for Plasma panels. KWin

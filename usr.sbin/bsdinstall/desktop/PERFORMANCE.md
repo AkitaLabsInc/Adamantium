@@ -427,6 +427,43 @@ outside the measurement. The test also checks a final response from the
 remaining guest after its neighbor closes. Both shut down via their agents.
 See the [repeat procedure](../../../tools/regression/bsdinstall/README.md#two-tiled-displays).
 
+### R18 viewer response
+
+A ready frame now wakes the Qt window directly. The viewer coalesces
+unconsumed frames and ignores notifications from disconnected readers.
+It still checks for a dead transport or a restarted producer while idle.
+The [handoff probe](../../../tools/regression/bsdinstall/README.md#viewer-handoff)
+measured 256 synthetic 1280×720 frames per transport with Qt offscreen on
+the same Linux workstation. Values are milliseconds from the worker
+publishing a prepared image to its acceptance by the canvas.
+
+| Transport | R17 p99 | R18 p99 | R17 max | R18 max |
+| --- | ---: | ---: | ---: | ---: |
+| Firmware console | 14.23 | 0.27 | 14.46 | 0.53 |
+| Shared display | 4.14 | 0.30 | 4.22 | 0.31 |
+
+Separate live runs used two bhyve guests, Plasma X11, software rendering
+and 64 simultaneous key pairs per run. The desktop resolution changes
+window scaling. Each guest still renders 1280×720. R18 used a disposable
+R17 installation with the rebuilt kernel, modules and viewer. Each row
+shows p50 / p95 / maximum in milliseconds to the numbered guest pixels.
+
+| Desktop and run | Atlas | Boreal |
+| --- | ---: | ---: |
+| 1080p R17 | 37.7 / 119.4 / 191.3 | 37.8 / 115.1 / 158.0 |
+| 1080p R18 | 33.5 / 126.8 / 170.8 | 35.7 / 114.3 / 216.3 |
+| 4K R17 | 57.4 / 160.1 / 204.2 | 61.9 / 122.8 / 177.5 |
+| 4K R18 with concurrent Debian testing | 68.3 / 139.4 / 281.0 | 73.1 / 157.0 / 270.6 |
+| 4K R18 separate run | 52.9 / 102.9 / 194.9 | 55.8 / 128.9 / 255.5 |
+
+The viewer handoff improved consistently. Guest response still varies
+with scheduling and rendering load. Boreal's maximum increased at both
+resolutions. These runs cannot establish an upper bound on latency.
+Both guests passed isolated pointer and keyboard input at both sizes,
+firmware handoff and agent shutdown.
+
+### Server measurement
+
 For a separate server measurement, a 1920×1080 raw framebuffer changed
 one pixel in each 32×32 cell across its first 128 rows. Five alternating
 runs of 300 updates per build used SSE4.2 and a null sink in FreeBSD.

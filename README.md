@@ -21,6 +21,21 @@ base. The project page is
 [akitalabsinc.github.io/Adamantium](https://akitalabsinc.github.io/Adamantium/).
 Source is at [AkitaLabsInc/Adamantium](https://github.com/AkitaLabsInc/Adamantium).
 
+[![Adamantium Workstation Settings and Control Center on Plasma](docs/images/control-center.png)](docs/images/control-center.png)
+
+### A window for each guest
+
+Right-click **Virtual Machines** in Plasma and choose **Quick Launch**.
+Type a VM name and press Enter to open its display or start its profile.
+Choose **Tile Running VMs** to bring the running displays together.
+Closing a display leaves the guest running.
+
+[![Atlas and Boreal running CachyOS side by side on Adamantium](docs/images/virtual-machines.png)](docs/images/virtual-machines.png)
+
+[See the desktop](docs/images/workstation.png) ·
+[Set up guest displays](usr.sbin/bsdinstall/desktop/README.md#using-several-displays) ·
+[Read the measurements](usr.sbin/bsdinstall/desktop/PERFORMANCE.md#two-tiled-displays)
+
 ## Notable features
 
 - **A host-first hybrid architecture.** The host keeps the display,

@@ -309,6 +309,38 @@ class AgentTests(PeerTest):
 
 
 class ViewerTests(unittest.TestCase):
+    def test_quick_launch(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+        from PyQt6.QtTest import QTest
+        from vmcenter import QApplication, Guest, Qt, QuickLaunch, VMCenter
+
+        self.app = QApplication.instance() or QApplication([])
+        dev = Guest("profile/dev", "Debian", "dev", {}, (), (), False)
+        live = Guest("profile/desk", "Zeta", "desk", {"console": "managed"},
+                     (), (), True, "running", True)
+        for item in (replace(dev, devices=("pci0:0:1:0",)), replace(dev, jails=("build",)),
+                     replace(dev, managed=True), replace(live, phase="recovering")):
+            self.assertEqual(item.quick_action, "Review")
+        dialog = QuickLaunch([dev, live])
+        dialog.show()
+        self.assertEqual(dialog.open_button.text(), "Open display")
+        QTest.keyClick(dialog.search, Qt.Key.Key_Down)
+        self.assertEqual(dialog.open_button.text(), "Start")
+        dialog.search.setText("missing")
+        self.assertFalse(dialog.open_button.isEnabled())
+        dialog.search.setText("DEV")
+        QTest.keyClick(dialog.search, Qt.Key.Key_Return)
+        self.assertEqual(dialog.choice, dev)
+        self.assertFalse(dialog.isVisible())
+        with patch.object(VMCenter, "refresh_metrics"), patch.object(VMCenter, "action") as launch:
+            for current in (replace(dev, devices=("pci0:0:1:0",)), dev):
+                window = VMCenter("dev", lambda: [current], start=True, expected_guest=dev)
+                self.app.processEvents()
+                window.close()
+                self.assertEqual(launch.call_count, int(current == dev))
+            launch.assert_called_once_with("vm-start")
+
     def test_linuxbox_exchange(self):
         from unittest.mock import patch
         from vmcenter import (QApplication, QComboBox, QDialog, Guest, VMCenter,
@@ -473,6 +505,7 @@ class ViewerTests(unittest.TestCase):
     def test_workspace_reuse_release_and_recovery(self):
         from dataclasses import replace
         from unittest.mock import Mock, patch
+        from rfbclient import Status
         from vmcenter import QApplication, DisplayWorkspace, Guest, apply_theme
 
         self.app = QApplication.instance() or QApplication([])
@@ -486,7 +519,12 @@ class ViewerTests(unittest.TestCase):
                   replace(first, key="vm/six", vm="six", present=False)]
         inventory = Mock(return_value=guests)
         workspace = DisplayWorkspace(inventory)
-        with patch("vmcenter.ConsoleSession", side_effect=lambda *args: Mock()) as consoles:
+        def reader(*args):
+            session = Mock()
+            session.snapshot.return_value = Status(True, "", 0, 0, None)
+            return session
+
+        with patch("vmcenter.ConsoleSession", side_effect=reader) as consoles:
             try:
                 self.assertFalse(workspace.display("../invalid"))
                 self.assertTrue(workspace.display(""))
@@ -504,6 +542,16 @@ class ViewerTests(unittest.TestCase):
                 workspace.refresh()
                 inventory.assert_called_once_with()
                 session, sibling = a.session, b.session
+                # Delivery must work before the heartbeat and on the Qt thread.
+                a.display_timer.stop()
+                session.snapshot.reset_mock()
+                worker = threading.Thread(target=session.frame_ready, args=(session,))
+                worker.start()
+                worker.join(2)
+                session.snapshot.assert_not_called()
+                self.app.processEvents()
+                session.snapshot.assert_called_once_with()
+                a.display_timer.start()
                 workspace.display("one")
                 workspace.display("")
                 self.assertIs(workspace.windows["one"], a)
@@ -531,6 +579,11 @@ class ViewerTests(unittest.TestCase):
                 guests[0] = first
                 workspace.refresh()
                 self.assertIsNot(a.session, session)
+                with patch.object(a, "display_update") as update:
+                    a.frame_available(session)
+                    update.assert_not_called()
+                    a.frame_available(a.session)
+                    update.assert_called_once_with()
                 self.assertEqual(consoles.call_count, 3)
                 a.close()
                 self.assertEqual(list(workspace.windows), ["two"])

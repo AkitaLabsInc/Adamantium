@@ -10,6 +10,7 @@ Adamantium builds. A new upstream patch never silently changes an existing row.
 | Adamantium | FreeBSD base | Ports and packages | Status |
 | --- | --- | --- | --- |
 | R12, R13 | 16.0-CURRENT | Historical media | Preserve original filenames and checksums |
+| 0.1.0-dev.18 (R18) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Quick Launch, event-driven guest displays and selective upstream fixes |
 | 0.1.0-dev.17 (R17) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Tiled bhyve displays and PCI recovery checks |
 | 0.1.0-dev.16 (R16) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Workstation navigation and window management preview |
 | 0.1.0-dev.15 (R15) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Workstation appearance preview |
@@ -30,7 +31,7 @@ matches, so callers must select the exact build before choosing a repository.
 
 ```sh
 python3 -B tools/adamantium/product_release.py lookup
-python3 -B tools/adamantium/product_release.py lookup R17
+python3 -B tools/adamantium/product_release.py lookup R18
 python3 -B tools/adamantium/product_release.py lookup 16.0-CURRENT
 python3 -B tools/adamantium/product_release.py lookup FreeBSD:15:amd64
 python3 -B tools/adamantium/product_release.py lookup 1600033
@@ -183,3 +184,27 @@ known blockers. An unresolved driver, boot, identity, package, licensing
 or recovery regression blocks promotion. After independent approval,
 publish the tested bits with signed checksums and a rollback procedure.
 Keep retired artifacts and signed repository snapshots available for recovery.
+
+## R18 upstream review
+
+On 2026-12-26 the [FreeBSD main comparison](https://github.com/freebsd/freebsd-src/compare/271753df62c4632caf96a7ab4dcf9467abb151ac...a7777f04b79ca27e08180bb89775c0d8e484cfa1)
+covered 157 commits and 188 paths. R18 keeps the R17 merge base and ABI.
+Seven changes are included individually.
+
+| Area | Changes | Upstream |
+| --- | --- | --- |
+| Wi-Fi | Stop scan aging before teardown and notify interrupted foreground scans | [20f5f1da33fe](https://github.com/freebsd/freebsd-src/commit/20f5f1da33fea1e321fe85dc1d7014d88414096c), [26f95c070702](https://github.com/freebsd/freebsd-src/commit/26f95c0707022fc6e7285a050057657f647eeb9c) |
+| USB | Correct the xHCI link TRB completion flag | [dd14a0ac1a34](https://github.com/freebsd/freebsd-src/commit/dd14a0ac1a344001129906b6666557488588de2d) |
+| Linux applications | Handle a missing device during ntsync teardown and translate unsupported ioctl errors | [e300e2972b6c](https://github.com/freebsd/freebsd-src/commit/e300e2972b6c0464f2336665102947cc0fbe7683), [7e06b4423655](https://github.com/freebsd/freebsd-src/commit/7e06b4423655e472ecd0532e9ad8cc017f1d0c73), [9c70500dc04c](https://github.com/freebsd/freebsd-src/commit/9c70500dc04c692ca17d67935fcce08d288676d7) |
+| Boot display | Skip CPU logos without a pixel callback | [0878c90ddbf8](https://github.com/freebsd/freebsd-src/commit/0878c90ddbf8687d964522ae79f120c4a16ff08a) |
+
+A full merge conflicts in `ObsoleteFiles.inc`, `contrib/wpa/src/drivers/driver_bsd.c`,
+`sbin/ifconfig/ifieee80211.c`, the net80211 CCMP, ioctl and node header files,
+and `usr.bin/localedef/messages.c`. Resolve the wireless changes together and
+retest association, authentication, interrupted scans and resume on hardware
+before advancing the base. The reviewed stable/15 and releng/15.2 tips were
+`3ccd6779610b` and `188a89823921`. Neither changes the CURRENT release map.
+
+The optional [private driver](../tools/nvidia-witness/README.md) is a
+separate local package. Omit `DESKTOP_PRIVATE_NVIDIA` from distribution
+builds. The original R17 NVIDIA package still fails driver qualification.

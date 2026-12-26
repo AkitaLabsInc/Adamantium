@@ -177,9 +177,10 @@ export ZFSBOOT_SWAP_SIZE=2g
 """
     else:
         partition = 'PARTITIONS="vtbd0 GPT { auto freebsd-ufs / }"\n'
-    (stage / "install.conf").write_text(partition + """DISTRIBUTIONS="base.txz kernel.txz lib32.txz"
+    graphics = "nvidia" if getattr(args, "private_nvidia", False) else "none"
+    (stage / "install.conf").write_text(partition + f"""DISTRIBUTIONS="base.txz kernel.txz lib32.txz"
 export BSDINSTALL_DESKTOP_PROFILE=desktop-lts
-export BSDINSTALL_DESKTOP_GRAPHICS=none
+export BSDINSTALL_DESKTOP_GRAPHICS={graphics}
 export BSDINSTALL_PLASMA_SESSION=x11
 #!/bin/sh
 set -eu
@@ -205,6 +206,13 @@ printf '%s\\n' 'PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bi
 install -m 0555 /mnt/profile-session /usr/local/libexec/desktop-profile-test
 install -d -o {USER} -g {USER} -m 0700 {HOME_DIR}/.config {HOME_DIR}/.config/autostart
 install -m 0600 -o {USER} -g {USER} /mnt/probe.desktop {HOME_DIR}/.config/autostart/
+""")
+    if graphics == "nvidia":
+        with (stage / "account.sh").open("a") as account:
+            account.write("""test "$(pkg query '%v' nvidia-kmod)" = 620.85.02.1600033_1
+pkg check -s nvidia-kmod
+test "$(sha256 -q /boot/modules/nvidia.ko)" = de275d5f59d35ef0fa3b77d58891e0b86ec64790860f5e831654710672e9a9e2
+echo NVIDIA_PACKAGE_VERIFIED
 """)
     (stage / "profile-session").write_text(SESSION_PROBE)
     if getattr(args, "display_pair", None):
@@ -552,6 +560,8 @@ def main():
                         help="repeat complete SDDM login and logout on the same boot")
     parser.add_argument("--exercise-search", action="store_true",
                         help="open Meta+Space search and test logout with KRunner loaded")
+    parser.add_argument("--private-nvidia", action="store_true",
+                        help="install and check the pinned NVIDIA package in a fresh test VM")
     parser.add_argument("--display-pair", type=Path, nargs=2, metavar=("CACHYOS_RAW", "BHYVE_UEFI"),
                         help="boot two isolated copies of the CachyOS test guest in Plasma")
     parser.add_argument("--early-logout", action="store_true",
@@ -560,6 +570,8 @@ def main():
     parser.add_argument("--code", type=Path, default=Path("/usr/share/OVMF/x64/OVMF_CODE.4m.fd"))
     parser.add_argument("--vars", type=Path, default=Path("/usr/share/OVMF/x64/OVMF_VARS.4m.fd"))
     args = parser.parse_args()
+    if args.private_nvidia and args.installed_disk:
+        parser.error("--private-nvidia needs a fresh installation")
     if args.display_pair and (args.login_cycles != 1 or "," in str(args.display_pair[0].absolute())):
         parser.error("use one login cycle and a comma-free disk path with --display-pair")
     if args.login_cycles < 1:

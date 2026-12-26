@@ -1,9 +1,111 @@
 # Workstation release validation
 
-**Decision on December 22, 2026 — isolated testing only.** Use a blank VM
+**December 26, 2026. Use isolated test systems only.** Use a blank VM
 or spare hardware. Disconnect unrelated storage. Keep a tested backup
 before installing. The [checklist](../../../usr.sbin/bsdinstall/desktop/TODO.md)
 records the remaining release work.
+
+See the [R18 results and Debian test instructions](#r18-private-workstation-preview)
+for the current preview.
+
+## R18 private Workstation preview
+
+The December 26 amd64 build is an incremental update of R17. It reuses the
+R17 userland, distribution sets for lib32 and tests, boot code, package
+catalogs and manager. It includes rebuilt GENERIC and affected modules,
+updated installer and desktop files, an updated source set and a separate
+[private driver package](../../tools/nvidia-witness/README.md). The kernel's
+original build string alone cannot identify the image. Use the release
+stamp and hashes. The [upstream review](../../adamantium/RELEASING.md#r18-upstream-review)
+lists the seven incorporated changes and unresolved merge conflicts.
+
+Verify `Adamantium-0.1.0-dev.18-amd64-workstation.iso` against the SHA-256
+and SHA-512 files that accompany the private build.
+The ISO verifier checked BIOS and UEFI metadata, the hybrid GPT, live
+installer, all five distribution sets, 53 firmware and 1,089 desktop
+archives, source consistency and the package plans for all three profiles.
+Keep this unsigned build local and use a disposable disk.
+
+| Check | Evidence and limits |
+| --- | --- |
+| Installer | A fresh 48 GiB ZFS VM with the NVIDIA option preserved unrelated storage and verified the installed package revision, files and kernel module digest. |
+| NVIDIA | The module extracted from the private package on the ISO passed startup, 50 full-stack reloads, final unload and WITNESS order checks without the previous leak or duplicate lock warning. No physical GPU was attached. |
+| PCI | An emulated xHCI controller returned to the host once with VT-d caching enabled and ten times with caching disabled, including refusal of premature reuse. Physical GPU reset remains open. |
+| USB audio | QEMU captured 98,304 active samples per channel at the expected 375 and 750 Hz. |
+| Linux jail | A signed Debian trixie bootstrap, VNET apt, unprivileged `hello`, Linux memfd reads, seals and error checks, and jail restart passed. The kernel logged an unsupported madvise operation (102). |
+| Displays | Both software-rendered guests passed independent input and resolution changes. [Viewer results](../../../usr.sbin/bsdinstall/desktop/PERFORMANCE.md#r18-viewer-response) distinguish the improved Qt handoff from occasional slow guest responses. |
+
+### Post-build checks on the private ISO
+
+The final ISO contains 5,054,332,928 bytes. Its SHA-256 is
+`5c3e474c1287d6e99b3c62903e869d8e51e2add01a044bc7d4ddcf756d9dd2a7`.
+The fresh 48 GiB ZFS install on this image reached SDDM and authenticated
+Plasma X11 with the NVIDIA packages installed on a virtual framebuffer.
+Portals, sudo, audio, VM D-Bus, two independent guest displays, guest
+shutdown and logout passed. The ISO verifier and 251 automated tests passed.
+
+These 1080p runs sent 64 simultaneous key pairs each. Entries show
+p50 / p95 / maximum milliseconds to the matching guest pixels in Qt.
+
+| Run | Atlas | Boreal |
+| --- | ---: | ---: |
+| First install with the display fix on an overlay, another install and ISO verification running | 78.4 / 147.3 / 205.1 | 75.1 / 245.0 / 518.5 |
+| Final fresh install using the nested Intel settings below | 51.4 / 93.4 / 222.1 | 49.8 / 122.1 / 275.4 |
+
+The CPU model and load differed between runs. The measurements cannot
+isolate the effect of either change. The viewer itself delivered frames
+faster, but the end-to-end maximum still exceeded R17 in both tests.
+
+### Firmware graphics with NVIDIA installed
+
+With the driver deliberately installed on a machine without an NVIDIA
+card, Xorg hit a bus error in `libnvidia-egl-gbm.so.1` during software
+GLX startup. Booting without the NVIDIA kernel module still failed.
+Selecting the Mesa EGL vendor for SDDM restored login and logout.
+The service override only runs for an Adamantium-managed scfb or VESA
+display with both vendor manifests present and no GPU device node.
+An explicit EGL selection or service environment file takes precedence.
+
+### Repeating the Debian 13 startup test
+
+On an Intel i7-11700F running nested KVM, five pinned 1536 MiB R17 pairs
+passed. The pinned 2048 MiB R18 test with PCID exposed panicked during
+boot four in `__slab_free` on the guest's RCU path. This differs from
+earlier double-fault and out-of-memory reports. Keep the failure in the
+regression set. Removing VPID prevented this FreeBSD host from initializing
+vmm at all.
+
+For a compatibility run, keep VPID and mask PCID and INVPCID in the
+**outer QEMU CPU model**. The two bhyve vCPUs stay pinned to distinct
+FreeBSD CPUs. Use the [console fixtures](README.md) with a trusted
+cloud image and a fresh output directory.
+
+```sh
+cpu=host,vmx-apicv-vid=off,vmx-apicv-register=off,vmx-apicv-x2apic=off,vmx-posted-intr=off
+python3 -B tools/regression/bsdinstall/guest_console.py \
+    "$host_disk" "$debian_disk" "$output" --cpu "$cpu,pcid=off,invpcid=off" \
+    --bhyve-uefi "$BHYVE_UEFI" --agent-dir "$agent_dir" \
+    --performance --dual-xhci --tablet-serials --pin-vcpus --memory-mib 2048 --cycles 6
+```
+
+With these flags, all 12 boots passed. The test verified two unique
+tablet serials, three secondary controller rebinds per boot, raw and
+compressed console reconnects and guest-agent reboot or shutdown.
+
+The compatibility setting only applies to this nested test. It leaves
+the physical host and normal guest CPU settings unchanged. For comparison
+repeat with `--cpu "$cpu"` in a separate directory. Use `--memory-mib 1536`
+for the earlier memory limit. A clean sample cannot establish the underlying
+cause or prove long-term stability.
+
+### Remaining upstream work
+
+Review [VirtIO PCI cleanup](https://github.com/freebsd/freebsd-src/commit/2cd2ed56a7ec)
+on the FreeBSD guest driver, [Intel Bluetooth firmware loading](https://github.com/freebsd/freebsd-src/commit/b7e8f277eb26)
+and [RTL8723BE interrupt handling](https://github.com/freebsd/freebsd-src/commit/00d19621a23e)
+with the corresponding hardware or failure fixtures. These are separate
+from the seven changes included in R18. The wireless authentication
+changes still need integration with Adamantium's net80211 and WPA work.
 
 ## Identify the image
 

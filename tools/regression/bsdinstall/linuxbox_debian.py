@@ -17,7 +17,9 @@ if [ -f /mnt/linux64.ko ]; then
     kldload -n linux_common
     kldload /mnt/linux64.ko
 fi
-pkg add -q /mnt/pkg*.pkg
+if [ -f /mnt/pkg000.pkg ]; then pkg add -q /mnt/pkg*.pkg; fi
+command -v debootstrap >/dev/null && command -v python3 >/dev/null ||
+    { echo 'Install debootstrap and python3 or supply their --pkg archives.' >&2; exit 1; }
 install -d /usr/local/libexec/freebsd-desktop
 install -m 0555 /mnt/linuxbox-net.sh /usr/local/libexec/freebsd-desktop/linuxbox-net
 bridge=$(ifconfig bridge create)
@@ -95,8 +97,8 @@ echo 'Debian bootstrap, VNET apt, user execution and restart passed'
 def main():
     parser = nested_guest.options(__doc__, linux=False)
     parser.add_argument("--mirror", type=Path, required=True, help="signed trixie mirror with minbase and hello")
-    parser.add_argument("--pkg", type=Path, action="append", required=True,
-                        help="FreeBSD debootstrap and python3 packages in dependency order")
+    parser.add_argument("--pkg", type=Path, action="append", default=[],
+                        help="supply debootstrap and python3 packages for a minimal host")
     parser.add_argument("--apps", type=Path,
                         help="private lab folder with code-tunnel, nvidia-smi and msedge/")
     parser.add_argument("--linux64", type=Path, help="matching test linux64.ko for the disposable host")

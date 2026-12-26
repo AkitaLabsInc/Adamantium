@@ -38,7 +38,7 @@ DESKTOP_FILES = ("setup.sh", "desktop-packages", "plasma-select.sh",
                  "desktop-sleep.sh", "desktop-pressure.sh", "sudo-wheel.conf",
                  "install-plasma-x11.sh", "plasma-x11.sh", "plasma-agent-stop.sh",
                  "README.md", "PERFORMANCE.md", "TODO.md",
-                 "session.sh", "sddm.conf", "kdeglobals", "org.freebsd.desktop.policy",
+                 "session.sh", "sddm.conf", "sddm-egl.sh", "kdeglobals", "org.freebsd.desktop.policy",
                  "desktop-graphics.sh", "vmcenter.desktop", "plasma-panel.js",
                  "disks.py", "vmcenter.py", "updates.desktop",
                  *("appearance/" + file for file in (
@@ -112,6 +112,8 @@ RELEASE_SOURCES = {
     "tools/tools/nvidia-witness/README.md",
     "tools/tools/nvidia-witness/nv_rwclass.h",
     "tools/tools/nvidia-witness/prepare.py",
+    "tools/tools/nvidia-witness/package.py",
+    "tools/regression/bsdinstall/viewer_latency.py",
     "usr.sbin/bsdinstall/Makefile",
     *("usr.sbin/bsdinstall/desktop/" + file for file in DESKTOP_FILES),
     "usr.sbin/bsdinstall/scripts/Makefile",
@@ -219,6 +221,10 @@ def verify_bundle(root):
     return manifest
 
 
+PRIVATE_NVIDIA = "4d8ee3fbd969af22e6e547633bbc7f456b65bb82b0267907ec9d2439506d26a0"
+PRIVATE_MODULE = "de275d5f59d35ef0fa3b77d58891e0b86ec64790860f5e831654710672e9a9e2"
+
+
 def verify_packages(root):
     manifest = verify_bundle(root)
     components = desktop_components(root, manifest["files"])
@@ -232,6 +238,23 @@ def verify_packages(root):
         portal = "xdg-desktop-portal"
         components["original_portal"] = components[portal]
         components.update(desktop_components(update, supplement["files"], (portal,)))
+        count += 1
+    driver = root / "private-nvidia.pkg"
+    if driver.exists() or driver.is_symlink():
+        base = [e["sha256"] for e in manifest["files"] if e.get("name") == "nvidia-kmod"]
+        require(manifest["abi"] == "FreeBSD:16:amd64" and
+                base == ["17d2563ceef66b3bdd149b45bfb748365c0ac6826c57be2ab157976bd0e90ee7"] and
+                components["nvidia.ko_sha256"] ==
+                "ca9fc60f7a144ed83e7c07f0c1fac70d7a6d8475703f0fa63ed32ee9e640d9b2",
+                "Incompatible base for private NVIDIA package")
+        require(driver.is_file() and not driver.is_symlink() and digest(driver) == PRIVATE_NVIDIA,
+                "Unverified private NVIDIA package")
+        record = dict(name="nvidia-kmod", version="620.85.02.1600033_1", file=driver.name)
+        replacement = desktop_components(root, [record], ("nvidia-kmod",))
+        require(replacement["nvidia.ko_sha256"] == PRIVATE_MODULE, "Unexpected NVIDIA module")
+        components["original_nvidia"] = components["nvidia-kmod"]
+        components["private_nvidia_sha256"] = PRIVATE_NVIDIA
+        components.update(replacement)
         count += 1
     return count, components
 

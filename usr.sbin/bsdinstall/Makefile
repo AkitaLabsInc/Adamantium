@@ -60,6 +60,7 @@ DESKTOP=	desktop/setup.sh \
 		desktop/nvidia.conf \
 		desktop/wifi-loader.conf \
 		desktop/pulse.conf \
+		desktop/sddm-egl.sh \
 		desktop/sddm.conf \
 		desktop/kdeglobals \
 		desktop/gtk-settings.ini \

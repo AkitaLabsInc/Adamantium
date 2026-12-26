@@ -90,6 +90,7 @@ class SharedFrameSession(threading.Thread):
                          else "Waiting for the guest capture producer…")
         self._message = self._waiting
         self._latest = None
+        self.frame_ready = None
         self._updates = self._bytes = self._dropped = 0
         self._last_frame = 0.0
 
@@ -160,7 +161,8 @@ class SharedFrameSession(threading.Thread):
                                 self._dropped += info.sequence - sequence - 1
                             elif epoch != info.epoch:
                                 self._dropped = 0
-                            if self._latest is not None:
+                            notify = self._latest is None
+                            if not notify:
                                 self._dropped += 1
                             epoch, sequence = info.epoch, info.sequence
                             self._latest = Frame(info.width, info.height, pixels)
@@ -169,6 +171,8 @@ class SharedFrameSession(threading.Thread):
                             self._last_frame = time.monotonic()
                             self._updates += 1
                             self._bytes += len(pixels)
+                        if notify and self.frame_ready is not None:
+                            self.frame_ready(self)
                         continue
                 if result == 3:
                     with self._lock:

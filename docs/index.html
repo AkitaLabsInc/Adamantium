@@ -13,8 +13,8 @@
   <meta property="og:title" content="Adamantium">
   <meta property="og:description" content="A desktop hypervisor. Plasma on the metal. A guest GPU. ZFS under both.">
   <meta property="og:url" content="https://akitalabsinc.github.io/Adamantium/">
-  <meta property="og:image" content="https://akitalabsinc.github.io/Adamantium/images/boot-screen.png">
-  <meta property="og:image:alt" content="Adamantium boot menu with the loader options and the A mark">
+  <meta property="og:image" content="https://akitalabsinc.github.io/Adamantium/images/virtual-machines.png">
+  <meta property="og:image:alt" content="Two CachyOS guests running side by side on Adamantium">
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
@@ -24,7 +24,7 @@
     "applicationCategory": "OperatingSystem",
     "operatingSystem": "FreeBSD",
     "url": "https://akitalabsinc.github.io/Adamantium/",
-    "screenshot": "https://akitalabsinc.github.io/Adamantium/images/boot-screen.png",
+    "screenshot": "https://akitalabsinc.github.io/Adamantium/images/virtual-machines.png",
     "featureList": [
       "Plasma 6 workstation on the metal",
       "Headless Core host",
@@ -83,13 +83,15 @@
         </div>
 
         <figure class="console-preview">
-          <p class="preview-scenario">Boot menu, with boot environments on the loader</p>
-          <img src="./images/boot-screen.png" alt="Adamantium boot menu. Welcome to Adamantium, boot options, and the A mark beside the words bare-metal hypervisor." width="1600" height="1000" fetchpriority="high">
+          <nav aria-label="Workstation screenshots" class="preview-choices">
+            <a href="./images/virtual-machines.png" data-caption="Atlas and Boreal" data-alt="Two CachyOS guests with separate terminals tiled on the Adamantium desktop" aria-current="true">Guest windows</a>
+            <a href="./images/control-center.png" data-caption="Workstation Settings" data-alt="Sound, display and network controls above Workstation Settings">Control Center</a>
+            <a href="./images/workstation.png" data-caption="Plasma desktop" data-alt="The application launcher and dock on the Adamantium desktop">Launcher</a>
+          </nav>
+          <img src="./images/virtual-machines.png" alt="Two CachyOS guests with separate terminals tiled on the Adamantium desktop" width="2560" height="1440" fetchpriority="high">
           <figcaption>
-            <div>
-              <strong>Adamantium loader</strong>
-            </div>
-            <a href="./images/boot-screen.png" target="_blank" rel="noopener">View full size <span aria-hidden="true">↗</span></a>
+            <strong aria-live="polite">Atlas and Boreal</strong>
+            <a href="./images/virtual-machines.png" target="_blank" rel="noopener">View full size <span aria-hidden="true">↗</span></a>
           </figcaption>
         </figure>
       </div>

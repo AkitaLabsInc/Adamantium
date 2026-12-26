@@ -11,7 +11,7 @@ remain open until someone runs them on the target system.
 | Area | Next evidence needed |
 | --- | --- |
 | [Installer and login](#beta-release-readiness) | Repeat the interactive install on a spare disk and check login, authorization, portals, logout and a second login on X11 and Wayland. |
-| [Devices and graphics](#bhyve-devices-and-latency) | Qualify the experimental NVIDIA fix in a packaged driver, complete physical reset cycles, verify Venus scanout and test USB, VR and real monitor switching. |
+| [Devices and graphics](#bhyve-devices-and-latency) | Validate the privately packaged NVIDIA fix on hardware, complete physical reset cycles, verify Venus scanout and test USB, VR and real monitor switching. |
 | [CPU, memory and storage](#cpu-memory-storage-and-resource-management) | Measure pressure and tail latency on a physical workstation. Repeat the [two-guest storage tests](PERFORMANCE.md#two-linux-guests-on-one-zfs-pool) before changing defaults. |
 | [Power](#suspend-and-resume) | Validate wake, device restoration, image protection and interrupted transitions across storage controllers and firmware. |
 | [Radios and audio](#desktop-installation-and-hardware-management) | Complete MLO and HaLow driver work. Validate physical 6 GHz, roaming, Bluetooth bonding, LE Audio and microphone reconnect. |
@@ -191,6 +191,9 @@ These items track the shared platform work.
 - [x] Reproduce NVIDIA duplicate lock and unload diagnostics. Exercise the
   [local 620.85.02 changes](../../../tools/tools/nvidia-witness/README.md)
   through 50 NVIDIA stack reloads with WITNESS enabled in a disposable VM.
+- [x] Build a private pkg revision of the NVIDIA host driver. Verify
+  package replacement, file integrity, stack unload and the old-media
+  qualification failure with WITNESS enabled.
 - [ ] Qualify a packaged host driver on physical hardware. Retain WITNESS
   logs through display startup, sleep, guest crashes and recovery.
 - [x] Synchronize the current source with FreeBSD upstream main. Cross-build
@@ -1159,6 +1162,13 @@ These items track the shared platform work.
   CachyOS GUI windows, independent keyboard and tablet input at two
   resolutions and ordered responses under concurrent input.
   See [two tiled displays](PERFORMANCE.md#two-tiled-displays).
+- [x] Offer keyboard search and quick launch for local VM profiles. Show
+  running displays first and review hardware and jail assignments before
+  launch. Test selection changes and missing matches.
+- [x] Deliver the latest ready frame to each Qt window by notification and
+  measure both viewer handoff and live two-guest responses.
+- [ ] Reduce long guest input stalls under load and measure physical
+  key-to-screen latency in the host and guest on the same hardware.
 - [ ] Exercise CachyOS GPU fences, memory exhaustion, resets and viewer
   recovery under sustained GPU load. Exercise GPU BAR
   write-combining with supported NVIDIA/AMD hardware and compare actual
@@ -1175,7 +1185,10 @@ These items track the shared platform work.
   with two emulated xHCI controllers and adaptive TAP. A repeated run
   recorded a double fault. A separate run with pinned vCPUs recorded an
   out-of-memory kill of systemd-udevd. Four fresh R17 bhyve test overlays
-  passed eight boots without pinning. The cause is still unknown.
+  passed eight boots without pinning. Ten subsequent pinned R17 boots
+  passed. The fourth pinned R18 test boot at 2048 MiB panicked in
+  `__slab_free` during an RCU callback. Increased RAM alone is insufficient.
+  Keep the normal and constrained profiles in the test matrix.
   Verify the fix across repeated boots
   and on a physical FreeBSD host before treating the configuration as stable.
 - [x] Repeat two rounds of queue changes and ICMP exchanges on the CachyOS

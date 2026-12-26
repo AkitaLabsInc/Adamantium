@@ -72,6 +72,7 @@ class ConsoleSession(threading.Thread):
         self._full_refresh = False
         self._message = "Connecting to console…"
         self._latest = None
+        self.frame_ready = None
         self._updates = 0
         self._wire_bytes = 0
         self._width = self._height = 0
@@ -330,9 +331,14 @@ class ConsoleSession(threading.Thread):
                 display = self._display_enabled and not resized
             frame = Frame(self._width, self._height, bytes(self._pixels)) if display else None
             with self._lock:
+                notify = self._display_enabled and frame is not None and self._latest is None
                 if self._display_enabled:
                     self._latest = frame
                 self._updates += 1
+            # A slow consumer only needs one wakeup for the newest image.
+            # It may call snapshot() immediately, so signal outside the lock.
+            if notify and self.frame_ready is not None:
+                self.frame_ready(self)
         self._request(not resized)
 
     def _messages(self):

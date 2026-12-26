@@ -434,6 +434,9 @@ identical when comparing runs.
 
 The USB checks run on both cloud-init guests and the CachyOS desktop.
 
+- The guest gets 2048 MiB by default. Use `--memory-mib 1536` to repeat
+  the original constrained cloud image run. The performance probe checks
+  the sum of all page-size counters against the selected allocation.
 - `--dual-xhci` cycles the second virtual xHCI controller three times per
   boot. The test verifies both PCI and USB device IDs before unbinding the
   spare. The first controller's tablet event path must stay present.
@@ -804,3 +807,18 @@ To run only the VNET regression on a disposable FreeBSD system, leave
 `sh tools/regression/bsdinstall/linuxbox_vnet.sh` as root. It creates a
 temporary bridge and jail, checks the gateway, connectivity and MAC address
 across restarts, and checks that the host end of the epair disappears.
+
+## Viewer handoff
+
+Run `python3 -B tools/regression/bsdinstall/viewer_latency.py` from the
+checkout with PyQt6 installed. The offscreen Qt test publishes a fixed
+1280×720 frame at seeded intervals from a worker, then waits for the
+viewer to consume it. Compare the same hardware, frame count and load.
+These timings exclude bhyve, guest rendering, decoding and monitor refresh.
+Keep the live two-window measurements separate.
+
+For a fresh private NVIDIA installation add `--private-nvidia` to the
+`desktop_profile.py` invocation. The test forces the NVIDIA graphics
+choice inside a disposable guest and checks the pkg revision, integrity
+and module hash before the login test. See the
+[private package instructions](../../tools/nvidia-witness/README.md).

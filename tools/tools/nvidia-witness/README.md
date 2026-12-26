@@ -81,9 +81,47 @@ both graph edges after shutdown of the driver. Preserve `installer.log`.
 A warning, panic, leaked kernel allocation or missing edge fails the run.
 The test directory contains private module copies. Share only reviewed logs.
 
-The local validation used a cross-build against the R11 GENERIC headers.
-The native Ports packaging recipe and physical GPU remain to be qualified.
-Use a spare host with a recovery console and a tested boot environment for
-display, sleep, passthrough and reset tests. Record kernel, package and
-firmware revisions. Recheck after every kernel or driver update, since
-a package upgrade can replace the local module.
+## Private R18 media
+
+On a disposable FreeBSD amd64 builder, use the matching original
+`620.85.02.1600033` package and the module that passed the reload test.
+The packaging helper preserves the original file list, license, package
+origin, scripts and modeset binary. It increments the port revision so
+that pkg tracks the replacement.
+
+```sh
+python3 -B tools/tools/nvidia-witness/package.py base.pkg nvidia.ko private
+```
+
+Keep this package and any media containing it local. Supply its absolute
+path as `DESKTOP_PRIVATE_NVIDIA` to the desktop disc build. The package is
+outside the signed catalogs and only runs during an NVIDIA installation.
+A normal release build never looks for it. The installer checks the base
+module, package version, kernel ABI and private archive before running pkg,
+then verifies the installed files and module. An older disc without the
+private package keeps the warning.
+
+| R18 private build | SHA-256 |
+| --- | --- |
+| Original package | `17d2563ceef66b3bdd149b45bfb748365c0ac6826c57be2ab157976bd0e90ee7` |
+| Replacement package | `4d8ee3fbd969af22e6e547633bbc7f456b65bb82b0267907ec9d2439506d26a0` |
+| Replacement nvidia.ko | `de275d5f59d35ef0fa3b77d58891e0b86ec64790860f5e831654710672e9a9e2` |
+
+Package timestamps and build paths can change these hashes. Test the new
+module extracted from each archive, check the complete package and repeat
+the private installation before promoting a new digest in the staging
+tool, ISO verifier, installer and regression fixtures. Do not rely on a
+matching version string.
+
+R18 used a cross-build against GENERIC with WITNESS enabled. A native
+`pkg create`, replacement installation, `pkg check -s nvidia-kmod` and
+stack unload passed in an isolated VM. The separate lifecycle test
+passed 50 reloads and a final unload. This covers the original lock and
+leak diagnostics. Hardware display, sleep and reset remain unqualified.
+
+For an existing host, keep the working boot environment. Install the
+tested package in an inactive clone with the matching kernel. Use
+`pkg -r /path/to/clone check -s nvidia-kmod` and verify the module digest
+before a trial boot. Keep the previous environment available in the boot
+menu for rollback. Never unload a driver backing a live display. Check the
+module hash again after a package or kernel upgrade.

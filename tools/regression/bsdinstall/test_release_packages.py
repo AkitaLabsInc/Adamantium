@@ -429,6 +429,83 @@ class ReleasePackages(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Desktop archive changed"):
                     verify.verify_packages(media)
 
+    def test_mesa_firmware_fallback_respects_devices_and_overrides(self):
+        desktop = ROOT.parents[1] / "usr.sbin/bsdinstall/desktop"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("10_nvidia.json", "50_mesa.json"):
+                (root / name).touch()
+            config = root / "90-freebsd-desktop-framebuffer.conf"
+            rc = (desktop / "sddm-egl.sh").read_text()
+            rc = rc.replace("/usr/local/etc/X11/xorg.conf.d", tmp)
+            rc = rc.replace("/usr/local/share/glvnd/egl_vendor.d", tmp).replace("/dev/", tmp + "/")
+
+            def select(value="FOO=bar", **env):
+                return subprocess.check_output(
+                    ["sh", "-ec", rc + '\nprintf %s "$sddm_env"'],
+                    env=dict(sddm_env=value, PATH="/bin:/usr/bin", **env), text=True)
+
+            self.assertEqual(select(), "FOO=bar")
+            config.write_text('Driver "scfb"\n')
+            self.assertEqual(select(), "FOO=bar")
+            for driver in ("scfb", "vesa"):
+                config.write_text(f'# Managed by desktop_graphics.\n  Driver "{driver}"\n')
+                self.assertEqual(select(), f"FOO=bar __EGL_VENDOR_LIBRARY_FILENAMES={root}/50_mesa.json")
+            self.assertEqual(select(sddm_env_file="/admin"), "FOO=bar")
+            self.assertEqual(select(__EGL_VENDOR_LIBRARY_DIRS="/other"), "FOO=bar")
+            explicit = "__EGL_VENDOR_LIBRARY_FILENAMES=/admin"
+            self.assertEqual(select(explicit), explicit)
+            (root / "dri").mkdir()
+            for device in (root / "nvidia0", root / "dri/card1"):
+                device.symlink_to("/dev/null")
+                self.assertEqual(select(), "FOO=bar")
+                device.unlink()
+            (root / "10_nvidia.json").unlink()
+            self.assertEqual(select(), "FOO=bar")
+
+    def test_private_nvidia_is_pinned_to_archive_module_and_base(self):
+        setup = (ROOT.parents[1] / "usr.sbin/bsdinstall/desktop/setup.sh").read_text()
+        self.assertEqual(verify.PRIVATE_NVIDIA, stage.PRIVATE_NVIDIA)
+        for digest in (verify.PRIVATE_MODULE, verify.PRIVATE_NVIDIA):
+            self.assertIn(digest, setup)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "METALOG").touch()
+            repo = root / "desktop-ports"
+            repo.mkdir()
+            archive = root / "replacement.pkg"
+            archive.write_bytes(b"local package")
+            base = {"name": "nvidia-kmod", "sha256":
+                    "17d2563ceef66b3bdd149b45bfb748365c0ac6826c57be2ab157976bd0e90ee7"}
+            bundle = {"abi": "FreeBSD:16:amd64", "files": [{}, {}, {}, base]}
+            (repo / "bundle.json").write_text(json.dumps(bundle))
+            original = {"nvidia-kmod": "620.85.02.1600033", "nvidia.ko_sha256":
+                        "ca9fc60f7a144ed83e7c07f0c1fac70d7a6d8475703f0fa63ed32ee9e640d9b2"}
+            replacement = {"nvidia-kmod": "620.85.02.1600033_1", "nvidia.ko_sha256": verify.PRIVATE_MODULE}
+            disc = stage.Disc(root)
+            with self.assertRaisesRegex(ValueError, "Unverified private"):
+                stage.stage_private_nvidia(disc, root, archive)
+            pin = verify.digest(archive)
+            with patch.object(stage, "PRIVATE_NVIDIA", pin):
+                stage.stage_private_nvidia(disc, root, archive)
+            media = root / "usr/freebsd-desktop"
+            with patch.object(verify, "PRIVATE_NVIDIA", pin), \
+                    patch.object(verify, "verify_bundle", return_value=bundle), \
+                    patch.object(verify, "desktop_components", side_effect=[
+                        original.copy(), replacement, original, original, original, original]):
+                count, versions = verify.verify_packages(media)
+                self.assertEqual(count, 2)
+                self.assertEqual(versions["nvidia.ko_sha256"], verify.PRIVATE_MODULE)
+                with self.assertRaisesRegex(ValueError, "Unexpected NVIDIA"):
+                    verify.verify_packages(media)
+                bundle["abi"] = "FreeBSD:15:amd64"
+                with self.assertRaisesRegex(ValueError, "Incompatible base"):
+                    verify.verify_packages(media)
+                bundle["abi"] = "FreeBSD:16:amd64"
+                (media / "private-nvidia.pkg").write_bytes(b"modified")
+                with self.assertRaisesRegex(ValueError, "Unverified private"):
+                    verify.verify_packages(media)
+
     def test_qualification_checks_actual_package_versions_and_module(self):
         components = {"xdg-desktop-portal": "1.22.1_2", "nvidia-kmod": "620.85.02.1600033",
                       "nvidia.ko_sha256": "ca9fc60f7a144ed83e7c07f0c1fac70d7a6d8475703f0fa63ed32ee9e640d9b2"}

@@ -65,11 +65,15 @@ class GuestConsoleTest(unittest.TestCase):
                         str(firmware), "--dual-xhci", "--tablet-serials"]
                 if desktop:
                     argv.append("--cachyos-desktop")
+                else:
+                    argv.extend(["--memory-mib", "1536"])
                 with patch("sys.argv", argv), patch.object(nested_guest, "run") as run, \
                         patch.object(nested_guest, "make_iso"), patch("builtins.print"):
                     guest_console.main()
                 run.assert_called_once()
                 payload, seed = output / "payload", output / "seed"
+                self.assertEqual((payload / "guest-memory").read_text().strip(),
+                                 "2048" if desktop else "1536")
                 for flag in ("dual-xhci", "tablet-serials"):
                     self.assertTrue((payload / flag).is_file())
                     if not desktop:

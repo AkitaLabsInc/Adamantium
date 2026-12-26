@@ -421,8 +421,7 @@ for package in $extra_packages; do
 	in_target /usr/sbin/pkg info -e "$package" >/dev/null || extra_failed=1
 done
 in_target /usr/local/bin/python3 -c 'from PyQt6 import QtWidgets'
-# Historical signed media can still install offline. Identify affected
-# builds without replacing packages or relaxing the repository checks.
+# Historical signed media can still install offline.
 portal_version=$(in_target /usr/sbin/pkg query '%v' xdg-desktop-portal) ||
     fail 'unable to identify the installed desktop portal'
 case "$(in_target /usr/sbin/pkg version -t "$portal_version" 1.22.2)" in
@@ -439,7 +438,30 @@ case " $graphics_packages " in
 	nv_module=/boot/modules/nvidia.ko
 	nv_digest=$(in_target /sbin/sha256 -q "$nv_module") ||
 	    fail "cannot verify the installed NVIDIA module $nv_module"
-	if [ "$nv_digest" = ca9fc60f7a144ed83e7c07f0c1fac70d7a6d8475703f0fa63ed32ee9e640d9b2 ]; then
+	nv_affected=ca9fc60f7a144ed83e7c07f0c1fac70d7a6d8475703f0fa63ed32ee9e640d9b2
+	nv_fixed=de275d5f59d35ef0fa3b77d58891e0b86ec64790860f5e831654710672e9a9e2
+	if [ -n "$repo_work" ] && [ -f "$repo_source/private-nvidia.pkg" ] &&
+	    [ "$nv_digest" != "$nv_fixed" ]; then
+		# Only private media can opt in. Never unload an active driver or
+		# replace an unrelated build, even if it has the same port name.
+		[ "$nv_digest" = "$nv_affected" ] &&
+		    [ "$(in_target /usr/sbin/pkg query '%v' nvidia-kmod)" = 620.85.02.1600033 ] &&
+		    [ "$(sysctl -n kern.osreldate)" = 1600033 ] ||
+		    fail 'private NVIDIA update requires the matching 1600033 kernel and base driver'
+		if [ -z "$target" ] && kldstat -q -n nvidia.ko; then
+			fail 'install the private NVIDIA update offline with the driver inactive'
+		fi
+		install -m 0600 "$repo_source/private-nvidia.pkg" "$repo_work/nvidia-kmod.pkg"
+		nv_archive="${repo_work#"$target"}/nvidia-kmod.pkg"
+		[ "$(in_target /sbin/sha256 -q "$nv_archive")" = \
+		    4d8ee3fbd969af22e6e547633bbc7f456b65bb82b0267907ec9d2439506d26a0 ] ||
+		    fail 'private NVIDIA package checksum failed'
+		in_target /usr/sbin/pkg add -f "$nv_archive" &&
+		    in_target /usr/sbin/pkg check -s nvidia-kmod &&
+		    [ "$(in_target /sbin/sha256 -q "$nv_module")" = "$nv_fixed" ] ||
+		    fail 'private NVIDIA driver installation or integrity check failed'
+		echo 'Installed the private NVIDIA 620.85.02 driver with WITNESS lifecycle fixes.'
+	elif [ "$nv_digest" = "$nv_affected" ]; then
 		echo 'Warning: affected NVIDIA 620.85.02 module. Keep WITNESS enabled and avoid live unload. See tools/tools/nvidia-witness in the updated source tree.' >&2
 	fi
 	;;
@@ -491,6 +513,12 @@ fi
 install -m 0444 "$assets/org.freebsd.desktop.policy" "$localbase/share/polkit-1/actions/org.freebsd.desktop.policy"
 install -m 0555 "$assets/session.sh" "$localbase/libexec/freebsd-desktop/session"
 install -m 0555 "$assets/desktop-graphics.sh" "$localbase/etc/rc.d/desktop_graphics"
+# A standalone rc.conf.d/sddm file belongs to the administrator.
+sddm_rc="$localbase/etc/rc.conf.d/sddm"
+if [ ! -L "$sddm_rc" ] && { [ ! -e "$sddm_rc" ] || [ -d "$sddm_rc" ]; }; then
+	mkdir -p "$sddm_rc"
+	install -m 0444 "$assets/sddm-egl.sh" "$sddm_rc/90-adamantium-egl"
+fi
 for entry in disks bluetooth gaming vmcenter updates communications host-settings adamantium; do
 	install -m 0644 "$assets/$entry.desktop" "$localbase/share/applications/freebsd-$entry.desktop"
 done

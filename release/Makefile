@@ -327,7 +327,8 @@ disc1:
 	ln -fs ../var/run/motd ${.TARGET}/etc/motd
 	echo "./etc/motd type=link uname=root gname=wheel mode=0755 link=../var/run/motd" >> ${.TARGET}/METALOG
 	python3 ${.CURDIR}/tools/stage-desktop-firmware.py \
-	    ${.OBJDIR}/${.TARGET} ${DESKTOP_FIRMWARE_DIR:Q}
+	    ${.OBJDIR}/${.TARGET} ${DESKTOP_FIRMWARE_DIR:Q} \
+	    ${DESKTOP_PRIVATE_NVIDIA:D--private-nvidia ${DESKTOP_PRIVATE_NVIDIA:Q}}
 .endif
 	touch ${.TARGET}
 

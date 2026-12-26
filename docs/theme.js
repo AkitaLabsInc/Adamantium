@@ -45,3 +45,21 @@ document.addEventListener("DOMContentLoaded", () => {
   setSiteTheme(site.dataset.theme === "light" ? "light" : "dark");
   themeToggle.hidden = false;
 });
+
+document.addEventListener("DOMContentLoaded", () => {
+  const preview = document.querySelector(".console-preview");
+  const choices = preview.querySelectorAll(".preview-choices a");
+  const image = preview.querySelector("img");
+  for (const link of choices) {
+    link.addEventListener("click", event => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      for (const choice of choices) choice.removeAttribute("aria-current");
+      link.setAttribute("aria-current", "true");
+      image.src = link.href;
+      image.alt = link.dataset.alt;
+      preview.querySelector("strong").textContent = link.dataset.caption;
+      preview.querySelector("figcaption a").href = link.href;
+    });
+  }
+});

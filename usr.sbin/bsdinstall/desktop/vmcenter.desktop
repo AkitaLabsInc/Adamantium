@@ -6,7 +6,12 @@ Exec=/usr/local/bin/vmcenter --manager
 Icon=adamantium-vm
 Categories=System;Utility;
 Terminal=false
-Actions=Tile;
+Actions=Quick;Tile;
+
+[Desktop Action Quick]
+Name=Quick Launch
+Icon=system-search
+Exec=/usr/local/bin/vmcenter --quick
 
 [Desktop Action Tile]
 Name=Tile Running VMs

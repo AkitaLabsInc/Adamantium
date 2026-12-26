@@ -103,7 +103,22 @@ def stage_desktop(disc, source, abi, *, portal_update=False):
         stage_desktop(disc, source / "portal-update", abi, portal_update=True)
 
 
-def stage(root, packages):
+PRIVATE_NVIDIA = "4d8ee3fbd969af22e6e547633bbc7f456b65bb82b0267907ec9d2439506d26a0"
+
+
+def stage_private_nvidia(disc, packages, archive):
+    # An explicit, local build input. Never search the distribution directory
+    # for a replacement or insert it into a signed package catalogue.
+    bundle = json.loads((packages / "desktop-ports/bundle.json").read_text())
+    base = [e["sha256"] for e in bundle["files"] if e.get("name") == "nvidia-kmod"]
+    if (bundle["abi"] != "FreeBSD:16:amd64" or
+            base != ["17d2563ceef66b3bdd149b45bfb748365c0ac6826c57be2ab157976bd0e90ee7"] or
+            archive.is_symlink() or not archive.is_file() or file_sha256(archive) != PRIVATE_NVIDIA):
+        raise ValueError("Unverified private NVIDIA package or incompatible base")
+    disc.copy(archive, Path("usr/freebsd-desktop/private-nvidia.pkg"), 0o644)
+
+
+def stage(root, packages, private_nvidia=None):
     disc = Disc(root)
     bundle = json.loads((packages / "packages.json").read_text())
     destination = Path("usr/freebsd-firmware")
@@ -152,6 +167,8 @@ def stage(root, packages):
         disc.metadata(Path("etc/ssl/cert.pem"), "link", 0o755,
                       " link=/usr/local/share/certs/ca-root-nss.crt")
     stage_desktop(disc, packages / "desktop-ports", bundle["abi"])
+    if private_nvidia is not None:
+        stage_private_nvidia(disc, packages, private_nvidia)
     disc.finish()
     print(f"Staged {len(manifest)} verified packages and wireless firmware on {root}")
 
@@ -160,8 +177,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("disc_root", type=Path)
     parser.add_argument("package_directory", type=Path)
+    parser.add_argument("--private-nvidia", type=Path,
+                        help="explicitly include the tested local driver on private media only")
     args = parser.parse_args()
-    stage(args.disc_root.resolve(), args.package_directory.resolve())
+    stage(args.disc_root.resolve(), args.package_directory.resolve(), args.private_nvidia)
 
 
 if __name__ == "__main__":
