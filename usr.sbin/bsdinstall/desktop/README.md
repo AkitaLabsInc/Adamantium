@@ -304,6 +304,15 @@ Plasma wallpaper picker. Each includes 1920×1080, 2560×1440,
 3840×2160 and 7680×4320 exports upscaled from the generated artwork.
 Text and the logo render separately at display scale.
 
+In version 1.1 of the Adamantium window theme, the **copper ×** closes a
+window, the **silver dash** minimizes it and the **blue corners** maximize
+it. When the corners point inward, click to restore the previous size.
+Inactive windows keep the symbols in gray. The whole height of each
+button responds to clicks, including the space above and below its outline.
+Apps that draw their own title bars may use different controls.
+
+![Adamantium title bar preview with active, hover, maximized and inactive controls](../../../docs/images/window-controls.png)
+
 ### Workstation controls
 
 R16 creates a top menu bar and a floating app dock on a fresh desktop.

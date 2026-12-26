@@ -3,9 +3,9 @@
     "KPlugin": {
         "Id": "org.adamantium.window",
         "Name": "Adamantium",
-        "Description": "Rounded title bars with compact window controls",
+        "Description": "Rounded title bars with copper, silver and ice blue window controls",
         "Authors": [{"Name": "Adamantium"}],
-        "Version": "1.0",
+        "Version": "1.1",
         "License": "BSD-2-Clause"
     }
 }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause
 import QtQuick
+import QtQuick.Shapes
 import org.kde.kwin.decoration
 
 Decoration {
@@ -9,6 +10,7 @@ Decoration {
     readonly property int hitSize: Math.round(barHeight * 0.64)
     readonly property bool maximized: decoration.client.maximized
     readonly property bool active: decoration.client.active
+    readonly property bool dark: options.titleBarColor.hslLightness < 0.5
     FontMetrics { id: metrics; font: options.titleFont }
     function updateBorders() {
         borders.setBorders(1)
@@ -35,36 +37,49 @@ Decoration {
             visible: !decoration.client.shaded
         }
     }
-    component WindowButton: DecorationButton {
-        id: control
-        property color accent: "transparent"
-        required property string symbol
-        readonly property bool roundButton: accent.a > 0
-        width: frame.hitSize
+    // Keep full-height KWin targets around the smaller, inset keys.
+    component WindowKey: DecorationButton {
+        id: key
+        required property color accent
+        required property string glyph
+        readonly property bool lit: enabled && (frame.active || hovered || pressed)
+        readonly property color ink: lit ? accent : Qt.tint(options.titleBarColor,
+            Qt.alpha(options.fontColor, enabled ? 0.78 : 0.32))
+        width: 2 * Math.round(frame.barHeight * 0.42)
         height: frame.barHeight
+
         Rectangle {
             anchors.centerIn: parent
-            width: Math.round(frame.hitSize * 0.64)
-            height: width
-            radius: width / 2
-            visible: control.roundButton
-            color: !control.enabled ? Qt.alpha(options.fontColor, 0.10)
-                : !frame.active && !control.hovered ? Qt.alpha(options.fontColor, 0.32)
-                : control.pressed ? Qt.darker(control.accent, 1.22) : control.accent
-            border.width: 1
-            border.color: "#20131720"
-            Text {
-                anchors.centerIn: parent
-                text: control.symbol
-                font.pixelSize: parent.width - 2
-                font.weight: Font.Bold
-                color: "#241c1f"
-                opacity: !control.enabled ? 0 : control.hovered || control.pressed ? 1 : 0.47
-                Behavior on opacity { NumberAnimation { duration: 90 } }
+            width: key.width - 6
+            height: 2 * Math.round(key.height * 0.28)
+            radius: Math.round(height * 0.32)
+            color: Qt.alpha(key.ink, key.pressed ? 0.32 : key.hovered ? 0.22 : 0.10)
+            border.color: Qt.alpha(key.ink, key.hovered || key.pressed ? 0.58 : 0.21)
+            Behavior on color { ColorAnimation { duration: 90 } }
+        }
+        // All marks share a 12-unit grid and a consistent stroke at any scale.
+        Shape {
+            anchors.centerIn: parent
+            width: 12
+            height: 12
+            scale: frame.barHeight / 36
+            preferredRendererType: Shape.CurveRenderer
+            ShapePath {
+                strokeWidth: 2
+                strokeColor: key.ink
+                fillColor: "transparent"
+                capStyle: ShapePath.RoundCap
+                joinStyle: ShapePath.RoundJoin
+                PathSvg { path: key.glyph }
             }
         }
+    }
+    component WindowButton: DecorationButton {
+        id: control
+        required property string symbol
+        width: frame.hitSize
+        height: frame.barHeight
         Text {
-            visible: !control.roundButton
             anchors.centerIn: parent
             text: control.symbol
             color: options.fontColor
@@ -74,9 +89,29 @@ Decoration {
     component Buttons: ButtonGroup {
         height: frame.barHeight
         explicitSpacer: frame.hitSize
-        closeButton: Component { WindowButton { buttonType: DecorationOptions.DecorationButtonClose; accent: "#ff756b"; symbol: "×" } }
-        minimizeButton: Component { WindowButton { buttonType: DecorationOptions.DecorationButtonMinimize; accent: "#ffc263"; symbol: "−" } }
-        maximizeButton: Component { WindowButton { buttonType: DecorationOptions.DecorationButtonMaximizeRestore; accent: "#58d5a3"; symbol: frame.maximized ? "↙" : "↗" } }
+        closeButton: Component {
+            WindowKey {
+                buttonType: DecorationOptions.DecorationButtonClose
+                accent: frame.dark ? "#ff9d62" : "#aa3e0b"
+                glyph: "M2.5 2.5L9.5 9.5 M9.5 2.5L2.5 9.5"
+            }
+        }
+        minimizeButton: Component {
+            WindowKey {
+                buttonType: DecorationOptions.DecorationButtonMinimize
+                accent: options.fontColor
+                glyph: "M2 6H10"
+            }
+        }
+        maximizeButton: Component {
+            WindowKey {
+                buttonType: DecorationOptions.DecorationButtonMaximizeRestore
+                accent: frame.dark ? "#89d4ff" : "#005c91"
+                // Corners point inward to restore, outward to maximize.
+                glyph: frame.maximized ? "M8 1V4H11 M1 8H4V11"
+                                       : "M7 1H11V5 M1 7V11H5"
+            }
+        }
         helpButton: Component { WindowButton { buttonType: DecorationOptions.DecorationButtonQuickHelp; symbol: "?" } }
         keepAboveButton: Component { WindowButton { buttonType: DecorationOptions.DecorationButtonKeepAbove; symbol: "↑" } }
         keepBelowButton: Component { WindowButton { buttonType: DecorationOptions.DecorationButtonKeepBelow; symbol: "↓" } }

@@ -117,13 +117,17 @@ class DesktopAppearance(unittest.TestCase):
             plugin = share / folder / ("org.adamantium." + name)
             metadata = json.loads((plugin / "metadata.json").read_text())
             self.assertEqual(metadata["KPlugin"]["Id"], plugin.name)
-            self.assertTrue((plugin / "contents/ui/main.qml").is_file())
+            source = self.desktop / "appearance" / (name.capitalize() + ".qml")
+            self.assertEqual((plugin / "contents/ui/main.qml").read_bytes(), source.read_bytes())
         controls = share / "plasma/plasmoids/org.adamantium.controls/contents/ui"
         for file in ("Level", "Brightness", "Sound", "ControlPanel"):
             self.assertTrue((controls / (file + ".qml")).is_file())
         for file in ("wifi", "focus", "display", "capture"):
             ET.parse(controls / (file + ".svg"))
-        self.assertIn("org.adamantium.window", (self.xdg / "kwinrc").read_text())
+        kwin = (self.xdg / "kwinrc").read_text().splitlines()
+        self.assertIn("theme=org.adamantium.window", kwin)
+        self.assertIn("ButtonsOnLeft=XIA", kwin)
+        self.assertIn("ButtonsOnRight=", kwin)
         self.assertIn("FreeFloating=true", (self.xdg / "krunnerrc").read_text())
         launch = share / "applications/org.adamantium.search.desktop"
         self.assertIn("X-KDE-Shortcuts=Meta+Space", launch.read_text())
