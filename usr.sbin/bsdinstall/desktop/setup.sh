@@ -244,10 +244,34 @@ install_host_tools()
 	fi
 }
 
-# A full workstation ISO carries the original, signed Ports catalogues and
-# the package closure for both desktop profiles. Run pkg inside the target:
-# package scripts and file ownership need the installed users and groups.
-# A temporary copy avoids mounting the ISO back inside the ZFS target.
+# Keep one signed repository active at a time. Package scripts need the
+# target's users and groups. A temporary copy avoids mounting the ISO
+# back inside the ZFS target.
+activate_offline_repo()
+{
+	local source="$1" name="$2"
+	if [ -z "$target" ]; then
+		ln -s "$source" "$repo_work/$name"
+	else
+		echo "Staging the signed $name repository on the installation target..."
+		mkdir "$repo_work/$name"
+		cp -R "$source/All" "$source/meta.conf" "$source/data.pkg" \
+		    "$source/packagesite.pkg" "$repo_work/$name/" ||
+		    fail 'unable to stage offline packages, check the media and available disk space'
+	fi
+	cat > "$repo_work/conf/desktop.conf" <<EOF
+$name: {
+    url: "file://${repo_work#"$target"}/$name",
+    enabled: yes,
+    mirror_type: "none",
+    signature_type: "fingerprints",
+    fingerprints: "/usr/share/keys/pkg"
+}
+EOF
+	in_target /usr/sbin/pkg update -f -r "$name" ||
+	    fail "offline $name repository signature or catalogue verification failed"
+}
+
 repo_source=${BSDINSTALL_DESKTOP_REPOSITORY:-/usr/freebsd-desktop}
 if [ "$repo_source" != online ] && { [ -e "$repo_source" ] ||
     [ -n "${BSDINSTALL_DESKTOP_REPOSITORY:-}" ]; }; then
@@ -268,28 +292,8 @@ if [ "$repo_source" != online ] && { [ -e "$repo_source" ] ||
 	trap 'cleanup_repo || { echo "Unable to remove temporary desktop repository" >&2; exit 1; }' EXIT
 	trap 'exit 1' HUP INT TERM
 	mkdir "$repo_work/conf"
-	if [ -z "$target" ]; then
-		ln -s "$repo_source" "$repo_work/repo"
-	else
-		echo "Staging the signed desktop repository on the installation target..."
-		mkdir "$repo_work/repo"
-		cp -R "$repo_source/All" "$repo_source/meta.conf" \
-		    "$repo_source/data.pkg" "$repo_source/packagesite.pkg" \
-		    "$repo_work/repo/" ||
-		    fail 'unable to stage offline packages, check the media and available disk space'
-	fi
 	repo_config="${repo_work#"$target"}/conf"
-	cat > "$repo_work/conf/desktop.conf" <<EOF
-FreeBSD-desktop: {
-    url: "file://${repo_work#"$target"}/repo",
-    enabled: yes,
-    mirror_type: "none",
-    signature_type: "fingerprints",
-    fingerprints: "/usr/share/keys/pkg"
-}
-EOF
-	in_target /usr/sbin/pkg update -f -r FreeBSD-desktop ||
-	    fail 'offline desktop repository signature or catalogue verification failed'
+	activate_offline_repo "$repo_source" FreeBSD-desktop
 elif ! in_target /usr/sbin/pkg -N >/dev/null 2>&1; then
 	ASSUME_ALWAYS_YES=yes in_target /usr/sbin/pkg bootstrap -y
 fi
@@ -401,6 +405,14 @@ if ! install_packages $required_packages $extra_packages; then
 		install_packages $required_packages "$package" || extra_failed=1
 	done
 fi
+# Some signed snapshots include the fixed portal but lack Plasma and
+# PySide6. Install the full desktop first, then update only the portal
+# from its own signed catalogue. Core never enters this path.
+if [ -n "$repo_work" ] && [ -d "$repo_source/portal-update" ]; then
+	activate_offline_repo "$repo_source/portal-update" FreeBSD-portal
+	install_packages -r FreeBSD-portal xdg-desktop-portal ||
+	    fail 'could not install the signed desktop portal update'
+fi
 for package in $required_packages; do
 	in_target /usr/sbin/pkg info -e "$package" >/dev/null ||
 	    fail "required desktop package $package is missing after installation"
@@ -415,7 +427,12 @@ portal_version=$(in_target /usr/sbin/pkg query '%v' xdg-desktop-portal) ||
     fail 'unable to identify the installed desktop portal'
 case "$(in_target /usr/sbin/pkg version -t "$portal_version" 1.22.2)" in
 '>'|'=') ;;
-*) echo "Warning: xdg-desktop-portal $portal_version may crash on login. Update to 1.22.2 or newer before desktop testing." >&2 ;;
+*)
+	if [ -n "$repo_work" ] && [ -d "$repo_source/portal-update" ]; then
+		fail 'the offline portal update did not install version 1.22.2 or newer'
+	fi
+	echo "Warning: xdg-desktop-portal $portal_version may crash on login. Update to 1.22.2 or newer before desktop testing." >&2
+	;;
 esac
 case " $graphics_packages " in
 *' nvidia-drm-kmod '*)

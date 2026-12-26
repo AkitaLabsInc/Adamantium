@@ -300,6 +300,9 @@ disc1:
 	echo "./boot/loader.conf type=file uname=root gname=wheel mode=0644" >> ${.TARGET}/METALOG
 	echo "./etc/rc.local type=file uname=root gname=wheel mode=0644" >> ${.TARGET}/METALOG
 .if defined(DESKTOP_FIRMWARE_DIR) && !empty(DESKTOP_FIRMWARE_DIR)
+	# The live system cannot create the compatibility link on a read-only ISO.
+	ln -fs ../var/run/motd ${.TARGET}/etc/motd
+	echo "./etc/motd type=link uname=root gname=wheel mode=0755 link=../var/run/motd" >> ${.TARGET}/METALOG
 	python3 ${.CURDIR}/tools/stage-desktop-firmware.py \
 	    ${.OBJDIR}/${.TARGET} ${DESKTOP_FIRMWARE_DIR:Q}
 .endif

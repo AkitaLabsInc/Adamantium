@@ -87,6 +87,12 @@ class GuestCommandError(RuntimeError):
 # Device attach messages on the serial port can split the middle of
 # init's prompt. Either complete half identifies the single-user shell.
 SINGLE_USER_PROMPT = rb"(?:Enter full pathname of shell|or RETURN for /bin/sh:)"
+# Adamantium highlights the seconds remaining. Plain and monochrome
+# loaders send the same text without the terminal colour sequences.
+AUTOBOOT_PROMPT = rb"Autoboot in (?:\x1b\[[0-9;]*m)*[0-9]+(?:\x1b\[[0-9;]*m)* seconds"
+# At 80 columns bsddialog wraps "to begin" onto the next row on
+# Adamantium. Older R11 media still have the FreeBSD welcome banner.
+INSTALLER_WELCOME = rb"Welcome to (?:Adamantium|FreeBSD)! Would you like"
 
 
 def check_console(path):
@@ -186,7 +192,7 @@ class Console:
         self.expect(rb"# ")
 
     def boot(self, install, loader_settings=()):
-        self.expect(rb"Autoboot in [0-9]+ seconds", 120)
+        self.expect(AUTOBOOT_PROMPT, 120)
         self.process.stdin.write(b"3")
         self.expect(rb"OK ")
         for line in ("set console=comconsole", "set bsdinstall.multicons_disable=YES",
@@ -216,7 +222,7 @@ class Console:
             raise RuntimeError("Firmware repeatedly rejected the boot command")
         if install:
             self.send("xterm")
-            self.expect(rb"Welcome to Adamantium! Would you like to")
+            self.expect(INSTALLER_WELCOME)
             self.expect(rb"ive System")
             self.process.stdin.write(b"\t\r")
             self.expect(rb"When finished, type 'exit' to return to the installer.")

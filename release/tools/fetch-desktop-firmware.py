@@ -174,16 +174,41 @@ def package_path(entry):
     return relative
 
 
+def portal_selection(packages, bundle, abi):
+    """Allow a newer portal only when its dependencies are already on the disc."""
+    versions = {r["name"]: r["version"] for r in bundle["files"] if "name" in r}
+    name = "xdg-desktop-portal"
+    if bundle["abi"] != abi or name not in versions:
+        raise ValueError("Expected a complete desktop bundle for the selected ABI")
+    portal = packages.get(name)
+    if not portal:
+        raise ValueError("Repository does not contain xdg-desktop-portal")
+    if portal["abi"] != abi:
+        raise ValueError("Portal package uses a different ABI")
+    version = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:_\d+)?(?:,\d+)?", portal["version"])
+    if not version or tuple(map(int, version.groups())) < (1, 22, 2):
+        raise ValueError("Portal update requires xdg-desktop-portal 1.22.2 or newer")
+    for dep, info in portal.get("deps", {}).items():
+        if versions.get(dep) != info["version"]:
+            raise ValueError(f"Portal update requires a different {dep} package")
+    return {name}
+
+
 def fetch_desktop(args, repository, packages, metadata, profile="workstation"):
-    selected = core_selection(packages) if profile == "core" else desktop_selection(packages)
     root = args.directory / "desktop-ports"
+    if profile == "portal-update":
+        selected = portal_selection(packages, json.loads((root / "bundle.json").read_text()), args.abi)
+        root = root / profile
+    else:
+        selected = core_selection(packages) if profile == "core" else desktop_selection(packages)
     root.mkdir(exist_ok=True)
     # Preserve the original signed catalogues. pkg verifies their signatures
     # against the base system's trusted Ports fingerprints during installation.
     for name in ("meta.conf", "data.pkg"):
         if not args.cached_metadata or not (root / name).is_file():
             download(repository + name, root / name)
-    shutil.copyfile(metadata, root / "packagesite.pkg")
+    if metadata != root / "packagesite.pkg":
+        shutil.copyfile(metadata, root / "packagesite.pkg")
     data = subprocess.check_output(["bsdtar", "-xOf", root / "data.pkg", "data"])
     catalogue = {entry["name"]: entry for entry in json.loads(data)["packages"]}
     for name in selected:
@@ -219,10 +244,15 @@ def fetch(args):
     args.directory.mkdir(parents=True, exist_ok=True)
     repository = f"https://pkg.freebsd.org/{args.abi}/{args.branch}/"
     metadata = args.directory / "packagesite.pkg"
+    if args.portal_update:
+        metadata = args.directory / "desktop-ports/portal-update/packagesite.pkg"
     if not args.cached_metadata:
         download(repository + "packagesite.pkg", metadata)
     contents = subprocess.check_output(["bsdtar", "-xOf", str(metadata), "packagesite.yaml"], text=True)
     packages = {entry["name"]: entry for line in contents.splitlines() if (entry := json.loads(line))}
+    if args.portal_update:
+        fetch_desktop(args, repository, packages, metadata, "portal-update")
+        return
     selected = firmware_selection(packages)
 
     def one(name):
@@ -257,6 +287,8 @@ def main():
                           help="also download the full Plasma and desktop dependency sets")
     profiles.add_argument("--core", action="store_true",
                           help="also download the headless Core dependency set")
+    profiles.add_argument("--portal-update", action="store_true",
+                          help="add a separate signed portal repository to an existing desktop bundle")
     fetch(parser.parse_args())
 
 

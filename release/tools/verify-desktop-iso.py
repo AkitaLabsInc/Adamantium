@@ -15,6 +15,10 @@ import tempfile
 
 ASSETS = "usr/share/bsdinstall/desktop"
 INSTALLER = {"usr/sbin/bsdinstall": "usr.sbin/bsdinstall/bsdinstall"}
+INSTALLER["usr/libexec/bsdinstall/startbsdinstall"] = "usr.sbin/bsdinstall/startbsdinstall"
+INSTALLER["usr/share/bsdconfig/common.subr"] = "usr.sbin/bsdconfig/share/common.subr"
+INSTALLER["boot/lua/adamantium.lua"] = "logos/loader/boot/lua/adamantium.lua"
+INSTALLER["boot/lua/local.lua"] = "logos/loader/boot/lua/local.lua"
 INSTALLER.update({
     "usr/libexec/bsdinstall/" + name: "usr.sbin/bsdinstall/scripts/" + name
     for name in ("auto", "bootconfig", "checksum", "config", "desktop",
@@ -55,8 +59,11 @@ RELEASE_SOURCES = {
     "tools/adamantium/backport-15.2.json",
     "tools/adamantium/backports/0001-vmm-legacy-cpuid.patch",
     "etc/mtree/BSD.usr.dist",
+    "release/Makefile",
     "release/amd64/mkisoimages.sh",
     "release/tools/desktop-usb-image.py",
+    "release/tools/fetch-desktop-firmware.py",
+    "release/tools/stage-desktop-firmware.py",
     "release/tools/verify-desktop-iso.py",
     "sys/dev/acpica/acpi.c",
     "sys/kern/sys_generic.c",
@@ -123,10 +130,10 @@ def verify_manager(data, manager):
     require(MANAGER_FILES <= seen, f"Missing manager files: {sorted(MANAGER_FILES - seen)}")
 
 
-def desktop_components(root, records):
+def desktop_components(root, records, names=("xdg-desktop-portal", "nvidia-kmod")):
     """Identify the actual frontend and kernel module on full install media."""
     components = {}
-    for name in ("xdg-desktop-portal", "nvidia-kmod"):
+    for name in names:
         entries = [entry for entry in records if entry.get("name") == name]
         require(len(entries) == 1, f"Expected one {name} archive")
         entry = entries[0]
@@ -159,7 +166,7 @@ def known_issues(components):
     return problems
 
 
-def verify_packages(root):
+def verify_bundle(root):
     manifest = json.loads((root / "bundle.json").read_text())
     require(manifest["version"] == 1, "Unknown desktop bundle format")
     names = set()
@@ -173,7 +180,24 @@ def verify_packages(root):
         names.add(relative)
     for name in ("meta.conf", "data.pkg", "packagesite.pkg"):
         require(PurePosixPath(name) in names, f"Missing catalogue {name}")
-    return len(names) - 3, desktop_components(root, manifest["files"])
+    return manifest
+
+
+def verify_packages(root):
+    manifest = verify_bundle(root)
+    components = desktop_components(root, manifest["files"])
+    count = len(manifest["files"]) - 3
+    update = root / "portal-update"
+    if update.exists():
+        supplement = verify_bundle(update)
+        require(supplement.get("profile") == "portal-update"
+                and supplement["abi"] == manifest["abi"] and len(supplement["files"]) == 4,
+                "Invalid portal update repository")
+        portal = "xdg-desktop-portal"
+        components["original_portal"] = components[portal]
+        components.update(desktop_components(update, supplement["files"], (portal,)))
+        count += 1
+    return count, components
 
 
 def verify_live(live, key, data, executable=False):
@@ -203,7 +227,7 @@ def verify_distsets(root, source=None, manager=None, full=True, live=None):
                     require(key not in seen, f"Duplicate archive entry: {key}")
                     seen.add(key)
                     if key in INSTALLER:
-                        executable = not key.endswith(".subr")
+                        executable = not key.endswith((".subr", ".lua"))
                         require(member.isfile() and (not executable or member.mode & 0o111),
                                 f"{key} is not an executable installer command or regular library")
                         data = archive.extractfile(member).read()
@@ -276,7 +300,8 @@ def main():
             sections.append("freebsd-desktop")
             live = root / "live"
             extract = ["xorriso", "-osirrox", "on", "-indev", iso]
-            for key in ("usr/sbin/bsdinstall", "usr/libexec/bsdinstall", ASSETS):
+            for key in ("usr/sbin/bsdinstall", "usr/libexec/bsdinstall", ASSETS,
+                        "usr/share/bsdconfig/common.subr", "boot/lua"):
                 (live / key).parent.mkdir(parents=True, exist_ok=True)
                 extract.extend(["-extract", "/" + key, live / key])
             subprocess.run(extract, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

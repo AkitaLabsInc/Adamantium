@@ -150,8 +150,21 @@ module inside its package. It rejects the R11 module and portal releases
 older than 1.22.2. Without that option the JSON still lists known issues,
 allowing inspection of engineering media. A different module digest still
 requires the [module regression](../../../tools/tools/nvidia-witness/README.md#verify-before-deployment).
-Refresh the signed package set as a unit. Editing individual archives
-breaks the signed catalogue.
+Keep each signed package set intact. If a complete, cached workstation
+bundle has an older portal and the current repository lacks a required
+Plasma package, add a separate portal repository before building the ISO.
+
+```sh
+python3 release/tools/fetch-desktop-firmware.py /path/to/firmware \
+    --abi FreeBSD:16:amd64 --branch latest --portal-update
+```
+
+The fetcher checks the ABI and matches the portal's dependency versions
+against the cached desktop bundle. The installer verifies each catalogue
+with the target's Ports fingerprints. Workstation installs the desktop,
+then requests only the portal from the second catalogue and requires
+version 1.22.2 or later. Core skips this step. The ISO verifier reports
+both portal versions when this update is present.
 
 Include the native compiler and linker, amd64 lib32, manual pages and
 tests for full workstation media. Python 3 and libarchive's bsdtar are

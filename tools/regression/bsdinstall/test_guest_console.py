@@ -12,10 +12,21 @@ from unittest.mock import Mock, patch
 
 import guest_console
 import nested_guest
-from workstation_iso import Console, SINGLE_USER_PROMPT, check_console
+from workstation_iso import AUTOBOOT_PROMPT, Console, INSTALLER_WELCOME, SINGLE_USER_PROMPT, check_console
 
 
 class GuestConsoleTest(unittest.TestCase):
+    def test_installer_welcome_wrap(self):
+        self.assertRegex(b"Welcome to Adamantium! Would you like   \x1b[0m\r\n"
+                         b"to begin an installation", INSTALLER_WELCOME)
+        self.assertRegex(b"Welcome to FreeBSD! Would you like to", INSTALLER_WELCOME)
+        self.assertNotRegex(b"Welcome to Adamantium!\r\nConsole type [vt100]:", INSTALLER_WELCOME)
+
+    def test_autoboot_prompt(self):
+        self.assertRegex(b"Autoboot in 10 seconds.", AUTOBOOT_PROMPT)
+        self.assertRegex(b"Autoboot in \x1b[38;5;33m7\x1b[0m\x1b[37m seconds.", AUTOBOOT_PROMPT)
+        self.assertNotRegex(b"Autoboot in \x1b[31m5", AUTOBOOT_PROMPT)
+
     def test_interleaved_shell_prompt(self):
         self.assertRegex(b"Enter full pathncd1 at ahcich2\r\n"
                          b"ame of shell or RETURN for /bin/sh: ", SINGLE_USER_PROMPT)

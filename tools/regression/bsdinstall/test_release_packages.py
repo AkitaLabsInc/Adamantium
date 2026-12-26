@@ -143,6 +143,59 @@ class USBImage(unittest.TestCase):
 
 
 class ReleasePackages(unittest.TestCase):
+    def test_portal_update_matches_existing_desktop(self):
+        abi = "FreeBSD:16:amd64"
+        portal = "xdg-desktop-portal"
+        bundle = {"abi": abi, "files": [{"file": "data.pkg"},
+                  {"name": portal, "version": "1.22.1_2"}, {"name": "glib", "version": "1"}]}
+        packages = {portal: {"abi": abi, "version": "1.22.2",
+                             "deps": {"glib": {"version": "1"}}}}
+        self.assertEqual(fetch.portal_selection(packages, bundle, abi), {portal})
+        with self.assertRaisesRegex(ValueError, "1.22.2"):
+            fetch.portal_selection({portal: dict(packages[portal], version="1.22.1_2")}, bundle, abi)
+        with self.assertRaisesRegex(ValueError, "ABI"):
+            fetch.portal_selection(packages, bundle, "FreeBSD:15:amd64")
+        for dep in ("glib", "missing"):
+            packages[portal]["deps"] = {dep: {"version": "2"}}
+            with self.assertRaisesRegex(ValueError, dep):
+                fetch.portal_selection(packages, bundle, abi)
+
+    def test_separate_portal_catalogue(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            repo, disc = root / "repo", root / "disc"
+            disc.mkdir()
+            (disc / "METALOG").write_text("")
+            portal = "xdg-desktop-portal"
+            for src, profile, version in ((repo, "workstation", "1.22.1_2"),
+                                          (repo / "portal-update", "portal-update", "1.22.2")):
+                (src / "All").mkdir(parents=True)
+                records = []
+                for name in ("meta.conf", "data.pkg", "packagesite.pkg", "All/portal.pkg"):
+                    path = src / name
+                    path.write_text(version)
+                    records.append({"file": name, "sha256": verify.digest(path)})
+                records[-1].update(name=portal, version=version)
+                (src / "bundle.json").write_text(json.dumps({
+                    "version": 1, "profile": profile, "abi": "FreeBSD:16:amd64", "files": records}))
+            staging = stage.Disc(disc)
+            stage.stage_desktop(staging, repo, "FreeBSD:16:amd64")
+            staging.finish()
+            media = disc / "usr/freebsd-desktop"
+            self.assertEqual((media / "data.pkg").read_text(), "1.22.1_2")
+            self.assertEqual((media / "portal-update/data.pkg").read_text(), "1.22.2")
+            self.assertIn("portal-update/All/portal.pkg", (disc / "METALOG").read_text())
+            with patch.object(verify, "desktop_components",
+                              side_effect=[{portal: "1.22.1_2"}, {portal: "1.22.2"}]):
+                count, components = verify.verify_packages(media)
+                self.assertEqual(count, 2)
+                self.assertEqual(components[portal], "1.22.2")
+                self.assertEqual(components["original_portal"], "1.22.1_2")
+            (media / "portal-update/All/portal.pkg").write_bytes(b"damaged")
+            with patch.object(verify, "desktop_components", return_value={portal: "1.22.1_2"}):
+                with self.assertRaisesRegex(ValueError, "Desktop archive changed"):
+                    verify.verify_packages(media)
+
     def test_qualification_checks_actual_package_versions_and_module(self):
         components = {"xdg-desktop-portal": "1.22.1_2", "nvidia-kmod": "620.85.02.1600033",
                       "nvidia.ko_sha256": "ca9fc60f7a144ed83e7c07f0c1fac70d7a6d8475703f0fa63ed32ee9e640d9b2"}

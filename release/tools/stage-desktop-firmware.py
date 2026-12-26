@@ -68,7 +68,7 @@ class Disc:
             log.writelines(self.pending)
 
 
-def stage_desktop(disc, source, abi):
+def stage_desktop(disc, source, abi, *, portal_update=False):
     manifest = source / "bundle.json"
     if not source.exists():
         return
@@ -77,6 +77,12 @@ def stage_desktop(disc, source, abi):
         raise ValueError("Desktop package bundle uses a different ABI or format")
     seen = set()
     root = Path("usr/freebsd-desktop")
+    if portal_update:
+        root /= "portal-update"
+        archives = [r.get("name") for r in bundle["files"] if r["file"].endswith(".pkg")
+                    and r["file"].startswith("All/")]
+        if archives != ["xdg-desktop-portal"] or bundle.get("profile") != "portal-update":
+            raise ValueError("Expected only the desktop portal in the update repository")
     for entry in bundle["files"]:
         name = entry["file"]
         if (name not in ("meta.conf", "data.pkg", "packagesite.pkg") and
@@ -93,6 +99,8 @@ def stage_desktop(disc, source, abi):
         raise ValueError("Desktop package bundle is missing signed catalogue files")
     disc.copy(manifest, root / "bundle.json", 0o644)
     print(f"Staged {len(seen) - 3} desktop package archives on {disc.root}")
+    if not portal_update:
+        stage_desktop(disc, source / "portal-update", abi, portal_update=True)
 
 
 def stage(root, packages):
