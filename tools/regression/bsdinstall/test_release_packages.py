@@ -33,6 +33,61 @@ verify = module("verify_desktop", "verify-desktop-iso.py")
 usb = module("desktop_usb", "desktop-usb-image.py")
 
 
+class DesktopAppearance(unittest.TestCase):
+    desktop = ROOT.parents[1] / "usr.sbin/bsdinstall/desktop"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.target = Path(tmp.name) / "installed system"
+        self.local = self.target / "usr/local"
+        self.xdg = self.local / "etc/xdg"
+        self.sddm = self.local / "etc/sddm.conf.d/90-desktop.conf"
+
+    def install(self):
+        subprocess.run(["sh", self.desktop / "appearance/install.sh", self.target], check=True)
+
+    def test_theme_assets_and_identity(self):
+        self.install()
+        share = self.local / "share"
+        for scene in ("Veil", "Tide", "Eclipse"):
+            package = share / "wallpapers" / ("Adamantium" + scene)
+            plugin = json.loads((package / "metadata.json").read_text())["KPlugin"]
+            self.assertEqual(plugin["Id"], package.name)
+            for size in ("2560x1440", "3840x2160", "7680x4320"):
+                image = package / "contents/images" / (size + ".jpg")
+                self.assertEqual(verify.digest(image), verify.digest(
+                    self.desktop / "appearance" / f"Adamantium{scene}-{size}.jpg"))
+        theme = share / "plasma/look-and-feel/org.adamantium.desktop/contents"
+        self.assertTrue((theme / "previews/fullscreenpreview.jpg").is_file())
+        self.assertIn("Image=AdamantiumVeil", (theme / "defaults").read_text())
+        self.assertTrue((theme / "splash/Splash.qml").is_file())
+        login = share / "sddm/themes/adamantium"
+        self.assertTrue((login / "preview.jpg").is_file())
+        self.assertIn("QtVersion=6", (login / "metadata.desktop").read_text())
+        self.assertIn("Current=adamantium", self.sddm.read_text())
+        self.assertIn("AdamantiumEclipse", (self.xdg / "kscreenlockerrc").read_text())
+        self.assertIn("ColorScheme=Adamantium", (self.xdg / "kdeglobals").read_text())
+        self.assertIn("Name=Adamantium", (share / "adamantium/xdg/kcm-about-distrorc").read_text())
+
+    def test_install_preserves_local_choices_and_package_files(self):
+        self.xdg.mkdir(parents=True)
+        vendor = self.xdg / "kcm-about-distrorc"
+        vendor.write_text("Vendor defaults\n")
+        self.install()
+        lock = self.xdg / "kscreenlockerrc"
+        lock.unlink()
+        lock.symlink_to("local-lock-config")
+        for path in (self.sddm, self.xdg / "kdeglobals"):
+            path.write_text("Custom defaults\n")
+        self.install()
+        self.assertTrue(lock.is_symlink())
+        self.assertFalse(lock.exists())
+        self.assertEqual(vendor.read_text(), "Vendor defaults\n")
+        for path in (self.sddm, self.xdg / "kdeglobals"):
+            self.assertEqual(path.read_text(), "Custom defaults\n")
+
+
 class USBImage(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -238,17 +293,22 @@ class ReleasePackages(unittest.TestCase):
             self.assertIn("usr/src/" + source, verify.EXPECTED["src.txz"])
 
     def test_both_manager_targets_are_required(self):
-        def archive(paths, makefile=b"install-core: helpers\ninstall-ui:\n"):
+        def archive(paths, makefile=b"install-core: helpers\ninstall-ui:\n", headers=None):
             stream = io.BytesIO()
             with tarfile.open(fileobj=stream, mode="w:gz") as bundle:
                 for name in paths:
                     content = makefile if name == "Makefile" else b"test"
                     info = tarfile.TarInfo(name)
+                    info.pax_headers = headers or {}
                     info.size = len(content)
                     bundle.addfile(info, io.BytesIO(content))
             return stream.getvalue()
 
         verify.verify_manager(archive(verify.MANAGER_FILES), None)
+        for prefix in ("LIBARCHIVE", "SCHILY"):
+            with self.assertRaisesRegex(ValueError, "host extended attributes"):
+                verify.verify_manager(archive(
+                    verify.MANAGER_FILES, headers={prefix + ".xattr.$LXMOD": "1"}), None)
         with self.assertRaisesRegex(ValueError, "install-core"):
             verify.verify_manager(archive(verify.MANAGER_FILES, b"install-ui:\n"), None)
         with self.assertRaisesRegex(ValueError, "Missing manager files"):

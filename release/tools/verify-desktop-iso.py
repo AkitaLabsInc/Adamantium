@@ -19,6 +19,7 @@ INSTALLER["usr/libexec/bsdinstall/startbsdinstall"] = "usr.sbin/bsdinstall/start
 INSTALLER["usr/share/bsdconfig/common.subr"] = "usr.sbin/bsdconfig/share/common.subr"
 INSTALLER["boot/lua/adamantium.lua"] = "logos/loader/boot/lua/adamantium.lua"
 INSTALLER["boot/lua/local.lua"] = "logos/loader/boot/lua/local.lua"
+INSTALLER["etc/rc.d/os-release"] = "libexec/rc/rc.d/os-release"
 INSTALLER.update({
     "usr/libexec/bsdinstall/" + name: "usr.sbin/bsdinstall/scripts/" + name
     for name in ("auto", "bootconfig", "checksum", "config", "desktop",
@@ -32,7 +33,16 @@ DESKTOP_FILES = ("setup.sh", "desktop-packages", "plasma-select.sh",
                  "vmagent.py", "vmsleep.py", "monitor.py", "hoststate.py", "wifi-profiles.sh",
                  "desktop-sleep.sh", "desktop-pressure.sh", "sudo-wheel.conf",
                  "install-plasma-x11.sh", "plasma-x11.sh", "plasma-agent-stop.sh",
-                 "README.md", "PERFORMANCE.md", "TODO.md")
+                 "README.md", "PERFORMANCE.md", "TODO.md",
+                 "session.sh", "sddm.conf", "kdeglobals", "org.freebsd.desktop.policy",
+                 "disks.py", "vmcenter.py", "updates.desktop",
+                 *("appearance/" + file for file in (
+                     "install.sh", "adamantium.svg", "adamantium-env.sh", "Adamantium.colors",
+                     "adamantium-launcher.js", "defaults", "metadata.json", "metadata.desktop", "theme.conf", "Main.qml",
+                     "Splash.qml", "kcm-about-distrorc", "kscreenlockerrc")),
+                 *(f"appearance/Adamantium{scene}-{size}.jpg"
+                   for scene in ("Veil", "Tide", "Eclipse")
+                   for size in ("2560x1440", "3840x2160", "7680x4320")))
 HOST_TOOLS = {"usr/share/examples/bhyve/" + name: "share/examples/bhyve/" + name
               for name in ("vmaccept.py", "acceptance.json", "vmprofile.sh", "vmbench.py", "vmwake.c", "vmcache.py")}
 MANAGER_FILES = {"Makefile", "vm", "vm.8", "lib/vm-native", "lib/vm-perf", "rc.d/vm", "rc.d/vm_network",
@@ -117,6 +127,9 @@ def verify_manager(data, manager):
         for item in bundle:
             path = PurePosixPath(item.name)
             require(not path.is_absolute() and ".." not in path.parts, "Invalid manager path")
+            require(not any(key.startswith(("LIBARCHIVE.xattr.", "SCHILY.xattr."))
+                            for key in item.pax_headers),
+                    f"Manager archive includes host extended attributes: {path}")
             if item.isdir():
                 continue
             require(item.isfile() and str(path) not in seen, f"Invalid manager file: {path}")
@@ -255,7 +268,7 @@ def verify_distsets(root, source=None, manager=None, full=True, live=None):
                                     (source / relative).read_bytes(),
                                     f"Release source mismatch: {relative}")
                 if name == "base.txz" and key.startswith(ASSETS + "/") and member.isfile():
-                    filename = Path(key).name
+                    filename = key.removeprefix(ASSETS + "/")
                     data = archive.extractfile(member).read()
                     if live:
                         verify_live(live, key, data)
@@ -301,7 +314,7 @@ def main():
             live = root / "live"
             extract = ["xorriso", "-osirrox", "on", "-indev", iso]
             for key in ("usr/sbin/bsdinstall", "usr/libexec/bsdinstall", ASSETS,
-                        "usr/share/bsdconfig/common.subr", "boot/lua"):
+                        "usr/share/bsdconfig/common.subr", "boot/lua", "etc/rc.d/os-release"):
                 (live / key).parent.mkdir(parents=True, exist_ok=True)
                 extract.extend(["-extract", "/" + key, live / key])
             subprocess.run(extract, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

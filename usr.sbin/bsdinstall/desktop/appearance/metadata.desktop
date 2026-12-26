@@ -1,0 +1,13 @@
+[SddmGreeterTheme]
+Name=Adamantium
+Description=Adamantium Eclipse
+Author=Adamantium
+License=BSD-2-Clause
+Type=sddm-theme
+Version=1.0
+Website=https://akitalabsinc.github.io/Adamantium/
+Screenshot=preview.jpg
+MainScript=Main.qml
+ConfigFile=theme.conf
+Theme-Id=adamantium
+QtVersion=6

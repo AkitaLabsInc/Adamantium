@@ -233,6 +233,8 @@
         ..
         bsdinstall
             desktop
+                appearance
+                ..
             ..
         ..
         calendar

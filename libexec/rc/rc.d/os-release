@@ -37,6 +37,7 @@ osrelease_start()
 		VERSION_ID="$_version_id"
 		ID=freebsd
 		ID_LIKE=freebsd
+		LOGO=adamantium
 		ANSI_COLOR="0;31"
 		PRETTY_NAME="Adamantium $_version"
 		CPE_NAME="cpe:/o:freebsd:freebsd:$_version_id"

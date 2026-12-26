@@ -276,7 +276,7 @@ for wheel members. Desktop account creation in the installer suggests the
 wheel, video, audio and dialer groups. The native OSS sound devices require
 membership in the audio group. For an existing account, an administrator can add
 only the appropriate membership using `pw groupmod`. Plasma, SDDM, the
-Breeze Dark default, Xwayland, PipeWire, WirePlumber, the OSS audio backend,
+Adamantium dark theme, Xwayland, PipeWire, WirePlumber, the OSS audio backend,
 Vulkan tools, Wi-Fi manager, VM Center, Moonlight on amd64, the Rocky Linux userland and the included desktop
 utilities are installed through pkg. Current Plasma is selected automatically
 for hosts with an available or configured DRM driver. New installations using
@@ -290,9 +290,27 @@ driver when DRM and NVIDIA device nodes are absent and no administrator
 graphics configuration exists. It removes its own unmodified fallback
 when a graphics driver becomes available.
 An existing current Plasma installation without DRM can select LTS explicitly.
-SDDM is enabled for the next boot with Breeze and a valid installed session.
+New Workstation installations use the Adamantium SDDM theme and a valid installed session.
 An explicit session selection updates SDDM's remembered session while keeping
 the remembered user. The login remains password-authenticated.
+
+### Appearance
+
+The Adamantium global theme uses the Breeze widgets, a graphite palette
+with copper highlights and a scalable launcher mark. **Veil** is the
+default desktop. **Eclipse** frames the sign-in form, splash and lock
+screen. **Tide** is a blue-hour landscape. All three appear in the
+Plasma wallpaper picker. Each includes 2560×1440, 3840×2160 and
+7680×4320 exports from the generated artwork. The larger images are
+upscaled. Text and the logo render separately at display scale.
+
+The installer leaves existing local KDE, lock-screen and SDDM preferences
+in place. Choose **Adamantium** under **System Settings → Colors & Themes →
+Global Theme** to reapply its defaults. Use **About this System** to see the
+distribution name and kernel version. The kernel and package ABI continue
+to identify as FreeBSD. Core installs no graphical theme.
+
+### Session selection
 
 ```sh
 BSDINSTALL_PLASMA_FLAVOR=lts BSDINSTALL_PLASMA_SESSION=x11 bsdinstall desktop --installed

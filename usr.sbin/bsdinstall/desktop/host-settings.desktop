@@ -1,11 +1,11 @@
 [Desktop Entry]
 Type=Application
 Name=Adamantium Workstation Settings
-Comment=FreeBSD hardware, virtual machines, recovery and power management
+Comment=Adamantium hardware, virtual machines, recovery and power management
 Exec=/usr/local/bin/desktop-settings
-Icon=preferences-system
+Icon=adamantium
 Categories=Settings;HardwareSettings;
-Keywords=FreeBSD;Wi-Fi;Bluetooth;Audio;Power;Hibernate;Virtual Machines;
+Keywords=Adamantium;Wi-Fi;Bluetooth;Audio;Power;Hibernate;Virtual Machines;
 Terminal=false
 StartupNotify=true
 Actions=Network;Sound;Power;

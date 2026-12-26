@@ -1,5 +1,6 @@
-[General]
-ColorScheme=BreezeDark
-
 [KDE]
-LookAndFeelPackage=org.kde.breezedark.desktop
+LookAndFeelPackage=org.adamantium.desktop
+contrast=4
+
+[Icons]
+Theme=breeze-dark

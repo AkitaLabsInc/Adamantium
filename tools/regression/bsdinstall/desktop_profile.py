@@ -54,8 +54,20 @@ timeout 3 wpctl status
 timeout 3 pactl info | grep 'Server Name: .*PipeWire'
 oss_ready
 python3 -I -c 'from PyQt6 import QtWidgets; from PySide6 import QtDBus'
-kreadconfig6 --group General --key ColorScheme | grep -x BreezeDark
-expected=$(kreadconfig6 --file /usr/local/share/color-schemes/BreezeDark.colors \
+scheme=BreezeDark
+if [ -d /usr/share/bsdinstall/desktop/appearance ]; then
+    scheme=Adamantium
+    kreadconfig6 --file kcm-about-distrorc --group General --key Name | grep -x Adamantium
+    kreadconfig6 --group KDE --key LookAndFeelPackage | grep -Fx org.adamantium.desktop
+    test -s /usr/local/share/sddm/themes/adamantium/Main.qml
+    for scene in Veil Eclipse Tide; do
+        for size in 2560x1440 3840x2160 7680x4320; do
+            test -s /usr/local/share/wallpapers/Adamantium$scene/contents/images/$size.jpg
+        done
+    done
+fi
+kreadconfig6 --group General --key ColorScheme | grep -Fx "$scheme"
+expected=$(kreadconfig6 --file /usr/local/share/color-schemes/$scheme.colors \
     --group Colors:Window --key BackgroundNormal)
 test -n "$expected"
 test "$(kreadconfig6 --group Colors:Window --key BackgroundNormal)" = "$expected"

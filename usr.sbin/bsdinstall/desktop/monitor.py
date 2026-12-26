@@ -111,7 +111,7 @@ def switch(device, profile, action):
 
 def main(args):
     if os.geteuid() or os.uname().sysname != "FreeBSD":
-        raise ValueError("Requires root on FreeBSD")
+        raise ValueError("Requires root on the Adamantium host")
     if len(args) != 2:
         raise ValueError("Use monitor identify iicN or monitor VM status|host|guest")
     name, action = args

@@ -14,7 +14,7 @@ UPDATE_DEPENDFILE= no
 
 FILESDIR=	${SHAREDIR}/bsdinstall
 FILES=		FreeBSD-base.conf
-FILESGROUPS=	FILES DESKTOP
+FILESGROUPS=	FILES DESKTOP APPEARANCE
 DESKTOPDIR=	${SHAREDIR}/bsdinstall/desktop
 DESKTOP=	desktop/setup.sh \
 		desktop/desktop-packages \
@@ -61,7 +61,6 @@ DESKTOP=	desktop/setup.sh \
 		desktop/wifi-loader.conf \
 		desktop/pulse.conf \
 		desktop/sddm.conf \
-		desktop/login-background.png \
 		desktop/kdeglobals \
 		desktop/gtk-settings.ini \
 		desktop/session.desktop \
@@ -75,6 +74,30 @@ DESKTOP=	desktop/setup.sh \
 		desktop/PERFORMANCE.md \
 		desktop/TODO.md
 
+APPEARANCEDIR=	${DESKTOPDIR}/appearance
+APPEARANCE=	desktop/appearance/Adamantium.colors \
+		desktop/appearance/AdamantiumEclipse-2560x1440.jpg \
+		desktop/appearance/AdamantiumEclipse-3840x2160.jpg \
+		desktop/appearance/AdamantiumEclipse-7680x4320.jpg \
+		desktop/appearance/AdamantiumTide-2560x1440.jpg \
+		desktop/appearance/AdamantiumTide-3840x2160.jpg \
+		desktop/appearance/AdamantiumTide-7680x4320.jpg \
+		desktop/appearance/AdamantiumVeil-2560x1440.jpg \
+		desktop/appearance/AdamantiumVeil-3840x2160.jpg \
+		desktop/appearance/AdamantiumVeil-7680x4320.jpg \
+		desktop/appearance/Main.qml \
+		desktop/appearance/Splash.qml \
+		desktop/appearance/adamantium-launcher.js \
+		desktop/appearance/adamantium-env.sh \
+		desktop/appearance/adamantium.svg \
+		desktop/appearance/defaults \
+		desktop/appearance/install.sh \
+		desktop/appearance/kcm-about-distrorc \
+		desktop/appearance/kscreenlockerrc \
+		desktop/appearance/metadata.desktop \
+		desktop/appearance/metadata.json \
+		desktop/appearance/theme.conf
+
 # A workstation build can bundle its companion manager from the adjacent
 # source checkout. A source-only FreeBSD build remains self-contained.
 VM_BHYVE_SRCDIR?=	${SRCTOP:H}/vm-bhyve
@@ -83,7 +106,8 @@ DESKTOP+=	vm-bhyve-source.tar.gz
 CLEANFILES+=	vm-bhyve-source.tar.gz vm-bhyve-source.tar.gz.tmp
 
 vm-bhyve-source.tar.gz: .PHONY
-	tar -C "${VM_BHYVE_SRCDIR}" --exclude=__pycache__ --exclude='*.pyc' \
+	# Host filesystem attributes can prevent extraction on the target.
+	tar --no-xattrs -C "${VM_BHYVE_SRCDIR}" --exclude=__pycache__ --exclude='*.pyc' \
 	    -czf ${.TARGET}.tmp Makefile vm vm.8 lib os sample-templates rc.d src ui
 	mv ${.TARGET}.tmp ${.TARGET}
 .endif

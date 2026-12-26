@@ -99,7 +99,7 @@ audio)
 	;;
 audio-devices)
 	[ "$#" -eq 1 ] || usage
-	[ -r /dev/sndstat ] || fail 'the FreeBSD sound device is unavailable'
+	[ -r /dev/sndstat ] || fail 'the host sound device is unavailable'
 	devices=$(cat /dev/sndstat)
 	printf '%s\n' "$devices"
 	sysctl -i hw.snd.default_unit hw.snd.latency hw.snd.latency_profile

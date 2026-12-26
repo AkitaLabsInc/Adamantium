@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="640" viewBox="0 0 640 640" role="img" aria-label="Adamantium">
+  <title>Adamantium</title>
+  <defs>
+    <linearGradient id="metal" x2="0.26" y2="1">
+      <stop stop-color="#fafbfd"/>
+      <stop offset="1" stop-color="#9aaabc"/>
+    </linearGradient>
+    <linearGradient id="ember" x2="0.2" y2="1">
+      <stop stop-color="#ffaf7a"/>
+      <stop offset="1" stop-color="#ff541c"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(36 104)">
+    <path fill="url(#metal)" stroke="#586473" stroke-width="2" d="M0 432 229.5 0H338.5L568 432H476L284 70 92 432Z"/>
+    <path fill="url(#ember)" d="M238.34 196H329.66L376.07 283H191.93Z M169.66 325H398.34L455 432H113Z"/>
+  </g>
+</svg>

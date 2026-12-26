@@ -17,7 +17,7 @@ case "${XDG_CURRENT_DESKTOP:-}" in
 		if [ ! -r "$config/kdeglobals" ] ||
 		    ! grep -Eq '^(ColorScheme|LookAndFeelPackage)=' "$config/kdeglobals"; then
 			mkdir -p "$config/kdedefaults" &&
-			    plasma-apply-lookandfeel -a org.kde.breezedark.desktop >> "$state/session.log" 2>&1 &&
+			    plasma-apply-lookandfeel -a org.adamantium.desktop >> "$state/session.log" 2>&1 &&
 			    touch "$state/theme-initialized"
 		else
 			touch "$state/theme-initialized"

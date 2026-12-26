@@ -458,7 +458,7 @@ def stream_args(host, app, resolution, fps, bitrate, codec, decoder, hdr, overla
 class VMCenter(QMainWindow):
     def __init__(self, initial=None, discovery=discover_guests, start=False, view_vm=None):
         super().__init__()
-        self.setWindowTitle("FreeBSD Virtual Machines")
+        self.setWindowTitle("Adamantium Virtual Machines")
         self.setMinimumSize(900, 580)
         self.resize(1260, 820)
         self.discovery = discovery
@@ -521,7 +521,7 @@ class VMCenter(QMainWindow):
         title = label("Virtual Machines", "title")
         header.addWidget(title)
         header.addStretch()
-        self.metrics = label("FreeBSD host", "muted")
+        self.metrics = label("Adamantium host", "muted")
         header.addWidget(self.metrics)
         header.addWidget(button("Refresh", self.refresh, "view-refresh"))
         outer.addWidget(self.header)
@@ -762,7 +762,8 @@ class VMCenter(QMainWindow):
                 item.setText(desc)
                 item.setData(Qt.ItemDataRole.UserRole, guest.key)
                 item.setIcon(QIcon.fromTheme("computer" if guest.present else "computer-laptop"))
-                item.setForeground(QColor("#e7eff8" if guest.present else "#b2c0ce"))
+                item.setForeground(self.palette().brush(
+                    QPalette.ColorRole.Text if guest.present else QPalette.ColorRole.PlaceholderText))
             if changed:
                 self.guest_list.addItem(item)
             if guest.key == old_selection or (self.initial and self.initial in (guest.profile, guest.vm)):
@@ -879,7 +880,7 @@ class VMCenter(QMainWindow):
         if not self.stream_status.text():
             self.stream_status.setText(
                 "Sunshine must be running in the guest desktop session."
-                if moonlight else "Install the FreeBSD moonlight-qt package to enable GPU streaming.")
+                if moonlight else "Install the moonlight-qt package to enable GPU streaming.")
         console = bool(guest and guest.settings.get(
             "shared_view" if self.shared_mode else "console") == "managed")
         self.connect_button.setEnabled(console)
@@ -1336,7 +1337,7 @@ class VMCenter(QMainWindow):
                 self.last_cpu = cpu
             self.metrics.setText("   ·   ".join(items))
         except (ValueError, KeyError):
-            self.metrics.setText("FreeBSD host")
+            self.metrics.setText("Adamantium host")
 
     def jail_selection(self):
         item = self.jail_list.currentItem()
@@ -1441,44 +1442,27 @@ class VMCenter(QMainWindow):
 
 
 def apply_theme(app):
-    app.setStyle("Fusion")
-    palette = QPalette()
-    for role, color in (
-        (QPalette.ColorRole.Window, "#141b24"), (QPalette.ColorRole.WindowText, "#e7eff8"),
-        (QPalette.ColorRole.Base, "#111720"), (QPalette.ColorRole.AlternateBase, "#1c2733"),
-        (QPalette.ColorRole.Text, "#e7eff8"), (QPalette.ColorRole.Button, "#253242"),
-        (QPalette.ColorRole.ButtonText, "#e7eff8"), (QPalette.ColorRole.Highlight, "#337b8c"),
-        (QPalette.ColorRole.HighlightedText, "#ffffff"),
-        (QPalette.ColorRole.PlaceholderText, "#8798aa"), (QPalette.ColorRole.Link, "#68d7cf"),
-    ):
-        palette.setColor(role, QColor(color))
-    for role in (QPalette.ColorRole.Text, QPalette.ColorRole.ButtonText,
-                 QPalette.ColorRole.WindowText):
-        palette.setColor(QPalette.ColorGroup.Disabled, role, QColor("#718092"))
-    app.setPalette(palette)
+    # Follow the active Plasma scheme, including high-contrast palettes.
     app.setStyleSheet("""
-        QFrame#sidebar { background: #1a2430; border: 1px solid #2c3947; border-radius: 9px; }
-        QLabel[role="title"] { font-size: 23px; font-weight: 700; color: #f0f5fa; }
-        QLabel[role="guestTitle"] { font-size: 22px; font-weight: 700; color: #f0f5fa; }
-        QLabel[role="section"] { font-size: 15px; font-weight: 600; color: #d8e6f2; }
-        QLabel[role="muted"] { color: #a7b9c9; }
-        QLabel[role="status"] { padding: 5px 12px; background: #293747; border-radius: 10px; color: #c1cfde; }
-        QLabel[role="status"][running="true"] { background: #18443f; color: #9de6d2; }
-        QPushButton { padding: 7px 12px; border-radius: 5px; border: 1px solid #394b5e; background: #253242; }
-        QPushButton:hover { background: #30445a; border-color: #6a8ca5; }
-        QPushButton:disabled { background: #1c2732; color: #718092; border-color: #293746; }
-        QPushButton[primary="true"]:enabled { background: #286c75; border-color: #3f9aa1; color: #f0fbfb; font-weight: 600; }
-        QPushButton[primary="true"]:hover { background: #33848c; }
-        QListWidget { border: none; background: transparent; outline: 0; }
-        QListWidget::item { padding: 10px 9px; margin: 2px 0; border-radius: 5px; }
-        QListWidget::item:selected { background: #2b5967; color: #f0fbfb; }
-        QListWidget::item:hover:!selected { background: #253544; }
-        QTabWidget::pane { border: 1px solid #344353; border-radius: 6px; background: #19232e; }
-        QTabBar::tab { padding: 10px 21px; color: #a7b9c9; background: #141b24; }
-        QTabBar::tab:selected { color: #f2fafc; background: #253747; border-bottom: 2px solid #68d7cf; }
-        QLineEdit, QComboBox, QSpinBox, QPlainTextEdit {
-            border: 1px solid #3a4b5d; border-radius: 4px; padding: 6px; background: #111922;
+        QFrame#sidebar { background: palette(alternate-base); border-radius: 10px; }
+        QLabel[role="title"], QLabel[role="guestTitle"] { font-size: 16pt; font-weight: 600; }
+        QLabel[role="section"] { font-size: 11pt; font-weight: 600; }
+        QLabel[role="status"] { padding: 5px 12px; background: palette(button); border-radius: 10px; }
+        QLabel[role="status"][running="true"] { color: palette(link); }
+        QPushButton { padding: 7px 12px; }
+        QPushButton[primary="true"]:enabled {
+            color: palette(highlighted-text); background: palette(highlight);
+            border-radius: 6px; font-weight: 600; border: 1px solid palette(highlight);
         }
+        QPushButton[primary="true"]:hover, QPushButton[primary="true"]:focus {
+            border-color: palette(highlighted-text);
+        }
+        QListWidget { border: none; background: transparent; }
+        QListWidget::item { padding: 10px 9px; margin: 2px 0; border-radius: 6px; }
+        QListWidget::item:selected { background: palette(highlight); color: palette(highlighted-text); }
+        QListWidget::item:hover:!selected { background: palette(button); }
+        QTabBar::tab { padding: 10px 18px; }
+        QTabBar::tab:selected { border-bottom: 2px solid palette(link); }
         QSplitter::handle { background: transparent; width: 8px; }
     """)
 
@@ -1504,7 +1488,7 @@ def main():
             or (args.view and (not valid_name(args.view) or args.profile or args.start))):
         parser.error("provide a valid VM profile name")
     app = QApplication([sys.argv[0]])
-    app.setApplicationName("FreeBSD Virtual Machines")
+    app.setApplicationName("Adamantium Virtual Machines")
     app.setWindowIcon(QIcon.fromTheme("computer"))
     apply_theme(app)
     window = VMCenter(args.profile, start=args.start, view_vm=args.view)

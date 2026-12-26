@@ -154,9 +154,11 @@ class Workstation(QMainWindow):
     def __init__(self, page="system", initial_refresh=True):
         super().__init__()
         self.setWindowTitle("Adamantium Workstation Settings")
-        self.setWindowIcon(QIcon.fromTheme("preferences-system"))
+        mark = QIcon("/usr/local/share/icons/hicolor/scalable/apps/adamantium.svg")
+        self.setWindowIcon(mark if not mark.isNull() else QIcon.fromTheme("preferences-system"))
         self.setMinimumSize(640, 480)
         self.resize(820, 650)
+        # Retain the existing preference namespace across upgrades.
         self.settings = QSettings("FreeBSD", "Workstation")
         geometry = self.settings.value("geometry")
         if geometry:
@@ -182,13 +184,17 @@ class Workstation(QMainWindow):
         layout = QVBoxLayout(root)
         layout.setContentsMargins(18, 14, 18, 12)
         header = QHBoxLayout()
+        if not mark.isNull():
+            icon = QLabel()
+            icon.setPixmap(mark.pixmap(36, 36))
+            header.addWidget(icon)
         title = label("Adamantium Workstation")
+        title.setWordWrap(False)
         font = title.font()
         font.setBold(True)
         font.setPointSize(font.pointSize() + 6)
         title.setFont(font)
-        header.addWidget(title)
-        header.addStretch()
+        header.addWidget(title, 1)
         header.addWidget(self.button("Refresh", self.refresh, "view-refresh"))
         layout.addLayout(header)
         self.tabs = QTabWidget()
@@ -258,12 +264,13 @@ class Workstation(QMainWindow):
         form.addRow(row)
 
     def system_page(self, body):
-        form = self.group(body, "FreeBSD host")
-        self.data(form, "Operating system", "release")
+        form = self.group(body, "System information")
+        self.data(form, "Kernel release", "release")
         self.data(form, "Processor", "cpu")
         self.data(form, "Logical CPUs", "cpus")
         self.data(form, "Graphics virtualization", "graphics")
         self.actions(form,
+                     self.button("About This System", lambda: self.launch("systemsettings", "kcm_about-distro"), "help-about"),
                      self.button("System Settings", lambda: self.launch("systemsettings"), "preferences-system"),
                      self.button("System Monitor", lambda: self.launch("plasma-systemmonitor"), "utilities-system-monitor"))
         memory = self.group(body, "Memory")

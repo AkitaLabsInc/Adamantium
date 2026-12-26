@@ -474,7 +474,7 @@ def gui():
     class Window(QMainWindow):
         def __init__(self):
             super().__init__()
-            self.setWindowTitle("Disk Manager")
+            self.setWindowTitle("Adamantium Disk Manager")
             self.resize(980, 600)
             self.disks = []
             self.rows = []
