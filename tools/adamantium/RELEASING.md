@@ -1,0 +1,182 @@
+# Adamantium upstream and release workflow
+
+Use [releases.json](releases.json) to translate a public build into its source,
+Ports and package inputs. Keep the product release independent of FreeBSD's
+kernel and package versions. A single upstream version can map to several
+Adamantium builds. A new upstream patch never silently changes an existing row.
+
+## Version decisions
+
+| Adamantium | FreeBSD base | Ports and packages | Status |
+| --- | --- | --- | --- |
+| R12, R13 | 16.0-CURRENT | Historical media | Preserve original filenames and checksums |
+| 0.1.0-dev.14 (R14) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Workstation preview |
+| 0.1.0-rc.1 | 15.2-RELEASE, 1502000 | 2026Q4, quarterly, FreeBSD:15:amd64 | Proposed Core validation target, blocked by integration work |
+
+Use `MAJOR.MINOR.PATCH` for public releases. Increment MAJOR for incompatible
+management or storage contracts, MINOR for compatible features and PATCH for
+fixes, including upstream security rebuilds. Use `-dev.N` for previews and
+`-rc.N` for frozen candidates. Assign each built image a unique increasing
+`RN` and never replace published bytes. Reserve `adamantium/vVERSION` for
+reviewed product tags. The current mapping is a proposal, with no promised
+stable release date. The 16.x preview to 15.x candidate transition needs a
+fresh installation. Never downgrade a running system across these ABIs.
+
+From the source root, each query returns JSON. Reverse lookups return all
+matches, so callers must select the exact build before choosing a repository.
+
+```sh
+python3 -B tools/adamantium/product_release.py lookup
+python3 -B tools/adamantium/product_release.py lookup R14
+python3 -B tools/adamantium/product_release.py lookup 16.0-CURRENT
+python3 -B tools/adamantium/product_release.py lookup FreeBSD:15:amd64
+python3 -B tools/adamantium/product_release.py lookup 1600033
+```
+
+On an installed host use `adamantiumctl version` or `adamantiumctl --json version`.
+Compare `freebsd-version -kru`, `uname -KU` and `pkg -vv` before choosing a
+package set. The runtime report describes the intended repository branch.
+Local overrides can change the repositories that pkg actually uses.
+
+The [generated stamp](../../share/misc/adamantium-release) supplies the product
+version, channel, build, upstream release, OSVERSION, architecture, Ports
+branch, package branch and integrated upstream commit, in that order.
+`os-release` displays the product version when the userland matches the stamp.
+It keeps `ID=freebsd`, upstream `VERSION_ID`, CPE and `FREEBSD_VERSION` for
+compatibility. A mismatch disables the product stamp. Investigate an incomplete
+upgrade before proceeding.
+
+## Proposed cadence
+
+| Window | Owner and decision |
+| --- | --- |
+| Every working day and on advisories | Security maintainer checks upstream notices and package vulnerabilities. Triage urgent changes immediately and run an out-of-cycle patch through the same gates. |
+| Monday | Integration maintainer reviews upstream commits, overlaps and branding. Update the downstream branch in a separate worktree. |
+| Wednesday | Build maintainer produces a preview if the source and package checks pass. Skip a broken build. |
+| Second Tuesday of each month | Release maintainer decides whether to ship a tested patch for each supported line. |
+| First Monday in January, April, July and October | Review the new quarterly Ports branch, KMOD availability and base support horizon. Freeze candidate inputs, then allow at least two weeks for testing and rollback drills. |
+
+Generate a calendar with `python3 -B tools/adamantium/product_release.py calendar --days 90`.
+Use `--start YYYY-MM-DD` for a reproducible planning window. Only the Monday
+review and pull request checks are defined in [CI](../../.github/workflows/adamantium-release.yml).
+No job merges upstream code, signs packages, publishes an image or changes
+installed hosts. Recheck [upstream schedules](https://www.freebsd.org/releng/),
+[support](https://www.freebsd.org/security/),
+[advisories](https://www.freebsd.org/security/advisories/) and
+[errata](https://www.freebsd.org/security/notices/) before every freeze.
+Plan a replacement base at least 90 days before upstream support ends.
+
+## Bring in upstream changes
+
+1. Fetch the chosen upstream branch. Run the read-only comparison before
+   merging. The report groups every changed path, including overlaps with
+   committed downstream changes. A file can appear in several groups.
+
+   ```sh
+   git fetch --no-tags upstream main
+   python3 -B tools/adamantium/product_release.py review --to FETCH_HEAD > ../upstream-review.json
+   python3 -B tools/adamantium/product_release.py check --upstream FETCH_HEAD
+   ```
+
+2. Review each overlap and assign a disposition in the integration PR.
+   Record the upstream commit, affected path, action, rationale and test.
+   Accept upstream behaviour where possible. Reapply product labels only
+   to visible text. Rework adapters when APIs or behaviour change. Preserve
+   licence notices, credits, firmware paths, Polkit IDs, package origins,
+   repository trust, compiler targets, kernel identifiers and stored state.
+   Use a development worktree for main. For releng, use the [backport
+   ledger](RELEASE_BASE.md) and cherry-pick reviewed changes onto the target.
+
+3. In the integration worktree, run the following after resolving the merge.
+
+   ```sh
+   python3 -B tools/adamantium/public_name.py check
+   python3 -B tools/adamantium/public_name.py apply
+   git diff
+   python3 -B tools/adamantium/public_name.py check
+   ```
+
+   The repair command applies exact listed replacements. Investigate unknown
+   strings and removed hooks manually. Add a narrow rule and a regression for
+   new user-facing surfaces. For applications supplied by Ports, install
+   distribution defaults or a maintained port overlay. Keep vendor package
+   files intact. See [identity boundaries](NAMING.md).
+
+4. Add a release row with the reviewed merge base, exact OSVERSION and
+   package pins. Change `current` and run `python3 -B tools/adamantium/product_release.py sync`.
+   Commit the map and generated stamp together. Once the integration commit
+   exists, rerun `check --upstream upstream/main`. Use the appropriate releng
+   ref on a release branch. The input lock supplies the candidate mapping.
+   Never promote a planned row merely by removing its status. Resolve the
+   outstanding backports, verify its inputs and provide the actual bundles.
+
+## Ports, packages and installations
+
+The [FreeBSD Handbook](https://docs.freebsd.org/en/books/handbook/ports/)
+describes quarterly, latest and matching kernel-module repositories. Keep a
+single ABI and branch per image. Preserve PORTVERSION, PORTREVISION,
+PORTEPOCH, origins, flavors and dependency versions. Independently version
+Adamantium-owned ports. Use a clean poudriere jail built for the selected
+base, pin the Ports tree and overlay commits, record options, build the
+entire dependency closure and sign the catalogues before distribution.
+A local catalogue hash records provenance. pkg signature checks still apply.
+
+For this preview the bundle pin covers the manifest including package and
+catalogue hashes. Record all Ports commits actually reported by the binary
+catalogue. The separately pinned portal supplement replaces only the
+frontend after dependency checks. The Core, Desktop and Desktop LTS sets
+come from [the installer manifest](../../usr.sbin/bsdinstall/desktop/desktop-packages).
+Their counts include dependencies and optional driver choices. The two
+Plasma sets are alternatives. Never install their union.
+
+```sh
+python3 -B tools/adamantium/product_release.py packages "$BUNDLE/desktop-ports" > ../install-plan.json
+python3 -B tools/adamantium/product_release.py check
+```
+
+Set `BUNDLE` to the prepared firmware directory, or pass an extracted
+`usr/freebsd-desktop` directly to the planner. It checks the manifest,
+catalogue, selected package identities, ABI, OSVERSION, build commits and
+dependency closures. Staging and ISO verification check the archives.
+To refresh a catalogue, prepare a new directory using
+[fetch-desktop-firmware.py](../../release/tools/fetch-desktop-firmware.py)
+with explicit `--abi`, `--branch` and `--desktop`. Review and record
+new manifest hashes and build commits before rebuilding. Never repoint
+an old release to a moving catalogue. Use the [input verifier](RELEASE_BASE.md)
+for the authenticated Core lock. Keep base and KMOD builds tied to the
+selected kernel and retest load, unload and graphics recovery.
+
+For an ordinary app, inspect `pkg -vv`, `pkg search -o PACKAGE` and
+`pkg install -n PACKAGE` before approving `pkg install PACKAGE`.
+For fleet or host updates use the [inactive boot environment workflow](../../usr.sbin/bsdinstall/desktop/README.md#transactional-ports-updates).
+Keep the previous environment until a one-boot trial passes. Treat a base,
+kernel, KMOD or ABI change as a separate migration with matching media
+and tested recovery. The existing Ports updater does not implement that migration.
+
+## Build and qualify
+
+For the existing amd64 release build with its prepared world and kernel,
+pass `ADAMANTIUM_RELEASE=yes`, `DESKTOP_FIRMWARE_DIR=$BUNDLE` and distsets
+to the release Makefile. The opt-in path checks the map and package plan,
+sets image names and labels, and writes `adamantium-packages.json` to the
+object directory. Use a clean build directory for every new release.
+Archive the exact source, companion manager revision and any downstream
+diff, build options, input lock, package plan, test reports and digests.
+
+```sh
+python3 -B -m unittest discover -s tools/adamantium
+python3 -B -m unittest discover -s tools/regression/bsdinstall
+python3 -B -m unittest discover -s usr.sbin/bsdinstall/desktop
+python3 -B release/tools/verify-desktop-iso.py "$ISO" --source . --manager ../vm-bhyve
+python3 -B tools/regression/bsdinstall/desktop_profile.py "$ISO" "$RUN" --resolution 1920x1080 --login-cycles 2
+python3 -B release/tools/verify-desktop-iso.py "$ISO" --source . --manager ../vm-bhyve --qualification
+```
+
+Use fresh output directories for 1440p and 4K sessions. Check the 8K theme
+layout separately. Include BIOS, UEFI, virtual USB, offline installation,
+Core recovery, physical graphics and guest tests from the [validation
+record](../regression/bsdinstall/VALIDATION.md). A preview can document
+known blockers. An unresolved driver, boot, identity, package, licensing
+or recovery regression blocks promotion. After independent approval,
+publish the tested bits with signed checksums and a rollback procedure.
+Keep retired artifacts and signed repository snapshots available for recovery.

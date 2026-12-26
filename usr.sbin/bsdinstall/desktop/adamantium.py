@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 import fcntl
 import json
 import os
+import platform
 from pathlib import Path
 import re
 import subprocess
@@ -285,8 +286,26 @@ def qualify(manifest, structured):
     return process.returncode
 
 
+def product_version():
+    info = platform.freedesktop_os_release()
+    require(all(info.get(k) for k in ("ADAMANTIUM_VERSION", "BUILD_ID", "VERSION_ID",
+                "ADAMANTIUM_CHANNEL", "FREEBSD_VERSION", "ADAMANTIUM_UPSTREAM_COMMIT",
+                "ADAMANTIUM_PORTS", "ADAMANTIUM_PACKAGES")),
+            "No matching Adamantium release stamp for this userland")
+    return {"product": info["ADAMANTIUM_VERSION"], "build": info["BUILD_ID"],
+            "channel": info["ADAMANTIUM_CHANNEL"], "upstream": info["FREEBSD_VERSION"],
+            "upstream_commit": info["ADAMANTIUM_UPSTREAM_COMMIT"],
+            "kernel": os.uname().release, "ports": info["ADAMANTIUM_PORTS"],
+            "packages": info["ADAMANTIUM_PACKAGES"],
+            "abi": f"FreeBSD:{info['VERSION_ID'].split('.')[0]}:{os.uname().machine}"}
+
+
 def display(action, data):
-    if action == "inventory":
+    if action == "version":
+        print(f"Adamantium {data['product']} ({data['build']}, {data['channel']})")
+        print(f"FreeBSD {data['upstream']}  Kernel {data['kernel']}")
+        print(f"Ports {data['ports']}  Packages {data['packages']}  ABI {data['abi']}")
+    elif action == "inventory":
         print(f"{data['cpu']}  ·  {data['host']}")
         print(f"Physical cores and siblings  {data['cores']}")
         print("Memory (MiB)  " + "  ".join(f"{k.removesuffix('_mib')} {v}" for k, v in data["memory"].items()))
@@ -326,6 +345,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", action="store_true", help="emit the versioned local report")
     commands = parser.add_subparsers(dest="action", required=True)
+    commands.add_parser("version", help="show product, upstream, kernel and Ports identity")
     commands.add_parser("inventory", help="show hardware and available host tools")
     vm = commands.add_parser("vm", help="delegate to the installed vm-bhyve manager")
     vm.add_argument("operation", choices=("list", "plan", "start", "stop"))
@@ -343,7 +363,9 @@ def main():
     check.add_argument("--manifest", type=Path, required=True)
     args = parser.parse_args()
     try:
-        if args.action == "inventory":
+        if args.action == "version":
+            result = product_version()
+        elif args.action == "inventory":
             result = inventory()
         elif args.action == "vm":
             result = manager(args)

@@ -3,7 +3,7 @@
 .PATH:	${.CURDIR}/../../sys/dev/usb
 
 FILESGROUPS=	FILES
-FILES=	ascii birthtoken bsd-family-tree committers-doc.dot committers-ports.dot \
+FILES=	adamantium-release ascii birthtoken bsd-family-tree committers-doc.dot committers-ports.dot \
 	committers-src.dot flowers \
 	iso3166 iso639 latin1 mdoc.template operator pci_vendors \
 	scsi_modes usb_vendors \

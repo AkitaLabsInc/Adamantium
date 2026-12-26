@@ -9,6 +9,7 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
+import sys
 import tarfile
 import tempfile
 
@@ -20,6 +21,7 @@ INSTALLER["usr/share/bsdconfig/common.subr"] = "usr.sbin/bsdconfig/share/common.
 INSTALLER["boot/lua/adamantium.lua"] = "logos/loader/boot/lua/adamantium.lua"
 INSTALLER["boot/lua/local.lua"] = "logos/loader/boot/lua/local.lua"
 INSTALLER["etc/rc.d/os-release"] = "libexec/rc/rc.d/os-release"
+INSTALLER["usr/share/misc/adamantium-release"] = "share/misc/adamantium-release"
 INSTALLER.update({
     "usr/libexec/bsdinstall/" + name: "usr.sbin/bsdinstall/scripts/" + name
     for name in ("auto", "bootconfig", "checksum", "config", "desktop",
@@ -42,7 +44,7 @@ DESKTOP_FILES = ("setup.sh", "desktop-packages", "plasma-select.sh",
                      "Splash.qml", "kcm-about-distrorc", "kscreenlockerrc")),
                  *(f"appearance/Adamantium{scene}-{size}.jpg"
                    for scene in ("Veil", "Tide", "Eclipse")
-                   for size in ("2560x1440", "3840x2160", "7680x4320")))
+                   for size in ("1920x1080", "2560x1440", "3840x2160", "7680x4320")))
 HOST_TOOLS = {"usr/share/examples/bhyve/" + name: "share/examples/bhyve/" + name
               for name in ("vmaccept.py", "acceptance.json", "vmprofile.sh", "vmbench.py", "vmwake.c", "vmcache.py")}
 MANAGER_FILES = {"Makefile", "vm", "vm.8", "lib/vm-native", "lib/vm-perf", "rc.d/vm", "rc.d/vm_network",
@@ -60,6 +62,12 @@ RELEASE_SOURCES = {
     "logos/loader/manage.sh",
     "logos/loader/tests/check.lua",
     "tools/adamantium/identity.json",
+    "tools/adamantium/releases.json",
+    "tools/adamantium/product_release.py",
+    "tools/adamantium/public_name.json",
+    "tools/adamantium/public_name.py",
+    "tools/adamantium/RELEASING.md",
+    "share/misc/Makefile",
     "tools/adamantium/inventory.py",
     "tools/adamantium/ROADMAP.md",
     "tools/adamantium/RELEASE_BASE.md",
@@ -240,7 +248,7 @@ def verify_distsets(root, source=None, manager=None, full=True, live=None):
                     require(key not in seen, f"Duplicate archive entry: {key}")
                     seen.add(key)
                     if key in INSTALLER:
-                        executable = not key.endswith((".subr", ".lua"))
+                        executable = not key.endswith((".subr", ".lua", "/adamantium-release"))
                         require(member.isfile() and (not executable or member.mode & 0o111),
                                 f"{key} is not an executable installer command or regular library")
                         data = archive.extractfile(member).read()
@@ -314,7 +322,8 @@ def main():
             live = root / "live"
             extract = ["xorriso", "-osirrox", "on", "-indev", iso]
             for key in ("usr/sbin/bsdinstall", "usr/libexec/bsdinstall", ASSETS,
-                        "usr/share/bsdconfig/common.subr", "boot/lua", "etc/rc.d/os-release"):
+                        "usr/share/bsdconfig/common.subr", "boot/lua", "etc/rc.d/os-release",
+                        "usr/share/misc/adamantium-release"):
                 (live / key).parent.mkdir(parents=True, exist_ok=True)
                 extract.extend(["-extract", "/" + key, live / key])
             subprocess.run(extract, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -330,6 +339,8 @@ def main():
                     f"Firmware archive changed: {name}")
         count, components = (0, {}) if args.firmware_only else verify_packages(root / "freebsd-desktop")
         issues = known_issues(components) if components else []
+        if args.qualification and not args.source:
+            parser.error("--qualification requires --source to check the product release map")
         report = {
             "iso": str(iso),
             "bytes": iso.stat().st_size,
@@ -344,6 +355,15 @@ def main():
             "known_issues": issues,
             "bios_uefi_hybrid": True,
         }
+        if args.source and not args.firmware_only:
+            # Use the verifier's own code, never import from the image or --source.
+            sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/adamantium"))
+            import product_release
+            release, _ = product_release.catalogue(args.source)
+            product_release.check_tree(args.source, release)
+            plan = product_release.package_plan(args.source, root / "freebsd-desktop", release)
+            report["product"] = release
+            report["profile_packages"] = {key: len(value) for key, value in plan["profiles"].items()}
         print(json.dumps(report, indent=2))
         if args.qualification and issues:
             raise SystemExit("Desktop qualification failed: " + ", ".join(issues))

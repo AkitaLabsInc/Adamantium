@@ -76,12 +76,15 @@ DESKTOP=	desktop/setup.sh \
 
 APPEARANCEDIR=	${DESKTOPDIR}/appearance
 APPEARANCE=	desktop/appearance/Adamantium.colors \
+		desktop/appearance/AdamantiumEclipse-1920x1080.jpg \
 		desktop/appearance/AdamantiumEclipse-2560x1440.jpg \
 		desktop/appearance/AdamantiumEclipse-3840x2160.jpg \
 		desktop/appearance/AdamantiumEclipse-7680x4320.jpg \
+		desktop/appearance/AdamantiumTide-1920x1080.jpg \
 		desktop/appearance/AdamantiumTide-2560x1440.jpg \
 		desktop/appearance/AdamantiumTide-3840x2160.jpg \
 		desktop/appearance/AdamantiumTide-7680x4320.jpg \
+		desktop/appearance/AdamantiumVeil-1920x1080.jpg \
 		desktop/appearance/AdamantiumVeil-2560x1440.jpg \
 		desktop/appearance/AdamantiumVeil-3840x2160.jpg \
 		desktop/appearance/AdamantiumVeil-7680x4320.jpg \

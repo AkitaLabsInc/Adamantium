@@ -25,11 +25,24 @@ load_rc_config $name
 
 osrelease_start()
 {
-	local _version _version_id
+	local _version _version_id _upstream _stamp _product _channel _build
+	local _base _osreldate _arch _ports _packages _commit _matched
 
 	startmsg -n "Updating ${osrelease_file} "
-	_version=$(freebsd-version -u)
-	_version_id=${_version%%[^0-9.]*}
+	_upstream=$(freebsd-version -u) || return 1
+	_version=$_upstream
+	_version_id=${_upstream%%[!0-9.]*}
+	# A partial upgrade must not advertise the wrong Adamantium build.
+	# Read data, never source it. Keep the upstream VERSION_ID and CPE.
+	_stamp=/usr/share/misc/adamantium-release
+	_matched=no
+	if [ -r "$_stamp" ] &&
+	    read -r _product _channel _build _base _osreldate _arch _ports _packages _commit < "$_stamp" &&
+	    [ "$_base" = "$_upstream" ] && [ "$_osreldate" = "$(uname -U)" ] &&
+	    [ "$_arch" = "$(uname -p)" ] && [ -n "$_commit" ]; then
+		_version=$_product
+		_matched=yes
+	fi
 	t=$(mktemp -t os-release)
 	cat > "$t" <<-__EOF__
 		NAME=Adamantium
@@ -40,12 +53,23 @@ osrelease_start()
 		LOGO=adamantium
 		ANSI_COLOR="0;31"
 		PRETTY_NAME="Adamantium $_version"
+		FREEBSD_VERSION="$_upstream"
 		CPE_NAME="cpe:/o:freebsd:freebsd:$_version_id"
 		HOME_URL="${osrelease_home_url}"
 		DOCUMENTATION_URL="${osrelease_documentation_url}"
 		SUPPORT_URL="${osrelease_support_url}"
 		BUG_REPORT_URL="${osrelease_bug_report_url}"
 __EOF__
+	if [ "$_matched" = yes ]; then
+		cat >> "$t" <<-__EOF__
+			BUILD_ID="$_build"
+			ADAMANTIUM_VERSION="$_product"
+			ADAMANTIUM_CHANNEL="$_channel"
+			ADAMANTIUM_PORTS="$_ports"
+			ADAMANTIUM_PACKAGES="$_packages"
+			ADAMANTIUM_UPSTREAM_COMMIT="$_commit"
+		__EOF__
+	fi
 	install -C -o root -g wheel -m ${osrelease_perms} "$t" "${osrelease_file}"
 	rm -f "$t"
 	startmsg 'done.'

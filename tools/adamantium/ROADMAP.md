@@ -119,7 +119,7 @@ physical qualification gates remain pending.
 | P0.04 Map privilege and data | 0.01 | Fixed Polkit allowlist, sudo and workload broker exist. Map all privileged operations, ownership, auditing and recovery. |
 | P0.05 Inventory hardware | 0.01 | Linux build workstation and KVM available. Record reference FreeBSD hardware, IOMMU, NIC queues, GPU, input and recovery access. |
 | P0.06 Define measurements | 0.05 | Existing wake-up, frame/HID and shared-memory collectors. Freeze workloads and run a matched physical control comparison. |
-| P0.07 Build pipeline | 0.02, 0.03 | Existing cross-build CI, ISO verification and P0.02 input verifier. Add reproducible image jobs, enforce the approved lock and record explicit physical-lab results. |
+| P0.07 Build pipeline | 0.02, 0.03 | [Release workflow](RELEASING.md), version translation, upstream review, profile plans and ISO checks are available. Reproducible image jobs, release approval and physical-lab results remain open. |
 | P0.08 Approve baseline | 0.04, 0.06, 0.07 | Assemble the architecture and release decisions with independently reviewed inputs and control measurements. |
 
 ### P1 · Distribution

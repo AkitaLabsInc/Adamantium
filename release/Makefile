@@ -28,6 +28,7 @@
 #            NOPKGBASE is set.
 #  PORTSDIR: location of ports tree to distribute (default: /usr/ports)
 #  XTRADIR:  xtra-bits-dir argument for <arch>/mkisoimages.sh
+#  ADAMANTIUM_RELEASE: opt in to the mapped amd64 Workstation build.
 #  DESKTOP_FIRMWARE_DIR: optional verified package bundle produced by
 #            tools/fetch-desktop-firmware.py. With --desktop the bundle also
 #            includes the signed offline Ports repository.
@@ -104,6 +105,19 @@ PKG_CLEAN=	env ${PKG_ENV} ${PKG_CMD} ${PKG_ARGS} ${PKG_REPO_ARGS} clean -a
 # This installs from the pkgbase repo we created during build.
 PKGBASE_INSTALL=env ${PKG_ENV} ${PKG_CMD} ${PKG_ARGS} ${PKGBASE_REPO_ARGS} install -f
 PKGBASE_CLEAN=	env ${PKG_ENV} ${PKG_CMD} ${PKG_ARGS} ${PKGBASE_REPO_ARGS} clean -a
+.endif
+
+.if defined(ADAMANTIUM_RELEASE)
+_PRODUCT_STAMP!=	cat ${.CURDIR:H}/share/misc/adamantium-release
+.if ${TARGET_ARCH} != ${_PRODUCT_STAMP:[6]}
+.error The selected Adamantium release does not support ${TARGET_ARCH}
+.endif
+.if !defined(DESKTOP_FIRMWARE_DIR) || empty(DESKTOP_FIRMWARE_DIR)
+.error ADAMANTIUM_RELEASE requires DESKTOP_FIRMWARE_DIR
+.endif
+OSRELEASE=	Adamantium-${_PRODUCT_STAMP:[1]}-${TARGET_ARCH}
+VOLUME_LABEL=	ADAMANTIUM_${_PRODUCT_STAMP:[3]}_${TARGET_ARCH:tu}
+_OUTPUT_disc1.iso=	workstation.iso
 .endif
 
 .if !defined(VOLUME_LABEL) || empty(VOLUME_LABEL)
@@ -236,6 +250,15 @@ pkgbase-repo-dir: pkgbase-repo
 	printf "FreeBSD-base: { url: "file://%s", enabled: yes }" \
 	    ${.OBJDIR}/pkgbase-repo/${PKG_ABI}/latest \
 	    > pkgbase-repo-dir/FreeBSD-base.conf
+
+.if defined(ADAMANTIUM_RELEASE)
+.PHONY: adamantium-check
+adamantium-check:
+	python3 -B ${.CURDIR:H}/tools/adamantium/product_release.py check
+	python3 -B ${.CURDIR:H}/tools/adamantium/product_release.py packages \
+	    ${DESKTOP_FIRMWARE_DIR:Q}/desktop-ports > ${.OBJDIR}/adamantium-packages.json
+disc1: adamantium-check
+.endif
 
 disc1:
 # Install system
@@ -476,9 +499,9 @@ release-install:
 .endif
 .if !empty(IMAGES)
 .for I in ${IMAGES}
-	cp -p ${I} ${DESTDIR}/${OSRELEASE}-${I}
+	cp -p ${I} ${DESTDIR}/${OSRELEASE}-${_OUTPUT_${I}:U${I}}
 . if defined(WITH_COMPRESSED_IMAGES) && !empty(WITH_COMPRESSED_IMAGES)
-	${XZ_CMD} -k ${DESTDIR}/${OSRELEASE}-${I}
+	${XZ_CMD} -k ${DESTDIR}/${OSRELEASE}-${_OUTPUT_${I}:U${I}}
 . endif
 .endfor
 	( cd ${DESTDIR} && sha512 ${OSRELEASE}* > ${DESTDIR}/CHECKSUM.SHA512 )

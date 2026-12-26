@@ -54,7 +54,7 @@ class DesktopAppearance(unittest.TestCase):
             package = share / "wallpapers" / ("Adamantium" + scene)
             plugin = json.loads((package / "metadata.json").read_text())["KPlugin"]
             self.assertEqual(plugin["Id"], package.name)
-            for size in ("2560x1440", "3840x2160", "7680x4320"):
+            for size in ("1920x1080", "2560x1440", "3840x2160", "7680x4320"):
                 image = package / "contents/images" / (size + ".jpg")
                 self.assertEqual(verify.digest(image), verify.digest(
                     self.desktop / "appearance" / f"Adamantium{scene}-{size}.jpg"))

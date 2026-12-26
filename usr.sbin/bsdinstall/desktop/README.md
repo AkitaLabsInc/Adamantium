@@ -300,15 +300,21 @@ The Adamantium global theme uses the Breeze widgets, a graphite palette
 with copper highlights and a scalable launcher mark. **Veil** is the
 default desktop. **Eclipse** frames the sign-in form, splash and lock
 screen. **Tide** is a blue-hour landscape. All three appear in the
-Plasma wallpaper picker. Each includes 2560×1440, 3840×2160 and
-7680×4320 exports from the generated artwork. The larger images are
-upscaled. Text and the logo render separately at display scale.
+Plasma wallpaper picker. Each includes 1920×1080, 2560×1440,
+3840×2160 and 7680×4320 exports upscaled from the generated artwork.
+Text and the logo render separately at display scale.
 
 The installer leaves existing local KDE, lock-screen and SDDM preferences
 in place. Choose **Adamantium** under **System Settings → Colors & Themes →
 Global Theme** to reapply its defaults. Use **About this System** to see the
 distribution name and kernel version. The kernel and package ABI continue
 to identify as FreeBSD. Core installs no graphical theme.
+
+On mapped builds, `adamantiumctl version` reports the product release,
+upstream userland, running kernel, Ports branch and package ABI. Use
+`adamantiumctl --json version` for a machine-readable report. An
+unmatched release stamp is a reason to check the installed userland
+before changing the package repository.
 
 ### Session selection
 

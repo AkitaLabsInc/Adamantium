@@ -102,6 +102,31 @@
       "path": "usr.sbin/bsdinstall/scripts/pkgbase.in",
       "find": "\"FreeBSD Installer\"",
       "replace": "\"Adamantium Installer\""
+    },
+    {
+      "path": "usr.sbin/bsdinstall/desktop/host-settings.desktop",
+      "find": "Comment=FreeBSD hardware, virtual machines, recovery and power management",
+      "replace": "Comment=Adamantium hardware, virtual machines, recovery and power management"
+    },
+    {
+      "path": "usr.sbin/bsdinstall/desktop/org.freebsd.desktop.policy",
+      "find": "<vendor>FreeBSD Desktop</vendor>",
+      "replace": "<vendor>Adamantium</vendor>"
+    },
+    {
+      "path": "usr.sbin/bsdinstall/desktop/org.freebsd.desktop.policy",
+      "find": "Manage FreeBSD workstation hardware and power",
+      "replace": "Manage Adamantium workstation hardware and power"
+    },
+    {
+      "path": "usr.sbin/bsdinstall/desktop/vmcenter.py",
+      "find": "setWindowTitle(\"FreeBSD Virtual Machines\")",
+      "replace": "setWindowTitle(\"Adamantium Virtual Machines\")"
+    },
+    {
+      "path": "usr.sbin/bsdinstall/desktop/monitor.py",
+      "find": "Requires root on the FreeBSD host",
+      "replace": "Requires root on the Adamantium host"
     }
   ],
   "require": [
@@ -192,6 +217,46 @@
     {
       "path": "usr.sbin/bsdinstall/scripts/pkgbase.in",
       "text": "or \"Adamantium\""
+    },
+    {
+      "path": "usr.sbin/bsdinstall/desktop/host-settings.desktop",
+      "text": "Comment=Adamantium hardware, virtual machines, recovery and power management"
+    },
+    {
+      "path": "usr.sbin/bsdinstall/desktop/org.freebsd.desktop.policy",
+      "text": "<vendor>Adamantium</vendor>"
+    },
+    {
+      "path": "usr.sbin/bsdinstall/desktop/org.freebsd.desktop.policy",
+      "text": "Manage Adamantium workstation hardware and power"
+    },
+    {
+      "path": "usr.sbin/bsdinstall/desktop/vmcenter.py",
+      "text": "setWindowTitle(\"Adamantium Virtual Machines\")"
+    },
+    {
+      "path": "usr.sbin/bsdinstall/desktop/monitor.py",
+      "text": "Requires root on the Adamantium host"
+    },
+    {
+      "path": "usr.sbin/bsdinstall/desktop/appearance/kcm-about-distrorc",
+      "text": "Name=Adamantium"
+    },
+    {
+      "path": "usr.sbin/bsdinstall/desktop/appearance/Main.qml",
+      "text": "text: \"ADAMANTIUM\""
+    },
+    {
+      "path": "usr.sbin/bsdinstall/desktop/hostsettings.py",
+      "text": "setWindowTitle(\"Adamantium Workstation Settings\")"
+    },
+    {
+      "path": "usr.sbin/bsdinstall/desktop/disks.py",
+      "text": "setWindowTitle(\"Adamantium Disk Manager\")"
+    },
+    {
+      "path": "usr.sbin/bsdinstall/desktop/updates.desktop",
+      "text": "Name=Adamantium Updates"
     }
   ],
   "protect": [
@@ -217,6 +282,22 @@
       "path": "tools/boot/install-boot.sh",
       "text": "EFI/freebsd",
       "note": "Firmware path used by existing installations"
+    },
+    {
+      "path": "usr.sbin/bsdinstall/desktop/hostsettings.py",
+      "text": "QSettings(\"FreeBSD\", \"Workstation\")"
+    },
+    {
+      "path": "usr.sbin/bsdinstall/desktop/disks.py",
+      "text": "\"FreeBSD-GPT-1\""
+    },
+    {
+      "path": "usr.sbin/bsdinstall/desktop/org.freebsd.desktop.policy",
+      "text": "org.freebsd.desktop."
+    },
+    {
+      "path": "libexec/rc/rc.d/os-release",
+      "text": "VERSION_ID=\"$_version_id\""
     }
   ],
   "watch": [
@@ -265,6 +346,26 @@
     },
     {
       "text": "FreeBSD/powerpc Open Firmware boot block",
+      "allow": []
+    },
+    {
+      "text": "Name=FreeBSD",
+      "allow": []
+    },
+    {
+      "text": "Comment=FreeBSD",
+      "allow": []
+    },
+    {
+      "text": "setWindowTitle(\"FreeBSD",
+      "allow": []
+    },
+    {
+      "text": "FreeBSD workstation hardware",
+      "allow": []
+    },
+    {
+      "text": "FreeBSD Virtual Machines",
       "allow": []
     }
   ],

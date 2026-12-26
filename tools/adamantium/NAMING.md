@@ -15,7 +15,7 @@ source evidence.
 | Loader | `adamantium.lua` and the `adamantium_theme`, `adamantium_palette` and `adamantium_frame` keys. | The reader falls back to old settings if the new keys are absent. The helper migrates an exact old hook and preserves custom hooks. The native drawer remains accessible. |
 | Artwork and guides | Corrected filenames, outlined wordmarks, terminal banners, archive entries, installer text and docs. The README shows the logo centered at the top. | Check the two internal manifests, top-level hashes, rendered previews and the 80×25 cell layout. |
 | Public name | Boot menu, login banner, MOTD, `os-release` `NAME` and `PRETTY_NAME`, installer dialogs and the EFI boot label say Adamantium. | The base loader installs `adamantium.lua`. Set `adamantium_theme=NO` for the native menu, which still captions itself Adamantium. |
-| FreeBSD identity | Existing upstream names, `uname`, `kern.ostype`, `__FreeBSD_version`, `os-release` `ID`, compiler targets, package ABI, package origins, repository trust and upstream licence notices. | Keep these compatibility interfaces and legal references. The machine ID and separate product version remain decisions for P0.03/P0.04. |
+| FreeBSD identity | Existing upstream names, `uname`, `kern.ostype`, `__FreeBSD_version`, `os-release` `ID`, compiler targets, package ABI, package origins, repository trust and upstream licence notices. | Keep these compatibility interfaces and legal references. See the [release map](RELEASING.md) for product versions and matching upstream builds. |
 | VM and host state | Keep vm-bhyve guest names, existing ZFS datasets, configuration paths, Polkit IDs, certificates, MAC addresses, UEFI state and stored keys. | A product rename must not require recreating guest state. Qualify upgrades against existing installations. |
 | Historical evidence | Earlier revision names, logs, archive digests and links to original sources. | Preserve the original evidence hash and describe the new qualification separately. |
 
@@ -34,7 +34,7 @@ python3 -B tools/adamantium/public_name.py check
 python3 -B tools/adamantium/public_name.py apply
 ```
 
-`apply` rewrites only listed boot, login, MOTD, os-release and installer
+`apply` rewrites only listed boot, login, MOTD, os-release, desktop and installer
 phrases back to Adamantium. It refuses paths under `sys/`, `contrib/`,
 `crypto/` and `cddl/`. `check` fails when one of those phrases returns,
 when a required public string is gone, or when a protected compatibility

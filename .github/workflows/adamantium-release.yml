@@ -1,0 +1,46 @@
+name: Adamantium integration
+on:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '30 12 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  identity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check product identity, installer and release policy
+        run: |
+          python3 -B tools/adamantium/product_release.py check
+          python3 -B -m unittest discover -s tools/adamantium
+          python3 -B -m unittest discover -s tools/regression/bsdinstall -p test_release_packages.py
+
+  upstream:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+      - name: Review FreeBSD main without merging
+        run: |
+          git fetch --no-tags --filter=blob:none https://github.com/freebsd/freebsd-src.git refs/heads/main
+          python3 -B tools/adamantium/product_release.py review --to FETCH_HEAD > upstream.json
+          python3 -B tools/adamantium/product_release.py calendar > calendar.json
+          cat upstream.json
+          python3 -B tools/adamantium/product_release.py check --upstream FETCH_HEAD
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: adamantium-review
+          path: |
+            upstream.json
+            calendar.json

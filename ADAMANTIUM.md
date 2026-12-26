@@ -44,6 +44,11 @@ from runtime workspaces such as Gaming and Development.
 
 ## Release base
 
+The [release workflow](tools/adamantium/RELEASING.md) maps Adamantium
+versions to FreeBSD, Ports and package inputs. It covers upstream review,
+branding, the proposed release calendar and promotion checks. The first
+mapped preview is **0.1.0-dev.14**. R12 and R13 retain their original IDs.
+
 Keep the current **16.0-CURRENT** implementation as the development and
 regression reference. The [15.2-RELEASE candidate](tools/adamantium/RELEASE_BASE.md)
 now has an authenticated source tag, exact Ports, firmware and module

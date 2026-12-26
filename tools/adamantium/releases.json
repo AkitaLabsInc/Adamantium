@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "current": "0.1.0-dev.14",
+  "releases": [
+    {
+      "version": "0.1.0-dev.14",
+      "revision": "R14",
+      "channel": "preview",
+      "upstream": "16.0-CURRENT",
+      "branch": "main",
+      "commit": "271753df62c4632caf96a7ab4dcf9467abb151ac",
+      "osreldate": 1600033,
+      "architecture": "amd64",
+      "ports": "main",
+      "packages": "latest",
+      "bundles": {
+        "base": {
+          "manifest": "6383fde4a2c5c5f7f92ec9f9040fe22d3a28ccab53d33d5763760250cec7dcfb",
+          "ports_commits": [
+            "cb25e987d662067def3fa17cd7134e437f3dc732",
+            "f3aaa25abede1af31aa04c76985da755f5841d31"
+          ]
+        },
+        "portal-update": {
+          "manifest": "e97d1c9f940a20460e3fbe143d678bf79a07b17da06113635bae4b9b3e7ab1e5",
+          "ports_commits": ["ba88006db915e4bd9e7a4de19b2068867e16cc41"]
+        }
+      }
+    },
+    {
+      "version": "0.1.0-rc.1",
+      "channel": "candidate",
+      "planned": true,
+      "input_lock": "core-15.2.lock.json"
+    }
+  ],
+  "legacy": [
+    {"revision": "R12", "upstream": "16.0-CURRENT", "architecture": "amd64"},
+    {"revision": "R13", "upstream": "16.0-CURRENT", "architecture": "amd64"}
+  ]
+}

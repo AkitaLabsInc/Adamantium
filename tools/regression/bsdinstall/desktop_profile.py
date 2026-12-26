@@ -5,6 +5,7 @@
 import argparse
 from contextlib import contextmanager
 from pathlib import Path
+import re
 import secrets
 import selectors
 import shlex
@@ -12,7 +13,7 @@ import shutil
 import subprocess
 import time
 
-from workstation_iso import Console, GuestCommandError, check_console
+from workstation_iso import AUTOBOOT_PROMPT, Console, GuestCommandError, check_console
 from rfbclient import ConsoleSession
 
 
@@ -55,12 +56,29 @@ timeout 3 pactl info | grep 'Server Name: .*PipeWire'
 oss_ready
 python3 -I -c 'from PyQt6 import QtWidgets; from PySide6 import QtDBus'
 scheme=BreezeDark
+if [ -r /usr/share/misc/adamantium-release ]; then
+    read -r product channel build base osreldate arch ports packages commit < /usr/share/misc/adamantium-release
+    test "$(freebsd-version -u)" = "$base"
+    test "$(uname -s)" = FreeBSD
+    test "$(uname -U)" = "$osreldate"
+    /usr/local/sbin/adamantiumctl version | grep -F "Adamantium $product ($build, $channel)"
+    /usr/local/sbin/adamantiumctl --json version | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d["kind"] == "version" and d["upstream"] == sys.argv[1]
+assert d["abi"] == "FreeBSD:" + sys.argv[1].split(".")[0] + ":" + sys.argv[2]
+assert d["ports"] == sys.argv[3] and d["packages"] == sys.argv[4] and d["upstream_commit"] == sys.argv[5]
+' "$base" "$arch" "$ports" "$packages" "$commit"
+fi
 if [ -d /usr/share/bsdinstall/desktop/appearance ]; then
     scheme=Adamantium
     kreadconfig6 --file kcm-about-distrorc --group General --key Name | grep -x Adamantium
     kreadconfig6 --group KDE --key LookAndFeelPackage | grep -Fx org.adamantium.desktop
     test -s /usr/local/share/sddm/themes/adamantium/Main.qml
     for scene in Veil Eclipse Tide; do
+        if [ -r /usr/share/misc/adamantium-release ]; then
+            test -s /usr/local/share/wallpapers/Adamantium$scene/contents/images/1920x1080.jpg
+        fi
         for size in 2560x1440 3840x2160 7680x4320; do
             test -s /usr/local/share/wallpapers/Adamantium$scene/contents/images/$size.jpg
         done
@@ -197,10 +215,14 @@ def machine(args, disk, install=False, boot_handler=None, *, headless=False):
     cmd = ["qemu-system-x86_64", "-enable-kvm", "-cpu", args.cpu,
            "-smp", "4", "-m", "8192", "-machine", "q35",
            "-nic", "none", "-display", "none", "-monitor", "none",
-           "-serial", "stdio", "-vga", "std",
+           "-serial", "stdio",
            "-drive", f"if=pflash,format=raw,readonly=on,file={args.code}",
            "-drive", f"if=pflash,format=raw,file={firmware}",
            "-drive", f"if=virtio,format=qcow2,file={disk}"]
+    if not install and getattr(args, "resolution", None):
+        cmd += ["-device", "VGA,vgamem_mb=64"]
+    else:
+        cmd += ["-vga", "std"]
     if not headless:
         cmd += ["-device", "qemu-xhci", "-device", "usb-tablet",
                 "-device", "ich9-intel-hda", "-device", "hda-duplex,audiodev=noaudio",
@@ -242,7 +264,7 @@ def machine(args, disk, install=False, boot_handler=None, *, headless=False):
                 process.wait()
 
 
-def snapshot(reader, target, timeout=20, greeter=False):
+def snapshot(reader, target, timeout=20, greeter=False, resolution=None):
     from PIL import Image
 
     deadline = time.monotonic() + timeout
@@ -258,6 +280,8 @@ def snapshot(reader, target, timeout=20, greeter=False):
             if greeter and picture.resize((16, 16)).getcolors(16) is not None:
                 time.sleep(0.2)
                 continue
+            if resolution and f"{frame.width}x{frame.height}" != resolution:
+                raise RuntimeError(f"{target.name} expected {resolution}, got {picture.size}")
             picture.save(target)
             return
         if not reader.is_alive():
@@ -346,7 +370,8 @@ def check_session(args, c, password, screens):
     reader.start()
     try:
         for attempt in range(3):
-            snapshot(reader, screens / "sddm.png", timeout=120, greeter=True)
+            snapshot(reader, screens / "sddm.png", timeout=120, greeter=True,
+                     resolution=args.resolution)
             time.sleep(2)
             reader.key(0xffe3, True)
             keys(reader, [ord("a")])
@@ -370,7 +395,7 @@ def check_session(args, c, password, screens):
                   f"{HOME_DIR}/desktop-profile.log && break; sleep 1; done; "
                   f"cat {HOME_DIR}/desktop-profile.log && "
                   f"grep -x DESKTOP_SESSION_PASSED {HOME_DIR}/desktop-profile.log", 330)
-        snapshot(reader, screens / "plasma.png")
+        snapshot(reader, screens / "plasma.png", resolution=args.resolution)
     finally:
         reader.stop()
         reader.join(timeout=10)
@@ -381,6 +406,26 @@ def check_session(args, c, password, screens):
     c.expect(rb"\r?\n0\r?\n")
     c.expect(rb"# ")
     check_logout(c, marker)
+
+
+def set_resolution(c, resolution):
+    """Select the actual firmware mode, independent of the host display."""
+    c.expect(AUTOBOOT_PROMPT, 180)
+    c.process.stdin.write(b"3")
+    c.expect(rb"OK ", 40)
+    c.send("set LINES=128", loader=True)
+    c.loader_prompt("set LINES=128")
+    c.send("gop list", loader=True)
+    modes = c.loader_prompt("gop list")
+    match = re.search(rb"mode ([0-9]+): " + resolution.encode() + rb"x32,", modes)
+    if not match:
+        raise RuntimeError(f"Firmware has no {resolution} mode")
+    c.send("gop set " + match[1].decode(), loader=True)
+    c.expect(rb"OK ", 40)
+    c.send("gop get", loader=True)
+    c.expect(resolution.encode() + rb"x32", 30)
+    c.expect(rb"OK ", 30)
+    c.send("boot", loader=True)
 
 
 def check_login(args, disk, password):
@@ -413,6 +458,8 @@ def check_login(args, disk, password):
         c.command("sed -i '' '/^ttyu0[[:space:]]/s/onifconsole/on/' /etc/ttys && "
                   "grep '^ttyu0' /etc/ttys")
         c.send("sync; reboot")
+        if args.resolution:
+            set_resolution(c, args.resolution)
         c.expect(rb"login: ", 300)
         c.send("root")
         c.expect(rb"[Pp]assword:")
@@ -433,6 +480,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("iso", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--resolution", choices=("1920x1080", "2560x1440", "3840x2160"),
+                        help="set UEFI display mode and verify both captured frames")
     parser.add_argument("--filesystem", default="zfs", choices=("zfs", "ufs"))
     parser.add_argument("--installed-disk", type=Path,
                         help="test login on a temporary overlay of an existing regression disk")
