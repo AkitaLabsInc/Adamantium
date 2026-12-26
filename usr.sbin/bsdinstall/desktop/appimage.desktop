@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Add AppImage to Quick Launch
+Comment=Review and add a Linux application to your personal library
+Exec=/usr/local/bin/vmcenter --add-appimage %f
+Icon=adamantium
+MimeType=application/vnd.appimage;
+NoDisplay=true
+Terminal=false
+StartupNotify=true

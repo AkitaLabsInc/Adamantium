@@ -10,7 +10,12 @@ test account's dock. Use disposable guests and accounts.
 For nested Debian failures, `guest_console.py --vcpus 1` selects a
 single guest CPU and `--disk-queues 1` selects one VirtIO block queue.
 Change one option at a time. Both defaults are two. Save the serial log
-from each run even if a later boot succeeds.
+from each run even if a later boot succeeds. The host reports the requested
+queue count. The cloud guest reports `GUEST_BLOCK_QUEUES vda N` from
+`/sys/block/vda/mq` when available. If a failure precedes cloud-init,
+look for the kernel's `virtio_blk` queue message. On failure the runner
+preserves the first fault and udev timeout, then samples live vCPU counters
+and register state twice if the VM is still present.
 
 Start with the [validation record](VALIDATION.md) for image identifiers,
 known issues and the test boundaries. R11 remains a disposable test image.
@@ -828,6 +833,24 @@ checkout with PyQt6 installed. The offscreen Qt test publishes a fixed
 viewer to consume it. Compare the same hardware, frame count and load.
 These timings exclude bhyve, guest rendering, decoding and monitor refresh.
 Keep the live two-window measurements separate.
+
+Add `--sparse --frames 128` for a 4K RAW console test. Two updates hit
+opposite corners and a third replaces the first before the viewer consumes
+the batch. The test verifies both corners, excludes the initial Qt image
+detach and reports payload bytes, median, p95, p99 and maximum time to
+update the canvas. Use the same script with the old and new modules on
+`PYTHONPATH` when comparing revisions.
+
+On a disposable Workstation installation with the post-R19 LinuxBox
+tools, run `python3 -B appimage_latency.py /path/to/Probe.AppImage` from
+this directory as a normal user. Supply a trusted x86-64 Type 2 test
+image whose command immediately exits successfully. This repeatedly
+executes the program **without a sandbox**. The test uses temporary XDG
+directories under the test user's home. It measures the first launch,
+then 32 warm invocations each through the CLI and the cached picker path.
+For the latter it forks a loaded interpreter, calls the same launch
+method as Quick Launch and waits for exit. Run GUI and time-to-first-frame
+tests separately.
 
 For a fresh private NVIDIA installation add `--private-nvidia` to the
 `desktop_profile.py` invocation. The test forces the NVIDIA graphics

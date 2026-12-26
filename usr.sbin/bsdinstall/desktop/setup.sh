@@ -485,6 +485,7 @@ if [ ! -e "$localbase/bin/meshtastic" ] && [ ! -L "$localbase/bin/meshtastic" ];
 	ln -s desktop-meshtastic "$localbase/bin/meshtastic"
 fi
 install -m 0555 "$assets/linuxbox.py" "$localbase/bin/linuxbox"
+install -m 0444 "$assets/linuxbox_apps.py" "$localbase/libexec/freebsd-desktop/linuxbox_apps.py"
 install -m 0444 "$assets/linuxbox_diagnostics.py" "$localbase/libexec/freebsd-desktop/linuxbox_diagnostics.py"
 install -m 0444 "$assets/linuxbox_exchange.py" "$localbase/libexec/freebsd-desktop/linuxbox_exchange.py"
 install -m 0555 "$assets/linuxbox-create.sh" "$localbase/libexec/freebsd-desktop/linuxbox-create"
@@ -522,7 +523,7 @@ if [ ! -L "$sddm_rc" ] && { [ ! -e "$sddm_rc" ] || [ -d "$sddm_rc" ]; }; then
 	mkdir -p "$sddm_rc"
 	install -m 0444 "$assets/sddm-egl.sh" "$sddm_rc/90-adamantium-egl"
 fi
-for entry in disks bluetooth gaming vmcenter quick-launch updates communications host-settings adamantium; do
+for entry in disks bluetooth gaming vmcenter quick-launch appimage updates communications host-settings adamantium; do
 	install -m 0644 "$assets/$entry.desktop" "$localbase/share/applications/freebsd-$entry.desktop"
 done
 # Retain existing pinned launchers while presenting a single menu entry.

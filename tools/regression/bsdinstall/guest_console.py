@@ -16,6 +16,11 @@ set -eu
 trap 'echo "AGENT_FAILURE line=$LINENO"' ERR
 test "$(systemd-detect-virt)" = bhyve
 grep ^PRETTY_NAME /etc/os-release
+# Linux can use fewer hardware queues than the device offers.
+queues=(/sys/block/vda/mq/[0-9]*)
+if test -d "${queues[0]}"; then
+    echo "GUEST_BLOCK_QUEUES vda ${#queues[@]}"
+fi
 mkdir -p /mnt/seed
 mount -o ro /dev/sr0 /mnt/seed
 if command -v qemu-ga >/dev/null && systemctl cat qemu-guest-agent.service >/dev/null; then
@@ -154,18 +159,45 @@ printf 'vm=%s\nphase=running\nagent=managed\n' "$name" >state
 # the useful diagnostic out of the serial tail. Check through shutdown too.
 fault='Kernel panic - not syncing|Oops:|general protection fault|kernel BUG at |invalid opcode:|^\(initramfs\)'
 fault="$fault|BUG: (kernel|unable to handle|Bad page|KASAN)|Out of memory: Killed process|oom-kill:|invoked oom-killer:"
+queue_report()
+{
+    echo "Block queues offered by bhyve: $disk_queues"
+    # The early kernel message is useful if cloud-init never ran.
+    grep -aE -m 2 'virtio_blk .* queues|^GUEST_BLOCK_QUEUES ' "$mode.log" | head -c 512
+}
 guest_fault()
 {
     grep -aEq "$fault" "$mode.log"
 }
 diagnose()
 {
+    # Preserve serial evidence first. Read-only probes run only after a
+    # failure, so they neither delay nor wake up a healthy boot.
     tail -c 620 "$mode.bhyve"
+    queue_report
     if guest_fault; then
         echo "First guest fault during $mode"
         grep -aE -m 1 -B 12 -A 60 "$fault" "$mode.log" | head -c 12000
     fi
+    if grep -aq 'waiting for udev queue to empty' "$mode.log"; then
+        echo "Guest udev timeout during $mode"
+        grep -a -m 1 -B 8 -A 4 'waiting for udev queue to empty' "$mode.log" | head -c 3200
+    fi
     tail -c 10000 "$mode.log"
+    if [ ! -s "$mode.exit" ] && [ -c "/dev/vmm/${name:-}" ]; then
+        # Two samples distinguish a stopped guest from one still
+        # executing or servicing interrupts with no serial output.
+        for sample in 1 2; do
+            echo "Guest failure sample $sample during $mode"
+            for cpu in 0 1; do
+                [ "$cpu" -lt "$vcpus" ] || break
+                timeout 3 bhyvectl --vm="$name" --cpu="$cpu" --get-stats || :
+                timeout 3 bhyvectl --vm="$name" --cpu="$cpu" \
+                    --get-rip --get-rflags --get-intinfo || :
+            done
+            if [ "$sample" = 1 ]; then sleep 1; fi
+        done
+    fi
 }
 for mode in reboot shutdown; do
     net=$base_net
@@ -218,6 +250,7 @@ for mode in reboot shutdown; do
         sleep 1
     done
     grep -a "^${marker}_READY" "$mode.log"
+    queue_report
     if [ -f /mnt/tap_latency.py ]; then
         wait "$echo_pid"
         grep -a '^TAP_RTT_NS continuous 512 ' "$mode.log"
@@ -366,7 +399,9 @@ def main():
         if not args.cachyos_desktop:
             (payload / "linuxbox-cloud").touch()
         shutil.copyfile(here / "linuxbox_probe.py", target / "linuxbox_probe.py")
-        shutil.copyfile(here.parents[2] / "usr.sbin/bsdinstall/desktop/linuxbox.py", target / "linuxbox.py")
+        desktop = here.parents[2] / "usr.sbin/bsdinstall/desktop"
+        for module in ("linuxbox.py", "linuxbox_apps.py"):
+            shutil.copyfile(desktop / module, target / module)
     if args.bhyve:
         shutil.copyfile(args.bhyve, payload / "bhyve")
     if args.evdev_source:

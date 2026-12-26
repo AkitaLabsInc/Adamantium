@@ -427,6 +427,67 @@ outside the measurement. The test also checks a final response from the
 remaining guest after its neighbor closes. Both shut down via their agents.
 See the [repeat procedure](../../../tools/regression/bsdinstall/README.md#two-tiled-displays).
 
+### Linux application startup
+
+For a cached AppImage selected in an open Quick Launch window, the picker
+reads the current shortcut again, verifies the local image and executable
+paths and replaces itself with the app. Cold launches, missing shortcuts
+and VM apps go through LinuxBox. Reopening the top item in Continue
+Working skips an unchanged history write. The image and extraction are
+shared by content hash within one user account. This requires neither
+pool-wide ZFS deduplication nor shared memory between guests.
+
+The following measurements use the same small x86-64 Type 2 test image
+with a statically linked command that checks its environment, prints one
+line and exits. Each row covers 32 warm invocations in a VM. Timings in
+milliseconds include starting the command and waiting for it to exit.
+
+| Environment and entry point | Median | p95 | Maximum |
+| --- | ---: | ---: | ---: |
+| Adamantium, extracted Linux executable | 1.22 | 1.79 | 7.85 |
+| Adamantium, new `linuxbox launch` process | 86.18 | 99.27 | 99.43 |
+| Adamantium, cached path from a loaded picker | 4.79 | 5.54 | 6.12 |
+| Debian 13, extracted executable | 0.25 | 0.34 | 0.96 |
+| Debian 13, standard AppImage runtime and FUSE | 11.25 | 12.53 | 14.15 |
+
+The first launch after import took 132.6 ms in Adamantium including
+extraction. The first Debian runtime invocation took 13.3 ms. The picker
+test forked a loaded Python process for each sample and called the real
+cached launch method. It excludes opening Quick Launch, GUI startup and
+rendering. The CLI and dock shortcuts start a fresh interpreter. The VMs,
+load and operating systems differed. These numbers identify launcher
+overhead and cannot establish which OS runs an application faster.
+An independent repeat with the [reusable test](../../../tools/regression/bsdinstall/appimage_latency.py)
+recorded 133.1 ms on first launch and medians of 100.0 ms from the CLI
+and 9.62 ms for the loaded picker with other VMs active.
+
+### Sparse console updates after R19
+
+The Qt viewer retains up to 24 disjoint changes while it is busy. A later
+write to the same rectangle replaces the earlier one. Overlapping changes
+are applied in wire order. Larger batches collapse to one bounding box or
+a complete image. First frames, resizes and display resumes require a full
+base. Full-frame consumers keep their existing interface.
+
+In the [offscreen test](../../../tools/regression/bsdinstall/README.md),
+three 64 × 64 RAW changes reached the reader before each canvas update.
+Two touched the same corner and one touched the opposite corner of a
+3840 × 2160 display. Values below cover 128 batches.
+
+| Viewer | Bytes delivered per batch | Median ms | p99 ms | Maximum ms |
+| --- | ---: | ---: | ---: | ---: |
+| R19 | 33,177,600 | 7.933 | 11.562 | 14.663 |
+| Bounded changes | 32,768 | 0.109 | 0.226 | 0.263 |
+
+The repeat on the packaged code delivered the same byte counts, with
+medians of 6.314 and 0.114 ms and p99 times of 11.341 and 0.217 ms.
+
+These are pixel payloads delivered to Qt. The test includes decoding
+and updating the canvas image. It excludes network traffic, guest work,
+painting, the compositor and the monitor. The VirtIO GPU shared display
+uses a separate path. See the [two-guest runs](../../../tools/regression/bsdinstall/VALIDATION.md#workstation-changes-after-r19)
+for input response.
+
 ### R19 viewer experiments
 
 The windowed console accepts a bounded rectangle when less than half the

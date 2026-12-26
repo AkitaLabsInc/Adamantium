@@ -62,7 +62,7 @@ class GuestConsoleTest(unittest.TestCase):
                 firmware.touch()
                 output = root / "test"
                 argv = ["guest_console", "host", "guest", str(output), "--bhyve-uefi",
-                        str(firmware), "--dual-xhci", "--tablet-serials"]
+                        str(firmware), "--dual-xhci", "--tablet-serials", "--linuxbox"]
                 if desktop:
                     argv.append("--cachyos-desktop")
                 else:
@@ -72,6 +72,8 @@ class GuestConsoleTest(unittest.TestCase):
                     guest_console.main()
                 run.assert_called_once()
                 payload, seed = output / "payload", output / "seed"
+                for module in ("linuxbox.py", "linuxbox_apps.py", "linuxbox_probe.py"):
+                    self.assertTrue(((payload if desktop else seed) / module).is_file())
                 self.assertEqual((payload / "guest-memory").read_text().strip(),
                                  "2048" if desktop else "1536")
                 for name in ("guest-vcpus", "disk-queues"):
@@ -86,14 +88,35 @@ class GuestConsoleTest(unittest.TestCase):
                 if not desktop:
                     self.assertIn("/mnt/seed/xhci.sh", (seed / "user-data").read_text())
 
+    def test_report_negotiated_disk_queues(self):
+        guest = guest_console.GUEST
+        probe = guest[guest.index("queues=("):guest.index("mkdir -p /mnt/seed")]
+        with tempfile.TemporaryDirectory() as tmp:
+            probe = probe.replace("/sys/block/vda/mq/", "./")
+            for count in range(3):
+                if count:
+                    Path(tmp, str(count - 1)).mkdir()
+                result = subprocess.check_output(["bash", "-eu", "-c", probe], cwd=tmp, text=True)
+                self.assertEqual(result, f"GUEST_BLOCK_QUEUES vda {count}\n" if count else "")
+
     def test_first_fault(self):
         # Run the same shell functions used by the disposable FreeBSD host.
         host = guest_console.HOST
         functions = host[host.index("fault="):host.index("for mode in reboot shutdown")]
-        script = "set -eu\nmode=reboot\n" + functions + "\nif guest_fault; then diagnose; exit 1; fi"
+        script = ("set -eu\nmode=reboot\ndisk_queues=2\n" + functions +
+                  "\nif guest_fault; then diagnose; exit 1; fi")
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, "reboot.bhyve").touch()
             log = Path(tmp, "reboot.log")
+            log.write_text("virtio_blk virtio0: 1/0/0 default/read/poll queues\n" +
+                           "device context\nTimed out waiting for udev queue to empty.\n" +
+                           "late output\n" * 1500)
+            result = subprocess.run(["sh", "-c", script + "\ndiagnose"], cwd=tmp,
+                                    text=True, capture_output=True, check=True)
+            self.assertIn("Guest udev timeout during reboot", result.stdout)
+            self.assertIn("Block queues offered by bhyve: 2", result.stdout)
+            self.assertIn("1/0/0 default/read/poll queues", result.stdout)
+            self.assertIn("device context", result.stdout)
             for line in ("Oops: double fault", "invoked oom-killer:",
                          "Out of memory: Killed process 168", "Kernel panic - not syncing",
                          "general protection fault", "(initramfs) "):

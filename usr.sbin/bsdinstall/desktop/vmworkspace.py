@@ -94,7 +94,11 @@ class WorkspaceStore:
                 key = changes.pop("used")
                 if not valid_id(key):
                     raise ValueError("Invalid launcher identity")
-                data["recent"] = [key] + [x for x in data["recent"] if x != key][:11]
+                recent = [key] + [x for x in data["recent"] if x != key][:11]
+                # Repeated launches need no new state file or ZFS write.
+                if not changes and recent == data["recent"]:
+                    return
+                data["recent"] = recent
             if "window" in changes:
                 key, value = changes.pop("window")
                 data["windows"].pop(key, None)
@@ -126,6 +130,16 @@ class LinuxApp:
     name: str
     title: str
     profile: str
+    kind: str = "Linux app"
+
+    @property
+    def icon(self):
+        if self.kind == "Linux app":
+            return "adamantium"
+        path = xdg("DATA", ".local/share") / "linuxbox/icons" / (self.name + ".svg")
+        if path.is_file():
+            return str(path)
+        return "application-x-executable" if self.kind == "AppImage" else "package-x-generic"
 
     @property
     def key(self):
@@ -134,6 +148,18 @@ class LinuxApp:
     @property
     def quick_action(self):
         return "Open app"
+
+    def open_cached_image(self, store):
+        """Reuse this interpreter for warm launches, with fresh shortcut data."""
+        if self.kind != "AppImage" or not valid_id(self.key):
+            return
+        path = xdg("CONFIG", ".config") / "linuxbox/launchers" / (self.name + ".json")
+        item = read_json(path)
+        if (item.get("profile") != "native" or not item.get("image")
+                or item.get("flatpak") is not None):
+            return
+        from linuxbox_apps import launch_image
+        launch_image(xdg("DATA", ".local/share"), item["image"], self.name, store, cached_only=True)
 
 
 def applications():
@@ -150,7 +176,18 @@ def applications():
         title = entry.get("title")
         if not isinstance(title, str) or not title.strip():
             title = path.stem
-        yield LinuxApp(path.stem, " ".join(title.split())[:80], profile)
+        kind = "AppImage" if entry.get("image") else "Flatpak" if entry.get("flatpak") else "Linux app"
+        yield LinuxApp(path.stem, " ".join(title.split())[:80], profile, kind)
+
+
+def flatpak_profiles():
+    # Only load local metadata. Listing Quick Launch must never boot a VM.
+    directory = xdg("CONFIG", ".config") / "linuxbox/profiles"
+    for path in sorted(directory.glob("*.json")):
+        entry = read_json(path)
+        if (valid_name(path.stem) and entry.get("backend") == "vm"
+                and entry.get("display") in ("wayland", "x11")):
+            yield path.stem
 
 
 def dock_entry(item):

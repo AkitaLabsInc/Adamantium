@@ -10,17 +10,18 @@ import struct
 import tempfile
 import unittest
 from unittest.mock import patch
+import zlib
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6.QtCore import QEvent, Qt, QProcess
+from PyQt6.QtCore import QEvent, QMimeData, Qt, QProcess, QUrl
 from PyQt6.QtGui import QColor, QIcon, QPalette
 from PyQt6.QtQml import QJSEngine
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 import rfbclient
 from vmcenter import ConsoleCanvas, DisplayWorkspace, Guest, QuickLaunch, VMCenter, plasma_fallback
-from vmquick import CleanCopy, SystemHealth
+from vmquick import AddLinuxApp, CleanCopy, SystemHealth
 from vmworkspace import (WorkspaceStore, applications, clean_command, dock_entry,
                          dock_script, guest_id, valid_id)
 
@@ -82,6 +83,14 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(self.store.read()["layout"])
         self.assertFalse(self.store.read()["recent"])
 
+    def test_repeated_launch_skips_unchanged_history_only(self):
+        self.store.remember(used="app/editor")
+        with patch("vmworkspace.atomic") as atomic:
+            self.store.remember(used="app/editor")
+            atomic.assert_not_called()
+            self.store.update(used="app/editor", adaptive=False)
+            atomic.assert_called_once()
+
     def test_exported_app_and_quick_search(self):
         apps = self.root / "CONFIG/linuxbox/launchers"
         apps.mkdir(parents=True)
@@ -110,6 +119,68 @@ class WorkspaceTests(unittest.TestCase):
         QTest.keyClick(picker.search, Qt.Key.Key_Return)
         self.assertEqual(picker.choice, item)
         self.assertFalse(self.store.read()["recent"])
+
+    def test_add_image_only_accepts_one_local_drop_and_allows_retry(self):
+        path = self.root / "Local App.AppImage"
+        mime = QMimeData()
+        local = QUrl.fromLocalFile(str(path))
+        for urls in ([], [local, local], [QUrl("https://test.invalid/app.AppImage")],
+                     [QUrl.fromLocalFile("/tmp/example.txt")]):
+            mime.setUrls(urls)
+            self.assertIsNone(QuickLaunch.dropped_image(mime))
+        mime.setUrls([local])
+        self.assertEqual(QuickLaunch.dropped_image(mime), path)
+
+        backend = self.root / "linuxbox"
+        backend.write_text("""#!/bin/sh
+test "$1" = appimage || exit 1
+test -f "$2" || { echo 'Choose a file' >&2; exit 1; }
+test "$3" = '--title=-My App' || exit 1
+echo /tmp/linuxbox-myapp.desktop
+""")
+        backend.chmod(0o700)
+        dialog = AddLinuxApp(None)
+        self.addCleanup(dialog.close)
+        dialog.set_path(path)
+        self.assertEqual(dialog.name.text(), "Local App")
+        with patch("vmquick.LINUXBOX", str(backend)):
+            dialog.add.click()
+            self.assertFalse(dialog.add.isEnabled())
+            self.assertTrue(dialog.job.waitForFinished(3000))
+            self.assertIn("Choose a file", dialog.note.text())
+            self.assertTrue(dialog.add.isEnabled())
+            self.assertIsNone(dialog.launcher)
+            path.touch()
+            dialog.name.setText("-My App")
+            dialog.add.click()
+            self.assertTrue(dialog.job.waitForFinished(3000))
+            self.assertEqual(dialog.launcher, "myapp")
+
+    def test_flatpak_listing_is_explicit_and_bound_to_profile(self):
+        backend = self.root / "linuxbox"
+        backend.write_text("""#!/bin/sh
+test "$2" = Studio || exit 1
+case "$1" in
+    flatpaks) echo '{"org.demo.App": "Writer", "org.demo.Draw": "Draw"}' ;;
+    flatpak) test "$3" = org.demo.App && echo linuxbox-studio-writer.desktop ;;
+esac
+""")
+        backend.chmod(0o700)
+        with patch("vmquick.flatpak_profiles", return_value=["Studio"]), \
+                patch("vmquick.LINUXBOX", str(backend)):
+            dialog = AddLinuxApp(None)
+            self.addCleanup(dialog.close)
+            dialog.source.setCurrentIndex(1)
+            self.assertFalse(dialog.add.isEnabled())
+            self.assertFalse(dialog.busy)
+            dialog.choose.click()
+            self.assertTrue(dialog.job.waitForFinished(3000))
+            self.assertEqual(dialog.name.text(), "Draw")
+            dialog.packages.setCurrentIndex(1)
+            self.assertEqual(dialog.name.text(), "Writer")
+            dialog.add.click()
+            self.assertTrue(dialog.job.waitForFinished(3000))
+            self.assertEqual(dialog.launcher, "studio-writer")
 
     def test_dock_script_and_profile_binding(self):
         name = dock_entry(self.a)
@@ -271,7 +342,19 @@ class WorkspaceTests(unittest.TestCase):
             health.host.errorOccurred.emit(QProcess.ProcessError.Crashed)
             self.assertEqual(health.metrics.text(), "Closed")
 
-    def test_delta_frame_then_coalesced_full_frame(self):
+    def test_scaled_frame_repaints_bars_after_window_resize(self):
+        canvas = ConsoleCanvas()
+        self.addCleanup(canvas.close)
+        canvas.notice = ""
+        canvas.show_frame(rfbclient.Frame(32, 18, b"\x00\x00\xff\xff" * (32 * 18)))
+        for w, h, x, y in ((400, 301, 200, 0), (501, 201, 0, 100)):
+            canvas.resize(w, h)
+            image = canvas.grab().toImage()
+            self.assertEqual(image.pixelColor(x, y).name(), "#0b0f15")
+            self.assertEqual(image.pixelColor(w - 1 - x, h - 1 - y).name(), "#0b0f15")
+            self.assertEqual(image.pixelColor(w // 2, h // 2).name(), "#ff0000")
+
+    def test_delta_frame_then_disjoint_tiles(self):
         session = rfbclient.ConsoleSession("unused")
         self.addCleanup(session._wake_read.close)
         self.addCleanup(session._wake_write.close)
@@ -298,14 +381,113 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(canvas.image.pixelColor(3, 2).red(), 255)
         self.assertEqual(canvas.image.pixelColor(0, 1).green(), 16)
         self.assertEqual(first.pixels[(2 * 8 + 3) * 4:][:4], bytes(4))
-        publish(0, 3, b"\x00\x00\x11\xff")
+        wakeups = []
+        session.frame_ready = wakeups.append
+        publish(0, 3, b"\x00\x00\x10\xff")
         publish(7, 3, b"\x00\x00\x22\xff")
-        full = session.snapshot().frame
-        self.assertIsNone(full.rect)
-        canvas.show_frame(full)
+        publish(0, 3, b"\x00\x00\x11\xff")
+        tiles = session.snapshot().frame
+        self.assertEqual(wakeups, [session])
+        self.assertEqual(sum(len(data) for _, data in tiles.regions()), 8)
+        canvas.show_frame(tiles)
         self.assertEqual(canvas.image.pixelColor(0, 3).red(), 17)
         self.assertEqual(canvas.image.pixelColor(7, 3).red(), 34)
+        self.assertEqual(canvas.image.pixelColor(3, 2).red(), 255)
         session.input_only()
         session.resume_display()
         publish(1, 1, bytes(4))
         self.assertIsNone(session.snapshot().frame.rect)
+
+    def test_raw_band_and_overlapping_zlib_rectangles(self):
+        session = rfbclient.ConsoleSession("unused", compressed=True)
+        self.addCleanup(session._wake_read.close)
+        self.addCleanup(session._wake_write.close)
+        session.patches = True
+        session._request = lambda incremental: None
+        session._resize(16, 12)
+        canvas = ConsoleCanvas()
+        self.addCleanup(canvas.close)
+        compressor = zlib.compressobj()
+
+        def send(rectangles):
+            stream = BytesIO()
+            stream.write(struct.pack(">BH", 0, len(rectangles)))
+            for x, y, w, h, encoding, color in rectangles:
+                stream.write(struct.pack(">HHHHi", x, y, w, h, encoding))
+                pixels = bytes((0, 0, color, 255)) * (w * h)
+                if encoding == rfbclient.ZLIB:
+                    pixels = compressor.compress(pixels) + compressor.flush(zlib.Z_SYNC_FLUSH)
+                    stream.write(struct.pack(">I", len(pixels)))
+                stream.write(pixels)
+            stream.seek(0)
+            session._receive = stream.read
+            session._receive_into = stream.readinto
+            session._update()
+
+        send([(0, 0, 16, 12, rfbclient.RAW, 0)])
+        canvas.show_frame(session.snapshot().frame)
+        send([(0, 2, 16, 1, rfbclient.RAW, 10), (3, 2, 3, 2, rfbclient.ZLIB, 20)])
+        send([(4, 1, 2, 2, rfbclient.ZLIB, 30)])
+        frame = session.snapshot().frame
+        self.assertEqual(len(tuple(frame.regions())), 3)
+        canvas.show_frame(frame)
+        self.assertEqual([canvas.image.pixelColor(x, 2).red() for x in [2, 3, 4]], [10, 20, 30])
+        self.assertEqual(bytes(canvas.image.constBits().asstring(16 * 12 * 4)), session._pixels)
+
+    def test_pause_while_decoding_discards_stale_changes(self):
+        session = rfbclient.ConsoleSession("unused")
+        self.addCleanup(session._wake_read.close)
+        self.addCleanup(session._wake_write.close)
+        session.patches = True
+        session._resize(8, 4)
+        data = struct.pack(">BHHHHHi", 0, 1, 3, 1, 1, 1, rfbclient.RAW) + bytes(4)
+        session._request = lambda incremental: None
+
+        def publish():
+            session._receive = BytesIO(data).read
+            session._update()
+
+        publish()
+        self.assertIsNone(session.snapshot().frame.rect)
+        make_frame = session._frame
+
+        def interrupt(*args):
+            session.input_only()
+            session.resume_display()
+            return make_frame(*args)
+
+        with patch.object(session, "_frame", side_effect=interrupt):
+            publish()
+        self.assertIsNone(session.snapshot().frame)
+        publish()
+        self.assertIsNone(session.snapshot().frame.rect)
+
+    def test_bounded_damage_matches_full_frame(self):
+        import random
+        rng = random.Random(17)
+        session = rfbclient.ConsoleSession("unused")
+        self.addCleanup(session._wake_read.close)
+        self.addCleanup(session._wake_write.close)
+        session.patches = True
+        session._resize(64, 32)
+        canvas = ConsoleCanvas()
+        self.addCleanup(canvas.close)
+        session._request = lambda incremental: None
+        for updates in (1, 3, 5, 4, 1, 8):
+            for count in (1, 2, 12, 25, 64):
+                for _ in range(updates):
+                    stream = BytesIO()
+                    stream.write(struct.pack(">BH", 0, count))
+                    for i in range(count):
+                        x, y = rng.randrange(56), rng.randrange(24)
+                        w, h = rng.randint(1, 8), rng.randint(1, 8)
+                        stream.write(struct.pack(">HHHHi", x, y, w, h, rfbclient.RAW))
+                        stream.write((rng.randbytes(3) + b"\xff") * w * h)
+                    stream.seek(0)
+                    session._receive = stream.read
+                    session._update()
+                frame = session.snapshot().frame
+                self.assertLessEqual(len(tuple(frame.regions())), rfbclient.MAX_PATCHES)
+                canvas.show_frame(frame)
+                self.assertEqual(bytes(canvas.image.constBits().asstring(64 * 32 * 4)),
+                                 session._pixels)

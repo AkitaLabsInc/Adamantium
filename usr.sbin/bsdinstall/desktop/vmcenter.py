@@ -330,18 +330,20 @@ class ConsoleCanvas(QWidget):
                 if self.session:
                     self.session.resume_display()
                 return
-            x, y, width, height = frame.rect
-            patch = QImage(frame.pixels, width, height, width * 4, QImage.Format.Format_RGB32)
-            # Paint onto the GUI-owned image. Qt detaches the read-only
-            # initial image on first write, never mutating the worker buffer.
-            painter = QPainter(self.image)
-            painter.drawImage(x, y, patch)
-            painter.end()
+            # Paint the ordered changes in a single pass. Qt combines
+            # the clipped update regions without repainting the gaps.
             target = self.target()
             scale = target.width() / frame.width
-            area = QRectF(target.x() + x * scale, target.y() + y * scale,
-                          width * scale, height * scale).toAlignedRect()
-            self.update(area.adjusted(-2, -2, 2, 2))
+            painter = QPainter(self.image)
+            try:
+                for (x, y, width, height), pixels in frame.regions():
+                    patch = QImage(pixels, width, height, width * 4, QImage.Format.Format_RGB32)
+                    painter.drawImage(x, y, patch)
+                    area = QRectF(target.x() + x * scale, target.y() + y * scale,
+                                  width * scale, height * scale).toAlignedRect()
+                    self.update(area.adjusted(-2, -2, 2, 2))
+            finally:
+                painter.end()
             if self.trace_start and not self.trace_accept:
                 self.trace_accept = time.monotonic_ns()
             return
@@ -2205,13 +2207,15 @@ def main():
     modes.add_argument("--restore-login", action="store_true", help="restore at login if guests are running")
     modes.add_argument("--open", metavar="ID", help="open a pinned guest")
     modes.add_argument("--quick", action="store_true", help="find a VM or Linux app")
+    modes.add_argument("--add-appimage", type=Path, metavar="FILE",
+                       help="review an AppImage before adding it to Quick Launch")
     modes.add_argument("--clean", action="store_true", help="deploy a fresh catalog VM")
     modes.add_argument("--manager", action="store_true", help="open the installed vm-bhyve management app")
     modes.add_argument("--gaming", action="store_true", help="open the configured gaming workspace")
     args = parser.parse_args()
     if ((args.profile is not None or args.start) and (args.view is not None or args.open is not None
             or args.tile or args.restore or args.restore_login or args.quick or args.clean
-            or args.manager or args.gaming)):
+            or args.manager or args.gaming or args.add_appimage)):
         parser.error("select a single management or display mode")
     if ((args.profile is not None and not valid_name(args.profile)) or (args.start and not args.profile)
             or (args.view is not None and not valid_name(args.view))
@@ -2232,15 +2236,18 @@ def main():
             return 0
         if os.access(manager, os.X_OK):
             os.execv(manager, [manager])
-    if args.quick:
+    if args.quick or args.add_appimage:
         picker = QuickLaunch(discover_guests(), store)
+        if args.add_appimage and not picker.add_app(args.add_appimage):
+            return 0
         if not picker.exec():
             return 0
         guest, args.restore = picker.choice, picker.restore
         if isinstance(guest, LinuxApp):
             try:
-                os.execv(LINUXBOX, [LINUXBOX, "launch", guest.name])
-            except OSError as exc:
+                guest.open_cached_image(store)
+                os.execv(LINUXBOX, [LINUXBOX, "launch", "--desktop", guest.name])
+            except (OSError, ValueError) as exc:
                 QMessageBox.warning(None, "Linux application", str(exc))
                 return 1
         if picker.health:

@@ -116,7 +116,7 @@ def main():
         shutil.copyfile(Path(__file__).resolve().parents[3] / "usr.sbin/bsdinstall/desktop" / tool, payload / tool)
     if args.apps:
         desktop = Path(__file__).resolve().parents[3] / "usr.sbin/bsdinstall/desktop"
-        for name in ("linuxbox.py", "linuxbox_diagnostics.py"):
+        for name in ("linuxbox.py", "linuxbox_apps.py", "linuxbox_diagnostics.py"):
             shutil.copyfile(desktop / name, payload / name)
         apps = payload / "apps"
         apps.mkdir()

@@ -17,6 +17,7 @@ MAX_FRAME = MAX_WIDTH * MAX_HEIGHT * 4
 MAX_RECTS = ((MAX_WIDTH + 31) // 32) * ((MAX_HEIGHT + 31) // 32) + 2
 MAX_TEXT = 1024 * 1024
 MAX_INPUT = 512
+MAX_PATCHES = 24
 IO_TIMEOUT = 5
 RAW = 0
 ZLIB = 6
@@ -40,6 +41,12 @@ class Frame:
     # Only the local Qt consumer opts into incremental patches. Other
     # consumers always get a complete frame.
     rect: tuple[int, int, int, int] | None = None
+    extra: tuple[tuple[tuple[int, int, int, int], bytes | bytearray], ...] = ()
+
+    def regions(self):
+        if self.rect is not None:
+            yield self.rect, self.pixels
+            yield from self.extra
 
 
 @dataclass(frozen=True)
@@ -71,6 +78,7 @@ class ConsoleSession(threading.Thread):
         self._input = deque()
         self._connected = False
         self._display_enabled = display
+        self._generation = 0
         self._sent_display = None
         self._full_refresh = False
         self._message = "Connecting to console…"
@@ -97,6 +105,7 @@ class ConsoleSession(threading.Thread):
     def input_only(self):
         """Keep the authenticated console and input path across scanout changes."""
         with self._lock:
+            self._generation += 1
             self._display_enabled = False
             self._latest = None
             self._base = False
@@ -106,6 +115,8 @@ class ConsoleSession(threading.Thread):
     def resume_display(self):
         """Request the current firmware image on the existing console connection."""
         with self._lock:
+            self._generation += 1
+            self._latest = None
             self._display_enabled = True
             self._base = False
             self._full_refresh = True
@@ -315,17 +326,62 @@ class ConsoleSession(threading.Thread):
         else:
             raise ProtocolError(f"Unsupported console encoding {encoding}")
 
+        if width == self._width:
+            self._pixels[offset:offset + size] = pixels
+            return pixels
         row_bytes = width * 4
         for row in range(height):
             dest = offset + row * self._width * 4
             source = row * row_bytes
             self._pixels[dest:dest + row_bytes] = pixels[source:source + row_bytes]
 
+        # _receive and zlib each own this storage. No second copy is
+        # required to pass a decoded tile to the GUI.
+        return pixels
+
+    def _frame(self, pending, tiles, bounds):
+        # Retain changes the GUI has not taken yet. Repeated writes to a
+        # tile need only the last copy, in wire order relative to overlaps.
+        changes = dict(pending.regions()) if pending else {}
+        for rect, pixels in tiles:
+            changes.pop(rect, None)
+            changes[rect] = pixels
+        limit = self._width * self._height // 2
+        if (tiles and len(changes) <= MAX_PATCHES
+                and sum(w * h for _, _, w, h in changes) < limit):
+            parts = []
+            for rect, pixels in changes.items():
+                if pixels is None:  # Full-width RAW bands arrive in place.
+                    _, y, w, h = rect
+                    pixels = bytes(memoryview(self._pixels)[y * w * 4:(y + h) * w * 4])
+                parts.append((rect, pixels))
+            rect, pixels = parts[0]
+            return Frame(self._width, self._height, pixels, rect, tuple(parts[1:]))
+
+        # Many adjacent tiles are still cheap to send as one rectangle.
+        left, top, right, bottom = bounds
+        if pending:
+            for (x, y, w, h), _ in pending.regions():
+                left, top = min(left, x), min(top, y)
+                right, bottom = max(right, x + w), max(bottom, y + h)
+        w, h = right - left, bottom - top
+        if w * h < limit:
+            stride = self._width * 4
+            rows = memoryview(self._pixels)
+            pixels = b"".join(rows[y * stride + left * 4:y * stride + right * 4]
+                              for y in range(top, bottom))
+            return Frame(self._width, self._height, pixels, (left, top, w, h))
+        return Frame(self._width, self._height, bytes(self._pixels))
+
     def _update(self):
+        with self._lock:
+            generation = self._generation
         _, count = struct.unpack(">BH", self._receive(3))
         if count > MAX_RECTS:
             raise ProtocolError("Too many framebuffer rectangles")
         resized = False
+        tiles = []
+        tile_bytes = 0
         left, top, right, bottom = self._width, self._height, 0, 0
         for index in range(count):
             x, y, width, height, encoding = struct.unpack(">HHHHi", self._receive(12))
@@ -335,8 +391,13 @@ class ConsoleSession(threading.Thread):
                 self._resize(width, height)
                 resized = True
             else:
-                self._rectangle(x, y, width, height, encoding)
+                pixels = self._rectangle(x, y, width, height, encoding)
                 if self.patches:
+                    tile_bytes += width * height * 4
+                    if count <= MAX_PATCHES and tile_bytes * 2 < len(self._pixels):
+                        tiles.append(((x, y, width, height), pixels))
+                    elif tiles:
+                        tiles.clear()
                     left, top = min(left, x), min(top, y)
                     right, bottom = max(right, x + width), max(bottom, y + height)
         if count:
@@ -344,23 +405,20 @@ class ConsoleSession(threading.Thread):
                 # DesktopSize allocates a blank buffer. Wait for its first
                 # pixel update before publishing the new dimensions.
                 display = self._display_enabled and not resized
-                # If the consumer is behind, collapse all pending changes
-                # into one complete image. Never drop an intermediate patch.
-                incremental = self.patches and self._base and self._latest is None
+                pending = self._latest
+                incremental = (self.patches and self._base
+                               and (pending is None or pending.rect is not None))
             frame = None
             if display:
-                w, h = right - left, bottom - top
-                if incremental and 0 < w * h * 2 < self._width * self._height:
-                    stride = self._width * 4
-                    rows = memoryview(self._pixels)
-                    pixels = b"".join(rows[y * stride + left * 4:y * stride + right * 4]
-                                      for y in range(top, bottom))
-                    frame = Frame(self._width, self._height, pixels, (left, top, w, h))
+                if incremental:
+                    frame = self._frame(pending, tiles, (left, top, right, bottom))
                 else:
                     frame = Frame(self._width, self._height, bytes(self._pixels))
             with self._lock:
-                notify = self._display_enabled and frame is not None and self._latest is None
-                if self._display_enabled:
+                # A pause and resume during decode invalidates the GUI base.
+                publish = self._display_enabled and generation == self._generation
+                notify = publish and frame is not None and self._latest is None
+                if publish:
                     self._latest = frame
                 self._updates += 1
             # A slow consumer only needs one wakeup for the newest image.

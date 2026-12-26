@@ -26,6 +26,7 @@ DESKTOP=	desktop/setup.sh \
 		desktop/desktop-graphics.sh \
 		desktop/session.sh \
 		desktop/linuxbox.py \
+		desktop/linuxbox_apps.py \
 		desktop/linuxbox_exchange.py \
 		desktop/linuxbox_diagnostics.py \
 		desktop/linuxbox-create.sh \
@@ -35,6 +36,7 @@ DESKTOP=	desktop/setup.sh \
 		desktop/vmworkspace.py \
 		desktop/vmquick.py \
 		desktop/quick-launch.desktop \
+		desktop/appimage.desktop \
 		desktop/monitor.py \
 		desktop/rfbclient.py \
 		desktop/sharedframe.py \

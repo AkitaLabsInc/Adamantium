@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Quick Launch and cloud deployment dialogs for the Plasma session."""
 
+import json
 from pathlib import Path
 import os
 import time
@@ -14,7 +15,10 @@ from PyQt6.QtWidgets import (
 )
 
 from vmworkspace import (CLOUDS, HELPER, LinuxApp, applications, clean_command,
-                         guest_id, pin)
+                         flatpak_profiles, guest_id, pin)
+
+
+LINUXBOX = "/usr/local/bin/linuxbox"
 
 
 def identity(item):
@@ -159,10 +163,8 @@ class QuickLaunch(QDialog):
         self.title = heading("Quick Launch")
         row.addWidget(self.title)
         row.addStretch()
-        count = sum(g.present for g in self.guests)
-        app_count = len(self.apps)
-        self.summary = QLabel(f"{count} running  ·  {app_count} Linux " +
-                              ("app" if app_count == 1 else "apps"))
+        self.summary = QLabel()
+        self.update_summary()
         row.addWidget(self.summary)
         options = QToolButton()
         options.setText("•••")
@@ -198,8 +200,16 @@ class QuickLaunch(QDialog):
         self.results = QListWidget()
         self.results.setAccessibleName("Environments and applications")
         self.empty = QLabel("No matches. Try another name or open a clean copy.")
+        if store:
+            self.setAcceptDrops(True)
+            self.search.setAcceptDrops(False)
+            self.empty.setText("No matches. Add a Linux app or open a clean copy.")
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.buttons = QDialogButtonBox()
+        if store:
+            add = self.buttons.addButton("Add Linux App…", QDialogButtonBox.ButtonRole.ActionRole)
+            add.setAutoDefault(False)
+            add.clicked.connect(lambda: self.add_app())
         clean = self.buttons.addButton("Open a Clean Copy…", QDialogButtonBox.ButtonRole.ActionRole)
         clean.setAutoDefault(False)
         clean.clicked.connect(self.clean_copy)
@@ -217,6 +227,58 @@ class QuickLaunch(QDialog):
             layout.addWidget(widget)
         self.filter("")
         self.search.setFocus()
+
+    def update_summary(self):
+        count = sum(g.present for g in self.guests)
+        parts = []
+        if self.guests:
+            parts.append(f"{count} VM" + ("" if count == 1 else "s") + " running")
+        if self.apps:
+            parts.append(f"{len(self.apps)} Linux " + ("app" if len(self.apps) == 1 else "apps"))
+        self.summary.setText("  ·  ".join(parts))
+
+    @staticmethod
+    def dropped_image(data):
+        urls = data.urls()
+        if len(urls) == 1 and urls[0].isLocalFile():
+            path = Path(urls[0].toLocalFile())
+            if path.suffix.lower() == ".appimage":
+                return path
+        return None
+
+    def dragEnterEvent(self, event):
+        if self.store and self.dropped_image(event.mimeData()):
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+
+    def dropEvent(self, event):
+        path = self.dropped_image(event.mimeData())
+        if self.store and path:
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            self.add_app(path)
+
+    def add_app(self, path=None):
+        dialog = AddLinuxApp(self)
+        if path:
+            dialog.set_path(path)
+        added = bool(dialog.exec())
+        if added:
+            self.apps = list(applications())
+            self.update_summary()
+            if self.search.text():
+                self.search.clear()
+            else:
+                self.filter("")
+            for i in range(self.results.count()):
+                item = self.results.item(i).data(Qt.ItemDataRole.UserRole)
+                if isinstance(item, LinuxApp) and item.name == dialog.launcher:
+                    self.results.setCurrentRow(i)
+                    self.results.scrollToItem(self.results.item(i))
+                    self.results.setFocus()
+                    break
+        dialog.deleteLater()
+        return added
 
     def option(self, action, callback, value):
         try:
@@ -244,16 +306,22 @@ class QuickLaunch(QDialog):
         for item in [*self.guests, *self.apps]:
             app = isinstance(item, LinuxApp)
             title = item.title if app else item.vm
-            if query not in f"{title} {item.profile or ''}".casefold():
+            status = item.kind if app else item.status
+            if query not in f"{title} {item.profile or ''} {status}".casefold():
                 continue
             index = rank.get(identity(item), len(rank))
             profile = item.profile or ("Managed display" if item.managed else "Local VM")
-            status = "Linux app" if app else item.status
+            if app and item.kind == "AppImage":
+                profile = "This computer"
+            elif app and item.kind == "Flatpak":
+                profile = f"Linux VM · {profile}"
             live = not app and item.can_tile
             icon = "adamantium" if app else "adamantium-vm" if live else "computer-laptop"
             if index < len(rank):
                 recent = True
                 icon = "document-open-recent"
+            if app and item.kind in ("AppImage", "Flatpak"):
+                icon = item.icon
             row = QListWidgetItem()
             row.setData(Qt.ItemDataRole.AccessibleTextRole, f"{title}, {profile}, {status}")
             row.setData(Qt.ItemDataRole.UserRole, item)
@@ -267,7 +335,8 @@ class QuickLaunch(QDialog):
             line.setContentsMargins(12, 6, 14, 6)
             line.setSpacing(12)
             picture = QLabel()
-            picture.setPixmap(QIcon.fromTheme(icon, self.windowIcon()).pixmap(28, 28))
+            artwork = QIcon(icon) if icon.startswith("/") else QIcon.fromTheme(icon, self.windowIcon())
+            picture.setPixmap(artwork.pixmap(28, 28))
             picture.setVisible(not picture.pixmap().isNull())
             line.addWidget(picture)
             caption = QVBoxLayout()
@@ -341,6 +410,228 @@ class QuickLaunch(QDialog):
     def clean_copy(self):
         if CleanCopy(self).exec():
             self.manage()
+
+
+class AddLinuxApp(QDialog):
+    """No network, VM startup or app execution when this dialog opens."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Add Linux App")
+        self.setMinimumWidth(480)
+        self.launcher = None
+        self.job = QProcess(self)
+        self.job.setStandardInputFile(os.devnull)
+        self.job.finished.connect(self.finished_job)
+        self.job.errorOccurred.connect(self.failed)
+        self.source = QComboBox()
+        self.source.addItem("AppImage · This computer", "")
+        for profile in flatpak_profiles():
+            self.source.addItem(f"Flatpak · {profile}", profile)
+        self.connect_vm = QPushButton("Add VM…")
+        self.connect_vm.setAutoDefault(False)
+        self.connect_vm.setToolTip("Register a Linux VM for Flatpak applications")
+        self.connect_vm.clicked.connect(self.register_vm)
+        self.path = QLineEdit()
+        self.path.setPlaceholderText("Choose a .AppImage file")
+        self.packages = QComboBox()
+        self.packages.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.choose = QPushButton()
+        self.choose.setAutoDefault(False)
+        self.choose.clicked.connect(self.browse)
+        self.name = QLineEdit()
+        self.name.setPlaceholderText("Name in Quick Launch and the dock")
+        self.note = QLabel()
+        self.note.setTextFormat(Qt.TextFormat.PlainText)
+        self.note.setWordWrap(True)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 0)
+        self.progress.setVisible(False)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        buttons.rejected.connect(self.reject)
+        self.add = buttons.addButton("Add App", QDialogButtonBox.ButtonRole.AcceptRole)
+        self.add.setProperty("primary", True)
+        self.add.setDefault(True)
+        self.add.clicked.connect(self.submit)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 20, 22, 16)
+        layout.setSpacing(14)
+        layout.addWidget(heading("Add Linux App"))
+        form = QFormLayout()
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        form.setSpacing(12)
+        sources = QHBoxLayout()
+        sources.addWidget(self.source, 1)
+        sources.addWidget(self.connect_vm)
+        form.addRow("Source", sources)
+        pick = QHBoxLayout()
+        pick.addWidget(self.path, 1)
+        pick.addWidget(self.packages, 1)
+        pick.addWidget(self.choose)
+        form.addRow("Application", pick)
+        form.addRow("Display name", self.name)
+        layout.addLayout(form)
+        layout.addWidget(self.note)
+        layout.addWidget(self.progress)
+        layout.addWidget(buttons)
+        self.source.currentIndexChanged.connect(self.change_source)
+        self.packages.currentIndexChanged.connect(self.select_package)
+        self.path.textChanged.connect(self.refresh)
+        self.name.textChanged.connect(self.refresh)
+        self.busy = False
+        self.change_source()
+
+    def change_source(self):
+        guest = bool(self.source.currentData())
+        self.path.setVisible(not guest)
+        self.packages.setVisible(guest)
+        self.packages.clear()
+        self.packages.setPlaceholderText("List installed apps first")
+        self.path.clear()
+        self.name.clear()
+        self.choose.setText("List apps" if guest else "Browse…")
+        note = ("Listing apps connects to the Linux VM and may start it. "
+                "Flatpak keeps its sandbox in the VM." if guest else
+                "Only add AppImages you trust. They run as your user without a sandbox. "
+                "The first launch extracts a private copy.")
+        if self.source.count() == 1:
+            note += " For Flatpak, choose Add VM to connect an existing Linux system."
+        self.note.setText(note)
+        self.refresh()
+
+    def refresh(self):
+        selected = self.packages.currentData() if self.source.currentData() else self.path.text()
+        self.add.setEnabled(bool(selected and self.name.text().strip()) and not self.busy)
+
+    def select_package(self):
+        self.name.setText(self.packages.currentData(Qt.ItemDataRole.UserRole + 1) or "")
+        self.refresh()
+
+    def browse(self):
+        if self.source.currentData():
+            self.packages.clear()
+            self.start(["flatpaks", self.source.currentData(), "--json"], "Checking the Linux VM…")
+        else:
+            path, _ = QFileDialog.getOpenFileName(self, "Choose AppImage", "",
+                                                   "AppImages (*.AppImage *.appimage);;All files (*)")
+            if path:
+                self.set_path(Path(path))
+
+    def set_path(self, path):
+        self.path.setText(str(path))
+        self.name.setText(path.stem)
+
+    def register_vm(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Connect a Linux VM")
+        form = QFormLayout(dialog)
+        note = QLabel("Use an existing VM with Flatpak and working SSH key access. "
+                      "Saving the profile stays local. List apps connects to the VM.")
+        note.setWordWrap(True)
+        form.addRow(note)
+        name, host, user = QLineEdit(), QLineEdit(), QLineEdit()
+        name.setPlaceholderText("Studio")
+        host.setPlaceholderText("Hostname or SSH alias")
+        user.setPlaceholderText("Guest account")
+        form.addRow("Profile name", name)
+        form.addRow("SSH host", host)
+        form.addRow("Username", user)
+        display, manager, startup = QComboBox(), QComboBox(), QComboBox()
+        display.addItem("X11 forwarding", "x11")
+        display.addItem("Wayland via Waypipe", "wayland")
+        if os.environ.get("WAYLAND_DISPLAY"):
+            display.setCurrentIndex(1)
+        manager.addItems(["apt", "dnf", "pacman"])
+        startup.addItem("Connect only", "")
+        for guest in getattr(self.parent(), "guests", []):
+            startup.addItem(f"Start {guest.vm} if needed", guest.vm)
+        form.addRow("Windows", display)
+        form.addRow("Package manager", manager)
+        form.addRow("Startup", startup)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save |
+                                   QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+        if dialog.exec():
+            args = ["add", name.text().strip(), "vm", host.text().strip(),
+                    "--user", user.text().strip(), "--manager", manager.currentText(),
+                    "--display", display.currentData()]
+            if startup.currentData():
+                args.extend(["--start-guest", startup.currentData()])
+            self.start(args, "Saving LinuxBox profile…")
+        dialog.deleteLater()
+
+    def submit(self):
+        if not self.add.isEnabled():
+            return
+        profile = self.source.currentData()
+        args = (["flatpak", profile, self.packages.currentData()] if profile else
+                ["appimage", str(Path(self.path.text()).expanduser().absolute())])
+        self.start([*args, "--title=" + self.name.text().strip()], "Adding to Quick Launch…")
+
+    def set_busy(self, active):
+        self.busy = active
+        for widget in (self.source, self.connect_vm, self.choose, self.name, self.path, self.packages):
+            widget.setEnabled(not active)
+        self.progress.setVisible(active)
+        self.refresh()
+
+    def start(self, args, text):
+        self.command = args
+        self.note.setText(text)
+        self.set_busy(True)
+        self.job.start(LINUXBOX, args)
+
+    def failed(self, error):
+        if error == QProcess.ProcessError.FailedToStart:
+            self.set_busy(False)
+            self.note.setText("LinuxBox is unavailable. Check the Workstation installation.")
+
+    def finished_job(self, code, status):
+        self.set_busy(False)
+        output = bytes(self.job.readAllStandardOutput()).decode(errors="replace").splitlines()
+        error = bytes(self.job.readAllStandardError()).decode(errors="replace").strip()
+        if code or status != QProcess.ExitStatus.NormalExit:
+            self.note.setText(error[-400:] or "LinuxBox could not complete this request. Try again.")
+            return
+        if self.command[0] == "add":
+            profile = self.command[1]
+            self.source.addItem(f"Flatpak · {profile}", profile)
+            self.source.setCurrentIndex(self.source.count() - 1)
+            return
+        if not output:
+            self.note.setText("No response from LinuxBox. Try again.")
+            return
+        if self.command[0] != "flatpaks":
+            self.launcher = Path(output[-1]).stem.removeprefix("linuxbox-")
+            self.accept()
+            return
+        try:
+            names = json.loads(output[-1])
+        except ValueError:
+            names = None
+        if not isinstance(names, dict):
+            self.note.setText("Could not read the VM’s app list. Check LinuxBox and try again.")
+            return
+        for identity, title in sorted(names.items(), key=lambda item: str(item[1]).casefold()):
+            if isinstance(title, str):
+                self.packages.addItem(f"{title} · {identity}", identity)
+                self.packages.setItemData(self.packages.count() - 1, title, Qt.ItemDataRole.UserRole + 1)
+        if self.packages.count():
+            self.packages.setCurrentIndex(0)
+            self.select_package()
+            self.note.setText("Choose an installed Flatpak. It will run in this Linux VM.")
+        else:
+            self.note.setText("No Flatpaks found. Install an app in the VM, then list apps again.")
+
+    def reject(self):
+        if self.busy:
+            self.job.terminate()
+            if not self.job.waitForFinished(150):
+                self.job.kill()
+        super().reject()
 
 
 class CleanCopy(QDialog):

@@ -6,6 +6,29 @@ to distinguish R11 from later source changes. A checked entry records the
 specific implementation or test described. Hardware and end-to-end results
 remain open until someone runs them on the target system.
 
+## Workstation integration after R19
+
+- [x] Add trusted x86-64 Type 2 AppImages to Quick Launch from a file,
+  a drop or the file manager. Run through the Linux ABI. Verify that
+  two imports share the same image and extraction, even after moving
+  the source file. Reuse the open picker on warm launches.
+- [x] Connect existing Linux VMs, list installed Flatpaks on demand
+  and create per-app desktop and dock shortcuts. Run a sandboxed Flatpak
+  and a local AppImage side by side and verify input in each window.
+- [x] Retain disjoint console changes across updates, discard superseded
+  tiles and check bounded batches against the complete framebuffer.
+- [x] Compare nested Debian startup with one vCPU, one block queue
+  and the standard configuration. Log actual Linux queue counts and
+  preserve early failures and two vCPU samples for diagnosis.
+- [ ] Qualify third-party apps with dynamic dependencies, GPU acceleration,
+  portals, file opening and audio on X11 and Wayland. Compare time to a
+  usable window on matched physical systems. The current
+  [measurements](PERFORMANCE.md#linux-application-startup) use a short
+  command-line probe.
+- [ ] Resolve the intermittent Debian failures. Reproduce on bare metal
+  and separate the early udev timeout from the guest kernel faults.
+  Keep the original defaults until a change survives longer tests.
+
 ## R19 quick feature list
 
 - [x] Pin a guest or exported Linux application to the Plasma dock.
@@ -19,8 +42,6 @@ remain open until someone runs them on the target system.
 - [x] Repeat nested Debian startup with and without PCID. Both paths have
   recorded failures. R19 passed six boots with PCID masked, then panicked
   on the third boot with PCID exposed.
-- [ ] Isolate the guest kernel fault and initramfs timeout. Compare longer
-  runs with one vCPU and with one block queue before changing any defaults.
 - [ ] Verify cloud deployment, public key login and deletion with a networked ZFS host.
 - [ ] Compare p99 and worst-case input under matched loads on real hardware.
 - [ ] Verify NVIDIA unload and passthrough on a physical card.

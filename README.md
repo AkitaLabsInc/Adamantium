@@ -40,6 +40,19 @@ guest running. Restoring the workspace opens only guests already running.
 [Set up guest displays](usr.sbin/bsdinstall/desktop/README.md#using-several-displays) ·
 [Read the measurements](usr.sbin/bsdinstall/desktop/PERFORMANCE.md#two-tiled-displays)
 
+### Linux apps in Plasma
+
+In the development build, choose **Quick Launch → Add Linux App** to
+add a trusted x86-64 Type 2 AppImage or select a Flatpak installed in a
+Linux VM. Both appear in search, Continue Working and Pin to Dock.
+[Set up Linux apps](usr.sbin/bsdinstall/desktop/README.md#appimages-and-flatpaks)
+before opening a file.
+
+[![Ember running through the Linux ABI and Tide forwarded from a Debian VM](docs/images/linux-apps.png)](docs/images/linux-apps.png)
+
+Ember and Tide are two test applications running side by side. Ember runs
+locally as the desktop user. Tide keeps its Flatpak sandbox inside Debian.
+
 ## Notable features
 
 - **A host-first hybrid architecture.** The host keeps the display,

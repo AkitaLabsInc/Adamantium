@@ -3,6 +3,7 @@
 """Run Linux applications through the host ABI, named jails, or SSH guests."""
 
 import argparse
+import hashlib
 import importlib.util
 import ipaddress
 import json
@@ -11,10 +12,14 @@ from pathlib import Path
 import pwd
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
 import time
+
+sys.path.append("/usr/local/libexec/freebsd-desktop")
+import linuxbox_apps as apps
 
 
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "linuxbox"
@@ -297,19 +302,27 @@ def diagnose(name, required, as_json):
         raise ValueError("Missing Linux features " + ", ".join(failed))
 
 
-def run_application(name, argv, launcher=None):
+def run_application(name, argv, launcher=None, *, image=None, flatpak=None):
     if not argv:
         raise ValueError("Specify an application")
     profile = read_profile(name)
     if profile["backend"] == "native" and os.geteuid() == 0:
         raise ValueError("Run desktop applications as a normal user")
+    if image is not None:
+        if name != "native" or flatpak is not None or not launcher:
+            raise ValueError("An AppImage requires the native Linux ABI")
+        from vmworkspace import WorkspaceStore
+        return apps.launch_image(DATA, image, launcher, WorkspaceStore())
+    if flatpak is not None:
+        if profile["backend"] != "vm":
+            raise ValueError("Flatpak requires a Linux VM profile")
+        argv = ["flatpak", "run", apps.flatpak_id(flatpak)]
     if profile["backend"] == "jail":
         ensure_jail(profile)
     elif profile["backend"] == "vm":
         ensure_vm(profile)
     args = command(profile, argv, gui=True, tty=sys.stdin.isatty() and not profile.get("display") == "x11")
     if launcher:
-        sys.path.append("/usr/local/libexec/freebsd-desktop")
         from vmworkspace import WorkspaceStore
         WorkspaceStore().remember(used="app/" + launcher)
     os.execv(args[0], args)
@@ -426,20 +439,87 @@ def install(name, packages):
         subprocess.run(command(profile, ["/bin/rm", "-rf", "--", temp]), check=False)
 
 
-def export_application(args):
+def desktop_string(value):
+    return value.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")
+
+
+def export_application(args, **metadata):
     read_profile(args.profile)
     valid_name(args.launcher)
     if not args.command:
         raise ValueError("Specify an application")
     launch = CONFIG / "launchers" / (args.launcher + ".json")
     entry = DATA / "applications" / ("linuxbox-" + args.launcher + ".desktop")
-    name = args.title.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")
+    name = desktop_string(args.title)
+    icon = "adamantium"
+    if metadata:
+        path = DATA / "linuxbox/icons" / (args.launcher + ".svg")
+        write_file(path, apps.launcher_icon(args.title, "flatpak" in metadata))
+        icon = desktop_string(str(path))
     write_file(launch, json.dumps({"profile": args.profile, "argv": args.command,
-                                   "title": args.title}, indent=2) + "\n")
+                                   "title": args.title, **metadata}, indent=2) + "\n")
+    desktop = "--desktop " if metadata else ""
     write_file(entry, f"[Desktop Entry]\nType=Application\nName={name}\n"
-                      f"Exec=/usr/local/bin/linuxbox launch {args.launcher}\n"
-                      "Icon=adamantium\nCategories=Utility;\nTerminal=false\n", 0o644)
+                      f"Exec=/usr/local/bin/linuxbox launch {desktop}{args.launcher}\n"
+                      f"Icon={icon}\nCategories=Utility;\nTerminal=false\n", 0o644)
     print(entry)
+
+
+def flatpak_profile(name):
+    apps.normal_user()
+    profile = read_profile(name)
+    if profile["backend"] != "vm":
+        raise ValueError("Use a Linux VM profile for Flatpak. The sandbox needs Linux namespaces.")
+    ensure_vm(profile)
+    return profile
+
+
+def installed_flatpaks(profile):
+    query = ["flatpak", "list", "--app", "--columns=application,name"]
+    result = subprocess.run(command(profile, query), stdout=subprocess.PIPE,
+                            text=True, timeout=30, stdin=subprocess.DEVNULL)
+    if result.returncode:
+        raise ValueError("Could not list Flatpaks. Check guest SSH access and install Flatpak in the VM.")
+    return apps.flatpak_rows(result.stdout)
+
+
+def add_application(args):
+    if args.launcher:
+        valid_name(args.launcher)
+    if args.action == "appimage":
+        digest = apps.import_image(DATA, args.path)
+        args.profile = "native"
+        args.launcher = args.launcher or "appimage-" + digest[:24]
+        args.title = args.title or args.path.stem
+        args.command = [str(apps.image_path(DATA, digest))]
+        export_application(args, image=digest)
+    else:
+        app_id = apps.flatpak_id(args.app_id)
+        if args.install_from:
+            valid_name(args.install_from)
+        profile = flatpak_profile(args.profile)
+        if args.install_from:
+            install = ["flatpak", "install", "--user", args.install_from, app_id]
+            subprocess.run(command(profile, install, tty=sys.stdin.isatty()), check=True)
+        installed = installed_flatpaks(profile)
+        if app_id not in installed:
+            raise ValueError(f"{app_id} is not installed in {args.profile}. "
+                             "Install it in the VM or select an existing remote with --install-from.")
+        digest = hashlib.sha256(f"{args.profile}/{app_id}".encode()).hexdigest()
+        args.launcher = args.launcher or "flatpak-" + digest[:24]
+        args.title = args.title or installed[app_id]
+        args.command = ["flatpak", "run", app_id]
+        export_application(args, flatpak=app_id)
+
+
+def launch_application(args):
+    path = CONFIG / "launchers" / (valid_name(args.launcher) + ".json")
+    saved = json.loads(path.read_text())
+    if (not isinstance(saved, dict) or not isinstance(saved.get("argv"), list)
+            or not all(isinstance(arg, str) for arg in saved["argv"])):
+        raise ValueError("Invalid application shortcut")
+    run_application(saved["profile"], saved["argv"], args.launcher,
+                    image=saved.get("image"), flatpak=saved.get("flatpak"))
 
 
 def main():
@@ -495,7 +575,21 @@ def main():
     export.add_argument("launcher")
     export.add_argument("title")
     export.add_argument("command", nargs=argparse.REMAINDER)
+    image = commands.add_parser("appimage", help="add a trusted Type 2 AppImage to Quick Launch")
+    image.add_argument("path", type=Path)
+    flatpaks = commands.add_parser("flatpaks", help="list Flatpaks installed in a Linux VM")
+    flatpaks.add_argument("profile")
+    flatpaks.add_argument("--json", action="store_true")
+    flatpak = commands.add_parser("flatpak", help="add a Linux VM Flatpak to Quick Launch")
+    flatpak.add_argument("profile")
+    flatpak.add_argument("app_id")
+    flatpak.add_argument("--install-from", metavar="REMOTE",
+                         help="install for the guest user from this configured remote first")
+    for sub in (image, flatpak):
+        sub.add_argument("--title", help="display name")
+        sub.add_argument("--launcher", help="stable shortcut ID, replaces a shortcut with the same ID")
     launch = commands.add_parser("launch")
+    launch.add_argument("--desktop", action="store_true", help="show launch failures in Plasma")
     launch.add_argument("launcher")
     commands.add_parser("list")
     args = parser.parse_args()
@@ -532,10 +626,26 @@ def main():
         install(args.profile, args.command)
     elif args.action == "export":
         export_application(args)
+    elif args.action in ("appimage", "flatpak"):
+        if args.action == "appimage" and __name__ == "__main__":
+            # QProcess.terminate() must unwind an interrupted temporary copy.
+            signal.signal(signal.SIGTERM, signal.default_int_handler)
+        add_application(args)
+    elif args.action == "flatpaks":
+        installed = installed_flatpaks(flatpak_profile(args.profile))
+        print(json.dumps(installed) if args.json else
+              "\n".join(f"{key}\t{title}" for key, title in installed.items()))
     elif args.action == "launch":
-        path = CONFIG / "launchers" / (valid_name(args.launcher) + ".json")
-        saved = json.loads(path.read_text())
-        run_application(saved["profile"], saved["argv"], args.launcher)
+        try:
+            launch_application(args)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+            if args.desktop:
+                from PyQt6.QtWidgets import QApplication, QMessageBox
+                qt = QApplication([])
+                dialog = QMessageBox(QMessageBox.Icon.Warning, "Linux app", "Could not open this app.")
+                dialog.setInformativeText(str(exc))
+                dialog.exec()
+            raise
     elif args.action == "list":
         print("native\tLinux ABI")
         for path in sorted((CONFIG / "profiles").glob("*.json")):
@@ -546,6 +656,8 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except KeyboardInterrupt:
+        sys.exit(130)
     except subprocess.TimeoutExpired:
         sys.exit("linuxbox: operation timed out")
     except subprocess.CalledProcessError as error:

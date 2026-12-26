@@ -8,6 +8,106 @@ records the remaining release work.
 See the [R19 results](#r19-private-workstation-preview) and
 [R18 Debian test instructions](#r18-private-workstation-preview).
 
+## Workstation changes after R19
+
+The post-R19 tests used disposable copies of a fresh private R19 ZFS
+installation with a 1920 × 1080 Plasma X11 session. The test overlay
+updates desktop files in `/usr/local` and includes the 1.1 window
+decoration. The R19 ISO, kernel, bhyve and VM defaults are unchanged.
+
+### Linux app windows
+
+* Two shortcuts for the same x86-64 Type 2 AppImage shared one image
+  and one extracted AppDir. Both launched as UID 1001 after moving the
+  source file. A separate local test ran four concurrent preparations
+  and observed a single extraction.
+* In **Add Linux App**, a malformed file produced a format error. Retry
+  accepted Ember, an X11 test application with a Linux Bash wrapper.
+  **List apps** found Tide, a test Flatpak in a separate Debian 13
+  QEMU VM. LinuxBox used SSH X11 forwarding. The test checked UID 1001
+  locally and UID 1000 plus `/.flatpak-info` inside the Flatpak.
+  Both [application windows](../../../docs/images/linux-apps.png) responded
+  to clicks and closed independently. The session returned to SDDM.
+* [Quick Launch](../../../docs/images/linux-launcher.png) displayed the local
+  and VM shortcuts together. After closing both windows, Quick Launch
+  reopened Ember with the slower LinuxBox fallback disabled in the test.
+  The [launch measurements](../../../usr.sbin/bsdinstall/desktop/PERFORMANCE.md#linux-application-startup)
+  use a separate command-line probe. Third-party app compatibility, Wayland
+  forwarding of Flatpaks, graphics acceleration and time to a usable
+  application window remain open.
+
+### Debian boot comparison
+
+The Intel nested test masked PCID, INVPCID and APICv. It used the R19
+hypervisor, Debian 13 kernel `6.12.122+deb13-amd64`, 2048 MiB, pinned
+guest vCPUs, two xHCI controllers and the tablet serial check. Each run
+requested six pairs of boots and stopped at the first failure. One pair
+includes a verified reboot and a verified shutdown.
+
+| vCPUs | Block queues offered | Completed boots | Outcome |
+| ---: | ---: | ---: | --- |
+| 1 | 2 | 4 | Boot 5 timed out waiting for udev and reached the initramfs prompt. |
+| 2 | 1 | 12 | All six pairs passed. |
+| 2 | 2 | 6 | Boot 7 faulted in `mas_next_slot` in a udev worker. |
+
+On the single-vCPU failure the kernel reported one active block queue.
+A separate pair of boots for each configuration checked the new queue
+reporting. All six completed. In table order, Linux reported one, one
+and two hardware queues, respectively, on both boots of each pair.
+The two-vCPU fault followed the root mount. Two diagnostic samples showed
+changing instruction pointers and advancing exit counters on both vCPUs.
+That rules out a complete stop at the sample times. It does not identify
+the cause of the null pointer dereference. Earlier failures were in other
+locations. A successful short run does not qualify a new default.
+
+### Two guest windows
+
+Each run delivered 64 pairs of keys to two CachyOS guests. The test
+required the matching pixels in each Qt window, isolated input, a resize,
+minimize and resume, a successful workspace restore, input after closing
+one window, clean viewer exit and logout. Atlas used 2D damage tracking
+and Boreal used the full-frame path. Values are median / p95 / maximum
+milliseconds. The test excludes physical presentation.
+
+| Workstation viewer | Atlas | Boreal |
+| --- | ---: | ---: |
+| R19 | 44.9 / 105.3 / 209.7 | 43.7 / 87.8 / 209.8 |
+| Experimental polling | 58.4 / 111.4 / 333.5 | 55.3 / 175.2 / 402.6 |
+| Experimental polling and redraw changes, host CPUs 0–7 | 55.4 / 100.3 / 299.1 | 48.3 / 69.8 / 385.0 |
+| R19, host CPUs 0–7 | 43.9 / 105.8 / 145.8 | 37.1 / 129.4 / 260.6 |
+| Experimental send and paint only, host CPUs 0–7 | 54.7 / 114.2 / 350.6 | 59.5 / 315.9 / 377.9 |
+
+The runs overlapped other nested tests and host load varied. A separate
+test held the guests, display session and desktop theme constant. After
+64 warm-up pairs it switched only the console send and Qt paint methods
+in four blocks of 64 pairs, in the order R19, experimental, experimental,
+R19. Both versions used the original shared-frame polling.
+
+| Same session, 128 pairs per version | Atlas | Boreal |
+| --- | ---: | ---: |
+| R19 methods | 42.6 / 60.4 / 73.3 | 36.8 / 61.4 / 82.8 |
+| Experimental methods | 42.0 / 60.7 / 213.2 | 38.0 / 52.0 / 64.7 |
+
+The worst case improved on one guest and regressed on the other. There
+was no consistent advantage. The update keeps R19's shared-frame polling,
+socket send and window painting code. The separate
+[sparse console benchmark](../../../usr.sbin/bsdinstall/desktop/PERFORMANCE.md#sparse-console-updates-after-r19)
+measures the RFB path only.
+
+The packaged update ran a longer sequence on host CPUs 0–7 with no
+other lab guests active. The guest counter wraps every 256 responses.
+All 320 key pairs matched, including the wrap. After closing Atlas, the
+next key still changed the correct pixels in Boreal.
+
+| Packaged update, all 320 responses per guest | Median ms | p95 ms | p99 ms | Maximum ms |
+| --- | ---: | ---: | ---: | ---: |
+| Atlas | 49.51 | 71.83 | 157.82 | 204.39 |
+| Boreal | 46.77 | 68.80 | 113.54 | 230.45 |
+
+The test checks correctness under sustained input. The peaks still exceed
+200 ms. These measurements do not show a live VM speedup. Repeat on
+physical hardware before qualifying interactive workloads.
+
 ## R19 private Workstation preview
 
 R19 is an incremental amd64 build on the private R18 image. It keeps the

@@ -907,8 +907,11 @@ Enter. Running displays reuse their existing window. Starting a machine
 keeps the regular authorization and preflight checks. Profiles with
 assigned hardware or jails open for review.
 
+* **Add Linux App** opens a review dialog for
+  [AppImages and Flatpaks](#appimages-and-flatpaks). Search by name, VM
+  profile, AppImage or Flatpak. Search reads local shortcuts only.
 * **Pin to Dock** adds the selected VM or LinuxBox application to Plasma's
-  Icons-only Task Manager. Export applications with `linuxbox export`
+  Icons-only Task Manager. For other Linux commands, use `linuxbox export`
   first. A VM shortcut binds the guest to its profile. If either changes,
   pin it again. When automatic pinning is unavailable, use the shortcut in
   Applications. Remove pins through Plasma.
@@ -1170,6 +1173,67 @@ LinuxBox offers a common application launch and package installation command
 for the Linux ABI, Linux jails and Linux guests accessible over SSH. Each
 profile stores an isolated guest user and package manager. The host never
 shares an entire home directory or all of `/dev` with a guest automatically.
+
+### AppImages and Flatpaks
+
+These additions are available in the source after R19. In **Quick Launch**
+choose **Add Linux App**. Review the app name, select **Add App** and press
+Enter to open the selected shortcut. You can pin it or find it again in
+Continue Working after launch.
+
+[![Quick Launch showing a local AppImage and a Flatpak from Studio](../../../docs/images/linux-launcher.png)](../../../docs/images/linux-launcher.png)
+
+**AppImage on this computer.** Browse for a trusted x86-64 Type 2 AppImage,
+drag one onto Quick Launch or choose **Open With → Add AppImage to Quick
+Launch** in the file manager. Check the publisher and download before use.
+The file runs with your desktop user's permissions and **has no sandbox**.
+Import checks the format and copies the file without executing its contents.
+The SHA-256 name identifies duplicate bytes. It cannot verify a publisher.
+
+The first launch runs the image's
+[`--appimage-extract` command](https://docs.appimage.org/user-guide/run-appimages.html)
+and opens `AppRun` without a FUSE mount. Allow space for both the stored
+image and its extracted contents. Identical images share one stored copy
+in `$XDG_DATA_HOME/linuxbox/images` and one extraction in
+`$XDG_CACHE_HOME/linuxbox/appimages`. The defaults are `~/.local/share`
+and `~/.cache`. Close the application before clearing its extraction.
+The next launch recreates it. Keep the original download for recovery.
+Apps with missing Linux libraries, unsupported kernel calls or sandbox
+requirements may need a full Linux VM. Leave application sandboxes enabled.
+
+**Flatpak in a Linux VM.** Use an existing Linux VM with Flatpak, an
+unprivileged account, working SSH keys and a verified SSH host key. Choose
+**Add VM** to save the profile. Select X11 forwarding with X11 and
+`xauth` available, or Waypipe with Wayland. Use **Connect only** for
+an independently managed VM. To allow startup, select the corresponding
+managed guest. **List apps** contacts the VM and may start it. Select
+an installed application and choose **Add App**. Only the application
+window comes back to Plasma. Flatpak and its permissions, updates and
+data remain in the VM. Its [Bubblewrap sandbox](https://github.com/containers/bubblewrap#user-namespaces)
+uses Linux namespaces, which the [host compatibility layer](https://docs.freebsd.org/en/books/handbook/linuxemu/)
+does not fully provide. Manage the app in the VM using the
+[Flatpak commands](https://docs.flatpak.org/en/latest/using-flatpak.html).
+
+The same operations are available from a terminal. Replace the sample
+paths, SSH alias, user and app ID with your own. The install step is
+optional and needs a remote already configured for the guest user.
+
+```sh
+linuxbox appimage "$HOME/Downloads/Editor.AppImage" --title Editor --launcher editor
+linuxbox launch editor
+linuxbox add Studio vm studio-host --user developer --manager apt --display x11
+linuxbox flatpaks Studio
+linuxbox flatpak Studio org.gnome.Calculator --install-from flathub --launcher calc
+linuxbox launch calc
+```
+
+Omit `--install-from` to add an installed app. Without `--launcher`,
+repeat imports of the same image or VM and app ID reuse the shortcut.
+Specify an existing launcher ID only to replace it, for example to update
+an AppImage while keeping the same dock pin. If a window fails to open,
+run `linuxbox launch ID` in Konsole to see the program's error output.
+
+### Linux jails and compatibility checks
 
 Create a Debian Linux jail using Linuxulator and debootstrap.
 
