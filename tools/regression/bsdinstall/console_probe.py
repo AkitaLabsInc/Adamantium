@@ -97,7 +97,8 @@ def main():
                 raise
             time.sleep(1)
     report = vmagent.run_action(VM, "info")
-    if not report.get("os", {}).get("id") or len(report.get("vcpus", [])) != 2:
+    expected_cpus = int(os.environ.get("ADAMANTIUM_TEST_VCPUS", "2"))
+    if not report.get("os", {}).get("id") or len(report.get("vcpus", [])) != expected_cpus:
         raise RuntimeError(f"Missing guest OS or CPU information: {report}")
     if len(sys.argv) == 3 and report["os"]["id"] != sys.argv[2]:
         raise RuntimeError(f"Expected {sys.argv[2]} guest, received {report['os']['id']}")

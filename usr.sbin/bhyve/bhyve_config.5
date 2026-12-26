@@ -1081,6 +1081,12 @@ Preferred scanout width from 1 to 3840 pixels.
 Preferred scanout height from 1 to 2160 pixels.
 .It Va fps Ta integer Ta 120 Ta
 Maximum frame publication rate from 1 to 240.
+.It Va damage Ta bool Ta false Ta
+For the 2D renderer, track changed rectangles separately for both frame
+slots and restore the previous cursor area before drawing the new cursor.
+The viewer continues to receive complete images.
+Leave this experimental option disabled to copy the full scanout on every
+update.
 .It Va viewer Ta bool Ta false Ta
 Permit a root-managed VM to grant wheel group read access to the scanout.
 .El

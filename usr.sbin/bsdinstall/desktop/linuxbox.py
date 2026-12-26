@@ -297,7 +297,7 @@ def diagnose(name, required, as_json):
         raise ValueError("Missing Linux features " + ", ".join(failed))
 
 
-def run_application(name, argv):
+def run_application(name, argv, launcher=None):
     if not argv:
         raise ValueError("Specify an application")
     profile = read_profile(name)
@@ -308,6 +308,10 @@ def run_application(name, argv):
     elif profile["backend"] == "vm":
         ensure_vm(profile)
     args = command(profile, argv, gui=True, tty=sys.stdin.isatty() and not profile.get("display") == "x11")
+    if launcher:
+        sys.path.append("/usr/local/libexec/freebsd-desktop")
+        from vmworkspace import WorkspaceStore
+        WorkspaceStore().remember(used="app/" + launcher)
     os.execv(args[0], args)
 
 
@@ -430,10 +434,11 @@ def export_application(args):
     launch = CONFIG / "launchers" / (args.launcher + ".json")
     entry = DATA / "applications" / ("linuxbox-" + args.launcher + ".desktop")
     name = args.title.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")
-    write_file(launch, json.dumps({"profile": args.profile, "argv": args.command}, indent=2) + "\n")
+    write_file(launch, json.dumps({"profile": args.profile, "argv": args.command,
+                                   "title": args.title}, indent=2) + "\n")
     write_file(entry, f"[Desktop Entry]\nType=Application\nName={name}\n"
                       f"Exec=/usr/local/bin/linuxbox launch {args.launcher}\n"
-                      "Icon=application-x-executable\nCategories=Utility;\nTerminal=false\n", 0o644)
+                      "Icon=adamantium\nCategories=Utility;\nTerminal=false\n", 0o644)
     print(entry)
 
 
@@ -530,7 +535,7 @@ def main():
     elif args.action == "launch":
         path = CONFIG / "launchers" / (valid_name(args.launcher) + ".json")
         saved = json.loads(path.read_text())
-        run_application(saved["profile"], saved["argv"])
+        run_application(saved["profile"], saved["argv"], args.launcher)
     elif args.action == "list":
         print("native\tLinux ABI")
         for path in sorted((CONFIG / "profiles").glob("*.json")):

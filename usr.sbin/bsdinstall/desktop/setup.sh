@@ -491,6 +491,9 @@ install -m 0555 "$assets/linuxbox-create.sh" "$localbase/libexec/freebsd-desktop
 install -m 0555 "$assets/linuxbox-net.sh" "$localbase/libexec/freebsd-desktop/linuxbox-net"
 install -m 0555 "$assets/disks.py" "$localbase/bin/desktop-disks"
 install -m 0555 "$assets/vmcenter.py" "$localbase/bin/vmcenter"
+for module in vmworkspace vmquick; do
+	install -m 0444 "$assets/$module.py" "$localbase/libexec/freebsd-desktop/$module.py"
+done
 install -m 0444 "$assets/rfbclient.py" "$localbase/libexec/freebsd-desktop/rfbclient.py"
 install -m 0444 "$assets/sharedframe.py" "$localbase/libexec/freebsd-desktop/sharedframe.py"
 install -m 0555 "$assets/desktop-admin.py" "$localbase/libexec/freebsd-desktop/desktop-admin"
@@ -519,7 +522,7 @@ if [ ! -L "$sddm_rc" ] && { [ ! -e "$sddm_rc" ] || [ -d "$sddm_rc" ]; }; then
 	mkdir -p "$sddm_rc"
 	install -m 0444 "$assets/sddm-egl.sh" "$sddm_rc/90-adamantium-egl"
 fi
-for entry in disks bluetooth gaming vmcenter updates communications host-settings adamantium; do
+for entry in disks bluetooth gaming vmcenter quick-launch updates communications host-settings adamantium; do
 	install -m 0644 "$assets/$entry.desktop" "$localbase/share/applications/freebsd-$entry.desktop"
 done
 # Retain existing pinned launchers while presenting a single menu entry.

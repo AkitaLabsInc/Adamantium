@@ -29,6 +29,10 @@ start_guest()
     disk=$2
     subnet=$((disk + 1))
     port=$((3030 + disk))
+    damage=
+    if [ "$name" = Atlas ] && [ -f /mnt/display-damage ]; then
+        damage=,damage=true
+    fi
     tap=tap$disk
     dir=$root/$name
     mkdir -m 0750 "$dir"
@@ -42,7 +46,7 @@ start_guest()
         rc=0
         bhyve -c 2 -m 2048M -AHP -s 0,hostbridge -s 1,lpc \
             -s 2,virtio-blk,/dev/vtbd"$disk",modern=true,num_queues=2 \
-            -s 3,virtio-gpu,size=32M,width=1280,height=720,resource_memory=64M,viewer=true \
+            -s 3,virtio-gpu,size=32M,width=1280,height=720,resource_memory=64M,viewer=true"$damage" \
             -s 4,xhci,tablet \
             -s 5,virtio-net,"$tap",modern=true,mac=02:00:00:00:0"$subnet":0"$subnet",queues=2,rx_direct=true,adaptive_batch=true \
             -o pci.0.6.0.device=virtio-console -o pci.0.6.0.modern=true \

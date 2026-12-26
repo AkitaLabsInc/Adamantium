@@ -3,6 +3,7 @@
 """Native desktop management and viewing for FreeBSD bhyve profiles."""
 
 import argparse
+import configparser
 from dataclasses import dataclass
 import ipaddress
 import json
@@ -20,15 +21,17 @@ sys.path.append("/usr/local/libexec/freebsd-desktop")
 from rfbclient import ConsoleSession
 from sharedframe import SharedFrameSession, region_size, shared_endpoint
 from vmagent import valid_name, VIEW_ROOT, VMM_ROOT
+from vmquick import CleanCopy, QuickLaunch, pin_to_dock, SystemHealth, SYSCTLS, host_metrics
+from vmworkspace import LinuxApp, WorkspaceStore, guest_id, valid_id, xdg
 
-from PyQt6.QtCore import (QEvent, QObject, QProcess, QProcessEnvironment, QRect, QRectF,
+from PyQt6.QtCore import (QEvent, QObject, QProcess, QProcessEnvironment, QPropertyAnimation, QRect, QRectF,
                           Qt, QTimer, pyqtSignal, pyqtSlot)
-from PyQt6.QtGui import QColor, QIcon, QImage, QKeySequence, QPainter, QPalette, QShortcut
+from PyQt6.QtGui import QColor, QIcon, QImage, QKeySequence, QPainter, QPalette, QRadialGradient, QShortcut
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame, QHBoxLayout,
     QFileDialog, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
     QMessageBox, QPushButton, QScrollArea, QSpinBox, QSplitter, QTabWidget,
-    QMenu, QPlainTextEdit, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
+    QGraphicsOpacityEffect, QMenu, QPlainTextEdit, QSizePolicy, QStyle, QToolButton, QVBoxLayout, QWidget,
 )
 
 
@@ -40,7 +43,6 @@ SUDO = "/usr/local/bin/sudo"
 MOONLIGHT = "/usr/local/bin/moonlight-qt"
 HOST = re.compile(r"[A-Za-z0-9:.%_][A-Za-z0-9:.%_-]{0,254}\Z")
 MAX_OUTPUT = 1024 * 1024
-GIB = 1024 ** 3
 
 
 @dataclass(frozen=True)
@@ -308,13 +310,51 @@ class ConsoleCanvas(QWidget):
         self.last_point = (0, 0)
         self.fit = True
         self.notice = "Select a guest with a managed console"
+        self.last_input = 0.0
+        self.trace = os.environ.get("ADAMANTIUM_VIEWER_TRACE") == "1"
+        self.trace_start = self.trace_accept = 0
+        self.first_frame = None
+        self.interactive = None
+
+    def mark_input(self, measure=False):
+        now = time.monotonic()
+        if self.trace and measure and not self.trace_start:
+            self.trace_start = time.monotonic_ns()
+        if self.interactive and now - self.last_input > 0.5:
+            self.interactive()
+        self.last_input = now
 
     def show_frame(self, frame):
+        if frame.rect:
+            if (self.image.width(), self.image.height()) != (frame.width, frame.height):
+                if self.session:
+                    self.session.resume_display()
+                return
+            x, y, width, height = frame.rect
+            patch = QImage(frame.pixels, width, height, width * 4, QImage.Format.Format_RGB32)
+            # Paint onto the GUI-owned image. Qt detaches the read-only
+            # initial image on first write, never mutating the worker buffer.
+            painter = QPainter(self.image)
+            painter.drawImage(x, y, patch)
+            painter.end()
+            target = self.target()
+            scale = target.width() / frame.width
+            area = QRectF(target.x() + x * scale, target.y() + y * scale,
+                          width * scale, height * scale).toAlignedRect()
+            self.update(area.adjusted(-2, -2, 2, 2))
+            if self.trace_start and not self.trace_accept:
+                self.trace_accept = time.monotonic_ns()
+            return
+        if self.trace_start and not self.trace_accept:
+            self.trace_accept = time.monotonic_ns()
+        first = self.image.isNull()
         # Retain the backing bytes for as long as Qt uses the image.
         resized = (self.image.width(), self.image.height()) != (frame.width, frame.height)
         self.image = QImage(frame.pixels, frame.width, frame.height,
                             frame.width * 4, QImage.Format.Format_RGB32)
         self.frame_bytes = frame.pixels
+        if first and self.first_frame:
+            self.first_frame()
         if resized and not self.fit:
             self.setFixedSize(frame.width, frame.height)
         if resized:
@@ -323,6 +363,7 @@ class ConsoleCanvas(QWidget):
             self.update(self.target().toAlignedRect())
 
     def clear_frame(self):
+        self.trace_start = self.trace_accept = 0
         self.image = QImage()
         self.frame_bytes = None
         self.update()
@@ -338,11 +379,24 @@ class ConsoleCanvas(QWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor("#0b0f15"))
+        if self.image.isNull():
+            glow = QRadialGradient(self.width() * .5, self.height() * .4,
+                                   max(self.width(), self.height()) * .68)
+            glow.setColorAt(0, QColor("#203345"))
+            glow.setColorAt(1, QColor("#0b0f15"))
+            painter.fillRect(self.rect(), glow)
+        else:
+            painter.fillRect(self.rect(), QColor("#0b0f15"))
         if not self.image.isNull():
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, self.fit)
             painter.drawImage(self.target(), self.image)
-        if self.notice:
+            if self.trace_accept:
+                now = time.monotonic_ns()
+                print(f"vmcenter {self.window().windowTitle()} "
+                      f"input_to_next_frame_ms={(self.trace_accept - self.trace_start) / 1e6:.3f} "
+                      f"frame_to_paint_ms={(now - self.trace_accept) / 1e6:.3f}", file=sys.stderr)
+                self.trace_start = self.trace_accept = 0
+        if self.notice and not self.image.isNull():
             painter.fillRect(self.rect(), QColor(11, 15, 21, 190))
             painter.setPen(QColor("#b9c8d7"))
             painter.drawText(self.rect().adjusted(24, 24, -24, -24),
@@ -359,6 +413,8 @@ class ConsoleCanvas(QWidget):
                 max(0, min(self.image.height() - 1, y)))
 
     def mouse(self, event, motion):
+        if self.session:
+            self.mark_input(not motion)
         if self.session is None:
             return
         point = self.map_pointer(event.position())
@@ -390,6 +446,7 @@ class ConsoleCanvas(QWidget):
         point = self.map_pointer(event.position())
         if point is None:
             return
+        self.mark_input()
         delta = event.angleDelta()
         for value, positive, negative in ((delta.y(), 8, 16), (delta.x(), 32, 64)):
             if value:
@@ -415,6 +472,7 @@ class ConsoleCanvas(QWidget):
     def deliver_key(self, event, down):
         if self.session is None or event.isAutoRepeat():
             return
+        self.mark_input(down)
         identity = event.nativeScanCode() or event.key()
         if down:
             symbol = self.pressed.get(identity, keysym(event))
@@ -519,24 +577,41 @@ class DisplayWorkspace(QObject):
     SERVICE = "org.adamantium.Displays"
     PATH = "/Displays"
 
-    def __init__(self, discovery=discover_guests):
+    def __init__(self, discovery=discover_guests, store=None):
         super().__init__()
+        self.store = store
+        self.adaptive = store.read()["adaptive"] if store else False
         self.discovery = discovery
         self.guests = []
         self.windows = {}
+        self.foreground = None
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
 
     def refresh(self):
         self.guests = self.discovery()
+        if self.foreground and time.monotonic() - self.foreground.canvas.last_input >= 2:
+            self.foreground = None
         for window in list(self.windows.values()):
+            window.update_budget()
             window.refresh()
+
+    def interact(self, view):
+        if self.foreground is view:
+            return
+        self.foreground = view
+        for window in self.windows.values():
+            window.update_budget()
 
     def window(self, name):
         if name not in self.windows:
             view = VMCenter(view_vm=name, discovery=lambda: self.guests, workspace=self)
             view.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
             self.windows[name] = view
+            if self.store and view.current_guest():
+                item = self.store.read()["windows"].get(guest_id(view.current_guest()))
+                if item:
+                    self.place(view, item)
             if not self.timer.isActive():
                 self.timer.start(1000)
         return self.windows[name]
@@ -554,7 +629,69 @@ class DisplayWorkspace(QObject):
         window.show()
         window.raise_()
         window.activateWindow()
+        if self.store and window.current_guest():
+            self.store.remember(used=guest_id(window.current_guest()))
         return True
+
+    @staticmethod
+    def placement(window):
+        screen = window.screen()
+        area = screen.availableGeometry()
+        # Store proportions in the available area, excluding docks and panels.
+        rect = (window.normalGeometry() if window.isFullScreen() or window.isMaximized()
+                else window.geometry())
+        def part(n, span):
+            return min(10000, max(0, round(10000 * n / max(1, span))))
+        return [screen.name(), part(rect.x() - area.x(), area.width()),
+                part(rect.y() - area.y(), area.height()), part(rect.width(), area.width()),
+                part(rect.height(), area.height()), window.canvas.fit]
+
+    @staticmethod
+    def place(window, item):
+        name, x, y, w, h, fit = item
+        screen = next((s for s in QApplication.screens() if s.name() == name),
+                      QApplication.primaryScreen())
+        area = screen.availableGeometry()
+        if window.isFullScreen():
+            window.fullscreen()
+        if window.isMinimized() or window.isMaximized():
+            window.showNormal()
+        if window.canvas.fit != fit:
+            window.toggle_fit()
+        width = min(area.width(), max(window.minimumWidth(), round(w * area.width() / 10000)))
+        height = min(area.height(), max(window.minimumHeight(), round(h * area.height() / 10000)))
+        left = min(area.width() - width, round(x * area.width() / 10000))
+        top = min(area.height() - height, round(y * area.height() / 10000))
+        window.setGeometry(area.x() + left, area.y() + top, width, height)
+
+    def save(self):
+        layout = {guest_id(w.current_guest()): self.placement(w) for w in self.windows.values()
+                  if w.current_guest() and w.current_guest().can_tile and not w.isMinimized()}
+        if not layout:
+            raise ValueError("Open a running guest display first.")
+        if len(layout) > 48:
+            raise ValueError("A workspace can hold up to 48 windows.")
+        self.store.update(layout=layout)
+        return len(layout)
+
+    @pyqtSlot(result=bool)
+    def restore(self):
+        if not self.store:
+            return False
+        self.refresh()
+        layout = self.store.read()["layout"]
+        restored = False
+        for guest in self.guests:
+            item = layout.get(guest_id(guest))
+            if not item or not guest.can_tile:
+                continue
+            window = self.window(guest.vm)
+            window.tabs.setCurrentIndex(0)
+            self.place(window, item)
+            window.show()
+            window.raise_()
+            restored = True
+        return restored
 
     def tile(self):
         names = sorted({g.vm for g in self.guests if g.can_tile})
@@ -585,7 +722,10 @@ class DisplayWorkspace(QObject):
         QTimer.singleShot(180, arrange)
         return True
 
-    def launch(self, name):
+    def launch(self, name, restore=False):
+        unavailable = ("No saved displays are running. Open the guests and save a workspace "
+                       "from a display’s ••• menu." if restore else
+                       "No running guests have a managed display.")
         # Plasma launches --view separately for each guest. Route subsequent
         # requests to the same user session, including repeated clicks.
         try:
@@ -600,94 +740,18 @@ class DisplayWorkspace(QObject):
                 raise RuntimeError("Could not register the display service.")
             if not bus.registerService(self.SERVICE):
                 message = QDBusMessage.createMethodCall(self.SERVICE, self.PATH,
-                                                         self.SERVICE, "display")
-                message.setArguments([name])
+                                                         self.SERVICE, "restore" if restore else "display")
+                if not restore:
+                    message.setArguments([name])
                 reply = bus.call(message, timeout=3000)
                 if reply.type() == QDBusMessage.MessageType.ErrorMessage:
                     raise RuntimeError(reply.errorMessage())
                 if not reply.arguments()[0]:
-                    raise ValueError("No running guests have a managed display.")
+                    raise ValueError(unavailable)
                 return False
-        if not self.display(name):
-            raise ValueError("No running guests have a managed display.")
+        if not (self.restore() if restore else self.display(name)):
+            raise ValueError(unavailable)
         return True
-
-
-class QuickLaunch(QDialog):
-    """Select a local display or profile without opening the full manager."""
-
-    def __init__(self, guests):
-        super().__init__()
-        self.setWindowTitle("Quick Launch")
-        self.setMinimumWidth(440)
-        self.guests = sorted(guests, key=lambda g: (not g.can_tile, g.vm.casefold(), g.key))
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 18, 18, 14)
-        self.search = QLineEdit()
-        self.search.setObjectName("vmSearch")
-        self.search.setPlaceholderText("Search virtual machines and profiles")
-        self.search.setClearButtonEnabled(True)
-        self.search.installEventFilter(self)
-        self.results = QListWidget()
-        self.results.setAccessibleName("Virtual machines")
-        self.empty = QLabel("No matching machines")
-        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.buttons = QDialogButtonBox()
-        manage = self.buttons.addButton("Manage VMs", QDialogButtonBox.ButtonRole.ActionRole)
-        manage.setAutoDefault(False)
-        manage.clicked.connect(self.manage)
-        self.open_button = self.buttons.addButton("Open", QDialogButtonBox.ButtonRole.AcceptRole)
-        self.open_button.setProperty("primary", True)
-        self.open_button.setDefault(True)
-        self.open_button.clicked.connect(self.choose)
-        self.results.itemActivated.connect(self.choose)
-        self.results.currentRowChanged.connect(self.update_action)
-        self.search.textChanged.connect(self.filter)
-        for widget in (self.search, self.results, self.empty, self.buttons):
-            layout.addWidget(widget)
-        self.choice = None
-        self.filter("")
-        self.search.setFocus()
-
-    def filter(self, text):
-        self.results.clear()
-        query = text.strip().casefold()
-        for guest in self.guests:
-            if query not in f"{guest.vm} {guest.profile or ''}".casefold():
-                continue
-            profile = f"  ·  {guest.profile}" if guest.profile and guest.profile != guest.vm else ""
-            item = QListWidgetItem(QIcon.fromTheme("computer" if guest.present else "computer-laptop"),
-                                   f"{guest.vm}{profile}    {guest.status}")
-            item.setData(Qt.ItemDataRole.UserRole, guest)
-            self.results.addItem(item)
-        self.empty.setVisible(not self.results.count())
-        self.results.setCurrentRow(0)
-        self.update_action()
-
-    def eventFilter(self, obj, event):
-        if obj is self.search and event.type() == QEvent.Type.KeyPress:
-            step = {Qt.Key.Key_Up: -1, Qt.Key.Key_Down: 1}.get(event.key())
-            if step:
-                index = self.results.currentRow() + step
-                if 0 <= index < self.results.count():
-                    self.results.setCurrentRow(index)
-                return True
-        return super().eventFilter(obj, event)
-
-    def update_action(self):
-        item = self.results.currentItem()
-        self.open_button.setEnabled(item is not None)
-        self.open_button.setText(item.data(Qt.ItemDataRole.UserRole).quick_action if item else "Open")
-
-    def choose(self):
-        item = self.results.currentItem()
-        if item:
-            self.choice = item.data(Qt.ItemDataRole.UserRole)
-            self.accept()
-
-    def manage(self):
-        self.choice = None
-        self.accept()
 
 
 class DisplayNotifications(QObject):
@@ -701,7 +765,7 @@ class DisplayNotifications(QObject):
 
 class VMCenter(QMainWindow):
     def __init__(self, initial=None, discovery=discover_guests, start=False, view_vm=None,
-                 workspace=None, expected_guest=None):
+                 workspace=None, expected_guest=None, store=None):
         super().__init__()
         self.setWindowTitle("Adamantium Virtual Machines")
         if view_vm:
@@ -711,6 +775,10 @@ class VMCenter(QMainWindow):
             self.setMinimumSize(900, 580)
             self.resize(1260, 820)
         self.workspace = workspace
+        self.store = workspace.store if workspace else store
+        self.open_after_start = expected_guest if start else None
+        self.adaptive = (workspace.adaptive if workspace else
+                         self.store.read()["adaptive"] if self.store else False)
         self.paused = False
         self.discovery = discovery
         self.view_vm = view_vm
@@ -726,6 +794,10 @@ class VMCenter(QMainWindow):
         self.retry_at = 0.0
         self.launches = {}
         self.last_cpu = None
+        self.last_metrics = 0.0
+        self.background = False
+        self.status_since = time.monotonic()
+        self.start_error = ""
         self.last_rates = (0, 0, time.monotonic())
         self.admin_output = bytearray()
         self.admin_action = None
@@ -829,6 +901,8 @@ class VMCenter(QMainWindow):
         title_row.addStretch()
         self.check_button = button("Check", lambda: self.action("vm-check"), "dialog-ok-apply")
         self.log_button = button("Log", lambda: self.action("vm-log"), "document-open")
+        self.pin_button = button("Pin to Dock", self.pin_selected, "pin")
+        title_row.addWidget(self.pin_button)
         title_row.addWidget(self.check_button)
         title_row.addWidget(self.log_button)
         controls.addLayout(title_row)
@@ -922,7 +996,46 @@ class VMCenter(QMainWindow):
         compress.setEnabled(self.compression.isEnabled())
         menu.addAction("Release input    Ctrl+Shift+F12", self.release_input)
         menu.addSeparator()
+        if self.current_guest():
+            menu.addAction("Pin to Dock", self.pin_selected)
+        if self.workspace and self.store:
+            menu.addAction("Save Workspace", self.save_layout)
+            menu.addAction("Restore Workspace", self.restore_layout)
+            adaptive = menu.addAction("Resource Intelligence")
+            adaptive.setCheckable(True)
+            adaptive.setChecked(self.adaptive)
+            adaptive.triggered.connect(self.set_adaptive)
+            menu.addSeparator()
         menu.addAction(self.console_status.text()).setEnabled(False)
+
+    def pin_selected(self):
+        if self.current_guest() and pin_to_dock(self, self.current_guest()):
+            self.activity.setText("Pinned to Dock")
+            if self.view_vm:
+                self.display_info.setText("Pinned to Dock")
+
+    def save_layout(self):
+        try:
+            count = self.workspace.save()
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Save Workspace", str(exc))
+            return
+        self.display_info.setText(f"Workspace saved  ·  {count} displays")
+
+    def restore_layout(self):
+        if not self.workspace.restore():
+            self.display_info.setText("No saved displays are running")
+
+    def set_adaptive(self, enabled):
+        try:
+            self.store.update(adaptive=enabled)
+        except OSError as exc:
+            QMessageBox.warning(self, "Resource Intelligence", str(exc))
+            return
+        self.workspace.adaptive = enabled
+        for view in self.workspace.windows.values():
+            view.adaptive = enabled
+            view.update_budget()
 
     def tile_displays(self):
         if self.workspace:
@@ -964,6 +1077,41 @@ class VMCenter(QMainWindow):
         layout.addWidget(self.console_tools)
 
         self.canvas = ConsoleCanvas()
+        self.canvas.interactive = self.on_interaction
+        self.canvas.first_frame = self.first_frame
+        center = QVBoxLayout(self.canvas)
+        center.setContentsMargins(12, 10, 12, 10)
+        self.card = QFrame()
+        self.card.setObjectName("startupCard")
+        self.card.setMaximumWidth(460)
+        self.card.setMinimumWidth(264)
+        center.addWidget(self.card, 0, Qt.AlignmentFlag.AlignCenter)
+        card = QVBoxLayout(self.card)
+        card.setContentsMargins(22, 18, 22, 18)
+        card.setSpacing(9)
+        self.stage = label("", "stage")
+        self.stage_name = label("", "guestTitle")
+        self.stage_hint = label("")
+        self.stage_hint.setWordWrap(True)
+        for line in (self.stage, self.stage_name, self.stage_hint):
+            line.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            line.setTextFormat(Qt.TextFormat.PlainText)
+            card.addWidget(line)
+        actions = QHBoxLayout()
+        self.retry_button = button("Reconnect", self.retry_display)
+        self.review_button = button("Manage", self.review_guest)
+        actions.addStretch()
+        actions.addWidget(self.retry_button)
+        actions.addWidget(self.review_button)
+        actions.addStretch()
+        card.addLayout(actions)
+        opacity = QGraphicsOpacityEffect(self.card)
+        opacity.setOpacity(1)
+        self.card.setGraphicsEffect(opacity)
+        self.fade = QPropertyAnimation(opacity, b"opacity", self.card)
+        self.fade.setStartValue(.45)
+        self.fade.setEndValue(1.0)
+        self.fade.setDuration(160)
         self.scroll = QScrollArea()
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll.setWidgetResizable(True)
@@ -973,6 +1121,73 @@ class VMCenter(QMainWindow):
         self.console_status = label("Disconnected", "muted")
         layout.addWidget(self.console_status)
         return tab
+
+    def first_frame(self):
+        self.fade.stop()
+        self.card.hide()
+        if self.view_vm:
+            self.display_summary("Connected", True)
+
+    def retry_display(self):
+        self.disconnect_console()
+        self.want_console = True
+        self.retry_at = 0.0
+        self.status_since = time.monotonic()
+        self.refresh()
+
+    def review_guest(self):
+        if self.view_vm:
+            guest = self.current_guest()
+            args = [guest.profile] if guest and guest.profile else ["--manager"]
+            ok, _ = QProcess.startDetached(sys.executable, [os.path.abspath(__file__), *args])
+            if ok:
+                self.close()
+            else:
+                self.display_info.setText("Could not open Virtual Machines")
+        else:
+            self.tabs.setCurrentIndex(2)
+
+    def startup(self):
+        if not self.canvas.image.isNull():
+            return
+        guest = self.current_guest()
+        name = (guest.vm if guest else self.view_vm) or "Virtual Machines"
+        recover = bool(guest and guest.phase == "recovering")
+        launching = bool(guest and guest.key in self.launches)
+        can_retry = bool(guest and guest.can_tile)
+        if self.admin_action == "vm-start" and guest == self.admin_guest:
+            stage, hint = "STARTING", "Authorizing startup and checking resources…"
+        elif recover:
+            stage, hint = "RECOVERING", "Waiting for devices to return to the host."
+        elif launching or (guest and guest.phase == "starting"):
+            stage, hint = "STARTING", "Waiting for the guest to start…"
+        elif not guest:
+            stage = "WAITING" if self.view_vm else "READY"
+            hint = ("This display will reconnect when the guest starts." if self.view_vm
+                    else "Select a guest or open a clean copy in Quick Launch.")
+        elif not guest.present:
+            stage, hint = "STOPPED", "Choose Start to open this machine."
+        elif not can_retry:
+            stage, hint = "RUNNING", "Use the assigned display or GPU stream."
+        elif not self.want_console:
+            stage, hint = "DISCONNECTED", "The guest is still running."
+        elif self.start_error:
+            stage, hint = "RECONNECTING", self.start_error[:140]
+        else:
+            stage, hint = "CONNECTING", self.canvas.notice or "Waiting for the first frame…"
+        if stage != self.stage.text() or name != self.stage_name.text():
+            self.status_since = time.monotonic()
+            self.stage.setText(stage)
+            self.stage_name.setText(name)
+            if self.style().styleHint(QStyle.StyleHint.SH_Widget_Animation_Duration) > 0:
+                self.fade.start()
+        if stage in ("STARTING", "CONNECTING", "RECONNECTING") and time.monotonic() - self.status_since > 20:
+            hint = "Taking longer than usual. Check the guest log in Virtual Machines."
+        self.stage_hint.setText(hint)
+        self.retry_button.setVisible(can_retry)
+        self.review_button.setVisible(bool(self.view_vm or guest))
+        self.review_button.setText("Manage" if self.view_vm else "Details")
+        self.card.show()
 
     def make_stream_tab(self):
         tab = QWidget()
@@ -1129,8 +1344,20 @@ class VMCenter(QMainWindow):
             self.update_controls()
 
         guest = self.current_guest()
+        self.startup()
+        if (self.open_after_start and self.open_after_start.key != self.selected):
+            self.open_after_start = None
         if self.paused or not guest or not guest.can_tile:
             return
+        if (self.open_after_start and self.admin_action is None and
+                guest.vm == self.open_after_start.vm and self.store):
+            self.open_after_start = None
+            self.disconnect_console()
+            ok, _ = QProcess.startDetached(sys.executable, [os.path.abspath(__file__), "--view", guest.vm])
+            if ok:
+                QTimer.singleShot(0, self.close)
+                return
+            self.want_console = True
         if (self.want_console and guest and self.display_source.currentData() == "auto"
                 and not self.shared_mode and self.shared_probe is None
                 and guest.managed and guest.present and time.monotonic() >= self.shared_retry_at):
@@ -1167,6 +1394,7 @@ class VMCenter(QMainWindow):
         self.disconnect_console()
         self.retry_at = 0.0
         self.selected = current.data(Qt.ItemDataRole.UserRole) if current else None
+        self.start_error = ""
         guest = self.current_guest()
         self.output.clear()
         self.stream_host.clear()
@@ -1220,6 +1448,7 @@ class VMCenter(QMainWindow):
         self.start_button.setEnabled(idle and profile and not present and not managed and not launching)
         self.check_button.setEnabled(idle and profile and not present and not managed and not launching)
         self.log_button.setEnabled(idle and profile)
+        self.pin_button.setEnabled(bool(guest))
         self.shutdown_button.setEnabled(idle and agent)
         self.reboot_button.setEnabled(idle and agent)
         self.recover_button.setEnabled(idle and (profile or managed) and not present and not launching)
@@ -1235,8 +1464,8 @@ class VMCenter(QMainWindow):
                 if moonlight else "Install the moonlight-qt package to enable GPU streaming.")
         console = bool(guest and guest.settings.get(
             "shared_view" if self.shared_mode else "console") == "managed")
-        self.connect_button.setEnabled(console)
-        self.connect_button.setText("Disconnect" if self.want_console else "Connect")
+        self.connect_button.setEnabled(console and present)
+        self.connect_button.setText("Disconnect" if self.want_console and present else "Connect")
         if self.view_vm and (not self.session or self.canvas.image.isNull()):
             self.display_summary("Connecting" if guest and self.want_console else
                                  "Disconnected" if guest else "Waiting for guest", False)
@@ -1271,6 +1500,7 @@ class VMCenter(QMainWindow):
             )
         else:
             self.details.setText("Create a profile in /etc/bhyve to manage and view a guest.")
+        self.startup()
 
     def display_summary(self, text, connected):
         if self.display_info.text() != text:
@@ -1279,7 +1509,24 @@ class VMCenter(QMainWindow):
         self.signal.setToolTip(text)
         self.display_info.setToolTip(self.console_status.text())
 
+    def on_interaction(self):
+        if self.workspace:
+            self.workspace.interact(self)
+
+    def update_budget(self):
+        limited = bool(self.adaptive and self.workspace and self.workspace.foreground
+                       and self.workspace.foreground is not self and not self.isActiveWindow()
+                       and time.monotonic() - self.canvas.last_input >= 2)
+        if limited == self.background:
+            return
+        self.background = limited
+        for reader in (self.session, self.shared_probe):
+            if isinstance(reader, SharedFrameSession):
+                reader.set_background(limited)
+
     def start_reader(self, reader):
+        if self.background and isinstance(reader, SharedFrameSession):
+            reader.set_background(True)
         reader.frame_ready = self.notifications.publish
         reader.start()
         self.display_timer.start()
@@ -1291,6 +1538,7 @@ class VMCenter(QMainWindow):
 
     def open_console(self, endpoint):
         self.session = ConsoleSession(endpoint, self.compression.isChecked())
+        self.session.patches = True
         self.canvas.session = self.session
         self.canvas.scaled_input = False
         self.last_rates = (0, 0, time.monotonic())
@@ -1373,6 +1621,10 @@ class VMCenter(QMainWindow):
 
     def changeEvent(self, event):
         super().changeEvent(event)
+        if event.type() == QEvent.Type.ActivationChange and getattr(self, "workspace", None):
+            if self.isActiveWindow():
+                self.workspace.interact(None)
+            self.update_budget()
         if event.type() == QEvent.Type.WindowStateChange:
             self.sync_visibility()
 
@@ -1438,6 +1690,7 @@ class VMCenter(QMainWindow):
             self.canvas.clear_frame()
             if firmware is not None and firmware.is_alive():
                 self.session = firmware
+                firmware.patches = True
                 self.canvas.session = firmware
                 firmware.resume_display()
                 self.last_rates = (0, 0, time.monotonic())
@@ -1457,6 +1710,7 @@ class VMCenter(QMainWindow):
         if notice != self.canvas.notice:
             self.canvas.notice = notice
             self.canvas.update()
+            self.startup()
         frames, bytes_, previous = self.last_rates
         elapsed = time.monotonic() - previous
         if elapsed >= 1:
@@ -1487,6 +1741,7 @@ class VMCenter(QMainWindow):
             self.retry_at = time.monotonic() + 2
             self.canvas.clear_frame()
             self.console_status.setText(snapshot.message)
+            self.start_error = snapshot.message
             self.update_controls()
 
     def toggle_fit(self):
@@ -1640,12 +1895,15 @@ class VMCenter(QMainWindow):
             self.refresh_metrics()
             return
         if not success:
+            self.open_after_start = None
             self.activity.setText(f"{guest.vm} · operation failed")
             if self.selected == guest.key:
                 self.output.setPlainText(output or "The selected operation failed.")
                 self.tabs.setCurrentIndex(2)
         elif action == "vm-start":
             self.launches[guest.key] = time.monotonic() + 120
+            if self.store:
+                self.store.remember(used=guest_id(guest))
             self.activity.setText(f"{guest.vm} · launch requested")
             if self.selected == guest.key and guest.settings.get("console") == "managed":
                 self.want_console = True
@@ -1710,39 +1968,19 @@ class VMCenter(QMainWindow):
         self.stream_status.setText("Moonlight opened." if ok else "Could not start Moonlight.")
 
     def refresh_metrics(self):
+        now = time.monotonic()
+        if (self.adaptive and now - self.last_metrics < 12 and
+                (self.isMinimized() or now - self.canvas.last_input < 2)):
+            return
+        self.last_metrics = now
         if self.host_stats.state() == QProcess.ProcessState.NotRunning:
-            self.host_stats.start("/sbin/sysctl", [
-                "hw.physmem", "hw.pagesize", "vm.stats.vm.v_free_count",
-                "vm.stats.vm.v_wire_count", "kern.cp_time", "kstat.zfs.misc.arcstats.size"])
+            self.host_stats.start("/sbin/sysctl", SYSCTLS)
         if self.jail_stats.state() == QProcess.ProcessState.NotRunning:
             self.jail_stats.start("/usr/sbin/jls", ["-nq", "jid", "name"])
 
     def host_finished(self, code, status):
-        values = {}
-        for line in bytes(self.host_stats.readAllStandardOutput()).decode(errors="replace").splitlines():
-            key, sep, value = line.partition(":")
-            if sep:
-                values[key] = value.strip()
-        try:
-            total = int(values["hw.physmem"])
-            page = int(values["hw.pagesize"])
-            free = int(values["vm.stats.vm.v_free_count"]) * page
-            wired = int(values["vm.stats.vm.v_wire_count"]) * page
-            items = [f"RAM {free / GIB:.1f} GiB free / {total / GIB:.0f} GiB",
-                     f"Wired {wired / GIB:.1f} GiB"]
-            if "kstat.zfs.misc.arcstats.size" in values:
-                items.append(f"ARC {int(values['kstat.zfs.misc.arcstats.size']) / GIB:.1f} GiB")
-            cpu = tuple(map(int, values.get("kern.cp_time", "").split()))
-            if len(cpu) == 5 and self.last_cpu:
-                total_ticks = sum(cpu) - sum(self.last_cpu)
-                idle_ticks = cpu[-1] - self.last_cpu[-1]
-                if total_ticks > 0 and 0 <= idle_ticks <= total_ticks:
-                    items.insert(0, f"CPU {100 * (total_ticks - idle_ticks) / total_ticks:.0f}%")
-            if len(cpu) == 5:
-                self.last_cpu = cpu
-            self.metrics.setText("   ·   ".join(items))
-        except (ValueError, KeyError):
-            self.metrics.setText("Adamantium host")
+        items, self.last_cpu = host_metrics(self.host_stats, self.last_cpu)
+        self.metrics.setText("   ·   ".join(items))
 
     def jail_selection(self):
         item = self.jail_list.currentItem()
@@ -1842,7 +2080,11 @@ class VMCenter(QMainWindow):
         self.metrics_timer.stop()
         self.disconnect_console()
         if self.workspace:
+            if self.store and self.current_guest() and not self.isMinimized():
+                self.store.remember(window=(guest_id(self.current_guest()), self.workspace.placement(self)))
             self.workspace.windows.pop(self.view_vm, None)
+            if self.workspace.foreground is self:
+                self.workspace.interact(None)
             if not self.workspace.windows:
                 self.workspace.timer.stop()
         for process in (self.host_stats, self.jail_stats):
@@ -1852,10 +2094,58 @@ class VMCenter(QMainWindow):
         super().closeEvent(event)
 
 
+def plasma_fallback(app):
+    """Pick up kdeglobals when Qt falls back to its generic Unix theme."""
+    if QIcon.themeName() not in ("", "hicolor"):
+        return
+    config = configparser.ConfigParser(strict=False, interpolation=None, delimiters=("=",))
+    home = xdg("CONFIG", ".config")
+    try:
+        config.read(["/usr/local/etc/xdg/kdeglobals", home / "kdedefaults/kdeglobals",
+                     home / "kdeglobals"], encoding="utf-8")
+        icons = config.get("Icons", "Theme", fallback="")
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", icons):
+            QIcon.setThemeName(icons)
+        # Only replace Qt's factory palette on the stock Adamantium scheme.
+        palette = app.palette()
+        if (config.get("General", "ColorScheme", fallback="") != "Adamantium" or
+                palette.window().color() != QColor("#efefef")):
+            return
+        for role, group, key in (
+            ("Window", "Window", "BackgroundNormal"), ("WindowText", "Window", "ForegroundNormal"),
+            ("Base", "View", "BackgroundNormal"), ("AlternateBase", "Window", "BackgroundAlternate"),
+            ("Text", "View", "ForegroundNormal"), ("PlaceholderText", "View", "ForegroundInactive"),
+            ("Button", "Button", "BackgroundNormal"), ("ButtonText", "Button", "ForegroundNormal"),
+            ("Highlight", "Selection", "BackgroundNormal"), ("HighlightedText", "Selection", "ForegroundNormal"),
+            ("Link", "Window", "ForegroundLink"), ("ToolTipBase", "Tooltip", "BackgroundNormal"),
+            ("ToolTipText", "Tooltip", "ForegroundNormal"),
+        ):
+            rgb = config.get("Colors:" + group, key).split(",")
+            if len(rgb) != 3 or not all(0 <= int(v) <= 255 for v in rgb):
+                return
+            palette.setColor(QPalette.ColorRole[role], QColor(*map(int, rgb)))
+        for role in ("Text", "ButtonText", "WindowText"):
+            palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole[role],
+                             palette.placeholderText().color())
+        app.setPalette(palette)
+    except (configparser.Error, UnicodeError, ValueError):
+        return
+
+
 def apply_theme(app):
+    plasma_fallback(app)
+    app.setDesktopFileName("freebsd-vmcenter")
+    app.setApplicationName("Adamantium Virtual Machines")
+    app.setWindowIcon(QIcon.fromTheme("adamantium-vm", QIcon.fromTheme("computer")))
     # Follow the active Plasma scheme, including high-contrast palettes.
     app.setStyleSheet("""
         QWidget#viewer, QWidget#viewer QTabWidget::pane { border: none; background: #0b0f15; }
+        QFrame#startupCard { background: #17222f; border: 1px solid #33465a; border-radius: 18px; }
+        QFrame#startupCard QLabel { color: #cedbea; }
+        QFrame#startupCard QLabel[role="stage"] { color: #80decd; font-weight: 600; }
+        QFrame#startupCard QLabel[role="guestTitle"] { color: #f1f6ff; }
+        QFrame#startupCard QPushButton { background: #304156; color: white; border-radius: 8px; }
+        QFrame#startupCard QPushButton:hover, QFrame#startupCard QPushButton:focus { background: #426180; }
         QWidget#displayBar { background: #181d25; }
         QWidget#displayBar QLabel { color: #bcc8da; }
         QWidget#displayBar QPushButton, QWidget#displayBar QToolButton, QWidget#displayBar QComboBox {
@@ -1868,6 +2158,17 @@ def apply_theme(app):
         }
         QWidget#displayBar QToolButton::menu-indicator { image: none; }
         QFrame#sidebar { background: palette(alternate-base); border-radius: 10px; }
+        QDialog#quickLaunch QFrame QLabel[role="name"] { font-size: 11pt; font-weight: 600; }
+        QDialog#quickLaunch QFrame QLabel[role="profile"] { font-size: 9pt; }
+        QDialog#quickLaunch QToolButton, QDialog#quickLaunch QPushButton:!enabled,
+        QDialog#quickLaunch QPushButton:enabled:!default {
+            padding: 8px 12px; background: palette(button); border-radius: 8px;
+        }
+        QDialog#quickLaunch QPushButton:enabled:hover, QDialog#quickLaunch QToolButton:hover {
+            background: palette(highlight); color: palette(highlighted-text);
+        }
+        QDialog#quickLaunch QToolButton::menu-indicator { image: none; }
+        QDialog#quickLaunch QListWidget::item { padding: 0; }
         QLineEdit#vmSearch { font-size: 13pt; padding: 10px; border-radius: 8px;
                              background: palette(alternate-base); }
         QLabel[role="title"], QLabel[role="guestTitle"] { font-size: 16pt; font-weight: 600; }
@@ -1897,56 +2198,81 @@ def main():
     parser.add_argument("profile", nargs="?")
     parser.add_argument("--start", action="store_true",
                         help="launch the selected profile if it is stopped")
-    parser.add_argument("--view", metavar="VM", help="open a display-only window for a managed VM")
-    parser.add_argument("--tile", action="store_true", help="tile running managed guest displays")
-    parser.add_argument("--quick", action="store_true", help="find a VM to start or display")
-    parser.add_argument("--manager", action="store_true", help="open the installed vm-bhyve management app")
-    parser.add_argument("--gaming", action="store_true", help="open or start the configured gaming workspace")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--view", metavar="VM", help="open a managed guest display")
+    modes.add_argument("--tile", action="store_true", help="tile running managed guest displays")
+    modes.add_argument("--restore", action="store_true", help="restore running workspace displays")
+    modes.add_argument("--restore-login", action="store_true", help="restore at login if guests are running")
+    modes.add_argument("--open", metavar="ID", help="open a pinned guest")
+    modes.add_argument("--quick", action="store_true", help="find a VM or Linux app")
+    modes.add_argument("--clean", action="store_true", help="deploy a fresh catalog VM")
+    modes.add_argument("--manager", action="store_true", help="open the installed vm-bhyve management app")
+    modes.add_argument("--gaming", action="store_true", help="open the configured gaming workspace")
     args = parser.parse_args()
-    if args.quick and (args.profile or args.start or args.view or args.tile or args.manager or args.gaming):
-        parser.error("use --quick on its own")
-    if args.tile and (args.profile or args.start or args.view or args.manager or args.gaming):
-        parser.error("use --tile on its own")
+    if ((args.profile is not None or args.start) and (args.view is not None or args.open is not None
+            or args.tile or args.restore or args.restore_login or args.quick or args.clean
+            or args.manager or args.gaming)):
+        parser.error("select a single management or display mode")
+    if ((args.profile is not None and not valid_name(args.profile)) or (args.start and not args.profile)
+            or (args.view is not None and not valid_name(args.view))
+            or (args.open is not None and (not valid_id(args.open) or args.open.startswith("app/")))):
+        parser.error("provide a valid VM profile name")
+    manager = "/usr/local/bin/vm-bhyve-plasma"
     if args.manager or args.gaming:
-        if args.profile or args.start or args.view or (args.manager and args.gaming):
-            parser.error("select a single management or display mode")
-        manager = "/usr/local/bin/vm-bhyve-plasma"
         if os.access(manager, os.X_OK):
             os.execv(manager, [manager, *(["--profile", "gaming"] if args.gaming else [])])
         if args.gaming:
             args.profile, args.start = "gaming", True
-    if ((args.profile and not valid_name(args.profile)) or (args.start and not args.profile)
-            or (args.view and (not valid_name(args.view) or args.profile or args.start))):
-        parser.error("provide a valid VM profile name")
     app = QApplication([sys.argv[0]])
-    app.setDesktopFileName("freebsd-vmcenter")
-    app.setApplicationName("Adamantium Virtual Machines")
-    app.setWindowIcon(QIcon.fromTheme("adamantium-vm", QIcon.fromTheme("computer")))
     apply_theme(app)
+    store = WorkspaceStore()
+    guest = None
+    if args.clean:
+        if not CleanCopy().exec():
+            return 0
+        if os.access(manager, os.X_OK):
+            os.execv(manager, [manager])
     if args.quick:
-        picker = QuickLaunch(discover_guests())
+        picker = QuickLaunch(discover_guests(), store)
         if not picker.exec():
             return 0
-        guest = picker.choice
+        guest, args.restore = picker.choice, picker.restore
+        if isinstance(guest, LinuxApp):
+            try:
+                os.execv(LINUXBOX, [LINUXBOX, "launch", guest.name])
+            except OSError as exc:
+                QMessageBox.warning(None, "Linux application", str(exc))
+                return 1
+        if picker.health:
+            SystemHealth(discover_guests).exec()
+            return 0
+        if guest is None and not args.restore and os.access(manager, os.X_OK):
+            os.execv(manager, [manager])
+    if args.open:
+        guest = next((g for g in discover_guests() if guest_id(g) == args.open), None)
         if guest is None:
-            manager = "/usr/local/bin/vm-bhyve-plasma"
-            if os.access(manager, os.X_OK):
-                os.execv(manager, [manager])
-        elif guest.can_tile:
+            QMessageBox.information(None, "Virtual Machines",
+                                    "This guest is unavailable or its profile changed. "
+                                    "Choose it again in Quick Launch.")
+            return 1
+    if guest:
+        if guest.can_tile:
             args.view = guest.vm
         else:
             args.profile = guest.profile or guest.vm
             args.start = guest.quick_action == "Start"
-    if args.tile or args.view:
-        workspace = DisplayWorkspace()
+    if args.tile or args.view or args.restore or args.restore_login:
+        workspace = DisplayWorkspace(store=store)
         try:
-            if not workspace.launch(args.view or ""):
+            if not workspace.launch(args.view or "", args.restore or args.restore_login):
                 return 0
         except (ValueError, RuntimeError) as exc:
+            if args.restore_login:
+                return 0
             QMessageBox.information(None, "Virtual Machines", str(exc))
             return 1
     else:
-        window = VMCenter(args.profile, start=args.start, expected_guest=guest if args.quick else None)
+        window = VMCenter(args.profile, start=args.start, expected_guest=guest, store=store)
         window.show()
     return app.exec()
 

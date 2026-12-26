@@ -10,6 +10,7 @@ Adamantium builds. A new upstream patch never silently changes an existing row.
 | Adamantium | FreeBSD base | Ports and packages | Status |
 | --- | --- | --- | --- |
 | R12, R13 | 16.0-CURRENT | Historical media | Preserve original filenames and checksums |
+| 0.1.0-dev.19 (R19) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Private workspace preview with guest layouts, Linux launchers and experimental 2D damage tracking |
 | 0.1.0-dev.18 (R18) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Quick Launch, event-driven guest displays and selective upstream fixes |
 | 0.1.0-dev.17 (R17) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Tiled bhyve displays and PCI recovery checks |
 | 0.1.0-dev.16 (R16) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Workstation navigation and window management preview |
@@ -31,7 +32,7 @@ matches, so callers must select the exact build before choosing a repository.
 
 ```sh
 python3 -B tools/adamantium/product_release.py lookup
-python3 -B tools/adamantium/product_release.py lookup R18
+python3 -B tools/adamantium/product_release.py lookup R19
 python3 -B tools/adamantium/product_release.py lookup 16.0-CURRENT
 python3 -B tools/adamantium/product_release.py lookup FreeBSD:15:amd64
 python3 -B tools/adamantium/product_release.py lookup 1600033
@@ -115,6 +116,15 @@ Plan a replacement base at least 90 days before upstream support ends.
    outstanding backports, verify its inputs and provide the actual bundles.
 
 ## Ports, packages and installations
+
+Pass `--archive-cache /path/to/archives` to
+`release/tools/fetch-desktop-firmware.py` for successive builds. Keep the
+cache outside the bundle and give each build its own output directory.
+Concurrent fetches lock only the requested digest. Each hit is checked
+against the selected catalog while copying into an independent temporary
+file. The same read produces the manifest SHA-256. Signed metadata,
+dependency checks and final ISO verification remain separate. Remove
+unused archives between builds when space is needed.
 
 The [FreeBSD Handbook](https://docs.freebsd.org/en/books/handbook/ports/)
 describes quarterly, latest and matching kernel-module repositories. Keep a

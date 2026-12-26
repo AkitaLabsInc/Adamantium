@@ -4,14 +4,24 @@ Name=Virtual Machines
 Comment=Manage bhyve guests and open local or accelerated guest displays
 Exec=/usr/local/bin/vmcenter --manager
 Icon=adamantium-vm
-Categories=System;Utility;
+Categories=System;
 Terminal=false
-Actions=Quick;Tile;
+Actions=Quick;Restore;Clean;Tile;
 
 [Desktop Action Quick]
 Name=Quick Launch
 Icon=system-search
 Exec=/usr/local/bin/vmcenter --quick
+
+[Desktop Action Restore]
+Name=Restore Workspace
+Icon=view-restore
+Exec=/usr/local/bin/vmcenter --restore
+
+[Desktop Action Clean]
+Name=Open a Clean Copy
+Icon=list-add
+Exec=/usr/local/bin/vmcenter --clean
 
 [Desktop Action Tile]
 Name=Tile Running VMs

@@ -25,14 +25,18 @@ Source is at [AkitaLabsInc/Adamantium](https://github.com/AkitaLabsInc/Adamantiu
 
 ### A window for each guest
 
-Right-click **Virtual Machines** in Plasma and choose **Quick Launch**.
-Type a VM name and press Enter to open its display or start its profile.
-Choose **Tile Running VMs** to bring the running displays together.
-Closing a display leaves the guest running.
+Press **Meta + Space** and search for
+[Quick Launch](usr.sbin/bsdinstall/desktop/README.md#quick-launch-and-workspaces).
+Open a recent VM or Linux app, pin it to the dock, or create a fresh
+cloud guest with **Open a Clean Copy**. Choose **Tile Running VMs** to
+bring running displays together. Use **••• → Save Workspace** in a
+guest window to remember the arrangement. Closing a display leaves the
+guest running. Restoring the workspace opens only guests already running.
 
 [![Atlas and Boreal running CachyOS side by side on Adamantium](docs/images/virtual-machines.png)](docs/images/virtual-machines.png)
 
 [See the desktop](docs/images/workstation.png) ·
+[See Quick Launch](docs/images/quick-launch.png) ·
 [Set up guest displays](usr.sbin/bsdinstall/desktop/README.md#using-several-displays) ·
 [Read the measurements](usr.sbin/bsdinstall/desktop/PERFORMANCE.md#two-tiled-displays)
 

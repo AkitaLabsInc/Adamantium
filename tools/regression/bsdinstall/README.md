@@ -1,5 +1,17 @@
 # Workstation test procedures
 
+Add `--display-damage` to an isolated `desktop_profile.py --display-pair`
+run to exercise the experimental 2D path on Atlas. Boreal keeps full
+frame publication. R19 also saves and restores the displays over D-Bus
+and exercises a pinned guest request. Add `--display-launcher` to exercise
+System Health, check the three cloud commands, export a Linux launcher,
+pin it and Atlas twice and capture `quick-launch.png`. This modifies the
+test account's dock. Use disposable guests and accounts.
+For nested Debian failures, `guest_console.py --vcpus 1` selects a
+single guest CPU and `--disk-queues 1` selects one VirtIO block queue.
+Change one option at a time. Both defaults are two. Save the serial log
+from each run even if a later boot succeeds.
+
 Start with the [validation record](VALIDATION.md) for image identifiers,
 known issues and the test boundaries. R11 remains a disposable test image.
 The procedures here describe the current checkout.

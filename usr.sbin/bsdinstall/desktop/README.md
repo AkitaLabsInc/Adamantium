@@ -890,6 +890,54 @@ device recovery, guest information and log inspection use individual
 password-authenticated sudo operations. The application displays running
 jails, guest profiles and host CPU, memory, wired pages and ZFS ARC size.
 
+### Quick Launch and workspaces
+
+Find **Quick Launch** with Meta + Space or right-click **Virtual Machines**
+on the dock. Search for a guest, profile or exported Linux app and press
+Enter. Running displays reuse their existing window. Starting a machine
+keeps the regular authorization and preflight checks. Profiles with
+assigned hardware or jails open for review.
+
+* **Pin to Dock** adds the selected VM or LinuxBox application to Plasma's
+  Icons-only Task Manager. Export applications with `linuxbox export`
+  first. A VM shortcut binds the guest to its profile. If either changes,
+  pin it again. When automatic pinning is unavailable, use the shortcut in
+  Applications. Remove pins through Plasma.
+* **Continue Working** puts recent launches first. **••• → Clear recent
+  items** clears up to twelve identifiers. Window settings remain in
+  `$XDG_STATE_HOME/adamantium/workspace.json` (normally
+  `~/.local/state/adamantium/workspace.json`). Application arguments,
+  pixels, keys and passwords are excluded.
+* Arrange the separate VM displays. Choose **••• → Save Workspace** in a
+  display to replace the saved arrangement. It includes visible running
+  displays, screen names, relative sizes and fit settings. Each window
+  also remembers its last placement when closed. **Restore Workspace**
+  or `vmcenter --restore` reopens only matching running displays. Missing
+  screens fall back to the primary one. Wayland may choose its own window
+  positions. **Restore running displays at login** checks once at login.
+  Neither restore path starts guests, assigns devices or closes other windows.
+* **Open a Clean Copy** or `vmcenter --clean` deploys a new Debian, Ubuntu
+  or FreeBSD cloud guest. If `qemu-img` is missing, choose **Install cloud
+  tools**. Review `sudo pkg install qemu-tools` in Konsole and return to
+  the dialog after the install. Choose an unused name and a public SSH key.
+  Authorize the deployment and allow time for the first download. The
+  manager verifies the image and requests a linked ZFS base with
+  `vm os deploy -L`. Incompatible datastores need room for a full disk.
+  The VM has a fresh seed and its own disk changes. It does not inherit
+  another VM's files or devices. Open Virtual Machines for console or SSH
+  access. Shut down the guest and remove it there when finished.
+* **System Health** in Quick Launch samples CPU, memory, ARC and guest
+  status without opening a console. **Resource Intelligence** temporarily
+  paces inactive shared-display copies at up to 30 Hz while another VM
+  receives input. Focus restores normal pacing immediately. Optional
+  manager polls can wait up to 12 seconds. Guest execution, audio and
+  networking continue. Change pacing in a display's menu for open windows
+  or in Quick Launch for the next session.
+
+Startup follows authorization, guest state and the first display frame.
+**Reconnect** retries only the display connection. **Manage** opens the
+manager for log inspection and manual recovery.
+
 ### Using several displays
 
 Right-click **Virtual Machines** in the application launcher and choose

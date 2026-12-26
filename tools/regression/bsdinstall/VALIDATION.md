@@ -5,8 +5,134 @@ or spare hardware. Disconnect unrelated storage. Keep a tested backup
 before installing. The [checklist](../../../usr.sbin/bsdinstall/desktop/TODO.md)
 records the remaining release work.
 
-See the [R18 results and Debian test instructions](#r18-private-workstation-preview)
-for the current preview.
+See the [R19 results](#r19-private-workstation-preview) and
+[R18 Debian test instructions](#r18-private-workstation-preview).
+
+## R19 private Workstation preview
+
+R19 is an incremental amd64 build on the private R18 image. It keeps the
+R18 kernel, boot code, package catalogs and VM manager. It replaces bhyve,
+its test binary, the installer desktop files, release stamp and matching
+sources. Use the accompanying SHA-256 and SHA-512 files to check
+`Adamantium-0.1.0-dev.19-amd64-workstation.iso`. Keep the unsigned image
+and its private NVIDIA package local.
+
+Use [Quick Launch](../../../usr.sbin/bsdinstall/desktop/README.md#quick-launch-and-workspaces)
+to test the desktop changes. A saved workspace only reopens running
+displays. A cloud guest needs network access, an SSH public key and
+`qemu-img`. The offline media leaves that optional package out. The
+manager's validator accepted Debian, Ubuntu and FreeBSD deployments.
+The isolated storage test used a current signed package catalog to
+install `qemu-tools` and ran the manager's FreeBSD integration test.
+Two guests shared the same verified ZFS base, received distinct instance
+IDs and kept writes separate. This used a small local disk image. Public
+image download, guest login and removal still need a networked test.
+
+### Desktop and device checks
+
+* The final private ISO has SHA-256
+  `e44a825cc0ab0188434a635c2a4230b5d187b9ccbd1bdeebd1918edef09e0050`.
+  Both boot paths, five distribution sets, 53 firmware archives and
+  1,089 desktop archives passed verification. A new 48 GiB virtual disk
+  on temporary memory-backed storage passed ZFS installation, preservation
+  checks, NVIDIA package verification, 1080p X11 login, portals, audio
+  services, authorization, the two-guest exercise, viewer exit and logout.
+  The [Quick Launch screenshot](../../../docs/images/quick-launch.png)
+  comes from that installation.
+* All 263 automated desktop, installation and release tests passed.
+  Local D-Bus tests reopened a closed window and skipped a stopped VM.
+* In an intermediate build the guest input checks passed, then System
+  Health tried to update a deleted label as the viewer exited. The core
+  dump produced a WITNESS lock-order warning involving the process tree,
+  ZFS and devfs. The monitor now runs only while visible and stops its
+  probe when hidden. A local test closed or hid it 200 times with an
+  active subprocess. The Plasma regression also requires a clean viewer
+  exit. The underlying kernel lock ordering remains a separate issue.
+* On a 4K X11 desktop with the R19 changes applied to a disposable
+  installation, Quick Launch listed both VMs and an exported Linux app.
+  LinuxBox executed the Linux build of Bash as a regular user. Continue
+  Working then listed that application first. Repeated pin requests
+  kept existing launchers in order and added each shortcut once.
+  During a separate 4K run with heavy host disk activity, Plasma did
+  not confirm a pin. The application shortcut remained available for
+  manual pinning. After the image copy finished, all four requests in
+  a repeat run returned confirmations in 43–61 ms. The reason for the
+  earlier missing confirmation is unresolved.
+* **4K logout remains open.** On one X11 overlay the viewer exited with
+  status 0 and both guests shut down, then `plasmashell` dumped core with
+  signal 10 during logout. LLDB showed `libqqc2desktopstyleplugin.so`
+  on a Qt Quick window teardown stack. WITNESS reported a lock-order
+  reversal involving the process tree, ZFS and devfs during core writing.
+  The regression failed despite a return to SDDM. A second 4K run on
+  a snapshot of the final 1080p installation passed the full regression,
+  including viewer exit, authorization, logout and a clean kernel log.
+  The intermittent failure still needs investigation.
+* A local signed Debian mirror supplied a fresh jail. APT installed
+  `hello` over the jail's private VNET. The application ran after a
+  jail restart under a non-root account. The Linux compatibility layer
+  logged unsupported `prctl` options 27 and 47.
+* The guest controller test returned the emulated xHCI device ten times
+  with VT-d caching off. It also recovered the device after the expected
+  refusal with caching on. NVIDIA startup, 50 reloads and final unload
+  passed WITNESS order checks in a VM without an NVIDIA card. Physical
+  GPU ownership changes, driver unload and VR latency remain open.
+
+### Debian startup
+
+The nested Intel comparison used 2 GiB Debian 13 guests with two xHCI
+controllers and a reboot followed by shutdown per pair. With two vCPUs
+and two block queues, the R18 comparison failed on boot 3 with PCID
+exposed (udev timeout) and boot 6 with PCID masked (general protection
+fault in `__kmalloc_noprof`). With PCID masked, three pairs completed
+in each of the following runs.
+
+| bhyve build | vCPUs | Block queues | Completed boots |
+| --- | ---: | ---: | ---: |
+| R18 | 1 | 2 | 6 |
+| R19 test binary | 2 | 1 | 6 |
+| R19 installation | 2 | 2 | 6 |
+
+With PCID exposed on the same R19 installation, boot 3 panicked in
+`__slab_free` (`mm/slub.c:550`). The local Intel KVM launcher continues
+to mask PCID and INVPCID for this nested test setup.
+
+Small samples, varying host load and intermittent failures leave the cause
+open. Use the [reproduction switches](README.md) for further comparisons.
+Guest CPU and queue defaults are unchanged.
+
+### Display and package measurements
+
+The installed Plasma tests exercised two independent CachyOS windows,
+keyboard and tablet isolation, minimize and resume, a change from
+800 × 600 to 1280 × 720, workspace restore and continued input to Boreal
+after closing Atlas. The settings below describe the host desktop.
+Each run used 64 simultaneous key pairs. Values are p50 / p95 / maximum
+milliseconds to matching pixels in Qt. Atlas used experimental 2D damage
+tracking. Boreal used the default full copies.
+
+| Test | Atlas | Boreal |
+| --- | ---: | ---: |
+| 1080p development overlay | 35.7 / 60.9 / 142.9 | 37.0 / 78.1 / 157.3 |
+| 4K development overlay | 69.4 / 141.6 / 183.8 | 60.1 / 104.7 / 132.2 |
+| 4K overlay with subsequent logout failure | 55.6 / 107.5 / 279.7 | 62.0 / 116.3 / 243.6 |
+| 1080p fresh R19 installation | 38.3 / 97.9 / 163.2 | 34.8 / 115.5 / 181.7 |
+| 4K repeat on that installation | 61.1 / 109.8 / 235.9 | 60.3 / 115.9 / 216.6 |
+
+Other 1080p runs reached 305.6 ms under competing workloads. The sample
+size, simultaneous installations and guest differences preclude attributing
+the results to one setting. Tail latency still needs work.
+
+In a local offscreen Qt test, 128 small RAW console updates at 3840 ×
+2160 took a median 3.24 ms for a full copy and 0.049 ms for a 64 × 64
+patch. The bytes handed to the canvas fell from 33,177,600 to 16,384
+per update. This measures decoding through the canvas update. It excludes
+the guest, transport, window composition and physical presentation.
+See the [viewer measurements](../../../usr.sbin/bsdinstall/desktop/PERFORMANCE.md#r19-viewer-experiments).
+
+On a warm 135,731,185-byte archive, computing the catalog and manifest
+digests in one pass took a median 110.49 ms across five runs. Two passes
+took 216.40 ms. This measures a local archive read, excluding downloads
+and package installation.
 
 ## R18 private Workstation preview
 

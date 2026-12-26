@@ -427,6 +427,24 @@ outside the measurement. The test also checks a final response from the
 remaining guest after its neighbor closes. Both shut down via their agents.
 See the [repeat procedure](../../../tools/regression/bsdinstall/README.md#two-tiled-displays).
 
+### R19 viewer experiments
+
+The windowed console accepts a bounded rectangle when less than half the
+image changed and the previous update was consumed. First frames, resizes,
+resumes and queued updates retain a complete image. Shared displays can
+reuse a superseded buffer only while it is still owned by the worker.
+The separate experimental bhyve option `virtio-gpu,damage=true` tracks
+the changed area for each alternating 2D slot, including the last cursor
+footprint. Readers still receive a complete frame. Full copies remain
+the default for bhyve.
+
+Run `ADAMANTIUM_VIEWER_TRACE=1 vmcenter --view NAME` as the first display
+process in the session. Standard error reports the interval from an input
+event to acceptance of the next image and from acceptance to the Qt paint
+call. No key or pointer contents are logged. An unrelated update may
+arrive first. Use the numbered guest-pixel test for paired input response.
+Neither test measures physical scanout.
+
 ### R18 viewer response
 
 A ready frame now wakes the Qt window directly. The viewer coalesces

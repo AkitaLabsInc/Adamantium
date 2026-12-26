@@ -84,6 +84,8 @@ class SharedFrameSession(threading.Thread):
         self._stopping = threading.Event()
         self._visible = threading.Event()
         self._visible.set()
+        self._foreground = threading.Event()
+        self._foreground.set()
         self._lock = threading.Lock()
         self._connected = False
         self._waiting = ("Waiting for the VirtIO GPU scanout…" if self.path.endswith(b".gpu")
@@ -105,6 +107,13 @@ class SharedFrameSession(threading.Thread):
     def stop(self):
         self._stopping.set()
         self._visible.set()
+        self._foreground.set()
+
+    def set_background(self, limited):
+        if limited and not self._stopping.is_set():
+            self._foreground.clear()
+        else:
+            self._foreground.set()
 
     def set_visible(self, visible):
         if visible or self._stopping.is_set():
@@ -122,6 +131,7 @@ class SharedFrameSession(threading.Thread):
             info = FrameInfo()
             epoch = sequence = 0
             check_at = 0.0
+            spare = None
             while not self._stopping.is_set():
                 if not self._visible.is_set():
                     # A minimized display needs no polling or frame copies.
@@ -130,6 +140,13 @@ class SharedFrameSession(threading.Thread):
                     if self._stopping.is_set():
                         break
                     check_at = 0.0
+                # Pace only optional copies for an inactive window while the
+                # user interacts elsewhere. Focus changes wake us immediately.
+                if not self._foreground.is_set():
+                    delay = self._last_frame + 1 / 30 - time.monotonic()
+                    if delay > 0:
+                        self._foreground.wait(delay)
+                        continue
                 now = time.monotonic()
                 if now >= check_at:
                     if not library.vmframe_alive(reader):
@@ -144,7 +161,9 @@ class SharedFrameSession(threading.Thread):
                     # This independent bound also protects the Python allocator.
                     if not 0 < width <= 3840 or not 0 < height <= 2160:
                         raise OSError("Invalid shared image dimensions")
-                    pixels = bytearray(width * height * 4)
+                    length = width * height * 4
+                    pixels = spare if spare is not None and len(spare) == length else bytearray(length)
+                    spare = None
                     target = (ctypes.c_ubyte * len(pixels)).from_buffer(pixels)
                     result = library.vmframe_read(reader, ctypes.byref(info),
                                                   target, len(pixels))
@@ -163,6 +182,9 @@ class SharedFrameSession(threading.Thread):
                                 self._dropped = 0
                             notify = self._latest is None
                             if not notify:
+                                # This particular buffer has never been handed
+                                # to Qt. Displayed pixels remain immutable.
+                                spare = self._latest.pixels
                                 self._dropped += 1
                             epoch, sequence = info.epoch, info.sequence
                             self._latest = Frame(info.width, info.height, pixels)

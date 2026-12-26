@@ -6,6 +6,25 @@ to distinguish R11 from later source changes. A checked entry records the
 specific implementation or test described. Hardware and end-to-end results
 remain open until someone runs them on the target system.
 
+## R19 quick feature list
+
+- [x] Pin a guest or exported Linux application to the Plasma dock.
+- [x] Continue Working from Quick Launch with a clearable local history.
+- [x] Save and restore guest window positions across display changes.
+- [x] Open a Clean Copy through the verified cloud catalog deployment command.
+- [x] Defer optional background work during interaction and show host health.
+- [x] Show startup progress, reconnect and recovery actions.
+- [x] Reduce repeated display copies and instrument input response.
+- [x] Reuse verified packages and avoid a second manifest read.
+- [x] Repeat nested Debian startup with and without PCID. Both paths have
+  recorded failures. R19 passed six boots with PCID masked, then panicked
+  on the third boot with PCID exposed.
+- [ ] Isolate the guest kernel fault and initramfs timeout. Compare longer
+  runs with one vCPU and with one block queue before changing any defaults.
+- [ ] Verify cloud deployment, public key login and deletion with a networked ZFS host.
+- [ ] Compare p99 and worst-case input under matched loads on real hardware.
+- [ ] Verify NVIDIA unload and passthrough on a physical card.
+
 ## Release priorities
 
 | Area | Next evidence needed |

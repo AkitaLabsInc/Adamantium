@@ -4,7 +4,9 @@
 
 import argparse
 import concurrent.futures
+from contextlib import contextmanager
 import datetime
+import fcntl
 import email.utils
 import hashlib
 import json
@@ -58,40 +60,103 @@ def retry_after(error, attempt):
     time.sleep(delay)
 
 
+def archive_digest(source, expected, *outputs):
+    """Check the catalog and obtain the bundle SHA-256 during one read."""
+    sha = hashlib.sha256()
+    if expected.startswith("2$"):
+        pkg = hashlib.blake2b()
+    elif re.fullmatch(r"[0-9a-f]{64}", expected):
+        pkg = None
+    else:
+        raise ValueError("Unsupported repository package digest")
+    while chunk := source.read(1024 * 1024):
+        sha.update(chunk)
+        if pkg:
+            pkg.update(chunk)
+        for output in outputs:
+            output.write(chunk)
+    digest = sha.hexdigest()
+    if pkg is None:
+        return digest if digest == expected else None
+    # pkg's type 2 uses little-endian z-base-32 encoding.
+    alphabet = "ybndrfg8ejkmcpqxot1uwisza345h769"
+    value = int.from_bytes(pkg.digest(), "little")
+    encoded = "2$" + "".join(alphabet[(value >> shift) & 31] for shift in range(0, 512, 5))
+    return digest if encoded == expected else None
+
+
 def archive_matches(target, expected):
     if not target.is_file():
         return False
-    with target.open("rb") as file:
-        if re.fullmatch(r"[0-9a-f]{64}", expected):
-            return hashlib.file_digest(file, "sha256").hexdigest() == expected
-        # pkg's type 2 is BLAKE2b with little-endian z-base-32 encoding.
-        if expected.startswith("2$"):
-            alphabet = "ybndrfg8ejkmcpqxot1uwisza345h769"
-            value = int.from_bytes(hashlib.file_digest(file, "blake2b").digest(), "little")
-            return expected == "2$" + "".join(
-                alphabet[(value >> shift) & 31] for shift in range(0, 512, 5))
-    raise ValueError("Unsupported repository package digest")
+    with target.open("rb") as source:
+        return archive_digest(source, expected) is not None
 
 
-def download(url, target, expected=None):
-    if expected and archive_matches(target, expected):
-        return
+@contextmanager
+def staging(target):
+    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as temporary:
+        try:
+            yield temporary
+        finally:
+            Path(temporary.name).unlink(missing_ok=True)
+
+
+def publish(temporary, target):
+    temporary.close()
+    Path(temporary.name).replace(target)
+
+
+def download(url, target, expected=None, cache=None):
     target.parent.mkdir(parents=True, exist_ok=True)
+    if expected and cache:
+        # Serialize only identical archives, even across concurrent builds.
+        # Catalog names, signed metadata and mutable staging files stay local.
+        cache.mkdir(parents=True, mode=0o700, exist_ok=True)
+        entry = cache / (hashlib.sha256(expected.encode()).hexdigest() + ".pkg")
+        with entry.with_suffix(".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            return fetch_file(url, target, expected, entry)
+    return fetch_file(url, target, expected, None)
+
+
+def fetch_file(url, target, expected, entry):
+    if expected and target.is_file():
+        with target.open("rb") as source:
+            if entry and not entry.is_file():
+                with staging(entry) as tmp:
+                    digest = archive_digest(source, expected, tmp)
+                    if digest:
+                        publish(tmp, entry)
+            else:
+                digest = archive_digest(source, expected)
+            if digest:
+                return digest
+    if entry and entry.is_file():
+        # Never hard-link writable build outputs to other builds. Even a
+        # local cache hit must match the currently selected catalog.
+        with entry.open("rb") as source, staging(target) as tmp:
+            digest = archive_digest(source, expected, tmp)
+            if digest:
+                publish(tmp, target)
+                return digest
     for attempt in range(4):
         try:
-            with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as temporary:
-                path = Path(temporary.name)
-                try:
-                    request_slot()
-                    with urllib.request.urlopen(url, timeout=90) as response:
-                        shutil.copyfileobj(response, temporary, length=1024 * 1024)
-                    temporary.close()
-                    if expected and not archive_matches(path, expected):
-                        raise ValueError(f"Package checksum failed for {target.name}")
-                    path.replace(target)
-                    return
-                finally:
-                    path.unlink(missing_ok=True)
+            request_slot()
+            with urllib.request.urlopen(url, timeout=90) as response, staging(target) as tmp:
+                digest = None
+                if not expected:
+                    shutil.copyfileobj(response, tmp, length=1024 * 1024)
+                elif entry:
+                    with staging(entry) as cached:
+                        digest = archive_digest(response, expected, tmp, cached)
+                        if digest:
+                            publish(cached, entry)
+                else:
+                    digest = archive_digest(response, expected, tmp)
+                if expected and not digest:
+                    raise ValueError(f"Package checksum failed for {target.name}")
+                publish(tmp, target)
+                return digest
         except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
             if attempt == 3:
                 raise
@@ -224,9 +289,8 @@ def fetch_desktop(args, repository, packages, metadata, profile="workstation"):
         entry = packages[name]
         relative = package_path(entry)
         target = root / relative
-        download(repository + urllib.parse.quote(relative, safe="/:~$"), target, entry["sum"])
-        with target.open("rb") as file:
-            digest = hashlib.file_digest(file, "sha256").hexdigest()
+        digest = download(repository + urllib.parse.quote(relative, safe="/:~$"),
+                          target, entry["sum"], args.archive_cache)
         print(f"desktop {name} {entry['version']} verified", flush=True)
         return {"name": name, "version": entry["version"], "file": relative,
                 "sha256": digest}
@@ -266,10 +330,11 @@ def fetch(args):
             raise ValueError(f"Invalid package name {filename}")
         relative = package_path(entry)
         target = args.directory / filename
-        download(repository + urllib.parse.quote(relative, safe="/:~$"), target, entry["sum"])
+        digest = download(repository + urllib.parse.quote(relative, safe="/:~$"),
+                          target, entry["sum"], args.archive_cache)
         print(f"{name} {entry['version']} verified", flush=True)
         return {"name": name, "version": entry["version"], "file": filename,
-                "sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
+                "sha256": digest,
                 "dependencies": sorted(entry.get("deps", {}))}
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
@@ -286,6 +351,8 @@ def main():
     parser.add_argument("--abi", required=True, help="e.g. FreeBSD:16:amd64")
     parser.add_argument("--branch", choices=("latest", "quarterly"), default="latest")
     parser.add_argument("--cached-metadata", action="store_true")
+    parser.add_argument("--archive-cache", type=Path,
+                        help="reuse verified archives across builds in this separate directory")
     profiles = parser.add_mutually_exclusive_group()
     profiles.add_argument("--desktop", action="store_true",
                           help="also download the full Plasma and desktop dependency sets")
@@ -293,7 +360,10 @@ def main():
                           help="also download the headless Core dependency set")
     profiles.add_argument("--portal-update", action="store_true",
                           help="add a separate signed portal repository to an existing desktop bundle")
-    fetch(parser.parse_args())
+    args = parser.parse_args()
+    if args.archive_cache and args.archive_cache.resolve().is_relative_to(args.directory.resolve()):
+        parser.error("keep the shared archive cache outside the bundle directory")
+    fetch(args)
 
 
 if __name__ == "__main__":

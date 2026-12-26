@@ -3,8 +3,10 @@
 """Exercise the installed viewer from an unprivileged Plasma session."""
 
 import os
+from pathlib import Path
 import runpy
 import subprocess
+import sys
 import time
 
 from PyQt6.QtCore import QEvent, QPointF, Qt
@@ -58,7 +60,54 @@ def click(window, size):
     wait_for(lambda: has_color(window, size, 0xec8741), "tablet press and release")
 
 
+def check_launcher(workspace):
+    # Only invoked in the disposable desktop_profile test account.
+    from vmquick import CleanCopy, QuickLaunch, SystemHealth
+    from vmworkspace import applications, CLOUDS, dock_entry, HELPER, pin
+
+    validator = runpy.run_path(HELPER)["validate"]
+    for image in CLOUDS.values():
+        assert validator("control", ["os", "deploy", "-L", "-k", "/tmp/lab.pub", image, "devlab"])
+    clean = CleanCopy()
+    assert clean.go.isEnabled(), clean.status.text()
+    clean.close()
+    health = SystemHealth(workspace.discovery)
+    health.show()
+    wait_for(lambda: "RAM " in health.metrics.text(), "host metrics")
+    health.close()
+    assert not health.timer.isActive()
+    subprocess.run(["/usr/local/bin/linuxbox", "export", "native", "diagnostics",
+                    "Linux Diagnostics", "/usr/bin/uname", "-a"], check=True)
+    app = next(a for a in applications() if a.name == "diagnostics")
+    guests = workspace.discovery()
+    atlas = next(g for g in guests if g.vm == "Atlas")
+    config = Path.home() / ".config/plasma-org.kde.plasma.desktop-appletsrc"
+    def launchers():
+        return next(line.split("=", 1)[1].split(",") for line in config.read_text().splitlines()
+                    if line.startswith("launchers=") and "applications:freebsd-vmcenter.desktop" in line)
+
+    expected = launchers()
+    for target in (atlas, app):
+        url = "applications:" + dock_entry(target)
+        if url not in expected:
+            expected.append(url)
+        pin(target)
+        pin(target)
+    wait_for(lambda: launchers() == expected, "launcher order and duplicate pins")
+    picker = QuickLaunch(guests, workspace.store)
+    picker.search.setText("diagnostics")
+    assert picker.selected() == app
+    picker.search.clear()
+    picker.show()
+    settle(1)
+    print("QUICK_LAUNCH_VISIBLE", flush=True)
+    settle(5)
+    picker.close()
+
+
 def exercise(workspace):
+    if sys.argv[1:] == ["--launcher"]:
+        check_launcher(workspace)
     assert workspace.launch("")
     first, second = (workspace.windows[name] for name in ("Atlas", "Boreal"))
     pair = (first, second)
@@ -70,7 +119,11 @@ def exercise(workspace):
     for window in pair:
         print("WINDOW", window.view_vm, window.frameGeometry(), flush=True)
     # Repeat the manager and launcher requests through the real session bus.
-    for args in (["--view", "Atlas"], ["--tile"]):
+    requests = [["--view", "Atlas"], ["--tile"]]
+    if getattr(workspace, "store", None):
+        assert workspace.save() == 2
+        requests.extend([["--restore"], ["--open", "vm/Atlas"]])
+    for args in requests:
         child = subprocess.Popen([VIEWER, *args])
         try:
             wait_for(lambda: child.poll() is not None, "second viewer instance", 10)
@@ -135,7 +188,8 @@ if __name__ == "__main__":
     app = QApplication(["vmcenter"])
     app.setQuitOnLastWindowClosed(False)
     viewer["apply_theme"](app)
-    workspace = viewer["DisplayWorkspace"]()
+    options = {"store": viewer["WorkspaceStore"]()} if "WorkspaceStore" in viewer else {}
+    workspace = viewer["DisplayWorkspace"](**options)
     try:
         exercise(workspace)
     finally:

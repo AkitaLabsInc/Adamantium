@@ -69,6 +69,7 @@ static const struct config_option gpu_config_options[] = {
 	{ "size", CONFIG_OPTION_STRING },
 	{ "resource_memory", CONFIG_OPTION_STRING },
 	{ "viewer", CONFIG_OPTION_BOOL },
+	{ "damage", CONFIG_OPTION_BOOL },
 	{ "width", CONFIG_OPTION_INTEGER },
 	{ "height", CONFIG_OPTION_INTEGER },
 	{ "fps", CONFIG_OPTION_INTEGER },
@@ -92,6 +93,7 @@ static struct {
 	uint32_t height;
 	unsigned int fps;
 	bool viewer;
+	bool damage;
 	bool virgl;
 	const char *rendernode;
 	int stagefd;
@@ -148,6 +150,8 @@ struct pci_gpu_softc {
 	uint32_t image_width;
 	uint32_t image_height;
 	struct vmframe_writer writer;
+	/* Each alternating slot can be missing different committed pixels. */
+	struct virtio_gpu_rect damage[2];
 	uint64_t next_frame;
 	uint64_t frame_interval;
 	bool dirty;
@@ -225,6 +229,8 @@ pci_virtio_gpu_configure(void)
 				gpu_options.fps = parse_number(nvl, "fps", 120, 240);
 				gpu_options.viewer = get_config_bool_node_default(nvl,
 				    "viewer", false);
+				gpu_options.damage = get_config_bool_node_default(nvl,
+				    "damage", false);
 				renderer = get_config_value_node(nvl, "renderer");
 				if (renderer != NULL) {
 					if (strcmp(renderer, "venus") == 0) {
@@ -533,6 +539,27 @@ gpu_transfer(struct pci_gpu_softc *sc, const struct virtio_gpu_transfer_to_host_
 	return (VIRTIO_GPU_RESP_OK_NODATA);
 }
 
+/* All coordinates here are clipped to the current scanout, relative to it. */
+static void
+gpu_damage(struct virtio_gpu_rect *d, uint32_t x, uint32_t y,
+    uint32_t width, uint32_t height)
+{
+	uint32_t right, bottom;
+
+	right = x + width;
+	bottom = y + height;
+	if (d->width != 0) {
+		right = MAX(right, d->x + d->width);
+		bottom = MAX(bottom, d->y + d->height);
+		x = MIN(x, d->x);
+		y = MIN(y, d->y);
+	}
+	d->x = x;
+	d->y = y;
+	d->width = right - x;
+	d->height = bottom - y;
+}
+
 /* Copy only the committed rectangle, keeping unflushed pixels off screen. */
 static void
 gpu_scanout_copy(struct pci_gpu_softc *sc, const struct virtio_gpu_rect *r)
@@ -564,6 +591,11 @@ gpu_scanout_copy(struct pci_gpu_softc *sc, const struct virtio_gpu_rect *r)
 				dst[x * 4 + 3] = 255;
 			}
 		}
+	}
+	if (gpu_options.damage) {
+		for (size_t i = 0; i < nitems(sc->damage); i++)
+			gpu_damage(&sc->damage[i], r->x - sc->visible.x,
+			    r->y - sc->visible.y, r->width, r->height);
 	}
 	sc->dirty = true;
 }
@@ -598,6 +630,8 @@ gpu_set_scanout(struct pci_gpu_softc *sc, const struct virtio_gpu_set_scanout *c
 	sc->visible = cmd->r;
 	sc->image_width = cmd->r.width;
 	sc->image_height = cmd->r.height;
+	/* Both slots need new baselines, including on a smaller mode. */
+	memset(sc->damage, 0, sizeof(sc->damage));
 	gpu_scanout_copy(sc, &sc->visible);
 	return (VIRTIO_GPU_RESP_OK_NODATA);
 }
@@ -687,10 +721,23 @@ gpu_draw_cursor(struct pci_gpu_softc *sc, uint8_t *target)
 	int64_t left = (int64_t)(int32_t)sc->cursor_x - sc->hot_x;
 	int64_t top = (int64_t)(int32_t)sc->cursor_y - sc->hot_y;
 	int64_t x, y;
+	int64_t right, bottom;
 	unsigned int channel, inverse;
 
-	for (y = MAX(0, top); y < MIN((int64_t)sc->image_height, top + GPU_CURSOR_DIM); y++) {
-		for (x = MAX(0, left); x < MIN((int64_t)sc->image_width, left + GPU_CURSOR_DIM); x++) {
+	right = MIN((int64_t)sc->image_width, left + GPU_CURSOR_DIM);
+	bottom = MIN((int64_t)sc->image_height, top + GPU_CURSOR_DIM);
+	if (right <= MAX(0, left) || bottom <= MAX(0, top))
+		return;
+	/* Restore this cursor from the clean image next time we use this
+	 * slot, even if it moves, becomes transparent or disappears. */
+	if (gpu_options.damage) {
+		x = MAX(0, left);
+		y = MAX(0, top);
+		gpu_damage(&sc->damage[sc->writer.sequence & 1], x, y,
+		    right - x, bottom - y);
+	}
+	for (y = MAX(0, top); y < bottom; y++) {
+		for (x = MAX(0, left); x < right; x++) {
 			src = sc->cursor + ((y - top) * GPU_CURSOR_DIM + x - left) * 4;
 			dst = target + (y * sc->image_width + x) * 4;
 			if (src[3] == 0)
@@ -716,11 +763,28 @@ gpu_now(void)
 static void
 gpu_present(struct pci_gpu_softc *sc, uint64_t now)
 {
+	struct virtio_gpu_rect *d;
+	size_t offset, stride;
 	uint8_t *target;
 
 	target = vmframe_writer_begin(&sc->writer, sc->image_width, sc->image_height, now);
 	if (target != NULL) {
-		memcpy(target, sc->image, (size_t)sc->image_width * sc->image_height * 4);
+		stride = (size_t)sc->image_width * 4;
+		d = &sc->damage[sc->writer.sequence & 1];
+		if (!gpu_options.damage) {
+			memcpy(target, sc->image, stride * sc->image_height);
+		} else if (d->width != 0) {
+			offset = d->y * stride + d->x * 4;
+			if (d->width == sc->image_width)
+				memcpy(target + offset, sc->image + offset, stride * d->height);
+			else {
+				for (uint32_t row = 0; row < d->height; row++) {
+					memcpy(target + offset, sc->image + offset, d->width * 4);
+					offset += stride;
+				}
+			}
+			d->width = 0;
+		}
 		if (sc->scanout != NULL && sc->cursor_visible)
 			gpu_draw_cursor(sc, target);
 		vmframe_writer_end(&sc->writer);

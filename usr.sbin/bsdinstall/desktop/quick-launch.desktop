@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Quick Launch
+Comment=Continue working with virtual machines and Linux apps
+Keywords=Adamantium;Continue Working;VM;Linux;Clean Copy;Workspace;
+Exec=/usr/local/bin/vmcenter --quick
+Icon=adamantium-vm
+Categories=System;
+Terminal=false

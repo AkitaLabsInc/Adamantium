@@ -76,7 +76,10 @@ if [ -f /mnt/pkg000.pkg ]; then pkg add -q /mnt/pkg*.pkg; fi
 ifconfig lo0 inet 127.0.0.1 up
 ifconfig tap0 create
 memory=$(cat /mnt/guest-memory)
-echo "Guest RAM: $memory MiB"
+vcpus=$(cat /mnt/guest-vcpus)
+disk_queues=$(cat /mnt/disk-queues)
+export ADAMANTIUM_TEST_VCPUS="$vcpus"
+echo "Guest RAM: $memory MiB, $vcpus vCPU(s), $disk_queues disk queue(s)"
 if [ -f /mnt/display_probe.py ]; then
     marker=CACHY
     set -- -m "${memory}M" -s 3,virtio-gpu,size=32M,width=1280,height=720,resource_memory=64M,viewer=true
@@ -135,8 +138,9 @@ input0_serial=pad:01"
     fi
 fi
 if [ -f /mnt/pin-vcpus ]; then
-    set -- "$@" -p 0:2 -p 1:3
-    echo 'Pinning bhyve vCPUs 0 and 1 to FreeBSD CPUs 2 and 3'
+    set -- "$@" -p 0:2
+    if [ "$vcpus" = 2 ]; then set -- "$@" -p 1:3; fi
+    echo "Pinning $vcpus bhyve vCPU(s) starting at FreeBSD CPU 2"
 fi
 base_net=tap0,modern=true,mac=02:00:00:00:02:02
 sysctl net.link.tap.up_on_open=1
@@ -185,8 +189,8 @@ for mode in reboot shutdown; do
     fi
     (
         rc=0
-        "$hypervisor" -c 2 -AHP -s 0,hostbridge -s 1,lpc "$@" \
-            -s 2,virtio-blk,/dev/vtbd1,modern=true,num_queues=2 \
+        "$hypervisor" -c "$vcpus" -AHP -s 0,hostbridge -s 1,lpc "$@" \
+            -s 2,virtio-blk,/dev/vtbd1,modern=true,num_queues="$disk_queues" \
             -s 5,virtio-net,"$net" \
             -o pci.0.6.0.device=virtio-console -o pci.0.6.0.modern=true \
             -o pci.0.6.0.port.1.name=org.qemu.guest_agent.0 \
@@ -241,6 +245,7 @@ for mode in reboot shutdown; do
             END { exit !(n == 4 && sum == mib * 1048576 && absent < sum) }
         ' "$mode.ram"
         for cpu in 0 1; do
+            [ "$cpu" -lt "$vcpus" ] || break
             bhyvectl --vm="$name" --cpu="$cpu" --get-stats >"$mode.$cpu.stats"
             echo "vcpu $cpu"
             grep '^vlapic hardware post requests' "$mode.$cpu.stats"
@@ -327,7 +332,11 @@ def main():
     parser.add_argument("--fixed-two", action="store_true",
                         help="use two queues for the fixed TAP baseline to isolate batching")
     parser.add_argument("--pin-vcpus", action="store_true",
-                        help="pin bhyve vCPUs to separate FreeBSD CPUs 2 and 3")
+                        help="pin bhyve vCPUs starting at FreeBSD CPU 2")
+    parser.add_argument("--vcpus", type=int, choices=(1, 2), default=2,
+                        help="isolate nested SMP failures with a single guest CPU")
+    parser.add_argument("--disk-queues", type=int, choices=(1, 2), default=2,
+                        help="isolate VirtIO block multiqueue independently of SMP")
     parser.add_argument("--memory-mib", type=int, choices=(1536, 2048), default=2048,
                         help="guest RAM in MiB, use 1536 to replay the low-memory cloud boot test")
     parser.add_argument("--cycles", type=int, default=1, metavar="N",
@@ -344,6 +353,8 @@ def main():
         parser.error("--vulkan-probe needs --cachyos-desktop")
     if args.tablet_serials and not args.dual_xhci:
         parser.error("--tablet-serials requires --dual-xhci")
+    if args.cachyos_desktop and args.vcpus != 2:
+        parser.error("the CachyOS acceptance image requires two vCPUs")
     if args.fixed_two and not args.tap_latency:
         parser.error("--fixed-two requires --tap-latency")
     if args.tap_latency and (args.cachyos_desktop or not args.performance):
@@ -375,6 +386,8 @@ def main():
     if args.vulkan_probe:
         shutil.copyfile(args.vulkan_probe, payload / "vulkan_frames")
     (payload / "guest-memory").write_text(f"{args.memory_mib}\n")
+    (payload / "guest-vcpus").write_text(f"{args.vcpus}\n")
+    (payload / "disk-queues").write_text(f"{args.disk_queues}\n")
     if args.pin_vcpus:
         (payload / "pin-vcpus").touch()
     if args.fixed_two:

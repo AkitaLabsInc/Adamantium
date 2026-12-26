@@ -215,10 +215,17 @@ test "$(sha256 -q /boot/modules/nvidia.ko)" = de275d5f59d35ef0fa3b77d58891e0b86e
 echo NVIDIA_PACKAGE_VERIFIED
 """)
     (stage / "profile-session").write_text(SESSION_PROBE)
+    (stage / "account.sh").chmod(0o600)
     if getattr(args, "display_pair", None):
+        if getattr(args, "display_damage", False):
+            (stage / "display-damage").touch()
         shutil.copyfile(args.display_pair[1], stage / "BHYVE_UEFI.fd")
         for name in ("display_pair.py", "display_pair.sh"):
             shutil.copyfile(Path(__file__).with_name("cachyos") / name, stage / name)
+        # Rock Ridge preserves the build host's umask. The unprivileged
+        # Plasma session needs just this script on the mounted payload.
+        stage.chmod(0o711)
+        (stage / "display_pair.py").chmod(0o444)
     timing = "early" if args.early_logout else "settled"
     (stage / "probe.desktop").write_text(f"""[Desktop Entry]
 Type=Application
@@ -386,23 +393,34 @@ def check_logout(c, marker):
               f"sed -n '/{marker}/,$p' /var/log/messages")
 
 
-def check_displays(c, reader, screens):
+def check_displays(c, reader, screens, launcher=False):
     c.command("mount -t cd9660 /dev/iso9660/DESKTOP_PROFILE_TEST /mnt && "
               "sh /mnt/display_pair.sh start")
+    flag = " --launcher" if launcher else ""
     command = ('export DISPLAY=$(cat "$HOME/desktop-test-display") '
                'XAUTHORITY=$(cat "$HOME/desktop-test-xauth") '
                'XDG_RUNTIME_DIR=$(cat "$HOME/desktop-test-runtime") '
                'DBUS_SESSION_BUS_ADDRESS=$(cat "$HOME/desktop-test-bus"); '
-               '(/usr/local/bin/python3 -IB /mnt/display_pair.py; echo VIEWER_EXIT=$?) '
+               f'(/usr/local/bin/python3 -IB /mnt/display_pair.py{flag}; echo VIEWER_EXIT=$?) '
                '>display-pair.log 2>&1 </dev/null &')
     c.command(f"su - {USER} -c {shlex.quote(command)}")
     log = f"{HOME_DIR}/display-pair.log"
     try:
-        for marker in ("DISPLAY_PAIR_VISIBLE", "DISPLAY_PAIR_PASSED"):
+        stages = ["DISPLAY_PAIR_VISIBLE", "DISPLAY_PAIR_PASSED"]
+        if launcher:
+            stages.insert(0, "QUICK_LAUNCH_VISIBLE")
+        for marker in stages:
             c.command(f"for i in $(jot 220); do grep -qsE '^({marker}|Traceback|VIEWER_EXIT)' {log} "
                       f"&& break; sleep 1; done; cat {log} && grep -qx {marker} {log}", 240)
-            if marker == "DISPLAY_PAIR_VISIBLE":
+            if marker == "QUICK_LAUNCH_VISIBLE":
+                snapshot(reader, screens / "quick-launch.png")
+            elif marker == "DISPLAY_PAIR_VISIBLE":
                 snapshot(reader, screens / "displays.png")
+        # The last window can close successfully and still trigger an
+        # exception during Qt teardown. Wait for the interpreter itself.
+        c.command(f"for i in $(jot 15); do grep -qs '^VIEWER_EXIT=' {log} && break; "
+                  f"sleep 1; done; tail -6 {log} && grep -qx VIEWER_EXIT=0 {log} && "
+                  f"! grep -q '^Traceback' {log}", 30)
         c.command("sh /mnt/display_pair.sh stop && umount /mnt", 210)
     except (GuestCommandError, TimeoutError):
         snapshot(reader, screens / "displays-failed.png")
@@ -452,7 +470,7 @@ def check_session(args, c, password, screens):
                   f"grep -x DESKTOP_SESSION_PASSED {HOME_DIR}/desktop-profile.log", 330)
         snapshot(reader, screens / "plasma.png", resolution=args.resolution)
         if args.display_pair:
-            check_displays(c, reader, screens)
+            check_displays(c, reader, screens, args.display_launcher)
         if args.exercise_search:
             # A hidden KRunner can crash when X11 disconnects during logout.
             # Open it through the installed shortcut and keep the process alive.
@@ -564,6 +582,10 @@ def main():
                         help="install and check the pinned NVIDIA package in a fresh test VM")
     parser.add_argument("--display-pair", type=Path, nargs=2, metavar=("CACHYOS_RAW", "BHYVE_UEFI"),
                         help="boot two isolated copies of the CachyOS test guest in Plasma")
+    parser.add_argument("--display-damage", action="store_true",
+                        help="exercise 2D damage tracking on Atlas during --display-pair")
+    parser.add_argument("--display-launcher", action="store_true",
+                        help="test Quick Launch and pin shortcuts in the disposable Plasma account")
     parser.add_argument("--early-logout", action="store_true",
                         help="stress startup by skipping the splash and desktop settling wait")
     parser.add_argument("--cpu", default="host")
@@ -572,6 +594,8 @@ def main():
     args = parser.parse_args()
     if args.private_nvidia and args.installed_disk:
         parser.error("--private-nvidia needs a fresh installation")
+    if (args.display_damage or args.display_launcher) and not args.display_pair:
+        parser.error("--display-damage and --display-launcher require --display-pair")
     if args.display_pair and (args.login_cycles != 1 or "," in str(args.display_pair[0].absolute())):
         parser.error("use one login cycle and a comma-free disk path with --display-pair")
     if args.login_cycles < 1:

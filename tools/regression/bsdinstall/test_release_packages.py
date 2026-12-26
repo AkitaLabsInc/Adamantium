@@ -376,6 +376,36 @@ class USBImage(unittest.TestCase):
 
 
 class ReleasePackages(unittest.TestCase):
+    def test_one_pass_verified_cache(self):
+        data = b"package data" * 200000
+        digest = hashlib.sha256(data).hexdigest()
+        value = int.from_bytes(hashlib.blake2b(data).digest(), "little")
+        alphabet = "ybndrfg8ejkmcpqxot1uwisza345h769"
+        pkg = "2$" + "".join(alphabet[(value >> shift) & 31] for shift in range(0, 512, 5))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / "archives"
+            targets = [root / str(n) / "app.pkg" for n in range(3)]
+            with (patch.object(fetch, "request_slot"),
+                  patch.object(fetch.urllib.request, "urlopen", side_effect=lambda *a, **kw: io.BytesIO(data)) as get,
+                  fetch.concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool):
+                results = list(pool.map(lambda t: fetch.download("example", t, pkg, cache), targets))
+                self.assertEqual(results, [digest] * 3)
+                self.assertEqual(get.call_count, 1)
+                entry, = cache.glob("*.pkg")
+                self.assertTrue(all(t.read_bytes() == data and not t.samefile(entry) for t in targets))
+                entry.write_bytes(b"bad archive")
+                targets[0].write_bytes(b"bad output")
+                self.assertEqual(fetch.download("example", targets[0], pkg, cache), digest)
+                self.assertEqual(get.call_count, 2)
+                self.assertEqual(entry.read_bytes(), data)
+                self.assertEqual(fetch.download("example", targets[0], digest), digest)
+                self.assertEqual(get.call_count, 2)
+                with self.assertRaisesRegex(ValueError, "checksum"):
+                    fetch.download("example", targets[1], "0" * 64, cache)
+                self.assertEqual(targets[1].read_bytes(), data)
+                self.assertEqual(list(cache.glob("*.pkg")), [entry])
+
     def test_portal_update_matches_existing_desktop(self):
         abi = "FreeBSD:16:amd64"
         portal = "xdg-desktop-portal"

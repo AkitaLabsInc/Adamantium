@@ -144,6 +144,7 @@ main(void)
 	memcpy(guest + 256, (uint8_t *)source + 17, 54);
 	memcpy(guest + 512, (uint8_t *)source + 71, 57);
 	assert(CMD(&sc, transfer, reply) == VIRTIO_GPU_RESP_OK_NODATA);
+	gpu_options.damage = true;
 	assert(CMD(&sc, scanout, reply) == VIRTIO_GPU_RESP_OK_NODATA);
 	read_frame(&sc, &reader, 4, 2, frame);
 	assert(frame[0] == 0xff000009 && frame[3] == 0xff00000c && frame[7] == 0xff000014);
@@ -178,6 +179,28 @@ main(void)
 	assert(command(&sc, &cursor, sizeof(cursor), NULL, 0, true) == 0);
 	read_frame(&sc, &reader, 4, 2, frame);
 	assert(frame[7] == 0xffff0000 && frame[0] == 0xff000009);
+	/* Alternate back to both stale slots. Each needs a different cursor
+	 * erased, and both must include the partial flush from above. */
+	cursor.hdr.type = VIRTIO_GPU_CMD_UPDATE_CURSOR;
+	cursor.resource_id = 0;
+	assert(command(&sc, &cursor, sizeof(cursor), NULL, 0, true) == 0);
+	for (int i = 0; i < 2; i++) {
+		read_frame(&sc, &reader, 4, 2, frame);
+		assert(memcmp(frame, image, 4 * 2 * 4) == 0);
+		assert(frame[1] == 0xffa5a5a5);
+	}
+	assert(sc.damage[0].width == 0 && sc.damage[1].width == 0);
+	/* Resizing with pending damage cannot use coordinates from the old mode. */
+	assert(CMD(&sc, flush, reply) == VIRTIO_GPU_RESP_OK_NODATA);
+	scanout.r.width = scanout.r.height = 1;
+	assert(CMD(&sc, scanout, reply) == VIRTIO_GPU_RESP_OK_NODATA);
+	for (int i = 0; i < 2; i++) {
+		read_frame(&sc, &reader, 1, 1, frame);
+		assert(frame[0] == 0xff000009);
+	}
+	scanout.r.width = 4;
+	scanout.r.height = 2;
+	gpu_options.damage = false;
 
 	assert(CMD(&sc, detach, reply) == VIRTIO_GPU_RESP_OK_NODATA);
 	assert(CMD(&sc, transfer, reply) == VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER);

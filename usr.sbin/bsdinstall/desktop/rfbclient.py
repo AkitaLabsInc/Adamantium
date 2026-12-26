@@ -37,6 +37,9 @@ class Frame:
     width: int
     height: int
     pixels: bytes | bytearray
+    # Only the local Qt consumer opts into incremental patches. Other
+    # consumers always get a complete frame.
+    rect: tuple[int, int, int, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -72,6 +75,8 @@ class ConsoleSession(threading.Thread):
         self._full_refresh = False
         self._message = "Connecting to console…"
         self._latest = None
+        self.patches = False
+        self._base = False
         self.frame_ready = None
         self._updates = 0
         self._wire_bytes = 0
@@ -84,6 +89,8 @@ class ConsoleSession(threading.Thread):
         with self._lock:
             result = Status(self._connected, self._message, self._updates,
                             self._wire_bytes, self._latest)
+            if self._latest is not None:
+                self._base = True
             self._latest = None
             return result
 
@@ -92,6 +99,7 @@ class ConsoleSession(threading.Thread):
         with self._lock:
             self._display_enabled = False
             self._latest = None
+            self._base = False
             self._full_refresh = False
         self._wake()
 
@@ -99,6 +107,7 @@ class ConsoleSession(threading.Thread):
         """Request the current firmware image on the existing console connection."""
         with self._lock:
             self._display_enabled = True
+            self._base = False
             self._full_refresh = True
         self._wake()
 
@@ -233,6 +242,8 @@ class ConsoleSession(threading.Thread):
             raise ProtocolError("Unsupported console dimensions")
         with self._lock:
             self._width, self._height = width, height
+            self._base = False
+            self._latest = None
         self._pixels = bytearray(width * height * 4)
 
     def _handshake(self):
@@ -315,6 +326,7 @@ class ConsoleSession(threading.Thread):
         if count > MAX_RECTS:
             raise ProtocolError("Too many framebuffer rectangles")
         resized = False
+        left, top, right, bottom = self._width, self._height, 0, 0
         for index in range(count):
             x, y, width, height, encoding = struct.unpack(">HHHHi", self._receive(12))
             if encoding == DESKTOP_SIZE:
@@ -324,12 +336,28 @@ class ConsoleSession(threading.Thread):
                 resized = True
             else:
                 self._rectangle(x, y, width, height, encoding)
+                if self.patches:
+                    left, top = min(left, x), min(top, y)
+                    right, bottom = max(right, x + width), max(bottom, y + height)
         if count:
             with self._lock:
                 # DesktopSize allocates a blank buffer. Wait for its first
                 # pixel update before publishing the new dimensions.
                 display = self._display_enabled and not resized
-            frame = Frame(self._width, self._height, bytes(self._pixels)) if display else None
+                # If the consumer is behind, collapse all pending changes
+                # into one complete image. Never drop an intermediate patch.
+                incremental = self.patches and self._base and self._latest is None
+            frame = None
+            if display:
+                w, h = right - left, bottom - top
+                if incremental and 0 < w * h * 2 < self._width * self._height:
+                    stride = self._width * 4
+                    rows = memoryview(self._pixels)
+                    pixels = b"".join(rows[y * stride + left * 4:y * stride + right * 4]
+                                      for y in range(top, bottom))
+                    frame = Frame(self._width, self._height, pixels, (left, top, w, h))
+                else:
+                    frame = Frame(self._width, self._height, bytes(self._pixels))
             with self._lock:
                 notify = self._display_enabled and frame is not None and self._latest is None
                 if self._display_enabled:

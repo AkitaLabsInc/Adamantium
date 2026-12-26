@@ -32,6 +32,9 @@ DESKTOP=	desktop/setup.sh \
 		desktop/linuxbox-net.sh \
 		desktop/disks.py \
 		desktop/vmcenter.py \
+		desktop/vmworkspace.py \
+		desktop/vmquick.py \
+		desktop/quick-launch.desktop \
 		desktop/monitor.py \
 		desktop/rfbclient.py \
 		desktop/sharedframe.py \

@@ -41,6 +41,7 @@ DESKTOP_FILES = ("setup.sh", "desktop-packages", "plasma-select.sh",
                  "session.sh", "sddm.conf", "sddm-egl.sh", "kdeglobals", "org.freebsd.desktop.policy",
                  "desktop-graphics.sh", "vmcenter.desktop", "plasma-panel.js",
                  "disks.py", "vmcenter.py", "updates.desktop",
+                 "vmworkspace.py", "vmquick.py", "quick-launch.desktop",
                  *("appearance/" + file for file in (
                      "Adamantium.colors", "Brightness.qml", "ControlPanel.qml", "Controls.qml",
                      "Level.qml", "LockWallpaper.qml", "Main.qml", "Signature.qml", "Sound.qml",
