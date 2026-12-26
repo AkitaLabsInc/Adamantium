@@ -479,6 +479,18 @@ fast_crc32(void *buf, int len, uint32_t crcval)
 	uint32_t q = len / sizeof(uint32_t);
 	uint32_t *p = (uint32_t *)buf;
 
+#ifdef __amd64__
+	/* Adjacent rows need not be 64-bit aligned at odd resolutions. */
+	uint64_t crc = crcval, pair;
+
+	while (q >= 2) {
+		memcpy(&pair, p, sizeof(pair));
+		asm("crc32q %1, %0" : "+r" (crc) : "rm" (pair));
+		p += 2;
+		q -= 2;
+	}
+	crcval = (uint32_t)crc;
+#endif
 	while (q--) {
 		asm volatile (
 			".byte 0xf2, 0xf, 0x38, 0xf1, 0xf1;"
@@ -608,6 +620,7 @@ rfb_send_screen(struct rfb_softc *rc, int cfd, bool full)
 	uint32_t *buf, *crc_p;
 	size_t size;
 	int x, y, w, h, xcells, ycells, changes, cw, ch, cell;
+	int rects, start, end;
 	bool announce_ext;
 
 	console_refresh();
@@ -676,8 +689,15 @@ rfb_send_screen(struct rfb_softc *rc, int cfd, bool full)
 			buf += cw;
 		}
 	}
+	/*
+	 * Count modified cells for the full-frame threshold, but send only
+	 * one rectangle per horizontal run within each row of cells.
+	 */
+	rects = 0;
 	for (cell = 0; cell < xcells * ycells; cell++) {
 		if (rc->crc[cell] != rc->crc_tmp[cell]) {
+			if (cell % xcells == 0 || rc->crc_tmp[cell - 1] == 0)
+				rects++;
 			rc->crc[cell] = rc->crc_tmp[cell];
 			rc->crc_tmp[cell] = 1;
 			changes++;
@@ -700,16 +720,24 @@ rfb_send_screen(struct rfb_softc *rc, int cfd, bool full)
 	}
 	if (changes == 0)
 		return (0);
-	if (rfb_send_update_header(rc, cfd, changes) < 0)
+	if (rfb_send_update_header(rc, cfd, rects) < 0)
 		return (-1);
 
 	cell = 0;
 	for (y = 0; y < h; y += PIX_PER_CELL) {
 		ch = MIN(h - y, PIX_PER_CELL);
-		for (x = 0; x < w; x += PIX_PER_CELL) {
-			if (rc->crc_tmp[cell++] == 0)
+		end = cell + xcells;
+		while (cell < end) {
+			if (rc->crc_tmp[cell] == 0) {
+				cell++;
 				continue;
-			cw = MIN(w - x, PIX_PER_CELL);
+			}
+			start = cell;
+			x = (start % xcells) * PIX_PER_CELL;
+			do {
+				cell++;
+			} while (cell < end && rc->crc_tmp[cell] != 0);
+			cw = MIN(w - x, (cell - start) * PIX_PER_CELL);
 			if (rfb_send_rect(rc, cfd, &frame, x, y, cw, ch) < 0)
 				return (-1);
 		}

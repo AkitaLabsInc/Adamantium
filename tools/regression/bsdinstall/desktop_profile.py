@@ -156,6 +156,9 @@ test "$(bus_owner "$agent")" = "$agent_owner"
 set +x
 umask 077
 printf '%s\\n' "$DBUS_SESSION_BUS_ADDRESS" > "$HOME/desktop-test-bus"
+printf '%s\\n' "$XDG_RUNTIME_DIR" > "$HOME/desktop-test-runtime"
+printf '%s\\n' "$DISPLAY" > "$HOME/desktop-test-display"
+printf '%s\\n' "${XAUTHORITY:-$HOME/.Xauthority}" > "$HOME/desktop-test-xauth"
 echo DESKTOP_SESSION_PASSED
 """
 
@@ -204,6 +207,10 @@ install -d -o {USER} -g {USER} -m 0700 {HOME_DIR}/.config {HOME_DIR}/.config/aut
 install -m 0600 -o {USER} -g {USER} /mnt/probe.desktop {HOME_DIR}/.config/autostart/
 """)
     (stage / "profile-session").write_text(SESSION_PROBE)
+    if getattr(args, "display_pair", None):
+        shutil.copyfile(args.display_pair[1], stage / "BHYVE_UEFI.fd")
+        for name in ("display_pair.py", "display_pair.sh"):
+            shutil.copyfile(Path(__file__).with_name("cachyos") / name, stage / name)
     timing = "early" if args.early_logout else "settled"
     (stage / "probe.desktop").write_text(f"""[Desktop Entry]
 Type=Application
@@ -243,6 +250,11 @@ def machine(args, disk, install=False, boot_handler=None, *, headless=False):
                 "-boot", "order=d"]
     elif not headless:
         cmd += ["-vnc", f"unix:{out / 'vnc.sock'}"]
+    if not install and getattr(args, "display_pair", None):
+        cmd[cmd.index("-smp") + 1] = "8"
+        cmd[cmd.index("-m") + 1] = "16384"
+        for _ in range(2):
+            cmd += ["-drive", f"if=virtio,format=raw,snapshot=on,file={args.display_pair[0].absolute()}"]
     cmd += ["-drive", f"file={out / 'payload.iso'},format=raw,media=cdrom,readonly=on"]
     with (selectors.DefaultSelector() as selector,
           (out / (stage + ".log")).open("wb") as log,
@@ -366,6 +378,30 @@ def check_logout(c, marker):
               f"sed -n '/{marker}/,$p' /var/log/messages")
 
 
+def check_displays(c, reader, screens):
+    c.command("mount -t cd9660 /dev/iso9660/DESKTOP_PROFILE_TEST /mnt && "
+              "sh /mnt/display_pair.sh start")
+    command = ('export DISPLAY=$(cat "$HOME/desktop-test-display") '
+               'XAUTHORITY=$(cat "$HOME/desktop-test-xauth") '
+               'XDG_RUNTIME_DIR=$(cat "$HOME/desktop-test-runtime") '
+               'DBUS_SESSION_BUS_ADDRESS=$(cat "$HOME/desktop-test-bus"); '
+               '(/usr/local/bin/python3 -IB /mnt/display_pair.py; echo VIEWER_EXIT=$?) '
+               '>display-pair.log 2>&1 </dev/null &')
+    c.command(f"su - {USER} -c {shlex.quote(command)}")
+    log = f"{HOME_DIR}/display-pair.log"
+    try:
+        for marker in ("DISPLAY_PAIR_VISIBLE", "DISPLAY_PAIR_PASSED"):
+            c.command(f"for i in $(jot 220); do grep -qsE '^({marker}|Traceback|VIEWER_EXIT)' {log} "
+                      f"&& break; sleep 1; done; cat {log} && grep -qx {marker} {log}", 240)
+            if marker == "DISPLAY_PAIR_VISIBLE":
+                snapshot(reader, screens / "displays.png")
+        c.command("sh /mnt/display_pair.sh stop && umount /mnt", 210)
+    except (GuestCommandError, TimeoutError):
+        snapshot(reader, screens / "displays-failed.png")
+        c.command("sh /mnt/display_pair.sh status")
+        raise
+
+
 def check_session(args, c, password, screens):
     # Only the synthetic account should change files inside its home.
     c.command(f"su - {USER} -c 'rm -f desktop-profile.log desktop-test-bus'")
@@ -407,6 +443,8 @@ def check_session(args, c, password, screens):
                   f"cat {HOME_DIR}/desktop-profile.log && "
                   f"grep -x DESKTOP_SESSION_PASSED {HOME_DIR}/desktop-profile.log", 330)
         snapshot(reader, screens / "plasma.png", resolution=args.resolution)
+        if args.display_pair:
+            check_displays(c, reader, screens)
         if args.exercise_search:
             # A hidden KRunner can crash when X11 disconnects during logout.
             # Open it through the installed shortcut and keep the process alive.
@@ -514,12 +552,16 @@ def main():
                         help="repeat complete SDDM login and logout on the same boot")
     parser.add_argument("--exercise-search", action="store_true",
                         help="open Meta+Space search and test logout with KRunner loaded")
+    parser.add_argument("--display-pair", type=Path, nargs=2, metavar=("CACHYOS_RAW", "BHYVE_UEFI"),
+                        help="boot two isolated copies of the CachyOS test guest in Plasma")
     parser.add_argument("--early-logout", action="store_true",
                         help="stress startup by skipping the splash and desktop settling wait")
     parser.add_argument("--cpu", default="host")
     parser.add_argument("--code", type=Path, default=Path("/usr/share/OVMF/x64/OVMF_CODE.4m.fd"))
     parser.add_argument("--vars", type=Path, default=Path("/usr/share/OVMF/x64/OVMF_VARS.4m.fd"))
     args = parser.parse_args()
+    if args.display_pair and (args.login_cycles != 1 or "," in str(args.display_pair[0].absolute())):
+        parser.error("use one login cycle and a comma-free disk path with --display-pair")
     if args.login_cycles < 1:
         parser.error("--login-cycles must be positive")
     args.output = args.output.absolute()

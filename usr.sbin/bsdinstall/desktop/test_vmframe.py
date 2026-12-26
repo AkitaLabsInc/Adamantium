@@ -106,6 +106,19 @@ class FrameTests(unittest.TestCase):
         self.assertFalse(self.session.is_alive())
         self.assertIn("Invalid shared", self.session.snapshot().message)
 
+    def test_minimized_waits_for_resume(self):
+        self.publish(4, 4, b"\x11" * 64)
+        self.frame()
+        self.session.set_visible(False)
+        time.sleep(.04)
+        self.publish(4, 4, b"\x22" * 64)
+        time.sleep(.05)
+        self.assertIsNone(self.session.snapshot().frame)
+        self.session.set_visible(True)
+        self.assertEqual(self.frame().pixels, b"\x22" * 64)
+        # Cleanup must also wake a sleeping reader.
+        self.session.set_visible(False)
+
     def test_unavailable_scanout(self):
         self.publish(4, 4, b"\x11" * 64)
         self.frame()

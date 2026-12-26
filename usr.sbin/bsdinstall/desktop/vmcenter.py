@@ -21,13 +21,14 @@ from rfbclient import ConsoleSession
 from sharedframe import SharedFrameSession, region_size, shared_endpoint
 from vmagent import valid_name, VIEW_ROOT, VMM_ROOT
 
-from PyQt6.QtCore import QEvent, QProcess, QProcessEnvironment, QRectF, Qt, QTimer
+from PyQt6.QtCore import (QEvent, QObject, QProcess, QProcessEnvironment, QRect, QRectF,
+                          Qt, QTimer, pyqtSlot)
 from PyQt6.QtGui import QColor, QIcon, QImage, QKeySequence, QPainter, QPalette, QShortcut
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame, QHBoxLayout,
     QFileDialog, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
     QMessageBox, QPushButton, QScrollArea, QSpinBox, QSplitter, QTabWidget,
-    QPlainTextEdit, QVBoxLayout, QWidget,
+    QMenu, QPlainTextEdit, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
 )
 
 
@@ -66,6 +67,18 @@ class Guest:
         if self.phase == "running":
             return "Starting / recovery"
         return "Stopped"
+
+    @property
+    def can_tile(self):
+        return (self.managed and self.present and self.phase != "recovering" and
+                (self.settings.get("console") == "managed" or
+                 self.settings.get("shared_view") == "managed"))
+
+    @property
+    def display_identity(self):
+        return (self.vm, self.managed, self.present, self.phase == "recovering",
+                self.endpoint, *(self.settings.get(key) for key in
+                                 ("console", "shared_view", "shared_device", "shared_size")))
 
     @property
     def agent(self):
@@ -455,12 +468,149 @@ def stream_args(host, app, resolution, fps, bitrate, codec, decoder, hdr, overla
     return args
 
 
+def tile_rects(area, count):
+    """Fit native window frames in the usable screen, in Qt logical pixels."""
+    if not count:
+        return []
+    gap = 10
+    width, height = area.width() - gap, area.height() - gap
+
+    def score(columns):
+        # Allow for window decorations and the display controls. Prefer
+        # side-by-side windows on a landscape screen when the fit is close.
+        rows = (count + columns - 1) // columns
+        w, h = width // columns - gap, height // rows - gap
+        return (w >= 400 and h >= 280, min(w, (h - 84) * 16 / 9), -rows)
+
+    columns = max(range(1, count + 1), key=score)
+    if count == 2 and width > height and width // 2 - gap >= 400:
+        columns = 2
+    rows = (count + columns - 1) // columns
+    w = width // columns - gap
+    h = min(height // rows - gap, w * 3 // 4 + 84)
+    top = area.y() + (area.height() - rows * (h + gap) + gap) // 2
+    rects = []
+    for i in range(count):
+        row, col = divmod(i, columns)
+        items = min(count - row * columns, columns)
+        left = area.x() + (area.width() - items * (w + gap) + gap) // 2
+        rects.append(QRect(left + col * (w + gap), top + row * (h + gap), w, h))
+    return rects
+
+
+class DisplayWorkspace(QObject):
+    """One inventory and one input connection per guest across display windows."""
+
+    SERVICE = "org.adamantium.Displays"
+    PATH = "/Displays"
+
+    def __init__(self, discovery=discover_guests):
+        super().__init__()
+        self.discovery = discovery
+        self.guests = []
+        self.windows = {}
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.refresh)
+
+    def refresh(self):
+        self.guests = self.discovery()
+        for window in list(self.windows.values()):
+            window.refresh()
+
+    def window(self, name):
+        if name not in self.windows:
+            view = VMCenter(view_vm=name, discovery=lambda: self.guests, workspace=self)
+            view.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            self.windows[name] = view
+            if not self.timer.isActive():
+                self.timer.start(1000)
+        return self.windows[name]
+
+    @pyqtSlot(str, result=bool)
+    def display(self, name):
+        if name and not valid_name(name):
+            return False
+        self.refresh()
+        if not name:
+            return self.tile()
+        window = self.window(name)
+        if window.isMinimized():
+            window.showNormal()
+        window.show()
+        window.raise_()
+        window.activateWindow()
+        return True
+
+    def tile(self):
+        names = sorted({g.vm for g in self.guests if g.can_tile})
+        if not names:
+            return False
+        active = QApplication.activeWindow()
+        screen = active.screen() if active else QApplication.primaryScreen()
+        for name in names:
+            window = self.window(name)
+            if window.isFullScreen():
+                window.fullscreen()
+            window.showNormal()
+            window.tabs.setCurrentIndex(0)
+            if not window.canvas.fit:
+                window.toggle_fit()
+            window.raise_()
+        # X11 decorations are only known once the WM has mapped each frame.
+        def arrange():
+            rects = tile_rects(screen.availableGeometry(), len(names))
+            for name, rect in zip(names, rects):
+                window = self.windows.get(name)
+                if window and not window.isFullScreen() and not window.isMinimized():
+                    margins = window.windowHandle().frameMargins()
+                    window.resize(rect.marginsRemoved(margins).size())
+                    window.move(rect.topLeft())
+
+        arrange()
+        QTimer.singleShot(180, arrange)
+        return True
+
+    def launch(self, name):
+        # Plasma launches --view separately for each guest. Route subsequent
+        # requests to the same user session, including repeated clicks.
+        try:
+            from PyQt6.QtDBus import QDBusConnection, QDBusMessage
+        except ImportError:
+            bus = None
+        else:
+            bus = QDBusConnection.sessionBus()
+        if bus and bus.isConnected():
+            if not bus.registerObject(self.PATH, self.SERVICE, self,
+                                      QDBusConnection.RegisterOption.ExportAllSlots):
+                raise RuntimeError("Could not register the display service.")
+            if not bus.registerService(self.SERVICE):
+                message = QDBusMessage.createMethodCall(self.SERVICE, self.PATH,
+                                                         self.SERVICE, "display")
+                message.setArguments([name])
+                reply = bus.call(message, timeout=3000)
+                if reply.type() == QDBusMessage.MessageType.ErrorMessage:
+                    raise RuntimeError(reply.errorMessage())
+                if not reply.arguments()[0]:
+                    raise ValueError("No running guests have a managed display.")
+                return False
+        if not self.display(name):
+            raise ValueError("No running guests have a managed display.")
+        return True
+
+
 class VMCenter(QMainWindow):
-    def __init__(self, initial=None, discovery=discover_guests, start=False, view_vm=None):
+    def __init__(self, initial=None, discovery=discover_guests, start=False, view_vm=None,
+                 workspace=None):
         super().__init__()
         self.setWindowTitle("Adamantium Virtual Machines")
-        self.setMinimumSize(900, 580)
-        self.resize(1260, 820)
+        if view_vm:
+            self.setMinimumSize(380, 240)
+            self.resize(1060, 696)
+        else:
+            self.setMinimumSize(900, 580)
+            self.resize(1260, 820)
+        self.workspace = workspace
+        self.paused = False
         self.discovery = discovery
         self.view_vm = view_vm
         self.initial = initial
@@ -482,10 +632,7 @@ class VMCenter(QMainWindow):
 
         self.make_ui()
         if self.view_vm:
-            self.setWindowTitle(f"{self.view_vm} — Virtual Machine Display")
-            self.sidebar.hide()
-            self.lifecycle.hide()
-            self.tabs.setTabVisible(2, False)
+            self.make_display_bar()
         self.admin = QProcess(self)
         self.admin.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         self.admin.readyReadStandardOutput.connect(self.read_admin_output)
@@ -497,15 +644,17 @@ class VMCenter(QMainWindow):
         self.jail_stats.finished.connect(self.jails_finished)
         self.refresh_timer = QTimer(self)
         self.refresh_timer.timeout.connect(self.refresh)
-        self.refresh_timer.start(1000)
+        if not workspace:
+            self.refresh_timer.start(1000)
         self.display_timer = QTimer(self)
         self.display_timer.timeout.connect(self.display_update)
-        self.display_timer.start(16)
+        self.tabs.currentChanged.connect(self.sync_visibility)
         self.metrics_timer = QTimer(self)
         self.metrics_timer.timeout.connect(self.refresh_metrics)
-        self.metrics_timer.start(3000)
         self.refresh()
-        self.refresh_metrics()
+        if not self.view_vm:
+            self.metrics_timer.start(3000)
+            self.refresh_metrics()
         guest = self.current_guest()
         if start and guest and guest.profile == initial and self.start_button.isEnabled():
             QTimer.singleShot(0, lambda: self.action("vm-start"))
@@ -523,6 +672,7 @@ class VMCenter(QMainWindow):
         header.addStretch()
         self.metrics = label("Adamantium host", "muted")
         header.addWidget(self.metrics)
+        header.addWidget(button("Tile displays", self.tile_displays, "view-grid"))
         header.addWidget(button("Refresh", self.refresh, "view-refresh"))
         outer.addWidget(self.header)
 
@@ -553,7 +703,7 @@ class VMCenter(QMainWindow):
 
         main = QWidget()
         layout = QVBoxLayout(main)
-        layout.setContentsMargins(4, 0, 0, 0)
+        layout.setContentsMargins(0 if self.view_vm else 4, 0, 0, 0)
         layout.setSpacing(10)
         self.lifecycle = QWidget()
         controls = QVBoxLayout(self.lifecycle)
@@ -584,7 +734,6 @@ class VMCenter(QMainWindow):
         self.tabs.addTab(self.make_console_tab(), "Display")
         self.tabs.addTab(self.make_stream_tab(), "GPU stream")
         self.tabs.addTab(self.make_details_tab(), "Details")
-        self.tabs.currentChanged.connect(lambda _: self.canvas.release_input())
         layout.addWidget(self.tabs, 1)
         self.activity = label("Select a VM profile.", "muted")
         self.activity.setWordWrap(True)
@@ -597,11 +746,95 @@ class VMCenter(QMainWindow):
         QShortcut(QKeySequence("Ctrl+Shift+F11"), self, self.fullscreen)
         QShortcut(QKeySequence("Ctrl+Shift+F12"), self, self.release_input)
 
+    def make_display_bar(self):
+        self.setWindowTitle(f"{self.view_vm} — Adamantium")
+        self.centralWidget().setObjectName("viewer")
+        self.centralWidget().layout().setContentsMargins(0, 0, 0, 0)
+        self.centralWidget().layout().setSpacing(0)
+        for widget in (self.header, self.sidebar, self.lifecycle, self.activity,
+                       self.tabs.tabBar(), self.console_tools):
+            widget.hide()
+        self.tabs.setTabVisible(2, False)
+        self.tabs.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self.tabs.widget(0).layout().setContentsMargins(0, 0, 0, 0)
+        self.tabs.widget(0).layout().setSpacing(0)
+        self.console_status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.console_status.hide()
+        self.scroll.viewport().setAutoFillBackground(False)
+
+        bar = QWidget()
+        bar.setObjectName("displayBar")
+        layout = QHBoxLayout(bar)
+        layout.setContentsMargins(10, 6, 8, 6)
+        layout.setSpacing(6)
+        self.display_source.setAccessibleName("Display source")
+        self.display_source.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.display_source.setMinimumWidth(96)
+        layout.addWidget(self.display_source)
+        self.signal = label("●")
+        self.signal.setAccessibleName("Display status")
+        layout.addWidget(self.signal)
+        self.display_info = label("", "muted")
+        self.display_info.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        layout.addWidget(self.display_info, 1)
+        tile = button("Tile", self.tile_displays, "view-grid")
+        tile.setToolTip("Tile running VMs on this screen")
+        layout.addWidget(tile)
+        self.full_button.setToolTip("Toggle full screen (Ctrl+Shift+F11)")
+        layout.addWidget(self.full_button)
+        self.options = QToolButton()
+        self.options.setText("•••")
+        self.options.setAccessibleName("Display options")
+        self.options.setToolTip("Display, input and GPU streaming options")
+        self.options.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QMenu(self.options)
+        menu.aboutToShow.connect(self.display_menu)
+        self.options.setMenu(menu)
+        layout.addWidget(self.options)
+        self.centralWidget().layout().insertWidget(0, bar)
+
+    def display_menu(self):
+        menu = self.options.menu()
+        menu.clear()
+        stream = self.tabs.currentIndex() == 1
+        menu.addAction("Return to display" if stream else "GPU stream…",
+                       lambda: self.tabs.setCurrentIndex(0 if stream else 1))
+        menu.addSeparator()
+        for control in (self.connect_button, self.fit_button, self.cad_button):
+            action = menu.addAction(control.text(), control.click)
+            action.setEnabled(control.isEnabled())
+        compress = menu.addAction("Compress console", self.compression.toggle)
+        compress.setCheckable(True)
+        compress.setChecked(self.compression.isChecked())
+        compress.setEnabled(self.compression.isEnabled())
+        menu.addAction("Release input    Ctrl+Shift+F12", self.release_input)
+        menu.addSeparator()
+        menu.addAction(self.console_status.text()).setEnabled(False)
+
+    def tile_displays(self):
+        if self.workspace:
+            if not self.workspace.display(""):
+                self.display_info.setText("No running displays")
+        else:
+            # The standalone manager embeds a console. Hand its socket to
+            # the display service before opening the separate windows.
+            if not any(g.can_tile for g in self.guests.values()):
+                self.activity.setText("No running guests have a managed display.")
+                return
+            self.disconnect_console()
+            self.update_controls()
+            ok, _ = QProcess.startDetached(sys.executable, [os.path.abspath(__file__), "--tile"])
+            if not ok:
+                self.activity.setText("Could not launch guest displays.")
+                self.toggle_console()
+
     def make_console_tab(self):
         tab = QWidget()
         layout = QVBoxLayout(tab)
         layout.setContentsMargins(8, 8, 8, 8)
-        tools = QHBoxLayout()
+        self.console_tools = QWidget()
+        tools = QHBoxLayout(self.console_tools)
+        tools.setContentsMargins(0, 0, 0, 0)
         self.display_source = QComboBox()
         self.display_source.currentIndexChanged.connect(self.change_display_source)
         tools.addWidget(self.display_source)
@@ -615,7 +848,7 @@ class VMCenter(QMainWindow):
                        self.compression):
             tools.addWidget(widget)
         tools.addStretch()
-        layout.addLayout(tools)
+        layout.addWidget(self.console_tools)
 
         self.canvas = ConsoleCanvas()
         self.scroll = QScrollArea()
@@ -739,6 +972,7 @@ class VMCenter(QMainWindow):
             # The manager owns lifecycle operations. Keep this viewer pinned
             # to the same VM, including throughout a guest restart.
             guests = [guest for guest in guests if guest.vm == self.view_vm and guest.managed]
+        old_guest = self.current_guest()
         old_selection = self.selected
         self.guests = {guest.key: guest for guest in guests}
         self.guest_list.blockSignals(True)
@@ -774,12 +1008,16 @@ class VMCenter(QMainWindow):
         self.guest_list.setCurrentItem(selected_item)
         self.guest_list.blockSignals(False)
         key = selected_item.data(Qt.ItemDataRole.UserRole) if selected_item else None
-        if key != old_selection:
+        new_guest = self.guests.get(key)
+        if (key != old_selection or (old_guest and new_guest and
+                                     old_guest.display_identity != new_guest.display_identity)):
             self.select_guest(selected_item, None)
-        else:
+        elif not self.view_vm or old_guest != new_guest or not new_guest:
             self.update_controls()
 
         guest = self.current_guest()
+        if self.paused or not guest or not guest.can_tile:
+            return
         if (self.want_console and guest and self.display_source.currentData() == "auto"
                 and not self.shared_mode and self.shared_probe is None
                 and guest.managed and guest.present and time.monotonic() >= self.shared_retry_at):
@@ -788,6 +1026,7 @@ class VMCenter(QMainWindow):
             if endpoint and size:
                 self.shared_probe = SharedFrameSession(endpoint, size)
                 self.shared_probe.start()
+                self.display_timer.start(16)
         if self.want_console and guest and self.session is None and time.monotonic() >= self.retry_at:
             if self.shared_mode and guest.managed and guest.present:
                 size = region_size(guest.settings.get("shared_size"))
@@ -814,6 +1053,7 @@ class VMCenter(QMainWindow):
 
     def select_guest(self, current, previous):
         self.disconnect_console()
+        self.retry_at = 0.0
         self.selected = current.data(Qt.ItemDataRole.UserRole) if current else None
         guest = self.current_guest()
         self.output.clear()
@@ -885,11 +1125,17 @@ class VMCenter(QMainWindow):
             "shared_view" if self.shared_mode else "console") == "managed")
         self.connect_button.setEnabled(console)
         self.connect_button.setText("Disconnect" if self.want_console else "Connect")
+        if self.view_vm and (not self.session or self.canvas.image.isNull()):
+            self.display_summary("Connecting" if guest and self.want_console else
+                                 "Disconnected" if guest else "Waiting for guest", False)
         self.cad_button.setEnabled(self.canvas.session is not None)
         self.compression.setEnabled(not self.shared_mode and console)
         if not self.session:
             if not guest:
-                self.canvas.notice = "No VM selected"
+                self.canvas.notice = (f"Waiting for {self.view_vm} to start…" if self.view_vm
+                                      else "No VM selected")
+            elif guest.phase == "recovering":
+                self.canvas.notice = "Waiting for device recovery…"
             elif not console:
                 self.canvas.notice = "This profile has no emulated console. Use its GPU display or stream."
             elif self.shared_mode and self.want_console:
@@ -914,6 +1160,13 @@ class VMCenter(QMainWindow):
         else:
             self.details.setText("Create a profile in /etc/bhyve to manage and view a guest.")
 
+    def display_summary(self, text, connected):
+        if self.display_info.text() != text:
+            self.display_info.setText(text)
+            self.signal.setStyleSheet("color: #64dec1" if connected else "color: #ecac77")
+        self.signal.setToolTip(text)
+        self.display_info.setToolTip(self.console_status.text())
+
     def open_console(self, endpoint):
         self.session = ConsoleSession(endpoint, self.compression.isChecked())
         self.canvas.session = self.session
@@ -922,7 +1175,7 @@ class VMCenter(QMainWindow):
         self.canvas.notice = "Connecting to console…"
         self.canvas.update()
         self.session.start()
-        self.display_timer.setInterval(16)
+        self.display_timer.start(16)
         self.update_controls()
 
     def open_shared_display(self, endpoint, size):
@@ -935,7 +1188,7 @@ class VMCenter(QMainWindow):
                               if guest and guest.settings.get("shared_device") == "gpu"
                               else "Waiting for the guest capture producer…")
         self.canvas.update()
-        self.display_timer.setInterval(4)
+        self.display_timer.start(4)
         self.session.start()
         self.update_controls()
 
@@ -978,7 +1231,7 @@ class VMCenter(QMainWindow):
         self.input_retry_at = 0.0
         self.canvas.session = None
         self.canvas.scaled_input = False
-        self.display_timer.setInterval(16)
+        self.display_timer.stop()
         self.console_status.setText("Disconnected")
         if clear:
             self.canvas.clear_frame()
@@ -998,7 +1251,35 @@ class VMCenter(QMainWindow):
             self.retry_at = 0.0
             self.refresh()
 
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange:
+            self.sync_visibility()
+
+    def sync_visibility(self):
+        paused = self.isMinimized() or self.tabs.currentIndex() != 0
+        if paused == self.paused:
+            return
+        self.paused = paused
+        if paused:
+            self.canvas.release_input()
+            self.display_timer.stop()
+        for session in (self.session, self.shared_probe):
+            if isinstance(session, SharedFrameSession):
+                session.set_visible(not paused)
+            elif session:
+                if paused:
+                    session.input_only()
+                else:
+                    session.resume_display()
+        if not paused:
+            self.refresh()
+            if self.session or self.shared_probe:
+                self.display_timer.start(4 if self.shared_mode else 16)
+
     def display_update(self):
+        if self.paused:
+            return
         if self.shared_probe is not None:
             ready = self.shared_probe.snapshot()
             if ready.frame is not None and self.shared_probe.is_alive():
@@ -1016,12 +1297,18 @@ class VMCenter(QMainWindow):
                 self.shared_probe = None
                 self.shared_retry_at = time.monotonic() + 2
         if self.session is None:
+            if self.shared_probe is None:
+                self.display_timer.stop()
             return
         if self.input_session is not None and not self.input_session.is_alive():
             self.close_shared_input()
             self.input_retry_at = time.monotonic() + 2
             self.update_controls()
         snapshot = self.session.snapshot()
+        if self.shared_mode:
+            interval = 4 if snapshot.connected and snapshot.age < 0.25 else 16
+            if self.display_timer.interval() != interval:
+                self.display_timer.setInterval(interval)
         guest = self.current_guest()
         if (isinstance(self.session, SharedFrameSession) and not snapshot.connected
                 and self.display_source.currentData() == "auto" and guest and guest.endpoint):
@@ -1071,6 +1358,10 @@ class VMCenter(QMainWindow):
                 self.console_status.setText(
                     f"{self.canvas.image.width()} × {self.canvas.image.height()}   ·   "
                     f"{rate:.1f} updates/s   ·   {transport}")
+                if self.view_vm:
+                    source = "GPU" if self.shared_mode else "Console"
+                    self.display_summary(
+                        f"{source}  ·  {self.canvas.image.width()} × {self.canvas.image.height()}", True)
             self.last_rates = (snapshot.updates, snapshot.wire_bytes, time.monotonic())
         if not self.session.is_alive():
             self.canvas.release_input()
@@ -1079,8 +1370,9 @@ class VMCenter(QMainWindow):
             self.canvas.scaled_input = False
             self.session = None
             self.retry_at = time.monotonic() + 2
+            self.canvas.clear_frame()
             self.console_status.setText(snapshot.message)
-            self.cad_button.setEnabled(False)
+            self.update_controls()
 
     def toggle_fit(self):
         self.canvas.fit = not self.canvas.fit
@@ -1097,11 +1389,9 @@ class VMCenter(QMainWindow):
     def fullscreen(self):
         if self.isFullScreen():
             self.showNormal()
-            for widget in (self.header, self.sidebar, self.lifecycle, self.tabs.tabBar(), self.activity):
-                widget.show()
-            if self.view_vm:
-                self.sidebar.hide()
-                self.lifecycle.hide()
+            if not self.view_vm:
+                for widget in (self.header, self.sidebar, self.lifecycle, self.tabs.tabBar(), self.activity):
+                    widget.show()
             self.full_button.setText("Full screen")
         else:
             self.tabs.setCurrentIndex(0)
@@ -1114,7 +1404,7 @@ class VMCenter(QMainWindow):
     def release_input(self):
         self.canvas.release_input()
         self.canvas.clearFocus()
-        self.connect_button.setFocus()
+        (self.options if self.view_vm else self.connect_button).setFocus()
 
     def exchange(self):
         guest = self.current_guest()
@@ -1433,7 +1723,13 @@ class VMCenter(QMainWindow):
             self.activity.setText("Waiting for the administrator command to finish.")
             event.ignore()
             return
+        self.refresh_timer.stop()
+        self.metrics_timer.stop()
         self.disconnect_console()
+        if self.workspace:
+            self.workspace.windows.pop(self.view_vm, None)
+            if not self.workspace.windows:
+                self.workspace.timer.stop()
         for process in (self.host_stats, self.jail_stats):
             if process.state() != QProcess.ProcessState.NotRunning:
                 process.kill()
@@ -1444,6 +1740,18 @@ class VMCenter(QMainWindow):
 def apply_theme(app):
     # Follow the active Plasma scheme, including high-contrast palettes.
     app.setStyleSheet("""
+        QWidget#viewer, QWidget#viewer QTabWidget::pane { border: none; background: #0b0f15; }
+        QWidget#displayBar { background: #181d25; }
+        QWidget#displayBar QLabel { color: #bcc8da; }
+        QWidget#displayBar QPushButton, QWidget#displayBar QToolButton, QWidget#displayBar QComboBox {
+            padding: 6px 10px; border-radius: 7px; color: #edf3fb; background: #2b333f;
+        }
+        QWidget#displayBar QPushButton:hover, QWidget#displayBar QToolButton:hover,
+        QWidget#displayBar QPushButton:focus, QWidget#displayBar QToolButton:focus,
+        QWidget#displayBar QComboBox:focus, QWidget#displayBar QComboBox:hover {
+            background: #40526b; color: white;
+        }
+        QWidget#displayBar QToolButton::menu-indicator { image: none; }
         QFrame#sidebar { background: palette(alternate-base); border-radius: 10px; }
         QLabel[role="title"], QLabel[role="guestTitle"] { font-size: 16pt; font-weight: 600; }
         QLabel[role="section"] { font-size: 11pt; font-weight: 600; }
@@ -1473,9 +1781,12 @@ def main():
     parser.add_argument("--start", action="store_true",
                         help="launch the selected profile if it is stopped")
     parser.add_argument("--view", metavar="VM", help="open a display-only window for a managed VM")
+    parser.add_argument("--tile", action="store_true", help="tile running managed guest displays")
     parser.add_argument("--manager", action="store_true", help="open the installed vm-bhyve management app")
     parser.add_argument("--gaming", action="store_true", help="open or start the configured gaming workspace")
     args = parser.parse_args()
+    if args.tile and (args.profile or args.start or args.view or args.manager or args.gaming):
+        parser.error("use --tile on its own")
     if args.manager or args.gaming:
         if args.profile or args.start or args.view or (args.manager and args.gaming):
             parser.error("select a single management or display mode")
@@ -1488,11 +1799,21 @@ def main():
             or (args.view and (not valid_name(args.view) or args.profile or args.start))):
         parser.error("provide a valid VM profile name")
     app = QApplication([sys.argv[0]])
+    app.setDesktopFileName("freebsd-vmcenter")
     app.setApplicationName("Adamantium Virtual Machines")
-    app.setWindowIcon(QIcon.fromTheme("computer"))
+    app.setWindowIcon(QIcon.fromTheme("adamantium-vm", QIcon.fromTheme("computer")))
     apply_theme(app)
-    window = VMCenter(args.profile, start=args.start, view_vm=args.view)
-    window.show()
+    if args.tile or args.view:
+        workspace = DisplayWorkspace()
+        try:
+            if not workspace.launch(args.view or ""):
+                return 0
+        except (ValueError, RuntimeError) as exc:
+            QMessageBox.information(None, "Virtual Machines", str(exc))
+            return 1
+    else:
+        window = VMCenter(args.profile, start=args.start)
+        window.show()
     return app.exec()
 
 

@@ -79,6 +79,11 @@ def _boot(args, out, iso):
                "-machine", "q35", "-nic", "none", "-nographic", "-monitor", "none", "-serial", "stdio",
                "-drive", f"if=pflash,format=raw,readonly=on,file={args.code.absolute()}",
                "-drive", f"if=pflash,format=raw,file={out}/vars.fd"]
+    if getattr(args, "test_vtd", None) in ("on", "off"):
+        command[command.index("-machine") + 1] = "q35,kernel-irqchip=split"
+        command += ["-device", f"intel-iommu,intremap=on,caching-mode={args.test_vtd},aw-bits=48",
+                    "-device", "qemu-xhci,id=target,addr=0xa",
+                    "-device", "usb-tablet,bus=target.0"]
     if getattr(args, "workload_numa", False):
         command[command.index("-smp") + 1] = "6,sockets=2,cores=3,threads=1"
         for node in range(2):

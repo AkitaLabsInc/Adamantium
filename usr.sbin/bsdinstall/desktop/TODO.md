@@ -263,6 +263,15 @@ These items track the shared platform work.
   absolute axes, event report delivery and exclusive evdev ownership.
 - [x] PCI passthrough ownership tracking, DMA gating, idle device reset,
   PCIe link reset checks, and device recovery journal.
+- [x] Recheck prebound PCI functions after preparation. Verify PCI IDs,
+  PPT drivers, ownership and kernel readiness after reset on every boot.
+  Exercise changed functions, lost ownership and recovery retries with
+  simulated devices. Retain claims for devices unsafe to return.
+- [x] Handle the padding printed by pciconf when comparing PCI IDs.
+  Reject unsupported Intel VT-d caching mode before enabling translation.
+  Drain a pending USB bus attachment before detaching a controller for
+  immediate reuse. Reproduce both former host panics on disposable q35
+  VMs and verify [controller recovery](../../../tools/regression/bsdinstall/README.md#vt-d-and-usb-controller-recovery).
 - [x] Launch and recover exclusive GPU + USB controller profiles, including
   guest reboot handling, ZFS snapshots and existing jails.
 - [x] Independent VM profiles can run concurrently, including disjoint
@@ -370,6 +379,8 @@ These items track the shared platform work.
 - [x] Skip hidden firmware pixel copies and checksums on the local console
   during shared viewing. Keep resize messages active and refresh the full
   image when returning to the same RFB connection.
+- [x] Coalesce adjacent changed RFB cells per row. Check disjoint runs,
+  row boundaries and partial edges with software and hardware checksums.
 - [x] Enforce root and wheel ownership and restrictive scanout modes in
   the viewer. Verify a non-root wheel viewer can map the display read-only,
   a non-member cannot read it and the agent socket stays root-only.
@@ -426,8 +437,11 @@ These items track the shared platform work.
 - [x] Balance mapped and unmapped guest RAM against configured memory on
   both boots of installed CachyOS, Fedora and Debian with the viewer active.
   Record the initial Debian boot fault separately from the successful rerun.
-- [ ] Exercise the vm-bhyve native viewer, USB/evdev selectors, Venus and
-  memory reporting with fully booted CachyOS, Fedora and Debian guests,
+- [x] Tile two managed native displays on a Plasma desktop. Preserve
+  connections on repeated opens, share inventory polling, pause minimized
+  viewers and verify the other VM keeps accepting input after one closes.
+- [ ] Exercise the vm-bhyve native viewer on Fedora and Debian. Test
+  USB/evdev selectors, Venus and memory reporting on all three Linux guests,
   including multiple xHCI controllers and hotplug/recovery under load.
   Optional `input0_serial` is checked on the opened evdev descriptor.
   A synthetic FreeBSD controller produced 12 alternating button reports
@@ -1141,8 +1155,12 @@ These items track the shared platform work.
 - [x] Send keyboard and absolute tablet input over the firmware console.
   Verify the composited cursor, guest click coordinates, press and release
   events and matching Wayland color changes at both resolutions.
-- [ ] Exercise CachyOS GPU fences, memory exhaustion, resets and automatic
-  GUI viewer switching under load. Exercise GPU BAR
+- [x] Verify automatic firmware to VirtIO GPU handoff in two concurrent
+  CachyOS GUI windows, independent keyboard and tablet input at two
+  resolutions and ordered responses under concurrent input.
+  See [two tiled displays](PERFORMANCE.md#two-tiled-displays).
+- [ ] Exercise CachyOS GPU fences, memory exhaustion, resets and viewer
+  recovery under sustained GPU load. Exercise GPU BAR
   write-combining with supported NVIDIA/AMD hardware and compare actual
   framebuffer and PCIe bandwidth, frame times and reset behavior.
 
@@ -1156,7 +1174,9 @@ These items track the shared platform work.
 - [ ] Resolve intermittent Debian 13 startup failures under nested KVM
   with two emulated xHCI controllers and adaptive TAP. A repeated run
   recorded a double fault. A separate run with pinned vCPUs recorded an
-  out-of-memory kill of systemd-udevd. Verify the fix across repeated boots
+  out-of-memory kill of systemd-udevd. Four fresh R17 bhyve test overlays
+  passed eight boots without pinning. The cause is still unknown.
+  Verify the fix across repeated boots
   and on a physical FreeBSD host before treating the configuration as stable.
 - [x] Repeat two rounds of queue changes and ICMP exchanges on the CachyOS
   kernel fixture using both direct-enabled TAP and separate VALE rings.

@@ -153,7 +153,7 @@ vtd_max_domains(struct vtdmap *vtdmap)
 	case 6:
 		return (64 * 1024);
 	default:
-		panic("vtd_max_domains: invalid value of nd (0x%0x)", nd);
+		return (0);
 	}
 }
 
@@ -369,19 +369,32 @@ vtd_init(void)
 		return (ENXIO);
 
 skip_dmar:
-	drhd_num = units;
-
+	/*
+	 * This implementation relies on absent context entries not being
+	 * cached. Reject an incompatible unit before enabling translation
+	 * on any of them. The VM cannot run with assigned devices if the
+	 * host domain could not be created.
+	 */
 	max_domains = 64 * 1024; /* maximum valid value */
-	for (i = 0; i < drhd_num; i++){
+	for (i = 0; i < units; i++) {
 		vtdmap = vtdmaps[i];
 
-		if (VTD_CAP_CM(vtdmap->cap) != 0)
-			panic("vtd_init: invalid caching mode");
+		if (VTD_CAP_CM(vtdmap->cap) != 0) {
+			printf("vmm: VT-d unit %d requires unsupported caching "
+			    "mode, PCI passthrough unavailable\n", i);
+			return (EOPNOTSUPP);
+		}
 
 		/* take most compatible (minimum) value */
-		if ((tmp = vtd_max_domains(vtdmap)) < max_domains)
+		tmp = vtd_max_domains(vtdmap);
+		if (tmp == 0) {
+			printf("vmm: invalid VT-d domain count on unit %d\n", i);
+			return (EINVAL);
+		}
+		if (tmp < max_domains)
 			max_domains = tmp;
 	}
+	drhd_num = units;
 
 	/*
 	 * Set up the root-table to point to the context-entry tables

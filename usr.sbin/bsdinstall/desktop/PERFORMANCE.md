@@ -400,6 +400,42 @@ measure again on physical storage before changing host-wide policy.
 The guest working sets fit in memory and these small nested runs cannot
 predict sustained NVMe throughput.
 
+### Two tiled displays
+
+The R17 viewer and bhyve were first tested on a disposable R16 ZFS
+installation in QEMU/KVM with eight vCPUs, 16 GiB and outer APICv disabled.
+Plasma X11 ran at 1920×1080. Two CachyOS guests each used two vCPUs,
+2 GiB, a separate disk overlay, two VirtIO block and TAP queues, an
+xHCI tablet, UEFI and VirtIO GPU 2D. Weston used its software renderer.
+Both 945×792 window frames fit between the panels. Each switched from the
+firmware console to 800×600 and then displayed 1280×720 after a Weston
+restart. Only the addressed guest changed color on each key or click.
+
+The probe sent a pair of key presses, waited for both matching frame
+numbers in the Qt canvases and repeated this 64 times. The initial run
+coincided with host storage contention. Times are milliseconds from the
+start of each pair to the observed pixels, using nearest-rank percentiles.
+
+| Guest | p50 | p95 | Maximum |
+| --- | ---: | ---: | ---: |
+| Atlas | 39.7 | 61.7 | 150.8 |
+| Boreal | 51.5 | 138.6 | 190.9 |
+
+These timings include scheduling, input delivery and rendering. Physical
+keyboard delay, the final screen refresh and hardware GPU latency are
+outside the measurement. The test also checks a final response from the
+remaining guest after its neighbor closes. Both shut down via their agents.
+See the [repeat procedure](../../../tools/regression/bsdinstall/README.md#two-tiled-displays).
+
+For a separate server measurement, a 1920×1080 raw framebuffer changed
+one pixel in each 32×32 cell across its first 128 rows. Five alternating
+runs of 300 updates per build used SSE4.2 and a null sink in FreeBSD.
+The first delta was captured separately. R16 sent 240 rectangles and
+985,924 bytes. R17 sent four and 983,092 bytes. The median of the run
+means changed from 1.982 to 1.898 ms per update. The run times overlap.
+The reliable improvement is fewer headers and writes for contiguous
+changes. This test does not measure client throughput or network latency.
+
 ### Installed guest retests
 
 CachyOS passed the two-boot Wayland and agent sequence with multiqueue TAP.
@@ -409,6 +445,14 @@ One earlier Debian boot faulted in the guest kernel allocator during
 initramfs startup. A two-controller run without the new network options
 and a repeat of the combined configuration both passed. The cause remains
 unresolved. Keep Debian under repeated boot testing.
+
+The R17 bhyve executable completed four more Debian 13 reboot and shutdown
+pairs on fresh overlays of the R16 installation. Each boot passed the
+secondary xHCI rebind test, raw and compressed console reconnection, and
+agent lifecycle checks with adaptive two-queue TAP. The four-vCPU KVM host
+exposed no APICv. The guest had two unpinned vCPUs and 1536 MiB. This
+extends coverage without explaining the previous double fault or the
+separate out-of-memory kill with pinned vCPUs.
 
 ## Vulkan readback and presentation
 

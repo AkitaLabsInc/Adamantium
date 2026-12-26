@@ -6,3 +6,9 @@ Exec=/usr/local/bin/vmcenter --manager
 Icon=adamantium-vm
 Categories=System;Utility;
 Terminal=false
+Actions=Tile;
+
+[Desktop Action Tile]
+Name=Tile Running VMs
+Icon=view-grid
+Exec=/usr/local/bin/vmcenter --tile

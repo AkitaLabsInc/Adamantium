@@ -148,6 +148,60 @@ test_delta_and_resize(void)
 }
 
 static void
+test_runs(bool hw_crc)
+{
+	static const struct {
+		int x, y, w, h;
+	} runs[] = {
+		{ 0, 0, 96, 32 }, { 288, 0, 33, 32 },
+		{ 0, 32, 32, 32 }, { 256, 128, 65, 1 },
+	};
+	struct rfb_softc rc = {0};
+	uint32_t row[321], *src;
+	off_t offset = 0;
+	FILE *file;
+	int fd, i, x, y;
+
+	rc.hw_crc = hw_crc;
+	image.width = rc.width = 321;
+	image.height = rc.height = 129;
+	image.data = calloc(321 * 129, sizeof(uint32_t));
+	rc.crc = calloc(11 * 5, sizeof(uint32_t));
+	rc.crc_tmp = calloc(11 * 5, sizeof(uint32_t));
+	assert(image.data != NULL && rc.crc != NULL && rc.crc_tmp != NULL);
+	file = tmpfile();
+	assert(file != NULL);
+	fd = fileno(file);
+	assert(rfb_send_screen(&rc, fd, true) == 1);
+	offset = lseek(fd, 0, SEEK_CUR);
+	/* Include disjoint runs, a row boundary and both partial edges. */
+	for (i = 0; i < (int)nitems(runs); i++) {
+		for (y = runs[i].y; y < runs[i].y + runs[i].h; y++)
+			for (x = runs[i].x; x < runs[i].x + runs[i].w; x++)
+				image.data[y * 321 + x] = 1 + y * 321 + x;
+	}
+	assert(rfb_send_screen(&rc, fd, false) == 1);
+	read_header(fd, &offset, nitems(runs));
+	for (i = 0; i < (int)nitems(runs); i++) {
+		read_rect(fd, &offset, runs[i].x, runs[i].y, runs[i].w,
+		    runs[i].h, RFB_ENCODING_RAW);
+		for (y = runs[i].y; y < runs[i].y + runs[i].h; y++) {
+			src = &image.data[y * 321 + runs[i].x];
+			read_bytes(fd, &offset, row, runs[i].w * sizeof(*src));
+			assert(memcmp(row, src, runs[i].w * sizeof(*src)) == 0);
+		}
+	}
+	assert(rfb_send_screen(&rc, fd, false) == 0);
+	assert(lseek(fd, 0, SEEK_CUR) == offset);
+	free(image.data);
+	free(rc.crc);
+	free(rc.crc_tmp);
+	free(rc.framebuf);
+	free(rc.rectbuf);
+	fclose(file);
+}
+
+static void
 test_local_hint(void)
 {
 	struct rfb_softc rc = {0};
@@ -290,6 +344,9 @@ int
 main(void)
 {
 	test_delta_and_resize();
+	test_runs(false);
+	if (sse42_supported())
+		test_runs(true);
 	test_local_hint();
 	test_zlib();
 	test_invalid_messages();

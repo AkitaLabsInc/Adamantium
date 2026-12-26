@@ -25,11 +25,14 @@ test "$(cat "${endpoint:?}/bInterval")" = 04
 test "$(cat "$endpoint/interval")" = 1ms
 echo "CACHY_TABLET $(cat "$endpoint/interval")"
 for path in /sys/class/net/*; do
-    if [[ $(cat "$path/address") == 02:00:00:00:02:02 ]]; then nic=${path##*/}; fi
+    case $(cat "$path/address") in
+        02:00:00:00:02:02) nic=${path##*/}; subnet=192.0.2 ;;
+        02:00:00:00:03:03) nic=${path##*/}; subnet=192.0.3 ;;
+    esac
 done
-ip address add 192.0.2.2/24 dev "${nic:?}"
+ip address add "$subnet.2/24" dev "${nic:?}"
 ip link set "$nic" up
-ping -I "$nic" -n -w 10 -c 3 192.0.2.1
+ping -I "$nic" -n -w 10 -c 3 "$subnet.1"
 install -dm700 /run/desktop
 export XDG_RUNTIME_DIR=/run/desktop LIBSEAT_BACKEND=seatd SEATD_VTBOUND=0
 cd "$XDG_RUNTIME_DIR"

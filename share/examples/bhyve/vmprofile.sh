@@ -229,9 +229,26 @@ ppt_idle()
 
 ppt_available()
 {
-	local unit
-	unit=$(device_unit "$1")
-	[ "$(sysctl -n "dev.ppt.${unit#ppt}.available")" = 1 ]
+	local unit available
+	unit=$(device_unit "$1") || return 1
+	available=$(sysctl -n "dev.ppt.${unit#ppt}.available") || return 1
+	[ "$available" = 1 ]
+}
+
+# An empty owner alone does not imply the device is safe for DMA.  Leave
+# reset and recovery paths free to repair an idle but unavailable function.
+ppt_ready()
+{
+	driver_is "$1" ppt && ppt_idle "$1" && ppt_available "$1"
+}
+
+# pciconf pads a short row of config registers with a space before the
+# newline. Strip that separator before validation or journal comparison.
+device_id()
+{
+	local value
+	value=$(pciconf -r "$1" 0) || return 1
+	printf '%s\n' "${value% }"
 }
 
 # After a guest crash a function may stop responding to configuration
@@ -239,7 +256,7 @@ ppt_available()
 identity_matches()
 {
 	local device="$1" expected="$2" action="$3" id cached
-	id=$(pciconf -r "$device" 0 2>/dev/null)
+	id=$(device_id "$device" 2>/dev/null)
 	[ "$id" = "$expected" ] && return 0
 	[ "$action" = reset ] || return 1
 	case "$id" in
@@ -1094,7 +1111,7 @@ preflight()
 		if [ "$driver" = ppt ]; then
 			ppt_idle "$device" || die "$device is not available"
 		fi
-		id=$(pciconf -r "$device" 0) || die "cannot read $device"
+		id=$(device_id "$device") || die "cannot read $device"
 		case "$id" in
 		ffffffff|00000000|ffff0001|''|*[!0-9a-fA-F]*) die "unavailable device $device" ;;
 		esac
@@ -1128,9 +1145,12 @@ claim_devices()
 	local device driver id
 	while read -r device driver id; do
 		[ -n "$device" ] || continue
-		[ "$driver" != ppt ] || continue
-		[ "$(pciconf -r "$device" 0)" = "$id" ] &&
+		identity_matches "$device" "$id" check &&
 		    driver_is "$device" "$driver" || die "$device changed during setup"
+		if [ "$driver" = ppt ]; then
+			ppt_idle "$device" || die "$device is no longer idle"
+			continue
+		fi
 		# Record the intent before devctl, which can fail after detaching.
 		touch "$active/claim-$device" ||
 		    die "cannot record device ownership"
@@ -1139,12 +1159,24 @@ claim_devices()
 	done < "$active/devices"
 }
 
+verify_device_claims()
+{
+	local device driver id
+	while read -r device driver id; do
+		[ -n "$device" ] || continue
+		identity_matches "$device" "$id" check && ppt_ready "$device" ||
+		    die "$device changed or is not ready for passthrough"
+	done < "$active/devices" || die "cannot read device claims"
+}
+
 configure_ppt_setting()
 {
 	local setting="$1" journal="$2" entries="$3" entry device value unit previous
 	for entry in $entries; do
 		device=${entry%=*}
 		value=${entry#*=}
+		driver_is "$device" ppt && ppt_idle "$device" ||
+		    die "cannot configure $setting for busy or detached $device"
 		unit=$(device_unit "$device")
 		previous=$(sysctl -n "dev.ppt.${unit#ppt}.$setting") ||
 		    die "cannot read $setting for $device"
@@ -1179,7 +1211,7 @@ return_devices()
 	while read -r device driver id; do
 		[ -n "$device" ] || continue
 		[ -f "$active/claim-$device" ] || continue
-		if [ "$(pciconf -r "$device" 0)" != "$id" ]; then
+		if ! identity_matches "$device" "$id" check; then
 			say "Device $device is unavailable or has changed"
 			failed=1
 			continue
@@ -1188,8 +1220,8 @@ return_devices()
 			rm -f "$active/claim-$device" || failed=1
 			continue
 		fi
-		if pciconf -a "$device" >/dev/null 2>&1 && ! driver_is "$device" ppt; then
-			say "Device $device has an unexpected active driver"
+		if pciconf -a "$device" >/dev/null 2>&1 && ! ppt_ready "$device"; then
+			say "Device $device is not ready to return to $driver"
 			failed=1
 			continue
 		fi
@@ -1560,6 +1592,8 @@ while :; do
 		touch "$active/needs-reset" || die "cannot record reset intent"
 		reset_links reset || die "PCIe link reset failed"
 	fi
+	# Hooks, resets and a previous guest boot can each change readiness.
+	verify_device_claims
 	publish_view running || die "cannot publish managed view state"
 	bhyve -k "$active/config" -M $wire -o monitor.no_reboot=true \
 	    -o config.dump=false "$vm_name"

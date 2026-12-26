@@ -82,6 +82,8 @@ class SharedFrameSession(threading.Thread):
         self.size = size
         self.library = library
         self._stopping = threading.Event()
+        self._visible = threading.Event()
+        self._visible.set()
         self._lock = threading.Lock()
         self._connected = False
         self._waiting = ("Waiting for the VirtIO GPU scanout…" if self.path.endswith(b".gpu")
@@ -101,6 +103,13 @@ class SharedFrameSession(threading.Thread):
 
     def stop(self):
         self._stopping.set()
+        self._visible.set()
+
+    def set_visible(self, visible):
+        if visible or self._stopping.is_set():
+            self._visible.set()
+        else:
+            self._visible.clear()
 
     def run(self):
         reader = None
@@ -113,6 +122,13 @@ class SharedFrameSession(threading.Thread):
             epoch = sequence = 0
             check_at = 0.0
             while not self._stopping.is_set():
+                if not self._visible.is_set():
+                    # A minimized display needs no polling or frame copies.
+                    # Recheck the mapping before touching the region again.
+                    self._visible.wait()
+                    if self._stopping.is_set():
+                        break
+                    check_at = 0.0
                 now = time.monotonic()
                 if now >= check_at:
                     if not library.vmframe_alive(reader):
@@ -160,7 +176,10 @@ class SharedFrameSession(threading.Thread):
                         self._latest = None
                         self._message = self._waiting
                         self._last_frame = 0.0
-                self._stopping.wait(0.001 if self._connected else 0.010)
+                # Keep latency low during interaction, back off on static
+                # desktops and while waiting for the producer to start.
+                active = self._connected and now - self._last_frame < 0.25
+                self._stopping.wait(0.001 if active else 0.005 if self._connected else 0.010)
         except (OSError, ValueError) as exc:
             with self._lock:
                 self._message = str(exc)

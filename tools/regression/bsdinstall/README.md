@@ -507,6 +507,60 @@ On disposable FreeBSD with Python 3 and `e2fsprogs-core` installed, run
 trusted checkout. It allocates its own 192 MiB memory disk and detaches
 it on completion. It accepts no physical disk argument.
 
+## VT-d and USB controller recovery
+
+Use an installed amd64 workstation test disk with the new kernel, VMM,
+bhyve and vmprofile, an Intel KVM host with nested VMX, and a new output
+directory. The fixture creates a QEMU xHCI controller and virtual USB
+tablet on a q35 machine. It checks the test installation marker, PCI
+address, device ID and driver before changing ownership inside the VM.
+
+```sh
+python3 -B tools/regression/bsdinstall/guest_ppt.py "$INSTALLED" "$RUN" \
+    --bhyve-uefi "$BHYVE_UEFI" --cpu "$CPU" --cycles 10
+```
+
+Two disposable overlays exercise different emulated Intel IOMMU modes.
+With caching mode enabled, the VMM must decline assignment and the host
+must recover its tablet. With caching mode disabled, bhyve must own the
+device. A second claim and a premature driver return must fail. Each
+destruction releases the device, returns the driver, then immediately
+allows a new claim while the USB bus may still be attaching. Check
+`caching-on/serial.log` and `caching-off/serial.log` for the return count
+and `PCI_HOST_RECOVERED`. This test never assigns a physical device.
+
+## Two tiled displays
+
+Use a fresh CachyOS acceptance image from the preceding section, built
+with the two test network identities. The outer VM needs nested KVM,
+eight vCPUs, 16 GiB RAM and a Plasma X11 installation. The two bhyve
+guests use separate temporary overlays of the same raw image. Their TAP
+links have distinct MAC addresses and subnets. No external NIC, host
+disk or physical USB controller is assigned to either guest.
+
+```sh
+python3 -B tools/regression/bsdinstall/desktop_profile.py "$ISO" "$RUN" \
+    --installed-disk "$INSTALLED" --resolution 1920x1080 \
+    --display-pair "$CACHYOS_RAW" "$BHYVE_UEFI" --cpu "$CPU"
+```
+
+Use a new output directory. Omit `--installed-disk` for a full offline
+installation. Set `CPU` to the KVM CPU model used in your nested guest
+tests. The installation must contain the viewer being tested. Use one
+login cycle. The probe signs in through SDDM, opens Atlas and Boreal as
+the desktop user and repeats both launcher requests through D-Bus.
+It verifies nonoverlapping window frames, minimize and restore,
+independent keys and scaled tablet clicks, and the surviving display
+after closing its peer. It also requests both shutdowns through the
+guest agents, destroys both VM contexts and returns Plasma to SDDM.
+
+`displays.png` captures two deliberately different test colors.
+`installed.log` records `ISOLATED_INPUT` at both resolutions, 64 ordered
+`PAIR_KEY_FRAME_US` samples per guest, `DISPLAY_PAIR_PASSED` and
+`DISPLAY_PAIR_STOPPED`. The desktop and guest probes both need to pass.
+Review the [measurement limits](../../../usr.sbin/bsdinstall/desktop/PERFORMANCE.md#two-tiled-displays)
+before comparing results across machines.
+
 ## Controller identity, Vulkan and Proton
 
 Use only trusted disposable guest disks, programs and packages. The host

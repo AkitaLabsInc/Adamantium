@@ -452,6 +452,95 @@ class ViewerTests(unittest.TestCase):
                         self.assertIsNotNone(viewer.session)
                         viewer.close()
 
+    def test_grid_fits_work_area(self):
+        from vmcenter import QRect, tile_rects
+        for width, height in ((1920, 1080), (2560, 1440), (3840, 2160),
+                              (7680, 4320), (1080, 1920)):
+            area = QRect(-width, 40, width, height - 120)
+            self.assertEqual(tile_rects(area, 0), [])
+            for n in range(1, 7):
+                with self.subTest(size=(width, height), count=n):
+                    rects = tile_rects(area, n)
+                    self.assertEqual(len(rects), n)
+                    for i, rect in enumerate(rects):
+                        self.assertTrue(area.contains(rect))
+                        self.assertGreaterEqual(rect.width(), 400)
+                        self.assertGreaterEqual(rect.height(), 280)
+                        self.assertFalse(any(other.intersects(rect) for other in rects[:i]))
+                    if n == 2:
+                        self.assertEqual(rects[0].y() == rects[1].y(), width > height)
+
+    def test_workspace_reuse_release_and_recovery(self):
+        from dataclasses import replace
+        from unittest.mock import Mock, patch
+        from vmcenter import QApplication, DisplayWorkspace, Guest, apply_theme
+
+        self.app = QApplication.instance() or QApplication([])
+        apply_theme(self.app)
+        first = Guest("vm/one", "one", None, {"console": "managed"}, (), (), True,
+                      "running", True, Path("/one"))
+        other = replace(first, key="vm/two", vm="two", endpoint=Path("/two"))
+        guests = [first, other, replace(first, key="vm/three", vm="three", managed=False),
+                  replace(first, key="vm/four", vm="four", phase="recovering"),
+                  replace(first, key="vm/five", vm="five", settings={}),
+                  replace(first, key="vm/six", vm="six", present=False)]
+        inventory = Mock(return_value=guests)
+        workspace = DisplayWorkspace(inventory)
+        with patch("vmcenter.ConsoleSession", side_effect=lambda *args: Mock()) as consoles:
+            try:
+                self.assertFalse(workspace.display("../invalid"))
+                self.assertTrue(workspace.display(""))
+                self.assertEqual(list(workspace.windows), ["one", "two"])
+                a, b = workspace.windows.values()
+                for view in (a, b):
+                    self.assertFalse(view.refresh_timer.isActive())
+                    self.assertFalse(view.metrics_timer.isActive())
+                    self.assertTrue(view.display_timer.isActive())
+                    self.assertTrue(view.header.isHidden())
+                    self.assertTrue(view.tabs.tabBar().isHidden())
+                    view.display_menu()
+                    self.assertTrue(view.options.menu().actions())
+                inventory.reset_mock()
+                workspace.refresh()
+                inventory.assert_called_once_with()
+                session, sibling = a.session, b.session
+                workspace.display("one")
+                workspace.display("")
+                self.assertIs(workspace.windows["one"], a)
+                self.assertEqual(consoles.call_count, 2)
+                a.canvas.pressed[1] = 97
+                a.canvas.button_mask = 1
+                a.tabs.setCurrentIndex(1)
+                session.input_only.assert_called_once()
+                session.key.assert_called_once_with(97, False)
+                session.pointer.assert_called_once_with(0, 0, 0, motion=False)
+                self.assertFalse(a.display_timer.isActive())
+                self.assertTrue(b.display_timer.isActive())
+                a.tabs.setCurrentIndex(0)
+                session.resume_display.assert_called_once()
+                a.fullscreen()
+                a.fullscreen()
+                self.assertTrue(a.lifecycle.isHidden())
+                self.assertTrue(a.header.isHidden())
+                guests[0] = replace(first, phase="recovering")
+                workspace.refresh()
+                session.stop.assert_called_once()
+                self.assertIsNone(a.session)
+                self.assertFalse(a.display_timer.isActive())
+                self.assertIs(b.session, sibling)
+                guests[0] = first
+                workspace.refresh()
+                self.assertIsNot(a.session, session)
+                self.assertEqual(consoles.call_count, 3)
+                a.close()
+                self.assertEqual(list(workspace.windows), ["two"])
+                sibling.stop.assert_not_called()
+                self.assertIs(b.canvas.session, sibling)
+            finally:
+                workspace.timer.stop()
+                for window in list(workspace.windows.values()):
+                    window.close()
+
     def test_stream_arguments(self):
         from vmcenter import stream_args
         args = stream_args("192.168.50.10", "Desktop", "3840x2160", 120, 100,

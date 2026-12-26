@@ -890,6 +890,30 @@ device recovery, guest information and log inspection use individual
 password-authenticated sudo operations. The application displays running
 jails, guest profiles and host CPU, memory, wired pages and ZFS ARC size.
 
+### Using several displays
+
+Start the guests in **Virtual Machines**. Choose **Tile Running VMs** from
+its Plasma launcher menu, click **Tile** in a display, or run
+`vmcenter --tile`. This opens running guests with managed local displays.
+It does not start a stopped VM or claim a device. The viewer uses the
+current screen's available area and leaves room for Plasma panels. KWin
+controls final placement. On Wayland, use the compositor's tiling controls
+if the requested window positions are ignored.
+
+Use **Display** in the manager or `vmcenter --view NAME` for one guest.
+Repeated requests on the Plasma session bus focus the existing window.
+The display follows its VM through a restart. Closing it leaves the VM
+running. Switching windows releases held keys and buttons. Minimizing
+pauses drawing and frame polling while keeping the input connection.
+The **•••** menu contains fit, compression, GPU streaming, input release
+and Ctrl+Alt+Del. Hover over the resolution for transport statistics.
+Use **Auto display** for a managed firmware console and VirtIO GPU together.
+Each guest needs its own disk, network identity and exclusive passthrough
+devices. [Two-guest results](PERFORMANCE.md#two-tiled-displays) cover
+software rendering and virtual tablets.
+
+### Local console
+
 For an ordinary Linux VM, add these settings to its existing profile and
 retain its `fbuf` and xHCI tablet configuration in the bhyve config.
 

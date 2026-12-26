@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause
+"""Check PCI ownership and fast USB controller reuse on two disposable VT-d hosts."""
+
+from argparse import Namespace
+from pathlib import Path
+
+import nested_guest
+from workstation_iso import check_console
+
+
+HOST = r"""#!/bin/sh
+set -eu
+test -f /root/workstation-iso-test
+kldload -n vmm
+active=$(mktemp -d)
+cd "$active"
+# Use the installed claim, return and boot checks. Only the outer QEMU
+# controller is involved. Its BDF, PCI ID and host driver must all match.
+sed '/^\[ "$(id -u)" /,$d' /usr/share/examples/bhyve/vmprofile.sh >functions
+. ./functions
+active=$PWD
+dev=pci0:0:10:0
+driver_is "$dev" xhci
+test "$(device_id "$dev")" = 000d1b36
+printf '%s xhci 000d1b36\n' "$dev" >devices
+
+start()
+{
+    set -- /usr/sbin/bhyve -AHP -S -c 1 -m 256M -s 0,hostbridge -s 1,lpc \
+        -s 3,passthru,0/10/0 -l bootrom,/mnt/BHYVE_UEFI.fd pci-lab
+    if test -e /mnt/deny; then
+        rc=0
+        timeout 15 "$@" </dev/null >guest.log 2>&1 || rc=$?
+        cat guest.log
+        test "$rc" -gt 0 && test "$rc" -lt 124 || exit 1
+        dmesg | grep -F 'requires unsupported caching mode'
+        if test -e /dev/vmm/pci-lab; then bhyvectl --vm=pci-lab --destroy; fi
+        echo PCI_UNSUPPORTED_MODE_REJECTED
+        return
+    fi
+    "$@" </dev/null >guest.log 2>&1 &
+    pid=$!
+    for tick in $(jot 60); do
+        if ! kill -0 "$pid" 2>/dev/null; then cat guest.log; exit 1; fi
+        if test "$(sysctl -n "dev.ppt.${unit#ppt}.vm")" = pci-lab; then break; fi
+        sleep .2
+    done
+    test "$(sysctl -n "dev.ppt.${unit#ppt}.vm")" = pci-lab
+    test "$(sysctl -n "dev.ppt.${unit#ppt}.available")" = 0
+    if (verify_device_claims); then exit 1; fi
+    if return_devices; then exit 1; fi
+    test -f "claim-$dev"
+    sleep 2
+    kill -0 "$pid"
+    bhyvectl --vm=pci-lab --destroy
+    wait "$pid" || :
+    cat guest.log
+}
+
+for i in $(jot "$(cat /mnt/count)"); do
+    claim_devices
+    verify_device_claims
+    unit=$(device_unit "$dev")
+    start
+    test ! -e /dev/vmm/pci-lab
+    verify_device_claims
+    return_devices
+    driver_is "$dev" xhci
+    test ! -e "claim-$dev"
+    # Deliberately do not wait for the asynchronous root-hub attachment.
+    echo "PCI_RETURN_PASS $i"
+done
+for tick in $(jot 40); do
+    if usbconfig | grep -Eq 'QEMU (USB )?Tablet'; then break; fi
+    sleep .25
+done
+usbconfig | grep -E 'QEMU (USB )?Tablet'
+echo PCI_HOST_RECOVERED
+"""
+
+
+def main():
+    parser = nested_guest.options(__doc__, linux=False)
+    parser.add_argument("--cycles", type=int, default=10, help="rapid controller handoffs (1 to 100)")
+    args = parser.parse_args()
+    if not 1 <= args.cycles <= 100:
+        parser.error("use 1 to 100 cycles")
+    args.output.mkdir(mode=0o700)
+    for mode, count in (("on", 1), ("off", args.cycles)):
+        host = Namespace(**vars(args))
+        host.test_vtd = mode
+        host.output = args.output / ("caching-" + mode)
+        _, payload = nested_guest.prepare(parser, host, HOST)
+        (payload / "count").write_text(f"{count}\n")
+        if mode == "on":
+            (payload / "deny").touch()
+        nested_guest.run(host)
+        log = host.output / "serial.log"
+        check_console(log)
+        data = log.read_bytes()
+        if (data.count(b"PCI_RETURN_PASS ") != count or b"PCI_HOST_RECOVERED" not in data or
+                (mode == "on" and b"PCI_UNSUPPORTED_MODE_REJECTED" not in data)):
+            raise RuntimeError(f"Missing PCI recovery markers in {log}")
+        print(f"VT-d caching {mode}, {count} controller return(s) passed", flush=True)
+
+
+if __name__ == "__main__":
+    main()

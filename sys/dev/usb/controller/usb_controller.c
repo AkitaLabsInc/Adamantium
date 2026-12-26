@@ -193,14 +193,27 @@ usb_attach(device_t dev)
 static int
 usb_detach(device_t dev)
 {
-	struct usb_bus *bus = device_get_softc(dev);
+	struct usb_bus *bus = device_get_ivars(dev);
 
 	DPRINTF("\n");
 
-	if (bus == NULL) {
-		/* was never setup properly */
+	if (bus == NULL)
 		return (0);
-	}
+	/*
+	 * The controller can be reassigned before the explore thread has
+	 * finished attaching the root hub and published the softc. The
+	 * message stays queued while its callback drops the bus lock.
+	 * Drain it before deciding whether there is anything to detach,
+	 * and before stopping the watchdog started by that callback.
+	 */
+	USB_BUS_LOCK(bus);
+	if (USB_PROC_MSG_ENQUEUED(&bus->attach_msg[0].hdr) ||
+	    USB_PROC_MSG_ENQUEUED(&bus->attach_msg[1].hdr))
+		usb_proc_mwait(USB_BUS_EXPLORE_PROC(bus),
+		    &bus->attach_msg[0], &bus->attach_msg[1]);
+	USB_BUS_UNLOCK(bus);
+	if (device_get_softc(dev) == NULL)
+		return (0);
 	/* Stop power watchdog */
 	usb_callout_drain(&bus->power_wdog);
 
