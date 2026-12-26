@@ -1207,11 +1207,22 @@ unprivileged account, working SSH keys and a verified SSH host key. Choose
 `xauth` available, or Waypipe with Wayland. Use **Connect only** for
 an independently managed VM. To allow startup, select the corresponding
 managed guest. **List apps** contacts the VM and may start it. Select
-an installed application and choose **Add App**. Only the application
+an installed application. **Check Sandbox** opens a restricted Flatpak
+sandbox for that app in the VM and checks for readable Flatpak metadata.
+It runs the runtime's `/usr/bin/test` without opening the app or forwarding
+the desktop or SSH agent. If it fails, check the SSH connection, the
+installed runtime and Bubblewrap permissions. Custom runtimes without
+that utility cannot complete this check. Display forwarding and portals
+need a separate check when the app opens.
+
+Choose **Add App** to save the shortcut. Only the application
 window comes back to Plasma. Flatpak and its permissions, updates and
 data remain in the VM. Its [Bubblewrap sandbox](https://github.com/containers/bubblewrap#user-namespaces)
 uses Linux namespaces, which the [host compatibility layer](https://docs.freebsd.org/en/books/handbook/linuxemu/)
-does not fully provide. Manage the app in the VM using the
+does not fully provide. With the updated Linux compatibility modules,
+`clone` and `clone3` reject requests for unsupported new namespaces.
+The desktop-only update leaves the installed kernel modules unchanged.
+Manage the app in the VM using the
 [Flatpak commands](https://docs.flatpak.org/en/latest/using-flatpak.html).
 
 The same operations are available from a terminal. Replace the sample
@@ -1224,6 +1235,7 @@ linuxbox launch editor
 linuxbox add Studio vm studio-host --user developer --manager apt --display x11
 linuxbox flatpaks Studio
 linuxbox flatpak Studio org.gnome.Calculator --install-from flathub --launcher calc
+linuxbox flatpak-check Studio org.gnome.Calculator
 linuxbox launch calc
 ```
 

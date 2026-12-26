@@ -96,7 +96,8 @@ INI
     wayland-info >wayland.log
     grep -q 'wl_keyboard\|keyboard' wayland.log
     grep -q 'pointer' wayland.log
-    /usr/local/libexec/cachyos-surface >client.log 2>&1 &
+    # Keep the test serial stream available for one post-run timing report.
+    CACHY_TIMING=1 /usr/local/libexec/cachyos-surface 3>&1 >client.log 2>&1 &
     client=$!
     for phase in 0 1 2; do
         for tick in {1..400}; do

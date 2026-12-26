@@ -155,7 +155,10 @@ def exercise(workspace):
         click(first, size)
         print("ISOLATED_INPUT", *size, flush=True)
     times = {w: [] for w in pair}
-    for i in range(1, 65):
+    stages = {w: [] for w in pair}
+    dispatch = {w: [] for w in pair}
+    samples = int(Path("/mnt/display-samples").read_text())
+    for i in range(1, samples + 1):
         start = time.monotonic_ns()
         for window in pair:
             key(window, "b")
@@ -163,19 +166,46 @@ def exercise(workspace):
         while pending:
             QApplication.processEvents()
             for window in list(pending):
-                if has_color(window, size, 0x34ac00 | i):
-                    times[window].append((time.monotonic_ns() - start) // 1000)
+                if has_color(window, size, 0x34ac00 | (i & 0xff)):
+                    end = time.monotonic_ns()
+                    times[window].append((end - start) // 1000)
+                    # Older installed viewers do not expose timestamps.
+                    # Match the same frame, never a subsequent publication.
+                    capture = getattr(window.canvas, "capture_ns", 0)
+                    read = getattr(window.canvas, "read_ns", 0)
+                    if start <= capture <= read <= end:
+                        stages[window].append((end - start, capture - start,
+                                               read - capture, end - read))
+                        sent = getattr(window.input_session, "last_key_release_ns", None)
+                        if sent is not None:
+                            # The writer can be preempted just after send().
+                            # Never attribute a stale or late timestamp to this frame.
+                            delta = (sent - start) // 1000 if start <= sent <= capture else -1
+                            dispatch[window].append(f"{delta}/{(capture - start) // 1000}")
                     pending.remove(window)
             if time.monotonic_ns() - start > 5_000_000_000:
                 raise TimeoutError(f"key response {i}")
             time.sleep(.001)
     for window, values in times.items():
         print("PAIR_KEY_FRAME_US", window.view_vm, *values, flush=True)
+        if stages[window]:
+            # Keep the components of the single slowest response together.
+            worst = max(stages[window])
+            print("PAIR_WORST_US", window.view_vm, len(stages[window]),
+                  *(ns // 1000 for ns in worst), flush=True)
+        if dispatch[window]:
+            print("PAIR_DISPATCH_US", window.view_vm, *dispatch[window], flush=True)
+    # Newer test clients report their local paint durations on the serial
+    # console. Older images ignore this key. Do this outside the timed loop.
+    for window in pair:
+        key(window, "c")
+    settle(.5)
     first.close()
     settle(.5)
     assert list(workspace.windows) == ["Boreal"]
     key(second, "b")
-    wait_for(lambda: has_color(second, size, 0x34ac41), "surviving display")
+    final = 0x34ac00 | ((samples + 1) & 0xff)
+    wait_for(lambda: has_color(second, size, final), "surviving display")
     second.close()
     settle(.5)
     assert not workspace.windows

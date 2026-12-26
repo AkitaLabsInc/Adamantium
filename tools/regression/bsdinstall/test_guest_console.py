@@ -16,6 +16,21 @@ from workstation_iso import AUTOBOOT_PROMPT, Console, INSTALLER_WELCOME, SINGLE_
 
 
 class GuestConsoleTest(unittest.TestCase):
+    def test_module_check_rejects_mixed_lock_instrumentation(self):
+        script = Path(__file__).with_name("check-module.sh")
+        with tempfile.TemporaryDirectory() as tmp:
+            nm = Path(tmp, "nm")
+            nm.write_text('#!/bin/sh\ncat "$2"\n')
+            nm.chmod(0o700)
+            original, trial = Path(tmp, "installed"), Path(tmp, "trial")
+            original.write_text(" U __mtx_lock_flags\n")
+            for symbol, accepted in [("__mtx_lock_flags", True), ("__mtx_lock_sleep", False),
+                                     ("unknown", False)]:
+                trial.write_text(f" U {symbol}\n")
+                result = subprocess.run(["sh", script, original, trial],
+                                        env={"PATH": f"{tmp}:/usr/bin:/bin"}, capture_output=True)
+                self.assertEqual(result.returncode == 0, accepted)
+
     def test_installer_welcome_wrap(self):
         self.assertRegex(b"Welcome to Adamantium! Would you like   \x1b[0m\r\n"
                          b"to begin an installation", INSTALLER_WELCOME)
@@ -64,20 +79,37 @@ class GuestConsoleTest(unittest.TestCase):
                 argv = ["guest_console", "host", "guest", str(output), "--bhyve-uefi",
                         str(firmware), "--dual-xhci", "--tablet-serials", "--linuxbox"]
                 if desktop:
-                    argv.append("--cachyos-desktop")
+                    argv.extend(["--cachyos-desktop", "--wired", "--ept-4k", "--no-vpid",
+                                 "--vmm", str(firmware)])
                 else:
-                    argv.extend(["--memory-mib", "1536", "--vcpus", "1", "--disk-queues", "1"])
+                    argv.extend(["--memory-mib", "1536", "--vcpus", "1", "--disk-queues", "1",
+                                 "--disk-sequential", "off", "--disk-workers", "1"])
                 with patch("sys.argv", argv), patch.object(nested_guest, "run") as run, \
                         patch.object(nested_guest, "make_iso"), patch("builtins.print"):
                     guest_console.main()
                 run.assert_called_once()
                 payload, seed = output / "payload", output / "seed"
+                self.assertEqual((payload / "wired").is_file(), desktop)
+                self.assertEqual((payload / "ept-4k").is_file(), desktop)
+                self.assertEqual((payload / "no-vpid").is_file(), desktop)
+                self.assertEqual((payload / "check-module.sh").is_file(), desktop)
+                self.assertEqual((payload / "vmm.ko").is_file(), desktop)
+                self.assertEqual(run.call_args.args[0].loader_settings,
+                                 ["set hw.vmm.vmx.use_vpid=0",
+                                  "set hw.vmm.ept.use_superpages=0"] if desktop else [])
                 for module in ("linuxbox.py", "linuxbox_apps.py", "linuxbox_probe.py"):
                     self.assertTrue(((payload if desktop else seed) / module).is_file())
                 self.assertEqual((payload / "guest-memory").read_text().strip(),
                                  "2048" if desktop else "1536")
                 for name in ("guest-vcpus", "disk-queues"):
                     self.assertEqual((payload / name).read_text().strip(), "2" if desktop else "1")
+                host = guest_console.HOST
+                spec = host[host.index("disk_queues=$(cat"):host.index("export ADAMANTIUM_TEST_VCPUS")]
+                cmd = ["sh", "-eu", "-c", spec.replace("/mnt/", "./")]
+                output = subprocess.check_output(cmd, cwd=payload, text=True)
+                suffix = "2" if desktop else "1,sequential=false,io_threads=1"
+                self.assertEqual(output, "Guest block device 2,virtio-blk,/dev/vtbd1,"
+                                         f"modern=true,num_queues={suffix}\n")
                 for flag in ("dual-xhci", "tablet-serials"):
                     self.assertTrue((payload / flag).is_file())
                     if not desktop:
@@ -87,6 +119,16 @@ class GuestConsoleTest(unittest.TestCase):
                 self.assertEqual((payload / "guest_workload.py").is_file(), desktop)
                 if not desktop:
                     self.assertIn("/mnt/seed/xhci.sh", (seed / "user-data").read_text())
+
+    def test_invalid_disk_options(self):
+        for option in (["--disk-workers", "0"], ["--disk-workers", "33"],
+                       ["--disk-sequential", "maybe"]):
+            argv = ["guest_console", "host", "guest", "output", "--bhyve-uefi", "fixture", *option]
+            with self.subTest(option=option), patch("sys.argv", argv), \
+                    patch("sys.stderr", new_callable=io.StringIO) as error, \
+                    self.assertRaises(SystemExit):
+                guest_console.main()
+            self.assertIn(option[0], error.getvalue())
 
     def test_report_negotiated_disk_queues(self):
         guest = guest_console.GUEST
@@ -127,6 +169,13 @@ class GuestConsoleTest(unittest.TestCase):
                     self.assertEqual(result.returncode, 1)
                     self.assertIn("First guest fault during reboot", result.stdout)
                     self.assertIn("early context\n" + line, result.stdout)
+            warning = "WARNING: CPU: 0 PID: 1 at fs/kernfs/dir.c:526"
+            log.write_text(warning + "\n" + "context\n" * 2000 + "Oops: general protection fault\n")
+            result = subprocess.run(["sh", "-c", script], cwd=tmp, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("First guest warning during reboot", result.stdout)
+            self.assertIn(warning, result.stdout)
+            self.assertIn("First guest fault during reboot", result.stdout)
             log.write_text("Loading initial ramdisk ...\nUnpacking initramfs...\nAGENT_READY\n")
             subprocess.run(["sh", "-c", script], cwd=tmp, check=True)
 
@@ -165,6 +214,16 @@ class GuestConsoleTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             Console.loader_prompt(console, "set boot_single=YES")
         console.send.assert_not_called()
+
+    def test_loader_truncated_show_exits_pager_before_retry(self):
+        process = SimpleNamespace(stdout=io.BytesIO(
+            b"show \0oot_single\r\nYES\r\n"
+            b" --more--  <space> page down <enter> line down <q> quit \r\nOK "),
+            stdin=io.BytesIO())
+        console = Console(process, Mock(), io.BytesIO())
+        self.assertEqual(console.loader_prompt("show boot_single"), b"")
+        self.assertEqual(process.stdin.getvalue(), b"q")
+        self.assertEqual(console.buffer, b"")
 
     def test_loader_nul_mid_line(self):
         console = Mock()

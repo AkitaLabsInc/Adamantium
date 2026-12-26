@@ -82,21 +82,70 @@ def memfd():
         os.close(fd)
 
 
-def user_namespace():
-    # Only the short-lived child attempts to create an empty namespace.
+def _unshare(flags):
+    # Python before 3.12 lacks os.unshare even on a capable kernel.
+    unshare = getattr(os, "unshare", None)
+    if unshare is None:
+        unshare = c.CDLL(None, use_errno=True).unshare
+        unshare.argtypes = (c.c_int,)
+        unshare.restype = c.c_int
+    if unshare(flags) == -1:
+        code = c.get_errno() or errno.EIO
+        raise OSError(code, os.strerror(code))
+
+
+def _child_check(check):
+    # Any changes to the caller's namespaces end with this child.
     pid = os.fork()
     if pid == 0:
+        status = errno.EIO
         try:
-            os.unshare(os.CLONE_NEWUSER)
+            status = 0 if check() else errno.ENOTSUP
         except OSError as e:
-            os._exit(e.errno or 255)
-        except AttributeError:
-            os._exit(errno.ENOSYS)
-        os._exit(0)
+            status = e.errno or errno.EIO
+        finally:
+            os._exit(status)
     rc = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
     if rc > 0:
         raise OSError(rc, os.strerror(rc))
     return rc == 0
+
+
+def user_namespace():
+    def probe():
+        _unshare(getattr(os, "CLONE_NEWUSER", 0x10000000))
+        return True
+
+    return _child_check(probe)
+
+
+def _namespace_id(name):
+    info = os.stat("/proc/self/ns/" + name)
+    return info.st_dev, info.st_ino
+
+
+def sandbox_namespaces():
+    """Check six namespace identities without mounting or running an app."""
+    def probe():
+        names = ("user", "mnt", "ipc", "uts", "net", "pid")
+        original = {name: _namespace_id(name) for name in names}
+        # Linux clone flags from linux/sched.h, also on pre-3.12 Python.
+        flags = (getattr(os, "CLONE_NEWUSER", 0x10000000) |
+                 getattr(os, "CLONE_NEWNS", 0x00020000) |
+                 getattr(os, "CLONE_NEWIPC", 0x08000000) |
+                 getattr(os, "CLONE_NEWUTS", 0x04000000) |
+                 getattr(os, "CLONE_NEWNET", 0x40000000) |
+                 getattr(os, "CLONE_NEWPID", 0x20000000))
+        _unshare(flags)
+
+        # CLONE_NEWPID only changes the PID namespace of future children.
+        def isolated():
+            return os.getpid() == 1 and all(_namespace_id(name) != original[name]
+                                            for name in names)
+
+        return _child_check(isolated)
+
+    return _child_check(probe)
 
 
 def seccomp():
@@ -142,7 +191,8 @@ def main():
     for name, test in (("epoll_eventfd", epoll), ("pty_ioctl", terminal),
                        ("shm_fd_transfer", ipc), ("memfd_seals", memfd),
                        ("memfd_pread", memfd_pread),
-                       ("user_namespace", user_namespace), ("seccomp_query", seccomp),
+                       ("user_namespace", user_namespace), ("sandbox_namespaces", sandbox_namespaces),
+                       ("seccomp_query", seccomp),
                        ("drm_render_node", render_node), ("vulkan_device", vulkan)):
         try:
             ok = test()

@@ -67,7 +67,29 @@ echo AGENT_READY "$unit"
 HOST = r"""#!/bin/sh
 set -eu
 test -f /root/workstation-iso-test
-kldload -n vmm
+if [ -f /mnt/vmm.ko ]; then
+    sh /mnt/check-module.sh /boot/kernel/vmm.ko /mnt/vmm.ko
+    if kldstat -q -n vmm.ko; then kldunload vmm; fi
+    kldload /mnt/vmm.ko
+else
+    kldload -n vmm
+fi
+if [ -f /mnt/no-vpid ]; then
+    test "$(sysctl -n hw.vmm.vmx.initialized)" = 1
+    active=$(sysctl -n hw.vmm.vmx.use_vpid)
+    echo "VMX VPID enabled $active"
+    test "$active" = 0
+fi
+if [ -f /mnt/ept-4k ]; then
+    # A preloaded vmm.ko has already sampled its tunables. Verify the
+    # active pmap flags, not just the value in the loader environment.
+    flags=$(sysctl -n hw.vmm.ept.pmap_flags)
+    echo "EPT pmap flags $flags"
+    if [ "$flags" -eq 0 ] || [ $((flags & 256)) -ne 0 ]; then
+        echo "Expected Intel EPT without PMAP_PDE_SUPERPAGE" >&2
+        exit 1
+    fi
+fi
 hypervisor=/usr/sbin/bhyve
 if [ -f /mnt/bhyve ]; then
     install -m 0555 /mnt/bhyve /tmp/bhyve
@@ -83,6 +105,14 @@ ifconfig tap0 create
 memory=$(cat /mnt/guest-memory)
 vcpus=$(cat /mnt/guest-vcpus)
 disk_queues=$(cat /mnt/disk-queues)
+disk="2,virtio-blk,/dev/vtbd1,modern=true,num_queues=$disk_queues"
+if [ -f /mnt/disk-sequential ]; then
+    disk="$disk,sequential=$(cat /mnt/disk-sequential)"
+fi
+if [ -f /mnt/disk-workers ]; then
+    disk="$disk,io_threads=$(cat /mnt/disk-workers)"
+fi
+echo "Guest block device $disk"
 export ADAMANTIUM_TEST_VCPUS="$vcpus"
 echo "Guest RAM: $memory MiB, $vcpus vCPU(s), $disk_queues disk queue(s)"
 if [ -f /mnt/display_probe.py ]; then
@@ -142,6 +172,10 @@ input0_serial=pad:01"
         echo "VM manager evdev assignment verified"
     fi
 fi
+if [ -f /mnt/wired ]; then
+    echo "Wiring guest memory"
+    set -- "$@" -S
+fi
 if [ -f /mnt/pin-vcpus ]; then
     set -- "$@" -p 0:2
     if [ "$vcpus" = 2 ]; then set -- "$@" -p 1:3; fi
@@ -159,6 +193,9 @@ printf 'vm=%s\nphase=running\nagent=managed\n' "$name" >state
 # the useful diagnostic out of the serial tail. Check through shutdown too.
 fault='Kernel panic - not syncing|Oops:|general protection fault|kernel BUG at |invalid opcode:|^\(initramfs\)'
 fault="$fault|BUG: (kernel|unable to handle|Bad page|KASAN)|Out of memory: Killed process|oom-kill:|invoked oom-killer:"
+# A kernfs warning during PID 1 startup preceded allocator faults.
+# Preserve the first warning separately from the resulting kernel oops.
+warning='WARNING: CPU: [0-9]+ (UID: [0-9]+ )?PID: [0-9]+ at '
 queue_report()
 {
     echo "Block queues offered by bhyve: $disk_queues"
@@ -175,6 +212,10 @@ diagnose()
     # failure, so they neither delay nor wake up a healthy boot.
     tail -c 620 "$mode.bhyve"
     queue_report
+    if grep -aEq "$warning" "$mode.log"; then
+        echo "First guest warning during $mode"
+        grep -aE -m 1 -B 10 -A 50 "$warning" "$mode.log" | head -c 10000
+    fi
     if guest_fault; then
         echo "First guest fault during $mode"
         grep -aE -m 1 -B 12 -A 60 "$fault" "$mode.log" | head -c 12000
@@ -222,7 +263,7 @@ for mode in reboot shutdown; do
     (
         rc=0
         "$hypervisor" -c "$vcpus" -AHP -s 0,hostbridge -s 1,lpc "$@" \
-            -s 2,virtio-blk,/dev/vtbd1,modern=true,num_queues="$disk_queues" \
+            -s "$disk" \
             -s 5,virtio-net,"$net" \
             -o pci.0.6.0.device=virtio-console -o pci.0.6.0.modern=true \
             -o pci.0.6.0.port.1.name=org.qemu.guest_agent.0 \
@@ -326,6 +367,7 @@ for mode in reboot shutdown; do
     test "$(cat "$mode.exit")" = "$rc"
     wait "$serial_pid"
     if guest_fault; then exit 1; fi
+    if grep -aEq "${warning}(fs/kernfs/|mm/)" "$mode.log"; then exit 1; fi
     bhyvectl --vm="$name" --destroy
     rm -f agent.sock console.sock
     echo "Guest $mode verified"
@@ -348,6 +390,9 @@ def main():
                         help="exercise adaptive multiqueue TAP and verify memory and vLAPIC counters")
     parser.add_argument("--evdev-source", type=Path, help="FreeBSD evdev_source test executable")
     parser.add_argument("--bhyve", type=Path, help="override bhyve in the disposable FreeBSD overlay")
+    parser.add_argument("--vmm", type=Path, help="load a matching test vmm.ko on the disposable host")
+    parser.add_argument("--no-vpid", action="store_true",
+                        help="test Intel VMX without tagged guest translations")
     parser.add_argument("--gaming-media", type=Path,
                         help="private read-only Proton and Steam test media from make-runtime.sh")
     parser.add_argument("--vulkan32-probe", type=Path,
@@ -364,10 +409,18 @@ def main():
                         help="compare single-queue direct TAP with adaptive multiqueue in a cloud guest")
     parser.add_argument("--fixed-two", action="store_true",
                         help="use two queues for the fixed TAP baseline to isolate batching")
+    parser.add_argument("--wired", action="store_true",
+                        help="wire guest RAM with bhyve -S in the disposable host")
+    parser.add_argument("--ept-4k", action="store_true",
+                        help="disable Intel EPT superpages before the disposable host loads vmm")
     parser.add_argument("--pin-vcpus", action="store_true",
                         help="pin bhyve vCPUs starting at FreeBSD CPU 2")
     parser.add_argument("--vcpus", type=int, choices=(1, 2), default=2,
                         help="isolate nested SMP failures with a single guest CPU")
+    parser.add_argument("--disk-sequential", choices=("on", "off"),
+                        help="override bhyve's ordering of adjacent block requests independently of queue count")
+    parser.add_argument("--disk-workers", type=int, metavar="N",
+                        help="override bhyve's host block worker count (1 to 32)")
     parser.add_argument("--disk-queues", type=int, choices=(1, 2), default=2,
                         help="isolate VirtIO block multiqueue independently of SMP")
     parser.add_argument("--memory-mib", type=int, choices=(1536, 2048), default=2048,
@@ -375,6 +428,8 @@ def main():
     parser.add_argument("--cycles", type=int, default=1, metavar="N",
                         help="run 1 to 25 reboot/shutdown pairs with fresh snapshots and logs")
     args = parser.parse_args()
+    if args.disk_workers is not None and not 1 <= args.disk_workers <= 32:
+        parser.error("--disk-workers must be between 1 and 32")
     if not 1 <= args.cycles <= 25:
         parser.error("--cycles must be between 1 and 25")
     if args.gaming_media:
@@ -404,6 +459,9 @@ def main():
             shutil.copyfile(desktop / module, target / module)
     if args.bhyve:
         shutil.copyfile(args.bhyve, payload / "bhyve")
+    if args.vmm:
+        shutil.copyfile(args.vmm, payload / "vmm.ko")
+        shutil.copyfile(Path(__file__).with_name("check-module.sh"), payload / "check-module.sh")
     if args.evdev_source:
         shutil.copyfile(args.evdev_source, payload / "evdev_source")
         shutil.copyfile(Path(__file__).with_name("evdev.sh"), payload / "evdev.sh")
@@ -423,6 +481,19 @@ def main():
     (payload / "guest-memory").write_text(f"{args.memory_mib}\n")
     (payload / "guest-vcpus").write_text(f"{args.vcpus}\n")
     (payload / "disk-queues").write_text(f"{args.disk_queues}\n")
+    if args.disk_sequential:
+        (payload / "disk-sequential").write_text("true\n" if args.disk_sequential == "on" else "false\n")
+    if args.disk_workers:
+        (payload / "disk-workers").write_text(f"{args.disk_workers}\n")
+    if args.wired:
+        (payload / "wired").touch()
+    args.loader_settings = []
+    if args.no_vpid:
+        args.loader_settings.append("set hw.vmm.vmx.use_vpid=0")
+        (payload / "no-vpid").touch()
+    if args.ept_4k:
+        args.loader_settings.append("set hw.vmm.ept.use_superpages=0")
+        (payload / "ept-4k").touch()
     if args.pin_vcpus:
         (payload / "pin-vcpus").touch()
     if args.fixed_two:

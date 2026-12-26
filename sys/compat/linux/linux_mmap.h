@@ -62,6 +62,8 @@
 #define	LINUX_MADV_KEEPONFORK	19
 #define	LINUX_MADV_HWPOISON	100
 #define	LINUX_MADV_SOFT_OFFLINE	101
+#define	LINUX_MADV_GUARD_INSTALL	102
+#define	LINUX_MADV_GUARD_REMOVE	103
 
 int linux_mmap_common(struct thread *, uintptr_t, size_t, int, int,
 			int, off_t);

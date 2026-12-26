@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Read complete GPU frames from a managed IVSHMEM or VirtIO scanout."""
 
+from collections import deque
 import ctypes
 from dataclasses import dataclass
 import os
@@ -8,6 +9,7 @@ from pathlib import Path
 import stat
 import threading
 import time
+import weakref
 
 from rfbclient import Frame
 from vmagent import valid_name
@@ -73,6 +75,30 @@ def load_reader(path):
     return library
 
 
+class PixelBuffers:
+    """Reuse storage only after every view of a published frame is gone."""
+
+    def __init__(self):
+        # deque append/pop are thread-safe. A late GUI release must never
+        # wait for the reader, including during shutdown or a resize.
+        self.free = deque(maxlen=2)
+
+    def acquire(self, length):
+        while True:
+            try:
+                storage = self.free.pop()
+            except IndexError:
+                storage = bytearray(length)
+                break
+            if len(storage) == length:
+                break
+        target = (ctypes.c_ubyte * length).from_buffer(storage)
+        # Views and their slices keep the ctypes exporter alive. The callback
+        # holds only its backing store, never a reference to the exporter.
+        weakref.finalize(target, self.free.append, storage)
+        return target
+
+
 class SharedFrameSession(threading.Thread):
     """One reader per display. The GUI only receives complete, owned frames."""
 
@@ -131,7 +157,7 @@ class SharedFrameSession(threading.Thread):
             info = FrameInfo()
             epoch = sequence = 0
             check_at = 0.0
-            spare = None
+            buffers = PixelBuffers()
             while not self._stopping.is_set():
                 if not self._visible.is_set():
                     # A minimized display needs no polling or frame copies.
@@ -162,19 +188,16 @@ class SharedFrameSession(threading.Thread):
                     if not 0 < width <= 3840 or not 0 < height <= 2160:
                         raise OSError("Invalid shared image dimensions")
                     length = width * height * 4
-                    pixels = spare if spare is not None and len(spare) == length else bytearray(length)
-                    spare = None
-                    target = (ctypes.c_ubyte * len(pixels)).from_buffer(pixels)
+                    target = buffers.acquire(length)
                     result = library.vmframe_read(reader, ctypes.byref(info),
-                                                  target, len(pixels))
+                                                  target, length)
                     if result < 0:
                         raise OSError(ctypes.get_errno(), "Invalid shared-frame protocol")
                     if result == 1:
                         # A producer restart can change resolution between the
                         # probe and copy. Use only the actual populated image.
-                        if len(pixels) != info.width * info.height * 4:
-                            del target
-                            del pixels[info.width * info.height * 4:]
+                        used = info.width * info.height * 4
+                        pixels = memoryview(target).cast("B")[:used].toreadonly()
                         with self._lock:
                             if epoch == info.epoch and info.sequence > sequence:
                                 self._dropped += info.sequence - sequence - 1
@@ -182,20 +205,21 @@ class SharedFrameSession(threading.Thread):
                                 self._dropped = 0
                             notify = self._latest is None
                             if not notify:
-                                # This particular buffer has never been handed
-                                # to Qt. Displayed pixels remain immutable.
-                                spare = self._latest.pixels
                                 self._dropped += 1
                             epoch, sequence = info.epoch, info.sequence
-                            self._latest = Frame(info.width, info.height, pixels)
+                            read_ns = time.monotonic_ns()
+                            self._latest = Frame(info.width, info.height, pixels,
+                                                 capture_ns=info.capture_ns, read_ns=read_ns)
                             self._connected = True
                             self._message = "Shared GPU display"
-                            self._last_frame = time.monotonic()
+                            self._last_frame = read_ns / 1e9
                             self._updates += 1
                             self._bytes += len(pixels)
+                        del pixels, target
                         if notify and self.frame_ready is not None:
                             self.frame_ready(self)
                         continue
+                    del target
                 if result == 3:
                     with self._lock:
                         self._connected = False

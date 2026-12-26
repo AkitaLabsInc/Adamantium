@@ -100,6 +100,50 @@ class ConsoleTests(PeerTest):
                          (6, 0, -223) if display else (6, 0, -223, INPUT_ONLY))
         self.assertEqual(struct.unpack(">BBHHHH", exact(sock, 10)), (3, 0, 0, 0, 4, 3))
 
+    def test_batched_input_wake_and_release_time(self):
+        session = ConsoleSession("fixture")
+        self.addCleanup(session._wake_read.close)
+        self.addCleanup(session._wake_write.close)
+        session._connected = session._sent_display = True
+        writes = []
+
+        def send(data):
+            writes.append(data)
+            if len(writes) == 1:
+                # New events arrive while the previous batch is being sent.
+                session.key(98, False)
+                session.pointer(8, 9, 0)
+                session._drain_wake()
+
+        session._send = send
+        for x in range(1000):
+            session.pointer(x, 1, 0, motion=True)
+        session.pointer(4, 5, 1)
+        session.key(98, True)
+        self.assertEqual(session._wake_read.recv(4096), b"\0")
+        session._send_input()
+        self.assertEqual(session.last_key_release_ns, 0)
+        self.assertEqual(session._wake_read.recv(4096), b"\0")
+        start = time.monotonic_ns()
+        session._send_input()
+        sent = session.last_key_release_ns
+        self.assertLessEqual(start, sent)
+        self.assertEqual(writes, [
+            struct.pack(">BBHHBBHHBB2xI", 5, 0, 999, 1, 5, 1, 4, 5, 4, 1, 98),
+            struct.pack(">BB2xIBBHH", 4, 0, 98, 5, 0, 8, 9)])
+        session.pointer(9, 10, 0)
+        session._send_input()
+        self.assertEqual(session.last_key_release_ns, sent)
+
+        def disconnected(data):
+            raise BrokenPipeError()
+
+        session._send = disconnected
+        session.key(99, False)
+        with self.assertRaises(BrokenPipeError):
+            session._send_input()
+        self.assertEqual(session.last_key_release_ns, sent)
+
     def test_updates_and_input_while_idle(self):
         with tempfile.TemporaryDirectory() as temp:
             client, conn = self.start_client(Path(temp) / "console.sock")

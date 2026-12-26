@@ -174,16 +174,26 @@ class Console:
         # complete that input line for an idempotent loader set/show command.
         # Wait for the real prompt first. A dropped character in the
         # middle of a line must not leave a second prompt in the FIFO.
+        # A truncated "show boot_single" can become a bare "show".
+        # Discard the listing even if an unrelated variable contains YES.
+        pager = rb"--more--  <space> page down <enter> line down <q> quit "
+        prompt = rb"(?s)\A.*?OK "
+        pattern = rb"(?s)\A.*?(?:OK |" + pager + rb")" if line.startswith("show ") else prompt
         try:
-            return self.expect(rb"(?s).*?OK ", 10)[0]
+            reply = self.expect(pattern, 10)[0]
         except RuntimeError:
             # Firmware can also drop the CR entirely. Complete only the
             # exact command we just sent, never arbitrary partial input.
             if self.process.poll() is not None or self.buffer not in (
                     line.encode(), line.encode() + b"\x00"):
                 raise
-        self.send("", loader=True)
-        return self.expect(rb"(?s).*?OK ")[0]
+            self.send("", loader=True)
+            reply = self.expect(pattern, 10)[0]
+        if reply.endswith(pager):
+            self.process.stdin.write(b"q")
+            self.expect(prompt, 10)
+            return b""
+        return reply
 
     def command(self, line, timeout=90):
         self.send(f'( {line} ); printf "\\n__STATUS__%s\\n" "$?"')
@@ -197,8 +207,13 @@ class Console:
         self.expect(rb"OK ")
         for line in ("set console=comconsole", "set bsdinstall.multicons_disable=YES",
                      *loader_settings):
-            self.send(line, loader=True)
-            self.loader_prompt(line)
+            for attempt in range(3):
+                self.send(line, loader=True)
+                echo = self.loader_prompt(line)
+                if not line.startswith("set ") or line.encode() in echo:
+                    break
+            else:
+                raise RuntimeError(f"Loader repeatedly lost input for {line!r}")
         if not install:
             # A lost '-' in boot -s can silently boot to a login prompt.
             # Set the loader variable separately and confirm the round trip.

@@ -36,6 +36,50 @@ class SessionHooks(unittest.TestCase):
             for script in ("profile-session", "account.sh"):
                 subprocess.run(["sh", "-n", out / "payload" / script], check=True)
 
+    def test_paired_key_timing_uses_one_complete_set(self):
+        log = "PAIR_KEY_FRAME_US Atlas 3\n"
+        for vm in ("Atlas", "Boreal"):
+            log += f"PAIR_KEY_FRAME_US {vm} 30 10 40 20\nPAIR_WORST_US {vm} 4 40 29 8 2\n"
+        report = desktop_profile.display_latencies(log * 2, 4)
+        self.assertEqual(report["Atlas"]["samples_us"], [30, 10, 40, 20])
+        self.assertEqual(report["Boreal"]["summary_us"],
+                         {"p50": 20, "p95": 40, "p99": 40, "max": 40})
+        self.assertEqual(report["Boreal"]["worst_us"]["reader_to_canvas"], 2)
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            desktop_profile.display_latencies(log, 5)
+        with self.assertRaisesRegex(ValueError, "Inconsistent"):
+            desktop_profile.display_latencies(log.replace("4 40", "3 40"), 4)
+        old = "PAIR_KEY_FRAME_US Atlas 10\nPAIR_KEY_FRAME_US Boreal 15\n"
+        self.assertNotIn("worst_us", desktop_profile.display_latencies(old, 1)["Atlas"])
+
+    def test_dispatch_preserves_unmeasured_samples(self):
+        log = "".join(f"PAIR_KEY_FRAME_US {vm} 30 20 40\n"
+                      f"PAIR_WORST_US {vm} 3 40 29 8 2\n"
+                      f"PAIR_DISPATCH_US {vm} 4/25 -1/18 2/29\n"
+                      for vm in ("Atlas", "Boreal"))
+        report = desktop_profile.display_latencies(log * 2, 3)
+        for data in report.values():
+            self.assertEqual(data["input_to_send"]["samples_us"], [4, None, 2])
+            self.assertEqual(data["send_to_scanout"]["samples_us"], [21, None, 27])
+            self.assertEqual(data["send_to_scanout"]["count"], 2)
+            self.assertEqual(data["send_to_scanout"]["summary_us"]["max"], 27)
+        for invalid in ("", "19/18", "-2/18", "1/21"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                desktop_profile.display_latencies(log.replace("-1/18", invalid), 3)
+
+    def test_optional_pair_affinity(self):
+        for pinned in (False, True):
+            out = self.home / str(pinned)
+            out.mkdir()
+            firmware = out / "firmware"
+            firmware.touch()
+            args = SimpleNamespace(output=out, filesystem="zfs", early_logout=False, display_samples=32,
+                                   display_pair=(None, firmware), display_pin_vcpus=pinned)
+            with patch.object(subprocess, "run"):
+                desktop_profile.make_payload(args, "fixture")
+            self.assertEqual((out / "payload/display-pin-vcpus").exists(), pinned)
+            subprocess.run(["sh", "-n", out / "payload/display_pair.sh"], check=True)
+
     def test_x11_activation(self):
         system = self.home / "xdg"
         private = self.home / "private/xdg"

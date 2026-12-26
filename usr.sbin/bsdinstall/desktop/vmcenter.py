@@ -303,6 +303,7 @@ class ConsoleCanvas(QWidget):
         self.setMinimumSize(320, 200)
         self.image = QImage()
         self.frame_bytes = None
+        self.capture_ns = self.read_ns = 0
         self.session = None
         self.scaled_input = False
         self.pressed = {}
@@ -325,6 +326,7 @@ class ConsoleCanvas(QWidget):
         self.last_input = now
 
     def show_frame(self, frame):
+        self.capture_ns, self.read_ns = frame.capture_ns, frame.read_ns
         if frame.rect:
             if (self.image.width(), self.image.height()) != (frame.width, frame.height):
                 if self.session:
@@ -366,6 +368,7 @@ class ConsoleCanvas(QWidget):
 
     def clear_frame(self):
         self.trace_start = self.trace_accept = 0
+        self.capture_ns = self.read_ns = 0
         self.image = QImage()
         self.frame_bytes = None
         self.update()

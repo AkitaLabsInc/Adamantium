@@ -162,6 +162,7 @@ echo /tmp/linuxbox-myapp.desktop
 test "$2" = Studio || exit 1
 case "$1" in
     flatpaks) echo '{"org.demo.App": "Writer", "org.demo.Draw": "Draw"}' ;;
+    flatpak-check) test "$3" = org.demo.App && echo "Sandbox opened for $3" ;;
     flatpak) test "$3" = org.demo.App && echo linuxbox-studio-writer.desktop ;;
 esac
 """)
@@ -172,12 +173,21 @@ esac
             self.addCleanup(dialog.close)
             dialog.source.setCurrentIndex(1)
             self.assertFalse(dialog.add.isEnabled())
+            self.assertFalse(dialog.check.isEnabled())
             self.assertFalse(dialog.busy)
             dialog.choose.click()
             self.assertTrue(dialog.job.waitForFinished(3000))
             self.assertEqual(dialog.name.text(), "Draw")
             dialog.packages.setCurrentIndex(1)
             self.assertEqual(dialog.name.text(), "Writer")
+            self.assertTrue(dialog.check.isEnabled())
+            dialog.check.click()
+            self.assertFalse(dialog.add.isEnabled())
+            self.assertTrue(dialog.job.waitForFinished(3000))
+            self.assertEqual(dialog.note.text(), "Sandbox opened for org.demo.App")
+            dialog.packages.setCurrentIndex(0)
+            self.assertNotIn("Sandbox opened", dialog.note.text())
+            dialog.packages.setCurrentIndex(1)
             dialog.add.click()
             self.assertTrue(dialog.job.waitForFinished(3000))
             self.assertEqual(dialog.launcher, "studio-writer")

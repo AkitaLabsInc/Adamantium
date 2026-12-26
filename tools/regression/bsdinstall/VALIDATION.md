@@ -10,6 +10,52 @@ See the [R19 results](#r19-private-workstation-preview) and
 
 ## Workstation changes after R19
 
+### Stability checks on December 26
+
+A fresh offline R19 installation preserved the unrelated ZFS pool, GELI
+disk and EFI system partition. Plasma authenticated through SDDM, exposed
+the portals, audio services and VM bus, and logged out. Later tests used
+temporary disk overlays. The R19 ISO and its installed defaults are
+unchanged.
+
+* **Linux processes.** Static 32-bit and 64-bit x86 Linux programs ran
+  under a regular account with matching GENERIC modules. Each ABI passed
+  128 consecutive trials covering ordinary threads, `clone` and `clone3`.
+  Linux Bash also ran. Namespace creation flags failed
+  with `EINVAL` before a child was created. `unshare(CLONE_NEWUSER)`
+  returned `ENOSYS`. The R19 Linux base has no Python interpreter. These
+  ABI tests run independently of the Python diagnostics.
+  The initial thread test logged 256 unsupported `madvise` messages for
+  stack guard probes. With the updated common module, explicit checks of
+  `MADV_GUARD_INSTALL` and `MADV_GUARD_REMOVE` still returned `EINVAL`.
+  The same 256 runs completed without repeated guard messages. Guard
+  advice remains unsupported.
+* **Module compatibility.** A temporary test script selected
+  GENERIC-NODEBUG Linux modules for a GENERIC kernel. A thread join
+  triggered a WITNESS panic in the futex sleep path. The matched build
+  passed the same test. The regression runner now checks the mutex calls
+  of alternate modules before loading them. On R19 this accepted all
+  three matching modules and rejected the mismatched `linux.ko`,
+  `linux64.ko` and `vmm.ko` files. The VMM also loaded with its default
+  VPID setting enabled and unloaded cleanly.
+* **Flatpak.** In a separate Debian 13 VM, the guest user installed a
+  local test runtime and app with Flatpak 1.16.6. Listing, checking
+  `/.flatpak-info` inside a restricted sandbox and exporting the shortcut
+  succeeded. A missing app and the native profile both failed the check.
+  The guest's user namespace probe passed through Python and the libc
+  fallback. After installing `xauth` in the guest, the exported launcher
+  opened an XCB window on a private X11 test display over SSH. The
+  application reported UID 1000 and readable sandbox metadata. The
+  earlier Plasma window checks below used another fixture.
+* **Test infrastructure.** Under host load the outer firmware dropped
+  serial characters, sometimes turning a variable lookup into a paged
+  dump. The runner now checks the setting echo and exits the pager before
+  retrying. The next 32-bit and 64-bit run recovered from a truncated
+  query and completed both probes. This is separate from failures inside
+  the Debian kernel.
+
+### Application integration
+
 The post-R19 tests used disposable copies of a fresh private R19 ZFS
 installation with a 1920 × 1080 Plasma X11 session. The test overlay
 updates desktop files in `/usr/local` and includes the 1.1 window
@@ -60,7 +106,44 @@ That rules out a complete stop at the sample times. It does not identify
 the cause of the null pointer dereference. Earlier failures were in other
 locations. A successful short run does not qualify a new default.
 
+### Debian memory and translation tests
+
+The follow-up used the same 2 GiB, two-vCPU, dual-tablet fixture and
+two disk queues unless noted. Each fresh FreeBSD overlay started a
+reboot and shutdown pair, stopping the run at its first failure.
+
+| Change from R19 | Completed boots | Observation |
+| --- | ---: | --- |
+| Late attempt to disable EPT superpages | 0 | The preloaded VMM retained the original flags. Boot 1 faulted in `kmem_cache_alloc_noprof`. |
+| 4 KiB EPT mappings selected in the loader | 4 | The large-page counter was zero. Boot 5 faulted in `inet_twsk_purge`. |
+| Wired memory with `bhyve -S` | 6 | Boot 7 failed to reach the agent after cloud configuration. Both instruction pointers were unchanged between samples while timer interrupts advanced. |
+| Test VMM with VPID disabled | 10 | Boot 11 faulted in `kmem_cache_alloc_noprof` with PID 1 running systemd. |
+| VPID disabled through the regression command | 3 | Boot 4 reached a kernel assertion in `__slab_free`. The sysctl confirmed that the VPID override was active. |
+| Two vCPUs with one disk queue, stock R19 | 8 | All four pairs passed, including tablet checks. Linux reported a single active queue on every boot. |
+
+Two allocator failures showed a preceding warning at
+`fs/kernfs/dir.c:526` in `kernfs_fop_readdir`. The later
+`__slab_free` failure also showed a trace at the same instruction in
+`kernfs_fop_readdir`. The runner retains the
+first kernel warning even if the eventual oops pushes it out of the
+serial tail. It rejects memory-management and kernfs warnings even
+when the guest reaches shutdown. The shared warning is a lead. It
+does not establish the source of the corruption.
+
+These are nested Intel KVM results. The loader test checks the active
+EPT flags because a late `kenv` change could leave the old settings in
+effect. The new VPID switch is for diagnosis. None of the memory changes
+or the VPID override resolved the failures.
+For another nested trial, use `--vcpus 2 --disk-queues 1`. Together
+with the previous 12 boots, this configuration has completed 20 boots
+across two runs. Keep testing under load and on physical hardware before
+changing production profiles.
+
 ### Two guest windows
+
+The [extended 320-pair comparison](../../../usr.sbin/bsdinstall/desktop/PERFORMANCE.md#tracing-slow-key-responses-on-december-26)
+includes the slowest frame's timing breakdown and a separate run under
+build load.
 
 Each run delivered 64 pairs of keys to two CachyOS guests. The test
 required the matching pixels in each Qt window, isolated input, a resize,

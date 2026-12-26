@@ -20,13 +20,29 @@ remain open until someone runs them on the target system.
 - [x] Compare nested Debian startup with one vCPU, one block queue
   and the standard configuration. Log actual Linux queue counts and
   preserve early failures and two vCPU samples for diagnosis.
+- [x] Compare wired RAM and 4 KiB EPT mappings with two CPUs and two
+  disk queues. Check the active settings in the disposable host.
+- [x] Capture the kernel warning before the Debian allocator failure.
+  Test VPID disabled and repeat four pairs with one active block queue.
+- [x] Track the slowest matching key response from input through bhyve
+  publication, the shared display reader and Qt. Reuse frame storage
+  after the last consumer releases it.
+- [x] Reject unsupported Linux namespace requests before creating a
+  process. Test both x86 ABIs, ordinary threads and child processes.
+- [x] Check the selected Flatpak sandbox on demand from Quick Launch
+  and the command line using an unprivileged Linux VM account.
+- [ ] Keep native Flatpak gated on actual Linux namespace, mount and
+  sandbox support. Verify confinement and portal access before enabling
+  native launches.
 - [ ] Qualify third-party apps with dynamic dependencies, GPU acceleration,
   portals, file opening and audio on X11 and Wayland. Compare time to a
   usable window on matched physical systems. The current
   [measurements](PERFORMANCE.md#linux-application-startup) use a short
   command-line probe.
-- [ ] Resolve the intermittent Debian failures. Reproduce on bare metal
-  and separate the early udev timeout from the guest kernel faults.
+- [ ] Resolve the intermittent Debian failures. Compare the
+  [repeated kernfs warning](../../../tools/regression/bsdinstall/VALIDATION.md#debian-memory-and-translation-tests)
+  and subsequent allocator faults on bare metal. Track early udev
+  timeouts and stalls after cloud configuration separately.
   Keep the original defaults until a change survives longer tests.
 
 ## R19 quick feature list

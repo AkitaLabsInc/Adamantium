@@ -217,6 +217,9 @@ SYSCTL_INT(_hw_vmm_vmx, OID_AUTO, posted_interrupt_vector, CTLFLAG_RD,
     &pirvec, 0, "APICv posted interrupt vector");
 
 static struct unrhdr *vpid_unr;
+static int vmx_use_vpid;
+SYSCTL_INT(_hw_vmm_vmx, OID_AUTO, use_vpid, CTLFLAG_RDTUN | CTLFLAG_NOFETCH,
+    &vmx_use_vpid, 0, "Use virtual processor identifiers when available");
 static u_int vpid_alloc_failed;
 SYSCTL_UINT(_hw_vmm_vmx, OID_AUTO, vpid_alloc_failed, CTLFLAG_RD,
 	    &vpid_alloc_failed, 0, NULL);
@@ -730,11 +733,17 @@ vmx_modinit(int ipinum)
 		return (error);
 	}
 
-	/* Check support for VPID */
+	/*
+	 * Let a nested host compare tagged guest translations with a flush
+	 * on VM entry and exit.  Keep INVVPID available for VMX teardown.
+	 */
+	vmx_use_vpid = 1;
+	TUNABLE_INT_FETCH("hw.vmm.vmx.use_vpid", &vmx_use_vpid);
 	error = vmx_set_ctlreg(MSR_VMX_PROCBASED_CTLS2, MSR_VMX_PROCBASED_CTLS2,
 			       PROCBASED2_ENABLE_VPID, 0, &tmp);
-	if (error == 0)
+	if (error == 0 && vmx_use_vpid != 0)
 		procbased_ctls2 |= PROCBASED2_ENABLE_VPID;
+	vmx_use_vpid = (procbased_ctls2 & PROCBASED2_ENABLE_VPID) != 0;
 
 	/* Check support for pin-based VM-execution controls */
 	error = vmx_set_ctlreg(MSR_VMX_PINBASED_CTLS,

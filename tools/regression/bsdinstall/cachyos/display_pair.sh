@@ -44,7 +44,11 @@ start_guest()
     ifconfig "$tap" inet "192.0.$subnet.1/24" up
     (
         rc=0
-        bhyve -c 2 -m 2048M -AHP -s 0,hostbridge -s 1,lpc \
+        set --
+        if [ -f /mnt/display-pin-vcpus ]; then
+            set -- -p "0:$((disk * 2))" -p "1:$((disk * 2 + 1))"
+        fi
+        bhyve -c 2 -m 2048M -AHP "$@" -s 0,hostbridge -s 1,lpc \
             -s 2,virtio-blk,/dev/vtbd"$disk",modern=true,num_queues=2 \
             -s 3,virtio-gpu,size=32M,width=1280,height=720,resource_memory=64M,viewer=true"$damage" \
             -s 4,xhci,tablet \
@@ -96,7 +100,7 @@ stop)
             if grep -aq '^CACHY_COMPLETE' serial.log; then break; fi
             sleep 1
         done
-        grep -a '^CACHY_' serial.log
+        grep -a '^CACHY_' serial.log | sed "s/^CACHY_PAINT_US /PAIR_PAINT_US $guest /"
         grep -aq '^CACHY_COMPLETE' serial.log
         /usr/local/libexec/freebsd-desktop/vmagent.py "$guest" shutdown
     done

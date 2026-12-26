@@ -449,6 +449,9 @@ class AddLinuxApp(QDialog):
         self.progress.setVisible(False)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
         buttons.rejected.connect(self.reject)
+        self.check = buttons.addButton("Check Sandbox", QDialogButtonBox.ButtonRole.ActionRole)
+        self.check.setToolTip("Open a restricted Flatpak sandbox in the VM without starting the app.")
+        self.check.clicked.connect(self.check_sandbox)
         self.add = buttons.addButton("Add App", QDialogButtonBox.ButtonRole.AcceptRole)
         self.add.setProperty("primary", True)
         self.add.setDefault(True)
@@ -486,6 +489,7 @@ class AddLinuxApp(QDialog):
         guest = bool(self.source.currentData())
         self.path.setVisible(not guest)
         self.packages.setVisible(guest)
+        self.check.setVisible(guest)
         self.packages.clear()
         self.packages.setPlaceholderText("List installed apps first")
         self.path.clear()
@@ -503,9 +507,16 @@ class AddLinuxApp(QDialog):
     def refresh(self):
         selected = self.packages.currentData() if self.source.currentData() else self.path.text()
         self.add.setEnabled(bool(selected and self.name.text().strip()) and not self.busy)
+        self.check.setEnabled(bool(self.source.currentData() and selected) and not self.busy)
+
+    def check_sandbox(self):
+        self.start(["flatpak-check", self.source.currentData(), self.packages.currentData()],
+                   "Opening a restricted sandbox in the Linux VM…")
 
     def select_package(self):
         self.name.setText(self.packages.currentData(Qt.ItemDataRole.UserRole + 1) or "")
+        if self.packages.currentData():
+            self.note.setText("You can check the sandbox in the VM before adding this app.")
         self.refresh()
 
     def browse(self):
@@ -603,6 +614,9 @@ class AddLinuxApp(QDialog):
             return
         if not output:
             self.note.setText("No response from LinuxBox. Try again.")
+            return
+        if self.command[0] == "flatpak-check":
+            self.note.setText(output[-1])
             return
         if self.command[0] != "flatpaks":
             self.launcher = Path(output[-1]).stem.removeprefix("linuxbox-")

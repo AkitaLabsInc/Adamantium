@@ -4,6 +4,7 @@
 
 import argparse
 from contextlib import contextmanager
+import json
 from pathlib import Path
 import re
 import secrets
@@ -217,8 +218,12 @@ echo NVIDIA_PACKAGE_VERIFIED
     (stage / "profile-session").write_text(SESSION_PROBE)
     (stage / "account.sh").chmod(0o600)
     if getattr(args, "display_pair", None):
+        (stage / "display-samples").write_text(f"{args.display_samples}\n")
+        (stage / "display-samples").chmod(0o444)
         if getattr(args, "display_damage", False):
             (stage / "display-damage").touch()
+        if getattr(args, "display_pin_vcpus", False):
+            (stage / "display-pin-vcpus").touch()
         shutil.copyfile(args.display_pair[1], stage / "BHYVE_UEFI.fd")
         for name in ("display_pair.py", "display_pair.sh"):
             shutil.copyfile(Path(__file__).with_name("cachyos") / name, stage / name)
@@ -565,6 +570,58 @@ def check_login(args, disk, password):
           flush=True)
 
 
+def latency_summary(values):
+    ordered = sorted(values)
+    summary = {f"p{p}": ordered[(len(values) * p + 99) // 100 - 1] for p in (50, 95, 99)}
+    return {**summary, "max": ordered[-1]}
+
+
+def display_latencies(log, samples):
+    """Read each complete batch once, including when the shell reprints it."""
+    report = {}
+    for vm in ("Atlas", "Boreal"):
+        rows = re.findall(rf"^PAIR_KEY_FRAME_US {vm} ([0-9 ]+)$", log, re.M)
+        values = next((row for row in map(str.split, rows) if len(row) == samples), None)
+        if values is None:
+            raise ValueError(f"Incomplete key measurements for {vm}, expected {samples}")
+        times = list(map(int, values))
+        summary = latency_summary(times)
+        report[vm] = {"samples_us": times, "summary_us": summary}
+        worst = re.search(rf"^PAIR_WORST_US {vm} (\d+) (\d+) (\d+) (\d+) (\d+)$", log, re.M)
+        if worst:
+            count, total, before, copy, qt = map(int, worst.groups())
+            if count != samples or total != summary["max"] or not 0 <= total - before - copy - qt <= 2:
+                raise ValueError(f"Inconsistent timing breakdown for {vm}")
+            report[vm]["worst_us"] = {"input_to_scanout": before, "scanout_to_reader": copy,
+                                      "reader_to_canvas": qt}
+        # Compare guest-local durations by key index. Host and guest
+        # timestamps are in different clock domains.
+        rows = re.findall(rf"^PAIR_PAINT_US {vm} (.*)$", log, re.M)
+        if rows:
+            paints = next((r.split() for r in rows if len(r.split()) == samples), None)
+            if not paints or not all(value.isdecimal() for value in paints):
+                raise ValueError(f"Incomplete paint measurements for {vm}")
+            paint = list(map(int, paints))
+            report[vm]["guest_paint"] = {"samples_us": paint, "summary_us": latency_summary(paint)}
+        rows = re.findall(rf"^PAIR_DISPATCH_US {vm} (.*)$", log, re.M)
+        if rows:
+            pairs = next((r.split() for r in rows if len(r.split()) == samples), None)
+            if not pairs or not worst:
+                raise ValueError(f"Incomplete dispatch measurements for {vm}")
+            sent, after = [], []
+            for item, elapsed in zip(pairs, times):
+                send, capture = map(int, item.split("/"))
+                if not -1 <= send <= capture <= elapsed or capture < 0:
+                    raise ValueError(f"Inconsistent dispatch measurements for {vm}")
+                sent.append(send if send >= 0 else None)
+                after.append(capture - send if send >= 0 else None)
+            for name, series in (("input_to_send", sent), ("send_to_scanout", after)):
+                measured = [value for value in series if value is not None]
+                report[vm][name] = {"samples_us": series, "count": len(measured),
+                                    "summary_us": latency_summary(measured) if measured else None}
+    return report
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("iso", type=Path)
@@ -584,6 +641,10 @@ def main():
                         help="boot two isolated copies of the CachyOS test guest in Plasma")
     parser.add_argument("--display-damage", action="store_true",
                         help="exercise 2D damage tracking on Atlas during --display-pair")
+    parser.add_argument("--display-pin-vcpus", action="store_true",
+                        help="pin Atlas to CPUs 2-3 and Boreal to CPUs 4-5 in the test host")
+    parser.add_argument("--display-samples", type=int, metavar="N",
+                        help="measure 1 to 1024 paired key responses per VM (default 64)")
     parser.add_argument("--display-launcher", action="store_true",
                         help="test Quick Launch and pin shortcuts in the disposable Plasma account")
     parser.add_argument("--early-logout", action="store_true",
@@ -594,8 +655,13 @@ def main():
     args = parser.parse_args()
     if args.private_nvidia and args.installed_disk:
         parser.error("--private-nvidia needs a fresh installation")
-    if (args.display_damage or args.display_launcher) and not args.display_pair:
-        parser.error("--display-damage and --display-launcher require --display-pair")
+    if (args.display_damage or args.display_launcher or args.display_pin_vcpus or
+            args.display_samples is not None) and not args.display_pair:
+        parser.error("display options require --display-pair")
+    if args.display_samples is None:
+        args.display_samples = 64
+    elif not 1 <= args.display_samples <= 1024:
+        parser.error("--display-samples must be between 1 and 1024")
     if args.display_pair and (args.login_cycles != 1 or "," in str(args.display_pair[0].absolute())):
         parser.error("use one login cycle and a comma-free disk path with --display-pair")
     if args.login_cycles < 1:
@@ -627,6 +693,12 @@ def main():
                 check_other_disks(c)
         print("Full desktop profile was installed", flush=True)
     check_login(args, disk, password)
+    if args.display_pair:
+        log = (args.output / "installed.log").read_text(errors="replace")
+        report = display_latencies(log, args.display_samples)
+        (args.output / "display-latency.json").write_text(json.dumps(report, indent=2) + "\n")
+        for vm, data in report.items():
+            print(vm, "key to canvas (µs)", data["summary_us"])
 
 
 if __name__ == "__main__":

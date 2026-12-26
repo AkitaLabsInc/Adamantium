@@ -443,11 +443,24 @@ retains a separate `cycle-NN/serial.log` for each pair. It stops on the first
 failure. The log includes context from the first observed Linux fault,
 panic, emergency initramfs prompt or out-of-memory kill. The guest disks
 are temporary, so retain the serial logs for comparison.
+The first Linux kernel warning is printed separately on failure. A
+warning in `fs/kernfs/` or `mm/` fails the run even after a clean exit.
 
 Add `--pin-vcpus` to bind the two guest vCPUs to FreeBSD CPUs 2 and 3.
 This leaves two virtual CPUs for other FreeBSD work. The outer KVM threads
 can still migrate on the physical workstation. Keep all other settings
 identical when comparing runs.
+
+For a memory comparison, `--wired` keeps the bhyve guest's RAM resident.
+On Intel, `--ept-4k` disables EPT superpages before the disposable host
+loads VMM. Verify the page-size counters with `--performance`. For a
+separate run, `--no-vpid` asks the inner hypervisor to flush translations
+across VM transitions. Keep VPID and INVVPID exposed by the outer CPU.
+Both Intel tests verify the active settings. These options apply only to
+the test VM. Use `--vmm /path/to/vmm.ko` for a module built against the
+same kernel sources and configuration as the disposable installation.
+The test checks the module's mutex calls before replacing the preloaded
+copy. A matching lock profile alone cannot prove binary compatibility.
 
 The USB checks run on both cloud-init guests and the CachyOS desktop.
 
@@ -578,6 +591,19 @@ guest agents, destroys both VM contexts and returns Plasma to SDDM.
 `installed.log` records `ISOLATED_INPUT` at both resolutions, 64 ordered
 `PAIR_KEY_FRAME_US` samples per guest, `DISPLAY_PAIR_PASSED` and
 `DISPLAY_PAIR_STOPPED`. The desktop and guest probes both need to pass.
+Use `--display-samples 320` for the extended test. The range is 1 to 1024
+responses per guest. Each key waits for both windows to display the
+expected color before the next key. The guest color counter wraps every
+256 responses. A final press after closing Atlas checks the next color.
+
+On viewers with local scanout timestamps, `PAIR_WORST_US` gives the VM,
+count of valid timing records and the slowest matched response in
+microseconds. The last three numbers split that response into time up
+to bhyve starting the scanout copy, time until the reader has the pixels
+and time until Qt observes the matching image. Check the count before
+comparing components. The log repeats as the runner checks each stage.
+Count the first complete set once. The runner saves that batch, nearest-rank
+percentiles and the timing breakdown when available in `display-latency.json`.
 Review the [measurement limits](../../../usr.sbin/bsdinstall/desktop/PERFORMANCE.md#two-tiled-displays)
 before comparing results across machines.
 
@@ -715,6 +741,24 @@ Append `--memfd-probe ./memfd-amd64 --memfd-probe ./memfd-i386` to
 kernel, add `--linux64 /path/to/linux64.ko`. Reads before and after sealing,
 offset preservation, EOF, unknown flags, rejected writes and error returns
 for directories, pipes and closed descriptors must all match.
+
+The namespace checks expect FreeBSD's Linux ABI. Build these binaries
+on Linux and run them as the test user inside the disposable host or jail.
+
+```sh
+cc -static -pthread -O2 -Wall -Wextra -Werror linux_namespaces.c -o ns-amd64
+cc -m32 -static -pthread -O2 -Wall -Wextra -Werror linux_namespaces.c -o ns-i386
+```
+
+Add `--abi-probe ./ns-amd64 --abi-probe ./ns-i386` to the jail test.
+`--memfd-probe` remains an alias. For replacement modules, supply
+`--linux-common /path/to/linux_common.ko --linux64 /path/to/linux64.ko`
+and `--linux32 /path/to/linux.ko` from the same kernel build. The
+common module contains the memory advice handlers. With current Linux
+headers the probe checks that unsupported guard page advice returns
+`EINVAL`. The test requires normal threads and child processes
+to work, unsupported namespace flags to fail and `unshare(CLONE_NEWUSER)`
+to report `ENOSYS`. Never mix GENERIC and GENERIC-NODEBUG modules.
 
 An optional `--apps /private/lab` takes trusted local copies of
 `code-tunnel`, `nvidia-smi` and `msedge/`. The signed Debian mirror must

@@ -474,10 +474,35 @@ def flatpak_profile(name):
     return profile
 
 
+def flatpak_probe(profile, query):
+    cmd = command(profile, ["flatpak", *query])
+    cmd[1:1] = [*SSH_PROBE_OPTIONS, "-o", "BatchMode=yes", "-o", "ConnectTimeout=8"]
+    try:
+        result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                text=True, timeout=30, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        raise ValueError("The Linux VM took too long. Check the VM and try again.") from None
+    if result.returncode == 255:
+        raise ValueError("Check the VM’s SSH host key and sign in with your SSH key first.")
+    return result
+
+
+def check_flatpak(name, app_id):
+    identity = apps.flatpak_id(app_id)
+    profile = flatpak_profile(name)
+    # Use the selected runtime's test utility without the application entry
+    # point, desktop forwarding or the app's usual extra permissions.
+    result = flatpak_probe(profile, ["run", "--sandbox", "--command=/usr/bin/test",
+                                     identity, "-r", "/.flatpak-info"])
+    if result.returncode:
+        raise ValueError("Could not verify the sandbox. Check that the app and its runtime "
+                         "are installed, the runtime has /usr/bin/test and the VM allows "
+                         "Bubblewrap to create namespaces.")
+    print(f"Sandbox opened for {identity} in {name}.")
+
+
 def installed_flatpaks(profile):
-    query = ["flatpak", "list", "--app", "--columns=application,name"]
-    result = subprocess.run(command(profile, query), stdout=subprocess.PIPE,
-                            text=True, timeout=30, stdin=subprocess.DEVNULL)
+    result = flatpak_probe(profile, ["list", "--app", "--columns=application,name"])
     if result.returncode:
         raise ValueError("Could not list Flatpaks. Check guest SSH access and install Flatpak in the VM.")
     return apps.flatpak_rows(result.stdout)
@@ -580,6 +605,9 @@ def main():
     flatpaks = commands.add_parser("flatpaks", help="list Flatpaks installed in a Linux VM")
     flatpaks.add_argument("profile")
     flatpaks.add_argument("--json", action="store_true")
+    check = commands.add_parser("flatpak-check", help="test a Flatpak sandbox in a Linux VM")
+    check.add_argument("profile")
+    check.add_argument("app_id")
     flatpak = commands.add_parser("flatpak", help="add a Linux VM Flatpak to Quick Launch")
     flatpak.add_argument("profile")
     flatpak.add_argument("app_id")
@@ -631,6 +659,8 @@ def main():
             # QProcess.terminate() must unwind an interrupted temporary copy.
             signal.signal(signal.SIGTERM, signal.default_int_handler)
         add_application(args)
+    elif args.action == "flatpak-check":
+        check_flatpak(args.profile, args.app_id)
     elif args.action == "flatpaks":
         installed = installed_flatpaks(flatpak_profile(args.profile))
         print(json.dumps(installed) if args.json else

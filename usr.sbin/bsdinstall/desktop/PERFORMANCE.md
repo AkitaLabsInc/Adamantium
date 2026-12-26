@@ -427,6 +427,53 @@ outside the measurement. The test also checks a final response from the
 remaining guest after its neighbor closes. Both shut down via their agents.
 See the [repeat procedure](../../../tools/regression/bsdinstall/README.md#two-tiled-displays).
 
+#### Tracing slow key responses on December 26
+
+The extended test ran two CachyOS guests on a disposable R19 Plasma
+desktop at 1920 × 1080. The guests used separate 1280 × 720 scanouts.
+Each sample began just before sending both key presses. It ended for
+each guest when three points in its Qt image matched the color counter
+for that key release. Each row contains 320 responses in milliseconds.
+The outer QEMU process could run on CPUs 0–7. A separate Debian boot
+test was running and the background load varied between runs.
+
+| Viewer and FreeBSD kernel | Guest | p50 | p95 | p99 | Maximum |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Previous reader, GENERIC | Atlas | 33.41 | 51.67 | 98.60 | 135.89 |
+| Previous reader, GENERIC | Boreal | 29.43 | 50.91 | 108.64 | 204.40 |
+| Reused buffers, GENERIC | Atlas | 29.87 | 52.43 | 149.09 | 178.66 |
+| Reused buffers, GENERIC | Boreal | 33.08 | 52.44 | 115.70 | 163.52 |
+| Reused buffers, GENERIC-NODEBUG | Atlas | 32.97 | 50.73 | 142.81 | 205.46 |
+| Reused buffers, GENERIC-NODEBUG | Boreal | 32.72 | 46.22 | 82.02 | 122.94 |
+| Reused buffers, GENERIC, omitted bhyve `-P` | Atlas | 27.00 | 45.27 | 160.31 | 205.60 |
+| Reused buffers, GENERIC, omitted bhyve `-P` | Boreal | 32.68 | 45.38 | 96.66 | 195.58 |
+
+With GENERIC and reuse, the slowest Atlas response spent 176.075 ms
+before bhyve began copying the scanout, 1.412 ms until the viewer had
+read it and 1.175 ms until the matching Qt image was observed. The
+corresponding Boreal intervals were 162.089, 0.550 and 0.882 ms. All
+320 responses in each window had ordered timestamps. The first interval
+includes input dispatch, both schedulers, guest rendering and the virtual
+GPU. It cannot isolate any of them. The test excludes physical presentation.
+
+The largest observed response across both guests decreased in one
+comparison while Atlas p99 increased. Neither removing kernel checks nor
+allowing the guest to handle PAUSE eliminated spikes. Both experiments
+used private overlays. A separate 128-pair run during compilation and concurrent
+boot tests reached **379.34 ms** on Atlas and 274.51 ms on Boreal.
+The earlier [230.45 ms result](../../../tools/regression/bsdinstall/VALIDATION.md#two-guest-windows)
+remains relevant. No upper bound on latency has been established.
+
+The local copy test on Linux alternated the two readers, copied a complete
+image and retained one Qt image until its replacement. Each 720p run
+needed two backing allocations with reuse and 520 with the previous
+reader, including eight warmups. Median copy and image construction
+times were 188–192 µs with reuse and 410–458 µs previously. At 1080p
+the counts were 2 versus 264, and at 4K they were 2 versus 136.
+The pool holds up to two idle buffers per display and allocates on
+demand when consumers keep older images. The reduction in allocation
+work has a much smaller scale than the observed end-to-end spikes.
+
 ### Linux application startup
 
 For a cached AppImage selected in an open Quick Launch window, the picker

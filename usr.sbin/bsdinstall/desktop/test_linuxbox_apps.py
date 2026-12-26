@@ -3,6 +3,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 import argparse
+import errno
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ from xml.etree import ElementTree
 
 import linuxbox as box
 import linuxbox_apps as apps
+import linuxbox_diagnostics as diagnostics
 from vmworkspace import WorkspaceStore, applications, flatpak_profiles
 
 
@@ -151,6 +153,67 @@ class LinuxAppTests(unittest.TestCase):
         with patch("subprocess.run", side_effect=escape), self.assertRaisesRegex(ValueError, "AppRun"):
             apps.prepare_image(box.DATA, digest)
         self.assertFalse(target.exists())
+
+    def test_namespace_diagnostic_without_python_unshare(self):
+        with patch.object(os, "unshare", None, create=True), \
+                patch.object(diagnostics.c, "CDLL") as library:
+            library.return_value.unshare.return_value = 0
+            self.assertTrue(diagnostics.user_namespace())
+            library.return_value.unshare.return_value = -1
+            with patch.object(diagnostics.c, "get_errno", return_value=errno.EPERM):
+                with self.assertRaises(PermissionError):
+                    diagnostics.user_namespace()
+
+    def test_sandbox_probe_requires_distinct_namespaces_and_pid_one(self):
+        # Simulate an ABI accepting flags but leaving one namespace unchanged.
+        for unchanged in (None, "user", "mnt", "ipc", "uts", "net", "pid", "pid-number"):
+            with self.subTest(unchanged=unchanged):
+                unshared = False
+
+                def unshare(flags):
+                    nonlocal unshared
+                    unshared = flags == 0x7c020000
+
+                def identity(name):
+                    return 1 if not unshared or name == unchanged else 2
+
+                with patch.object(diagnostics, "_unshare", unshare), \
+                        patch.object(diagnostics, "_namespace_id", identity), \
+                        patch.object(diagnostics, "_child_check", lambda check: check()), \
+                        patch.object(os, "getpid", return_value=2 if unchanged == "pid-number" else 1):
+                    self.assertEqual(diagnostics.sandbox_namespaces(), unchanged is None)
+
+    def test_sandbox_probe_propagates_unshare_denial(self):
+        with patch.object(diagnostics, "_namespace_id", return_value=(1, 2)), \
+                patch.object(diagnostics, "_unshare", side_effect=PermissionError(errno.EPERM, "denied")):
+            with self.assertRaises(PermissionError):
+                diagnostics.sandbox_namespaces()
+
+    def test_check_flatpak_is_explicit_restricted_and_noninteractive(self):
+        box.save_profile("Jail", dict(self.profile, backend="jail"))
+        with patch("subprocess.run") as run:
+            for name, app in [("native", "org.demo.App"), ("Jail", "org.demo.App"),
+                              ("Studio", "--command=other")]:
+                with self.assertRaises(ValueError):
+                    self.cli("flatpak-check", name, "--", app)
+            run.assert_not_called()
+            run.return_value = subprocess.CompletedProcess([], 0)
+            self.cli("flatpak-check", "Studio", "org.demo.App")
+            cmd = run.call_args.args[0]
+            self.assertEqual(cmd[-1], "flatpak run --sandbox --command=/usr/bin/test "
+                                      "org.demo.App -r /.flatpak-info")
+            for item in ("-x", "ForwardAgent=no", "ControlPath=none", "BatchMode=yes",
+                         "ClearAllForwardings=yes", "tester@work"):
+                self.assertIn(item, cmd)
+            self.assertEqual(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
+            self.assertFalse(list(applications()))
+            for status, reason in [(1, "sandbox"), (255, "SSH")]:
+                run.return_value = subprocess.CompletedProcess([], status)
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.cli("flatpak-check", "Studio", "org.demo.App")
+            run.side_effect = subprocess.TimeoutExpired(cmd, 30)
+            with self.assertRaisesRegex(ValueError, "too long"):
+                self.cli("flatpak-check", "Studio", "org.demo.App")
 
     def test_flatpak_profile_discovery_validation_and_launch(self):
         box.save_profile("NoDisplay", dict(self.profile, display="none"))

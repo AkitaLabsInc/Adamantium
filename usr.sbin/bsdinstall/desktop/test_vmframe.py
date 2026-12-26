@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Exercise the same shared-frame C protocol and viewer worker on a local map."""
 
+import ctypes
+import gc
 from pathlib import Path
 import shutil
 import stat
@@ -11,10 +13,29 @@ import time
 import unittest
 from unittest.mock import patch
 
-from sharedframe import SharedFrameSession, shared_endpoint
+from sharedframe import PixelBuffers, SharedFrameSession, shared_endpoint
 
 
 class EndpointTests(unittest.TestCase):
+    def test_buffer_reuse_waits_for_last_slice(self):
+        pool = PixelBuffers()
+        data = pool.acquire(64)
+        address = ctypes.addressof(data)
+        view = memoryview(data).cast("B")[4:8]
+        del data
+        gc.collect()
+        other = pool.acquire(64)
+        self.assertNotEqual(ctypes.addressof(other), address)
+        del view
+        gc.collect()
+        recycled = pool.acquire(64)
+        self.assertEqual(ctypes.addressof(recycled), address)
+        more = pool.acquire(64)
+        del other, recycled, more
+        gc.collect()
+        self.assertEqual(len(pool.free), 2)
+        self.assertEqual(len(pool.acquire(32)), 32)
+
     def test_display_requires_trusted_device(self):
         with patch.object(Path, "lstat") as lstat:
             info = lstat.return_value
@@ -88,6 +109,9 @@ class FrameTests(unittest.TestCase):
         if frame.pixels != latest:
             frame = self.frame()
         self.assertEqual(frame.pixels, latest)
+        self.assertGreater(frame.capture_ns, 0)
+        self.assertLessEqual(frame.capture_ns, frame.read_ns)
+        self.assertLessEqual(frame.read_ns, time.monotonic_ns())
         self.publish(8, 4, b"\x11\x22\x33\xff" * 32)
         frame = self.frame()
         self.assertEqual((frame.width, frame.height), (8, 4))
@@ -108,6 +132,15 @@ class FrameTests(unittest.TestCase):
         self.publish(4, 4, b"\x33" * 64)
         self.assertIs(wakes.get(timeout=3), self.session)
         self.assertEqual(self.frame().pixels, b"\x33" * 64)
+
+    def test_published_pixels_remain_stable(self):
+        self.publish(4, 4, b"\x10" * 64)
+        retained = self.frame().pixels[:12]
+        self.assertTrue(retained.readonly)
+        for value in range(1, 7):
+            self.publish(4, 4, bytes([value]) * 64)
+            self.assertEqual(self.frame().pixels, bytes([value]) * 64)
+        self.assertEqual(retained, b"\x10" * 12)
 
     def test_invalid_dimensions(self):
         # The malformed guest cannot cause an oversized host allocation.

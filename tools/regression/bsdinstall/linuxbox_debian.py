@@ -13,9 +13,21 @@ test -f /root/workstation-iso-test
 test ! -e /etc/jail.conf.d/debprobe.conf
 export PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin
 ifconfig lo0 inet 127.0.0.1 up
-if [ -f /mnt/linux64.ko ]; then
+for module in linux_common.ko linux64.ko linux.ko; do
+    if [ -f "/mnt/$module" ]; then
+        sh /mnt/check-module.sh "/boot/kernel/$module" "/mnt/$module"
+    fi
+done
+if [ -f /mnt/linux_common.ko ]; then
+    kldload /mnt/linux_common.ko
+elif [ -f /mnt/linux64.ko ] || [ -f /mnt/linux.ko ]; then
     kldload -n linux_common
+fi
+if [ -f /mnt/linux64.ko ]; then
     kldload /mnt/linux64.ko
+fi
+if [ -f /mnt/linux.ko ]; then
+    kldload /mnt/linux.ko
 fi
 if [ -f /mnt/pkg000.pkg ]; then pkg add -q /mnt/pkg*.pkg; fi
 command -v debootstrap >/dev/null && command -v python3 >/dev/null ||
@@ -48,13 +60,13 @@ grep -E '^192\.0\.2\.2 .*GET /pool/.*/hello_[^ ]+\.deb HTTP/.* 200 ' /tmp/http.l
 jail -f "$conf" -r debprobe
 jail -f "$conf" -c debprobe
 jexec debprobe /usr/bin/su -s /bin/sh -c 'test "$(id -u)" = 1200 && /usr/bin/hello' appuser
-for binary in /mnt/memfd-*; do
+for binary in /mnt/abi-probe-*; do
     if [ ! -f "$binary" ]; then break; fi
     kldload -n linux
     mkdir -p /var/db/linuxbox/jails/debprobe/opt
     echo "Running ${binary##*/} as appuser"
-    install -m 0555 "$binary" /var/db/linuxbox/jails/debprobe/opt/memfd
-    jexec debprobe /usr/bin/su -s /bin/sh -c /opt/memfd appuser
+    install -m 0555 "$binary" /var/db/linuxbox/jails/debprobe/opt/abi-probe
+    jexec debprobe /usr/bin/su -s /bin/sh -c /opt/abi-probe appuser
 done
 if [ -d /mnt/apps ]; then
     # Use only user-supplied, redistributable-to-this-VM application files.
@@ -101,15 +113,22 @@ def main():
                         help="supply debootstrap and python3 packages for a minimal host")
     parser.add_argument("--apps", type=Path,
                         help="private lab folder with code-tunnel, nvidia-smi and msedge/")
+    parser.add_argument("--linux-common", type=Path, help="matching test linux_common.ko")
     parser.add_argument("--linux64", type=Path, help="matching test linux64.ko for the disposable host")
-    parser.add_argument("--memfd-probe", type=Path, action="append", default=[],
-                        help="static Linux linux_memfd test executable, repeat for both ABIs")
+    parser.add_argument("--linux32", type=Path, help="matching test linux.ko for the disposable host")
+    parser.add_argument("--abi-probe", "--memfd-probe", type=Path, action="append", default=[],
+                        help="static Linux test executable, repeat for both ABIs")
     args = parser.parse_args()
     _, payload = nested_guest.prepare(parser, args, HOST)
+    shutil.copyfile(Path(__file__).with_name("check-module.sh"), payload / "check-module.sh")
+    if args.linux_common:
+        shutil.copyfile(args.linux_common, payload / "linux_common.ko")
     if args.linux64:
         shutil.copyfile(args.linux64, payload / "linux64.ko")
-    for index, src in enumerate(args.memfd_probe):
-        shutil.copyfile(src, payload / f"memfd-{index}")
+    if args.linux32:
+        shutil.copyfile(args.linux32, payload / "linux.ko")
+    for index, src in enumerate(args.abi_probe):
+        shutil.copyfile(src, payload / f"abi-probe-{index}")
     for index, src in enumerate(args.pkg):
         shutil.copyfile(src, payload / f"pkg{index:03}.pkg")
     for tool in ("linuxbox-net.sh", "linuxbox-create.sh"):

@@ -106,7 +106,7 @@ def _boot(args, out, iso):
                            stderr=subprocess.STDOUT, bufsize=0) as process):
         try:
             console = Console(process, selector, log)
-            console.boot(False)
+            console.boot(False, getattr(args, "loader_settings", ()))
             console.command("mount -uw / && mount -t cd9660 /dev/cd0 /mnt && sh /mnt/test.sh", 900)
             if hasattr(args, "after_setup"):
                 args.after_setup(console)

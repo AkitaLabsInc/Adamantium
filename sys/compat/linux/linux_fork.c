@@ -388,6 +388,9 @@ linux_clone(struct thread *td, struct linux_clone_args *args)
 		.tls = args->tls,
 	};
 
+	/* Never create a child with less isolation than the caller requested. */
+	if ((ca.flags & LINUX_CLONE_NAMESPACES) != 0)
+		return (EINVAL);
 	if (args->flags & LINUX_CLONE_THREAD)
 		return (linux_clone_thread(td, &ca));
 	else
@@ -403,7 +406,9 @@ linux_clone3_args_valid(struct l_user_clone_args *uca)
 	if ((uca->flags & ~(LINUX_CLONE_LEGACY_FLAGS |
 	    LINUX_CLONE_CLEAR_SIGHAND | LINUX_CLONE_INTO_CGROUP)) != 0)
 		return (EINVAL);
-	if ((uca->flags & (LINUX_CLONE_DETACHED | LINUX_CSIGNAL)) != 0)
+	/* LINUX_CSIGNAL also rejects the unsupported CLONE_NEWTIME bit. */
+	if ((uca->flags & (LINUX_CLONE_DETACHED | LINUX_CSIGNAL |
+	    LINUX_CLONE_NAMESPACES)) != 0)
 		return (EINVAL);
 
 	if ((uca->flags & (LINUX_CLONE_SIGHAND | LINUX_CLONE_CLEAR_SIGHAND)) ==
@@ -431,10 +436,6 @@ linux_clone3_args_valid(struct l_user_clone_args *uca)
 		return (EINVAL);
 
 	/* Verify that no unsupported flags are passed along. */
-	if ((uca->flags & LINUX_CLONE_NEWTIME) != 0) {
-		LINUX_RATELIMIT_MSG("unsupported clone3 option CLONE_NEWTIME");
-		return (ENOSYS);
-	}
 	if ((uca->flags & LINUX_CLONE_INTO_CGROUP) != 0) {
 		LINUX_RATELIMIT_MSG("unsupported clone3 option CLONE_INTO_CGROUP");
 		return (ENOSYS);

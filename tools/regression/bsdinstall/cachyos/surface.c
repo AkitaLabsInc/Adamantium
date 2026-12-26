@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <wayland-client.h>
 
@@ -112,16 +113,48 @@ button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t time,
 	}
 }
 
+static uint64_t
+monotonic_ns(void)
+{
+	struct timespec ts;
+
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+		err(1, "clock_gettime");
+	return ((uint64_t)ts.tv_sec * 1000000000 + ts.tv_nsec);
+}
+
 static void
 key(void *d, struct wl_keyboard *kbd, uint32_t serial, uint32_t time,
     uint32_t code, uint32_t state)
 {
+	static unsigned int paint_us[1024];
 	static unsigned int sample;
+	uint64_t start;
+	FILE *out;
 
 	if (phase == 2 && code == KEY_B && state == WL_KEYBOARD_KEY_STATE_RELEASED) {
 		/* A distinct, ordered response identifies the matching input. */
+		start = monotonic_ns();
 		sample++;
 		paint(surface, width, height, 0x34ac00 | (sample & 0xff));
+		if (sample <= sizeof(paint_us) / sizeof(paint_us[0]))
+			paint_us[sample - 1] = (monotonic_ns() - start) / 1000;
+		return;
+	}
+	if (phase == 2 && code == KEY_C && state == WL_KEYBOARD_KEY_STATE_RELEASED &&
+	    sample > 0 && sample <= sizeof(paint_us) / sizeof(paint_us[0]) &&
+	    getenv("CACHY_TIMING") != NULL) {
+		/* Serial writes are expensive. Report only after all timed keys. */
+		out = fdopen(3, "w");
+		if (out == NULL)
+			err(1, "timing stream");
+		fprintf(out, "\nCACHY_PAINT_US");
+		for (unsigned int i = 0; i < sample; i++)
+			fprintf(out, " %u", paint_us[i]);
+		fprintf(out, "\n");
+		if (fclose(out) != 0)
+			err(1, "timing report");
+		unsetenv("CACHY_TIMING");
 		return;
 	}
 	if (phase != 0 || code != KEY_A)

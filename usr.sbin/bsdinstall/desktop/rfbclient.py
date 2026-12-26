@@ -37,11 +37,14 @@ class Disconnected(Exception):
 class Frame:
     width: int
     height: int
-    pixels: bytes | bytearray
+    pixels: bytes | bytearray | memoryview
     # Only the local Qt consumer opts into incremental patches. Other
     # consumers always get a complete frame.
     rect: tuple[int, int, int, int] | None = None
     extra: tuple[tuple[tuple[int, int, int, int], bytes | bytearray], ...] = ()
+    # Only local VirtIO GPU frames share the viewer's monotonic clock.
+    capture_ns: int = 0
+    read_ns: int = 0
 
     def regions(self):
         if self.rect is not None:
@@ -76,6 +79,7 @@ class ConsoleSession(threading.Thread):
         self._stopping = threading.Event()
         self._lock = threading.Lock()
         self._input = deque()
+        self.last_key_release_ns = 0
         self._connected = False
         self._display_enabled = display
         self._generation = 0
@@ -145,6 +149,9 @@ class ConsoleSession(threading.Thread):
         with self._lock:
             if not self._connected or self._stopping.is_set():
                 return
+            # A pending batch already has a wakeup. The writer rechecks
+            # the queue after every batch, including partial socket writes.
+            wake = not self._input
             # Coalesce adjacent movements with the same button state.
             # Key transitions and mouse button changes retain their order.
             if kind == "motion" and self._input and self._input[-1][:2] == (kind, mask):
@@ -152,12 +159,15 @@ class ConsoleSession(threading.Thread):
             elif len(self._input) >= MAX_INPUT:
                 self._message = "Input queue full. Reconnect the console."
                 self._stopping.set()
+                wake = True
             else:
                 self._input.append((kind, mask, payload))
-        self._wake()
+        if wake:
+            self._wake()
 
     def key(self, keysym, pressed):
-        self._enqueue("key", 0, struct.pack(">BB2xI", 4, int(pressed), keysym))
+        self._enqueue("key" if pressed else "release", 0,
+                      struct.pack(">BB2xI", 4, int(pressed), keysym))
 
     def pointer(self, x, y, buttons, motion=False):
         self._enqueue("motion" if motion else "button", buttons,
@@ -204,12 +214,15 @@ class ConsoleSession(threading.Thread):
             if not self._input and not refresh and display == self._sent_display:
                 return
             pending = b"".join(item[2] for item in self._input)
+            release = any(item[0] == "release" for item in self._input)
             self._input.clear()
             self._full_refresh = False
         if display != self._sent_display:
             self._set_encodings(display)
         if pending:
             self._send(pending)
+            if release:
+                self.last_key_release_ns = time.monotonic_ns()
         if refresh:
             self._request(False)
         # A write may have consumed the wake byte for another transition.
