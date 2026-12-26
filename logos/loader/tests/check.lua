@@ -126,6 +126,36 @@ env.zpool_checkpoint=nil
 env.loader_menu="none"
 assert(draw().stock)
 assert(stock and fallbacks==4)
+-- The first graphic must preserve direct hotkeys. A pause restores every
+-- entry, including the current kernel and the boot environments menu.
+env.loader_menu=nil
+env["screen.width"], env["screen.height"]="3840", "2160"
+env.COLUMNS, env.LINES="160","50"
+local images=0
+gfx.fb_putimage=function(path,x,y,x2,y2,flags)
+    assert(path=="/boot/images/adamantium-hidpi.png")
+    assert(x+x2==3840 and y+y2==2160 and flags==0)
+    images=images+1
+    return true
+end
+env.console="efi,comconsole"
+assert(draw().b and images==0)
+env.console="efi"
+env.boot_verbose="YES"
+assert(draw().b and images==0)
+env.boot_verbose=nil
+env.loader_gfx="NO"
+assert(draw().b and images==0)
+env.loader_gfx=nil
+env.adamantium_quiet="YES"
+assert(draw().b and images==1 and output:find("Options",1,true))
+key=32
+assert(menu.autoboot(5)==32 and output:find("Welcome to Adamantium",1,true))
+assert(not env.boot_mute and not env.adamantium_splash_active)
+env.adamantium_quiet=nil
+env.COLUMNS, env.LINES="80","25"
+env["screen.width"], env["screen.height"]=nil,nil
+gfx.fb_putimage=nil
 -- Optional preview frames use the same code as the loader, with a simulated
 -- 80x25 terminal and the external RGB palette. The tests above use the
 -- indexed palette used on real EFI consoles.

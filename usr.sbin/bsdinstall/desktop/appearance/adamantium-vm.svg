@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <title>Virtual Machines</title>
+  <defs>
+    <linearGradient id="face" x1=".25" y1="0" x2=".65" y2="1">
+      <stop stop-color="#a29bff"/><stop offset="1" stop-color="#4434b4"/>
+    </linearGradient>
+    <linearGradient id="glass" x2=".25" y2="1">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#c9d7ee"/>
+    </linearGradient>
+  </defs>
+  <rect x="3" y="4" width="58" height="58" rx="15" fill="#080b10" fill-opacity=".45"/>
+  <rect x="3" y="3" width="58" height="58" rx="15" fill="url(#face)"/>
+  <rect x="3.6" y="3.6" width="56.8" height="56.8" rx="14.5" fill="none" stroke="#fff" stroke-opacity=".3"/>
+  <rect x="10" y="13" width="35" height="27" rx="6" fill="#f6f9ff" fill-opacity=".84"/>
+  <rect x="13" y="16" width="29" height="21" rx="3.5" fill="url(#face)"/>
+  <rect x="19" y="24" width="35" height="27" rx="6" fill="#261779" fill-opacity=".45"/>
+  <rect x="20" y="23" width="34" height="26" rx="5" fill="url(#glass)" stroke="#f2f5ff" stroke-width="1.5"/>
+  <path fill="#4633b1" d="M34 30V42L43 36Z"/>
+</svg>

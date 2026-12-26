@@ -10,6 +10,7 @@ Adamantium builds. A new upstream patch never silently changes an existing row.
 | Adamantium | FreeBSD base | Ports and packages | Status |
 | --- | --- | --- | --- |
 | R12, R13 | 16.0-CURRENT | Historical media | Preserve original filenames and checksums |
+| 0.1.0-dev.15 (R15) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Workstation appearance preview |
 | 0.1.0-dev.14 (R14) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Workstation preview |
 | 0.1.0-rc.1 | 15.2-RELEASE, 1502000 | 2026Q4, quarterly, FreeBSD:15:amd64 | Proposed Core validation target, blocked by integration work |
 
@@ -27,7 +28,7 @@ matches, so callers must select the exact build before choosing a repository.
 
 ```sh
 python3 -B tools/adamantium/product_release.py lookup
-python3 -B tools/adamantium/product_release.py lookup R14
+python3 -B tools/adamantium/product_release.py lookup R15
 python3 -B tools/adamantium/product_release.py lookup 16.0-CURRENT
 python3 -B tools/adamantium/product_release.py lookup FreeBSD:15:amd64
 python3 -B tools/adamantium/product_release.py lookup 1600033

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <title>Files</title>
+  <defs>
+    <linearGradient id="face" x1=".25" y1="0" x2=".65" y2="1">
+      <stop stop-color="#56c8ff"/><stop offset="1" stop-color="#0b53bc"/>
+    </linearGradient>
+    <linearGradient id="glass" x2=".25" y2="1">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#58baff"/>
+    </linearGradient>
+  </defs>
+  <rect x="3" y="4" width="58" height="58" rx="15" fill="#080b10" fill-opacity=".45"/>
+  <rect x="3" y="3" width="58" height="58" rx="15" fill="url(#face)"/>
+  <rect x="3.6" y="3.6" width="56.8" height="56.8" rx="14.5" fill="none" stroke="#fff" stroke-opacity=".3"/>
+  <path fill="#135fb3" d="M10 20Q10 15 15 15H25L31 20H49Q54 20 54 25V44H10Z"/>
+  <path fill="#b6eaff" d="M10 20Q10 16 15 16H25L30 21H48Q54 21 54 26V44H10Z"/>
+  <rect fill="#f6fbff" x="14" y="23" width="36" height="22" rx="3"/>
+  <path fill="url(#glass)" d="M9 31Q9 27 14 27H29L34 24H50Q55 24 55 29L53 45Q53 49 48 49H16Q11 49 11 45Z"/>
+  <path stroke="#fff" stroke-opacity=".85" fill="none" d="M10 29Q11 27 14 27H29L34 24H50Q54 24 54.5 27"/>
+</svg>

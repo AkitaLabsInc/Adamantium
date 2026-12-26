@@ -11,6 +11,7 @@ from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 import zlib
 from unittest.mock import patch
 
@@ -69,6 +70,87 @@ class DesktopAppearance(unittest.TestCase):
         self.assertIn("AdamantiumEclipse", (self.xdg / "kscreenlockerrc").read_text())
         self.assertIn("ColorScheme=Adamantium", (self.xdg / "kdeglobals").read_text())
         self.assertIn("Name=Adamantium", (share / "adamantium/xdg/kcm-about-distrorc").read_text())
+
+    def test_appearance_packaging_and_frame_slices(self):
+        assets = self.desktop / "appearance"
+        expected = {"appearance/" + file.name for file in assets.iterdir() if file.is_file()}
+        installer = (self.desktop.parent / "Makefile").read_text().split()
+        self.assertEqual(expected, {s.removeprefix("desktop/") for s in installer
+                                    if s.startswith("desktop/appearance/")})
+        self.assertEqual(expected, {s for s in verify.DESKTOP_FILES if s.startswith("appearance/")})
+        self.install()
+        share = self.local / "share"
+        style = share / "plasma/desktoptheme/adamantium"
+        for path in ("widgets/panel-background.svg", "dialogs/background.svg",
+                     "opaque/widgets/panel-background.svg", "opaque/widgets/tooltip.svg"):
+            svg = ET.parse(style / path)
+            parts = {e.get("id") for e in svg.iter()}
+            for prefix in ("", "mask-", "shadow-"):
+                for name in ("center", "left", "right", "top", "bottom", "topright", "topleft",
+                             "bottomright", "bottomleft"):
+                    self.assertIn(prefix + name, parts)
+        self.assertIn("name=adamantium", (self.xdg / "plasmarc").read_text())
+        self.assertIn("Theme=Adamantium", (self.xdg / "kdeglobals").read_text())
+        apps = share / "icons/Adamantium/scalable/apps"
+        for name in ("adamantium", "org.kde.dolphin", "krusader_user", "utilities-terminal",
+                     "adamantium-vm", "utilities-system-monitor", "plasmadiscover", "preferences-system"):
+            self.assertEqual(ET.parse(apps / (name + ".svg")).getroot().get("viewBox"), "0 0 64 64")
+
+    def test_shared_signature_and_native_unlock(self):
+        self.install()
+        share = self.local / "share"
+        theme = share / "plasma/look-and-feel/org.adamantium.desktop/contents"
+        login = share / "sddm/themes/adamantium"
+        self.assertEqual((theme / "splash/Signature.qml").read_bytes(), (login / "Signature.qml").read_bytes())
+        self.assertTrue((theme / "layouts/org.kde.plasma.desktop-layout.js").is_file())
+        wallpaper = share / "plasma/wallpapers/org.adamantium.eclipse"
+        plugin = json.loads((wallpaper / "metadata.json").read_text())["KPlugin"]["Id"]
+        self.assertIn("WallpaperPlugin=" + plugin, (self.xdg / "kscreenlockerrc").read_text())
+        self.assertIn("WallpaperItem {", (wallpaper / "contents/ui/main.qml").read_text())
+        self.assertFalse((theme / "lockscreen").exists())
+
+    def test_boot_splash_preserves_configuration_and_passphrase_prompts(self):
+        boot = self.target / "boot"
+        (boot / "images").mkdir(parents=True)
+        (boot / "images/adamantium.png").write_bytes(b"test")
+        (self.target / "etc").mkdir()
+        fstab = self.target / "etc/fstab"
+        fstab.write_text("/dev/ada0p2.eli / ufs rw 1 1\n")
+        config = boot / "loader.conf.d/desktop-appearance.conf"
+        self.install()
+        self.assertFalse(config.exists())
+        fstab.write_text("/dev/ada0p2 / ufs rw 1 1\n")
+        (boot / "loader.conf").write_text('splash="/boot/local.png"\n')
+        self.install()
+        self.assertFalse(config.exists())
+        (boot / "loader.conf").write_text("")
+        self.install()
+        self.assertIn('adamantium_quiet="YES"', config.read_text())
+        config.write_text('adamantium_quiet="NO"\n')
+        self.install()
+        self.assertEqual(config.read_text(), 'adamantium_quiet="NO"\n')
+
+    def test_service_messages_respect_explicit_preferences(self):
+        setup = (self.desktop / "setup.sh").read_text()
+        start = setup.index('if [ -f "$target/boot/loader.conf.d/desktop-appearance.conf" ]')
+        snippet = setup[start:setup.index("in_target /usr/sbin/sysrc desktop_graphics_enable", start)]
+        command = 'target=$1; in_target() { echo "$@"; }\n' + snippet
+
+        def plan():
+            return subprocess.check_output(["sh", "-c", command, "check", self.target], text=True)
+
+        etc = self.target / "etc"
+        etc.mkdir(parents=True)
+        (etc / "rc.conf").write_text("# rc_startmsgs=YES\n")
+        self.assertEqual(plan(), "")
+        flag = self.target / "boot/loader.conf.d/desktop-appearance.conf"
+        flag.parent.mkdir(parents=True)
+        flag.touch()
+        self.assertIn("rc_startmsgs=NO", plan())
+        for path in (etc / "rc.conf", etc / "rc.conf.local"):
+            path.write_text('  rc_startmsgs="YES"\n')
+            self.assertEqual(plan(), "")
+            path.unlink()
 
     def test_install_preserves_local_choices_and_package_files(self):
         self.xdg.mkdir(parents=True)

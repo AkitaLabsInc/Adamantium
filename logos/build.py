@@ -91,6 +91,18 @@ def png(vector, width=None):
     return subprocess.run(args, input=vector.encode(), stdout=subprocess.PIPE, check=True).stdout
 
 
+def boot_graphic(width=384):
+    """Small RGBA lockup for the framebuffer loader and vt(4)."""
+    metal = ('<defs><linearGradient id="titanium" x2="0.26" y2="1">'
+             '<stop stop-color="#fafbfd"/><stop offset="1" stop-color="#92a5be"/>'
+             '</linearGradient><linearGradient id="copper" x2="0.2" y2="1">'
+             '<stop stop-color="#ffbb85"/><stop offset="1" stop-color="#ff551d"/>'
+             '</linearGradient></defs>')
+    body = metal + symbol("url(#titanium)", "url(#copper)", 106.8, 30, 0.3)
+    body += wordmark("#e6edf6", (384 - WORD_WIDTH * 0.16) / 2, 193, 0.16)
+    return png(svg(384, 240, NAME, body), width)
+
+
 def text_file(lines):
     return ("\n".join(line.rstrip() for line in lines) + "\n").encode()
 
@@ -290,6 +302,8 @@ def loader_package(lua, lua_source, scratch):
     sources = ("README.md", "manage.sh", "boot/lua/adamantium.lua",
                "boot/lua/local.lua", "tests/check.lua")
     files = {name: (ROOT / "loader" / name).read_bytes() for name in sources}
+    files["boot/images/adamantium.png"] = boot_graphic()
+    files["boot/images/adamantium-hidpi.png"] = boot_graphic(768)
     files[f"{NAME}-UEFI.png"] = preview
     files["Boot-Options.png"] = terminal_preview(options.read_text(), f"{NAME} boot options (simulation)")
     files["SHA256SUMS"] = checksums(files)
@@ -310,6 +324,8 @@ def main():
             f"{NAME}-Logo.svg": logo("Stacked", "OnLight").encode(),
             f"{NAME}-Architectural-A-Hypervisor-Logo.png": architectural_preview(),
             f"{NAME}-Logo-Kit.zip": logo_kit(),
+            "adamantium.png": boot_graphic(),
+            "adamantium-hidpi.png": boot_graphic(768),
             f"{NAME}-Boot.txt": console_art()["Boot"],
             f"{NAME}-Boot-Screen.ans": ans,
             f"{NAME}-Boot-Screen.png": preview,

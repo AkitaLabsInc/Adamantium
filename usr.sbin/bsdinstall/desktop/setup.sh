@@ -536,6 +536,12 @@ if [ ! -e "$target/boot/loader.conf.d/desktop-power.conf" ]; then
 fi
 # On bare metal, set up login only after all required packages and tools exist.
 in_target /usr/local/libexec/freebsd-desktop/plasma-login "$session"
+if [ -f "$target/boot/loader.conf.d/desktop-appearance.conf" ] &&
+    ! grep -Eq '^[[:space:]]*rc_startmsgs[[:space:]]*=' \
+    "$target/etc/rc.conf" "$target/etc/rc.conf.local" 2>/dev/null; then
+	# Suppress routine service announcements only. Keep warnings and errors.
+	in_target /usr/sbin/sysrc rc_startmsgs=NO
+fi
 in_target /usr/sbin/sysrc desktop_graphics_enable=YES sddm_enable=YES
 if [ "$extra_failed" -ne 0 ]; then
 	fail 'desktop installed with incomplete graphics, firmware, streaming or communications packages. Retry the profile'

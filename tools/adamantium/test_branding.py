@@ -37,6 +37,14 @@ class Artwork(unittest.TestCase):
                 for name in archive.namelist():
                     self.assertNotRegex(name.lower(), r"adamani[_]?um")
 
+    def test_framebuffer_artwork_has_alpha_and_matches_kit(self):
+        with ZipFile(LOGOS / "Adamantium-Loader.zip") as archive:
+            for name, size in (("adamantium.png", (384, 240)), ("adamantium-hidpi.png", (768, 480))):
+                data = (LOGOS / name).read_bytes()
+                self.assertEqual(archive.read("Adamantium-Loader/boot/images/" + name), data)
+                self.assertEqual(struct.unpack(">II", data[16:24]), size)
+                self.assertEqual(data[24:26], bytes([8, 6]))  # Eight-bit RGBA for vt.
+
     def test_wordmarks_and_icon_sizes(self):
         identity = json.loads((ROOT / "tools/adamantium/identity.json").read_text())
         self.assertEqual(branding.NAME, identity["name"])

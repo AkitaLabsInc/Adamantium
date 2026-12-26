@@ -19,6 +19,8 @@ INSTALLER = {"usr/sbin/bsdinstall": "usr.sbin/bsdinstall/bsdinstall"}
 INSTALLER["usr/libexec/bsdinstall/startbsdinstall"] = "usr.sbin/bsdinstall/startbsdinstall"
 INSTALLER["usr/share/bsdconfig/common.subr"] = "usr.sbin/bsdconfig/share/common.subr"
 INSTALLER["boot/lua/adamantium.lua"] = "logos/loader/boot/lua/adamantium.lua"
+for filename in ("adamantium.png", "adamantium-hidpi.png"):
+    INSTALLER["boot/images/" + filename] = "logos/" + filename
 INSTALLER["boot/lua/local.lua"] = "logos/loader/boot/lua/local.lua"
 INSTALLER["etc/rc.d/os-release"] = "libexec/rc/rc.d/os-release"
 INSTALLER["usr/share/misc/adamantium-release"] = "share/misc/adamantium-release"
@@ -37,11 +39,17 @@ DESKTOP_FILES = ("setup.sh", "desktop-packages", "plasma-select.sh",
                  "install-plasma-x11.sh", "plasma-x11.sh", "plasma-agent-stop.sh",
                  "README.md", "PERFORMANCE.md", "TODO.md",
                  "session.sh", "sddm.conf", "kdeglobals", "org.freebsd.desktop.policy",
+                 "desktop-graphics.sh", "vmcenter.desktop", "plasma-panel.js",
                  "disks.py", "vmcenter.py", "updates.desktop",
                  *("appearance/" + file for file in (
-                     "install.sh", "adamantium.svg", "adamantium-env.sh", "Adamantium.colors",
-                     "adamantium-launcher.js", "defaults", "metadata.json", "metadata.desktop", "theme.conf", "Main.qml",
-                     "Splash.qml", "kcm-about-distrorc", "kscreenlockerrc")),
+                     "Adamantium.colors", "LockWallpaper.qml", "Main.qml", "Signature.qml",
+                     "Splash.qml", "adamantium-app.svg", "adamantium-env.sh", "adamantium-launcher.js",
+                     "adamantium-vm.svg", "adamantium.svg", "breezerc", "defaults", "desktop-layout.js",
+                     "desktoptheme.json", "index.theme", "install.sh", "kcm-about-distrorc",
+                     "kscreenlockerrc", "lock.json", "metadata.desktop", "metadata.json", "opaque.svg",
+                     "org.kde.dolphin.svg", "panel.svg", "plasmadiscover.svg", "plasmarc", "popup.svg",
+                     "preferences-system.svg", "style.conf", "system-software-update.svg", "theme.conf",
+                     "utilities-system-monitor.svg", "utilities-terminal.svg")),
                  *(f"appearance/Adamantium{scene}-{size}.jpg"
                    for scene in ("Veil", "Tide", "Eclipse")
                    for size in ("1920x1080", "2560x1440", "3840x2160", "7680x4320")))
@@ -57,6 +65,7 @@ RELEASE_SOURCES = {
     "logos/Adamantium-Loader.zip",
     "logos/SHA256SUMS",
     "logos/build.py",
+    "stand/images/Makefile",
     "logos/loader/boot/lua/adamantium.lua",
     "logos/loader/boot/lua/local.lua",
     "logos/loader/manage.sh",
@@ -248,7 +257,7 @@ def verify_distsets(root, source=None, manager=None, full=True, live=None):
                     require(key not in seen, f"Duplicate archive entry: {key}")
                     seen.add(key)
                     if key in INSTALLER:
-                        executable = not key.endswith((".subr", ".lua", "/adamantium-release"))
+                        executable = not key.endswith((".subr", ".lua", ".png", "/adamantium-release"))
                         require(member.isfile() and (not executable or member.mode & 0o111),
                                 f"{key} is not an executable installer command or regular library")
                         data = archive.extractfile(member).read()
@@ -322,7 +331,7 @@ def main():
             live = root / "live"
             extract = ["xorriso", "-osirrox", "on", "-indev", iso]
             for key in ("usr/sbin/bsdinstall", "usr/libexec/bsdinstall", ASSETS,
-                        "usr/share/bsdconfig/common.subr", "boot/lua", "etc/rc.d/os-release",
+                        "usr/share/bsdconfig/common.subr", "boot/lua", "boot/images", "etc/rc.d/os-release",
                         "usr/share/misc/adamantium-release"):
                 (live / key).parent.mkdir(parents=True, exist_ok=True)
                 extract.extend(["-extract", "/" + key, live / key])

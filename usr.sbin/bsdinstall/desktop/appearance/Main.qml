@@ -5,8 +5,8 @@ import QtQuick.Layouts
 
 Rectangle {
     id: root
-    color: "#080f17"
-    readonly property real scaleUnit: Math.max(1, Math.min(width / 1500, height / 1080))
+    color: "#060c13"
+    readonly property real scaleUnit: Math.max(0.83, Math.min(width / 1500, height / 1080))
     readonly property real pixels: Math.max(width, height * 16 / 9) * Screen.devicePixelRatio
     readonly property color accent: "#ff9664"
     readonly property color ink: "#f4f6fa"
@@ -79,13 +79,19 @@ Rectangle {
         }
         background: Rectangle {
             radius: height / 2
-            color: command.down ? "#444c56" : command.hovered ? "#bb242c37" : "#8009111a"
-            border.color: command.visualFocus ? root.accent : "transparent"
+            color: command.down ? "#80454e5d" : command.hovered ? "#70384354" : "#70131a26"
+            Behavior on color { ColorAnimation { duration: 110 } }
+            border.color: command.visualFocus ? root.accent : "#2ee3efff"
         }
     }
 
     component Picker: ComboBox {
         id: picker
+        popup.background: Rectangle {
+            color: "#f21a222e"
+            radius: 13 * root.scaleUnit
+            border.color: "#39deecff"
+        }
         font.pixelSize: Math.round(14 * root.scaleUnit)
         implicitHeight: 38 * root.scaleUnit
         implicitWidth: Math.min(270 * root.scaleUnit, label.implicitWidth + 48 * root.scaleUnit)
@@ -135,51 +141,59 @@ Rectangle {
         rightPadding: leftPadding
         background: Rectangle {
             radius: height / 2
-            color: "#ed19212b"
-            border.color: field.activeFocus ? root.accent : "#495360"
+            color: "#cc0e1520"
+            border.color: field.activeFocus ? "#f2a171" : "#576170"
+            Behavior on border.color { ColorAnimation { duration: 125 } }
             border.width: Math.max(1, Math.round(1.25 * root.scaleUnit))
         }
     }
 
-    RowLayout {
+    Column {
         anchors.top: parent.top
-        anchors.right: parent.right
-        anchors.margins: root.inset
-        spacing: 18 * root.scaleUnit
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.topMargin: Math.max(root.inset, (root.height - form.height) * .17)
+        spacing: 2 * root.scaleUnit
+        visible: root.height - form.height > 260 * root.scaleUnit
         Text {
-            text: Qt.formatDate(root.now, "ddd, MMM d")
-            color: root.quiet
-            font.pixelSize: Math.round(15 * root.scaleUnit)
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: Qt.formatTime(root.now, Qt.locale().timeFormat(Locale.ShortFormat))
+            color: root.ink
+            font.pixelSize: Math.round(50 * root.scaleUnit)
+            font.weight: Font.Medium
         }
         Text {
-            text: Qt.formatTime(root.now, "hh:mm")
-            color: root.ink
-            font.pixelSize: Math.round(18 * root.scaleUnit)
-            font.weight: Font.Medium
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: Qt.formatDate(root.now, "dddd, d MMMM")
+            color: root.quiet
+            font.pixelSize: Math.round(17 * root.scaleUnit)
         }
     }
 
+    // A translucent surface with a fine inside edge. No live shader or
+    // compositor dependency on the greeter's restricted graphics session.
+    Rectangle {
+        anchors.centerIn: form
+        width: form.width + Math.round(76 * root.scaleUnit)
+        height: form.height + Math.round(66 * root.scaleUnit)
+        radius: Math.round(36 * root.scaleUnit)
+        gradient: Gradient {
+            GradientStop { position: 0; color: "#ad222c3a" }
+            GradientStop { position: .48; color: "#85111b29" }
+            GradientStop { position: 1; color: "#8c0d1420" }
+        }
+        border.width: Math.max(1, Math.round(root.scaleUnit))
+        border.color: "#30c8ddfb"
+    }
     ColumnLayout {
         id: form
         anchors.centerIn: parent
-        width: Math.min(parent.width - 40, 358 * root.scaleUnit)
-        spacing: 12 * root.scaleUnit
+        width: Math.min(parent.width - 104 * root.scaleUnit, 342 * root.scaleUnit)
+        spacing: 13 * root.scaleUnit
         enabled: !root.pending
-        Image {
+        Signature {
+            unit: root.scaleUnit
             Layout.alignment: Qt.AlignHCenter
-            Layout.preferredWidth: Math.min(100 * root.scaleUnit, root.height * 0.14)
-            Layout.preferredHeight: Layout.preferredWidth
-            sourceSize.width: Math.round(width * Screen.devicePixelRatio)
-            source: "file:///usr/local/share/icons/hicolor/scalable/apps/adamantium.svg"
-        }
-        Text {
-            Layout.alignment: Qt.AlignHCenter
-            Layout.bottomMargin: Math.min(26 * root.scaleUnit, root.height * 0.03)
-            text: "ADAMANTIUM"
-            color: root.ink
-            font.weight: Font.DemiBold
-            font.pixelSize: Math.round(17 * root.scaleUnit)
-            font.letterSpacing: 5 * root.scaleUnit
+            Layout.bottomMargin: Math.round(13 * root.scaleUnit)
         }
         Picker {
             id: users
@@ -236,7 +250,10 @@ Rectangle {
                 }
                 background: Rectangle {
                     radius: height / 2
-                    color: submit.hovered || submit.visualFocus ? "#ffc09d" : root.accent
+                    color: submit.hovered || submit.visualFocus ? "#ffc59e" : root.accent
+                    Behavior on color { ColorAnimation { duration: 100 } }
+                    scale: submit.down ? .91 : 1
+                    Behavior on scale { NumberAnimation { duration: 110 } }
                     opacity: submit.enabled ? 1 : 0.5
                 }
                 onClicked: root.signIn()
@@ -244,7 +261,9 @@ Rectangle {
         }
         Text {
             Layout.fillWidth: true
-            Layout.preferredHeight: 22 * root.scaleUnit
+            visible: text.length > 0
+            wrapMode: Text.Wrap
+            Layout.minimumHeight: 20 * root.scaleUnit
             text: root.pending ? qsTr("Signing in…") : root.notice ||
                     (keyboard.capsLock ? qsTr("Caps Lock is on") : "")
             horizontalAlignment: Text.AlignHCenter
@@ -254,6 +273,7 @@ Rectangle {
         }
         Command {
             Layout.alignment: Qt.AlignHCenter
+            Layout.topMargin: 6 * root.scaleUnit
             visible: users.count > 0
             text: root.manual ? qsTr("Choose account") : qsTr("Other user")
             onClicked: {
@@ -268,8 +288,8 @@ Rectangle {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        anchors.margins: Math.round(root.inset * 0.75)
-        spacing: 4 * root.scaleUnit
+        anchors.margins: root.inset
+        spacing: 9 * root.scaleUnit
         enabled: !root.pending
         Picker {
             id: sessions

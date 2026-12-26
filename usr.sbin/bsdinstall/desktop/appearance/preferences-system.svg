@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <title>System Settings</title>
+  <defs>
+    <linearGradient id="face" x1=".25" y1="0" x2=".65" y2="1">
+      <stop stop-color="#e4eaf4"/><stop offset="1" stop-color="#77889e"/>
+    </linearGradient>
+    <linearGradient id="glass" x2=".25" y2="1">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#c9d7ee"/>
+    </linearGradient>
+  </defs>
+  <rect x="3" y="4" width="58" height="58" rx="15" fill="#080b10" fill-opacity=".45"/>
+  <rect x="3" y="3" width="58" height="58" rx="15" fill="url(#face)"/>
+  <rect x="3.6" y="3.6" width="56.8" height="56.8" rx="14.5" fill="none" stroke="#fff" stroke-opacity=".3"/>
+  <g stroke="#27364d" stroke-width="4" stroke-linecap="round"><path d="M15 19H49M15 32H49M15 45H49"/></g>
+  <g fill="url(#glass)" stroke="#40506b" stroke-width="1.25"><circle cx="25" cy="19" r="5.5"/><circle cx="40" cy="32" r="5.5"/><circle cx="29" cy="45" r="5.5"/></g>
+  <circle cx="40" cy="32" r="3.8" fill="#ff783d"/>
+</svg>

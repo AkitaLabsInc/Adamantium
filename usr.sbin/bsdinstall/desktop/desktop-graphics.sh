@@ -25,6 +25,10 @@ EOF
 
 desktop_graphics_start()
 {
+	# Restore kernel console notices after our automatic graphical boot only.
+	if [ "$(/bin/kenv -q adamantium_splash_active)" = YES ]; then
+		/sbin/sysctl -q kern.consmute=0 >/dev/null
+	fi
 	local dir=/usr/local/etc/X11/xorg.conf.d
 	local config file node driver temporary
 	config="$dir/90-freebsd-desktop-framebuffer.conf"

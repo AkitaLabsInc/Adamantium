@@ -11,6 +11,9 @@ share="$base/share"
 xdg="$base/etc/xdg"
 theme="$share/plasma/look-and-feel/org.adamantium.desktop"
 login="$share/sddm/themes/adamantium"
+style="$share/plasma/desktoptheme/adamantium"
+icons="$share/icons/Adamantium"
+lock="$share/plasma/wallpapers/org.adamantium.eclipse"
 brand="$share/adamantium"
 install -d -m 0755 "$theme/contents/splash" "$theme/contents/previews" \
     "$share/icons/hicolor/scalable/apps" "$share/color-schemes" \
@@ -34,6 +37,29 @@ for name in Veil Tide Eclipse; do
 JSON
 done
 install -m 0644 "$src/adamantium.svg" "$share/icons/hicolor/scalable/apps/"
+install -d -m 0755 "$icons/scalable/apps" "$style/widgets" "$style/dialogs" \
+    "$style/opaque/widgets" "$style/opaque/dialogs" "$lock/contents/ui" "$theme/contents/layouts"
+install -m 0644 "$src/index.theme" "$icons/"
+for icon in adamantium-vm org.kde.dolphin utilities-terminal utilities-system-monitor \
+    plasmadiscover preferences-system system-software-update; do
+    install -m 0644 "$src/$icon.svg" "$icons/scalable/apps/"
+done
+install -m 0644 "$src/org.kde.dolphin.svg" "$icons/scalable/apps/krusader_user.svg"
+install -m 0644 "$src/adamantium-app.svg" "$icons/scalable/apps/adamantium.svg"
+install -m 0644 "$src/adamantium-vm.svg" "$share/icons/hicolor/scalable/apps/"
+install -m 0644 "$src/desktoptheme.json" "$style/metadata.json"
+install -m 0644 "$src/style.conf" "$style/plasmarc"
+install -m 0644 "$src/panel.svg" "$style/widgets/panel-background.svg"
+install -m 0644 "$src/opaque.svg" "$style/opaque/widgets/panel-background.svg"
+for frame in dialogs/background widgets/tooltip; do
+    install -m 0644 "$src/popup.svg" "$style/$frame.svg"
+    install -m 0644 "$src/opaque.svg" "$style/opaque/$frame.svg"
+done
+install -m 0644 "$src/lock.json" "$lock/metadata.json"
+install -m 0644 "$src/LockWallpaper.qml" "$lock/contents/ui/main.qml"
+install -m 0644 "$src/desktop-layout.js" "$theme/contents/layouts/org.kde.plasma.desktop-layout.js"
+install -m 0644 "$src/Signature.qml" "$login/"
+install -m 0644 "$src/Signature.qml" "$theme/contents/splash/"
 install -m 0644 "$src/Adamantium.colors" "$share/color-schemes/"
 install -m 0644 "$src/metadata.json" "$theme/"
 install -m 0644 "$src/defaults" "$theme/contents/"
@@ -55,9 +81,11 @@ absent()
 {
     [ ! -e "$1" ] && [ ! -L "$1" ]
 }
-if absent "$xdg/kscreenlockerrc"; then
-    install -m 0644 "$src/kscreenlockerrc" "$xdg/kscreenlockerrc"
-fi
+for name in kscreenlockerrc plasmarc breezerc; do
+    if absent "$xdg/$name"; then
+        install -m 0644 "$src/$name" "$xdg/$name"
+    fi
+done
 if absent "$xdg/kdeglobals"; then
     candidate=$(mktemp "$xdg/.adamantium.XXXXXX")
     trap 'rm -f "$candidate"' EXIT
@@ -68,4 +96,20 @@ if absent "$xdg/kdeglobals"; then
 fi
 if absent "$base/etc/sddm.conf.d/90-desktop.conf"; then
     install -m 0644 "$src/../sddm.conf" "$base/etc/sddm.conf.d/90-desktop.conf"
+fi
+
+# Opt in only on an installed workstation with the matching loader artwork.
+# Leave serial consoles, recovery and installations needing a passphrase alone.
+boot=${1%/}/boot
+if [ -s "$boot/images/adamantium.png" ] && [ -f "${1%/}/etc/fstab" ] &&
+    absent "$boot/loader.conf.d/desktop-appearance.conf" &&
+    ! grep -Eq '\.eli([[:space:]]|$)' "${1%/}/etc/fstab" &&
+    ! grep -Eiq '^(geom_eli_load|geli_|vfs\.zfs\.key|splash=|boot_mute=|adamantium_quiet=)' "$boot/loader.conf" 2>/dev/null; then
+    install -d -m 0755 "$boot/loader.conf.d"
+    cat > "$boot/loader.conf.d/desktop-appearance.conf" <<'CONF'
+# Press Space for the diagnostic menu. Remove this file for verbose startup.
+adamantium_quiet="YES"
+splash="/boot/images/adamantium.png"
+shutdown_splash="/boot/images/adamantium.png"
+CONF
 fi

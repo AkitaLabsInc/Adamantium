@@ -244,6 +244,22 @@
     },
     {
       "path": "usr.sbin/bsdinstall/desktop/appearance/Main.qml",
+      "text": "Signature {"
+    },
+    {
+      "path": "usr.sbin/bsdinstall/desktop/appearance/Splash.qml",
+      "text": "Signature {"
+    },
+    {
+      "path": "usr.sbin/bsdinstall/desktop/appearance/LockWallpaper.qml",
+      "text": "text: \"ADAMANTIUM\""
+    },
+    {
+      "path": "usr.sbin/bsdinstall/desktop/appearance/desktop-layout.js",
+      "text": "widget.writeConfig(\"icon\", \"adamantium\")"
+    },
+    {
+      "path": "usr.sbin/bsdinstall/desktop/appearance/Signature.qml",
       "text": "text: \"ADAMANTIUM\""
     },
     {

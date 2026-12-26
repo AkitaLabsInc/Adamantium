@@ -304,6 +304,22 @@ Plasma wallpaper picker. Each includes 1920×1080, 2560×1440,
 3840×2160 and 7680×4320 exports upscaled from the generated artwork.
 Text and the logo render separately at display scale.
 
+R15 includes a centered floating panel, translucent Plasma menus and a
+scalable Adamantium application icon theme. The menu and panel use Krusader
+on Plasma LTS and Dolphin on Plasma. The layout is created once on a
+fresh desktop. The installed icon theme inherits the remaining Breeze
+Dark symbols. Systems without compositing have solid surface variants.
+The sign-in and session splash share their wordmark. Splash progress tracks
+Plasma startup. The Eclipse lock wallpaper supplies only the artwork.
+Plasma handles unlocking, keyboard layout, accessible controls and power.
+
+On graphical consoles the boot countdown uses the same mark. Press **Space**
+to pause at the full menu and boot with diagnostics, or **Enter** to continue.
+Set `adamantium_intro="NO"` to start with the full text menu. See the
+[loader settings](../../../logos/loader/README.md) for recovery and overrides.
+Routine service start messages are reduced on new graphical installations.
+Boot warnings, login prompts and diagnostic output may still appear.
+
 The installer leaves existing local KDE, lock-screen and SDDM preferences
 in place. Choose **Adamantium** under **System Settings → Colors & Themes →
 Global Theme** to reapply its defaults. Use **About this System** to see the

@@ -1,7 +1,7 @@
 # Adamantium boot menu
 
 A Lua theme for the FreeBSD loader. The runtime consists of the two files
-under `boot/lua`. It uses the existing `local.lua` extension point and
+under `boot/lua`, plus optional PNGs under `boot/images`. It uses the existing `local.lua` extension point and
 native loader actions. The welcome and boot-options images in the ZIP
 are generated previews of the 80×25 terminal using the test harness.
 
@@ -43,10 +43,22 @@ console access. The helper does not rewrite the ESP.
 
 ## Settings
 
-No additions to loader.conf are required for the standard menu.
+The base system installs both PNG sizes. The standalone staging helper only
+manages Lua files. For a graphical countdown on a staged system, also
+install the two bundled PNGs in its `/boot/images`. Missing graphics fall
+back to the full text menu. A serial console, verbose boot, single-user
+boot and custom timeout commands keep the text interface.
+
+Press **Space** during graphical startup to pause at the full menu and
+boot with diagnostics. Press **Enter** to continue normally. The installer
+and Core leave kernel messages enabled. Workstation installs can use the
+same artwork for the kernel and shutdown via `desktop-appearance.conf`.
+The graphical boot flag applies only to the automatic menu path.
 
 | Setting | Effect |
 | --- | --- |
+| `adamantium_intro="NO"` | Keep the full console menu during the countdown. |
+| `adamantium_quiet="YES"` | Request a kernel splash after the graphical countdown. |
 | `adamantium_theme="NO"` | Use the original loader display. |
 | `adamantium_palette="auto"` | Indexed colour on supported framebuffer consoles, basic ANSI elsewhere. |
 | `adamantium_palette="256"` | Indexed colour, including orange at index 202. |

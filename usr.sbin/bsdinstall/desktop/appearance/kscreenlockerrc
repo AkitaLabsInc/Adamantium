@@ -1,5 +1,9 @@
 [Greeter]
-WallpaperPlugin=org.kde.image
+WallpaperPlugin=org.adamantium.eclipse
 
 [Greeter][Wallpaper][org.kde.image][General]
 Image=file:///usr/local/share/wallpapers/AdamantiumEclipse/
+
+[Greeter][LnF][General]
+alwaysShowClock=true
+hideClockWhenIdle=false

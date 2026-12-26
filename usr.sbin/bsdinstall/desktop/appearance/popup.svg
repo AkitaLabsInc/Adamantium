@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="182" height="70" viewBox="0 0 182 70">
+  <title>Adamantium menu surface</title>
+  <!-- Each named FrameSvg tile has its own coordinates. -->
+  <rect id="center" x="15" y="15" width="24" height="24" fill="#171e28" fill-opacity="0.93"/>
+  <g id="top">
+    <path fill="#171e28" fill-opacity="0.93" d="M15 0h24v15h-24Z"/>
+    <path fill="#a4b5c9" fill-opacity=".34" d="M15 0h24v1h-24Z"/>
+  </g>
+  <g id="bottom">
+    <path fill="#171e28" fill-opacity="0.93" d="M15 54h24v-15h-24Z"/>
+    <path fill="#a4b5c9" fill-opacity=".34" d="M15 54h24v-1h-24Z"/>
+  </g>
+  <g id="left">
+    <path fill="#171e28" fill-opacity="0.93" d="M0 15v24h15v-24Z"/>
+    <path fill="#a4b5c9" fill-opacity=".34" d="M0 15v24h1v-24Z"/>
+  </g>
+  <g id="right">
+    <path fill="#171e28" fill-opacity="0.93" d="M54 15v24h-15v-24Z"/>
+    <path fill="#a4b5c9" fill-opacity=".34" d="M54 15v24h-1v-24Z"/>
+  </g>
+  <g id="topleft">
+    <path fill="#171e28" fill-opacity="0.93" d="M0 15A15 15 0 0 1 15 0V15Z"/>
+    <path fill="#a4b5c9" fill-opacity=".34" d="M0 15A15 15 0 0 1 15 0v1A14 14 0 0 0 1 15Z"/>
+  </g>
+  <g id="topright">
+    <path fill="#171e28" fill-opacity="0.93" d="M39 0A15 15 0 0 1 54 15H39Z"/>
+    <path fill="#a4b5c9" fill-opacity=".34" d="M39 0A15 15 0 0 1 54 15h-1A14 14 0 0 0 39 1Z"/>
+  </g>
+  <g id="bottomright">
+    <path fill="#171e28" fill-opacity="0.93" d="M54 39A15 15 0 0 1 39 54V39Z"/>
+    <path fill="#a4b5c9" fill-opacity=".34" d="M54 39A15 15 0 0 1 39 54v-1A14 14 0 0 0 53 39Z"/>
+  </g>
+  <g id="bottomleft">
+    <path fill="#171e28" fill-opacity="0.93" d="M15 54A15 15 0 0 1 0 39H15Z"/>
+    <path fill="#a4b5c9" fill-opacity=".34" d="M15 54A15 15 0 0 1 0 39h1A14 14 0 0 0 15 53Z"/>
+  </g>
+  <rect id="hint-left-margin" x="0" y="55" width="13" height="2" fill="#f0b"/>
+  <rect id="hint-top-margin" x="0" y="55" width="2" height="13" fill="#f0b"/>
+  <rect id="hint-right-margin" x="0" y="55" width="13" height="2" fill="#f0b"/>
+  <rect id="hint-bottom-margin" x="0" y="55" width="2" height="13" fill="#f0b"/>
+  <rect id="mask-center" x="75" y="15" width="24" height="24" fill="#000"/>
+  <g id="mask-top">
+    <path fill="#000" d="M75 0h24v15h-24Z"/>
+  </g>
+  <g id="mask-bottom">
+    <path fill="#000" d="M75 54h24v-15h-24Z"/>
+  </g>
+  <g id="mask-left">
+    <path fill="#000" d="M60 15v24h15v-24Z"/>
+  </g>
+  <g id="mask-right">
+    <path fill="#000" d="M114 15v24h-15v-24Z"/>
+  </g>
+  <g id="mask-topleft">
+    <path fill="#000" d="M60 15A15 15 0 0 1 75 0V15Z"/>
+  </g>
+  <g id="mask-topright">
+    <path fill="#000" d="M99 0A15 15 0 0 1 114 15H99Z"/>
+  </g>
+  <g id="mask-bottomright">
+    <path fill="#000" d="M114 39A15 15 0 0 1 99 54V39Z"/>
+  </g>
+  <g id="mask-bottomleft">
+    <path fill="#000" d="M75 54A15 15 0 0 1 60 39H75Z"/>
+  </g>
+  <rect id="shadow-center" x="135" y="15" width="24" height="24" fill="#02050b" fill-opacity="0.29"/>
+  <g id="shadow-top">
+    <path fill="#02050b" fill-opacity="0.29" d="M135 0h24v15h-24Z"/>
+  </g>
+  <g id="shadow-bottom">
+    <path fill="#02050b" fill-opacity="0.29" d="M135 54h24v-15h-24Z"/>
+  </g>
+  <g id="shadow-left">
+    <path fill="#02050b" fill-opacity="0.29" d="M120 15v24h15v-24Z"/>
+  </g>
+  <g id="shadow-right">
+    <path fill="#02050b" fill-opacity="0.29" d="M174 15v24h-15v-24Z"/>
+  </g>
+  <g id="shadow-topleft">
+    <path fill="#02050b" fill-opacity="0.29" d="M120 15A15 15 0 0 1 135 0V15Z"/>
+  </g>
+  <g id="shadow-topright">
+    <path fill="#02050b" fill-opacity="0.29" d="M159 0A15 15 0 0 1 174 15H159Z"/>
+  </g>
+  <g id="shadow-bottomright">
+    <path fill="#02050b" fill-opacity="0.29" d="M174 39A15 15 0 0 1 159 54V39Z"/>
+  </g>
+  <g id="shadow-bottomleft">
+    <path fill="#02050b" fill-opacity="0.29" d="M135 54A15 15 0 0 1 120 39H135Z"/>
+  </g>
+  <rect id="shadow-hint-left-margin" x="120" y="55" width="4" height="2" fill="#f0b"/>
+  <rect id="shadow-hint-top-margin" x="120" y="55" width="2" height="4" fill="#f0b"/>
+  <rect id="shadow-hint-right-margin" x="120" y="55" width="4" height="2" fill="#f0b"/>
+  <rect id="shadow-hint-bottom-margin" x="120" y="55" width="2" height="8" fill="#f0b"/>
+</svg>

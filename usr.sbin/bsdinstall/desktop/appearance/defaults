@@ -5,10 +5,10 @@ widgetStyle=Breeze
 ColorScheme=Adamantium
 
 [kdeglobals][Icons]
-Theme=breeze-dark
+Theme=Adamantium
 
 [plasmarc][Theme]
-name=default
+name=adamantium
 
 [Wallpaper]
 Image=AdamantiumVeil

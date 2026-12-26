@@ -1,0 +1,9 @@
+[Style]
+MenuOpacity=93
+
+[Windeco]
+DrawBorderOnMaximizedWindows=false
+DrawTitleBarSeparator=false
+OutlineIntensity=OutlineLow
+ShadowSize=ShadowMedium
+ShadowStrength=150

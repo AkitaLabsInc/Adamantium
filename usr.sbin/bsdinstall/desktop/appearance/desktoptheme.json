@@ -1,0 +1,11 @@
+{
+    "KPlugin": {
+        "Id": "adamantium",
+        "Name": "Adamantium",
+        "Description": "Floating graphite panels with softly lit edges",
+        "Version": "1.0",
+        "Authors": [{"Name": "Adamantium"}],
+        "License": "BSD-2-Clause"
+    },
+    "X-Plasma-API": "5.0"
+}

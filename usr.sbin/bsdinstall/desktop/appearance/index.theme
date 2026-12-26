@@ -1,0 +1,13 @@
+[Icon Theme]
+Name=Adamantium
+Comment=Adamantium application icons with Breeze Dark coverage
+Inherits=breeze-dark,breeze,hicolor
+Directories=scalable/apps
+Example=adamantium
+
+[scalable/apps]
+Size=48
+Context=Applications
+Type=Scalable
+MinSize=16
+MaxSize=512

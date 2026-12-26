@@ -40,7 +40,7 @@ KIT_FILES = ("backlog.json", "ROADMAP.md", "tools/ready.py")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 BRAND_ASSETS = {"Adamantium-" + name for name in (
     "Architectural-A-Hypervisor-Logo.png", "Boot-Screen.ans", "Boot-Screen.png",
-    "Boot.txt", "Loader.zip", "Logo-Kit.zip", "Logo.svg")}
+    "Boot.txt", "Loader.zip", "Logo-Kit.zip", "Logo.svg")} | {"adamantium.png", "adamantium-hidpi.png"}
 
 
 def git(root, *args, optional=False, raw=False):

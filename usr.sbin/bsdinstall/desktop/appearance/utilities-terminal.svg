@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <title>Terminal</title>
+  <defs>
+    <linearGradient id="face" x1=".25" y1="0" x2=".65" y2="1">
+      <stop stop-color="#445064"/><stop offset="1" stop-color="#10151e"/>
+    </linearGradient>
+    <linearGradient id="glass" x2=".25" y2="1">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#c9d7ee"/>
+    </linearGradient>
+  </defs>
+  <rect x="3" y="4" width="58" height="58" rx="15" fill="#080b10" fill-opacity=".45"/>
+  <rect x="3" y="3" width="58" height="58" rx="15" fill="url(#face)"/>
+  <rect x="3.6" y="3.6" width="56.8" height="56.8" rx="14.5" fill="none" stroke="#fff" stroke-opacity=".3"/>
+  <rect x="9" y="13" width="46" height="38" rx="8" fill="#0a101a" stroke="#74869c" stroke-width=".9"/>
+  <path d="M18 25L26 32L18 39" stroke="#f5faff" fill="none" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M32 40H44" stroke="#ff9257" stroke-linecap="round" stroke-width="4"/>
+</svg>

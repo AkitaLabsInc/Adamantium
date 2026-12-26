@@ -1,0 +1,13 @@
+{
+    "KPackageStructure": "Plasma/Wallpaper",
+    "KPlugin": {
+        "Name": "Adamantium Eclipse",
+        "Id": "org.adamantium.eclipse",
+        "Description": "A quiet backdrop for the Plasma lock screen",
+        "Icon": "adamantium",
+        "Authors": [{"Name": "Adamantium"}],
+        "Version": "1.0",
+        "License": "BSD-2-Clause"
+    },
+    "X-KDE-ParentApp": "org.kde.plasmashell"
+}

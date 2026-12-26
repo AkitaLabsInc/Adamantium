@@ -88,18 +88,38 @@ APPEARANCE=	desktop/appearance/Adamantium.colors \
 		desktop/appearance/AdamantiumVeil-2560x1440.jpg \
 		desktop/appearance/AdamantiumVeil-3840x2160.jpg \
 		desktop/appearance/AdamantiumVeil-7680x4320.jpg \
+		desktop/appearance/LockWallpaper.qml \
 		desktop/appearance/Main.qml \
+		desktop/appearance/Signature.qml \
 		desktop/appearance/Splash.qml \
-		desktop/appearance/adamantium-launcher.js \
+		desktop/appearance/adamantium-app.svg \
 		desktop/appearance/adamantium-env.sh \
+		desktop/appearance/adamantium-launcher.js \
+		desktop/appearance/adamantium-vm.svg \
 		desktop/appearance/adamantium.svg \
+		desktop/appearance/breezerc \
 		desktop/appearance/defaults \
+		desktop/appearance/desktop-layout.js \
+		desktop/appearance/desktoptheme.json \
+		desktop/appearance/index.theme \
 		desktop/appearance/install.sh \
 		desktop/appearance/kcm-about-distrorc \
 		desktop/appearance/kscreenlockerrc \
+		desktop/appearance/lock.json \
 		desktop/appearance/metadata.desktop \
 		desktop/appearance/metadata.json \
-		desktop/appearance/theme.conf
+		desktop/appearance/opaque.svg \
+		desktop/appearance/org.kde.dolphin.svg \
+		desktop/appearance/panel.svg \
+		desktop/appearance/plasmadiscover.svg \
+		desktop/appearance/plasmarc \
+		desktop/appearance/popup.svg \
+		desktop/appearance/preferences-system.svg \
+		desktop/appearance/style.conf \
+		desktop/appearance/system-software-update.svg \
+		desktop/appearance/theme.conf \
+		desktop/appearance/utilities-system-monitor.svg \
+		desktop/appearance/utilities-terminal.svg
 
 # A workstation build can bundle its companion manager from the adjacent
 # source checkout. A source-only FreeBSD build remains self-contained.
