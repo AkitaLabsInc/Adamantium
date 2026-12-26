@@ -1,0 +1,11 @@
+{
+    "KPackageStructure": "KWin/Decoration",
+    "KPlugin": {
+        "Id": "org.adamantium.window",
+        "Name": "Adamantium",
+        "Description": "Rounded title bars with compact window controls",
+        "Authors": [{"Name": "Adamantium"}],
+        "Version": "1.0",
+        "License": "BSD-2-Clause"
+    }
+}

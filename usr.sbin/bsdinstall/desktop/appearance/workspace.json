@@ -1,0 +1,14 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Id": "org.adamantium.workspace",
+        "Name": "Active Application",
+        "Description": "Show the active application and open the window overview",
+        "Icon": "view-grid",
+        "Category": "Windows and Tasks",
+        "Authors": [{"Name": "Adamantium"}],
+        "Version": "1.0",
+        "License": "BSD-2-Clause"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

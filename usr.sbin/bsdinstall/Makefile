@@ -88,38 +88,60 @@ APPEARANCE=	desktop/appearance/Adamantium.colors \
 		desktop/appearance/AdamantiumVeil-2560x1440.jpg \
 		desktop/appearance/AdamantiumVeil-3840x2160.jpg \
 		desktop/appearance/AdamantiumVeil-7680x4320.jpg \
+		desktop/appearance/Brightness.qml \
+		desktop/appearance/ControlPanel.qml \
+		desktop/appearance/Controls.qml \
+		desktop/appearance/Level.qml \
 		desktop/appearance/LockWallpaper.qml \
 		desktop/appearance/Main.qml \
 		desktop/appearance/Signature.qml \
+		desktop/appearance/Sound.qml \
 		desktop/appearance/Splash.qml \
+		desktop/appearance/Window.qml \
+		desktop/appearance/Workspace.qml \
 		desktop/appearance/adamantium-app.svg \
 		desktop/appearance/adamantium-env.sh \
 		desktop/appearance/adamantium-launcher.js \
+		desktop/appearance/adamantium-search.svg \
 		desktop/appearance/adamantium-vm.svg \
 		desktop/appearance/adamantium.svg \
 		desktop/appearance/breezerc \
+		desktop/appearance/capture.svg \
+		desktop/appearance/controls.json \
 		desktop/appearance/defaults \
 		desktop/appearance/desktop-layout.js \
 		desktop/appearance/desktoptheme.json \
+		desktop/appearance/display.svg \
+		desktop/appearance/focus.svg \
 		desktop/appearance/index.theme \
 		desktop/appearance/install.sh \
 		desktop/appearance/kcm-about-distrorc \
+		desktop/appearance/krunnerrc \
 		desktop/appearance/kscreenlockerrc \
+		desktop/appearance/kwin-framebuffer.sh \
+		desktop/appearance/kwinrc \
 		desktop/appearance/lock.json \
 		desktop/appearance/metadata.desktop \
 		desktop/appearance/metadata.json \
+		desktop/appearance/network.desktop \
 		desktop/appearance/opaque.svg \
 		desktop/appearance/org.kde.dolphin.svg \
+		desktop/appearance/org.kde.kglobalaccel.service \
 		desktop/appearance/panel.svg \
 		desktop/appearance/plasmadiscover.svg \
 		desktop/appearance/plasmarc \
 		desktop/appearance/popup.svg \
 		desktop/appearance/preferences-system.svg \
+		desktop/appearance/search.desktop \
+		desktop/appearance/stop-search.sh \
 		desktop/appearance/style.conf \
 		desktop/appearance/system-software-update.svg \
 		desktop/appearance/theme.conf \
 		desktop/appearance/utilities-system-monitor.svg \
-		desktop/appearance/utilities-terminal.svg
+		desktop/appearance/utilities-terminal.svg \
+		desktop/appearance/wifi.svg \
+		desktop/appearance/window.json \
+		desktop/appearance/workspace.json
 
 # A workstation build can bundle its companion manager from the adjacent
 # source checkout. A source-only FreeBSD build remains self-contained.

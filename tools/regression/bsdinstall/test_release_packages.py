@@ -109,6 +109,102 @@ class DesktopAppearance(unittest.TestCase):
         self.assertIn("WallpaperItem {", (wallpaper / "contents/ui/main.qml").read_text())
         self.assertFalse((theme / "lockscreen").exists())
 
+    def test_workstation_controls_and_window_decoration(self):
+        self.install()
+        share = self.local / "share"
+        for name in ("controls", "workspace", "window"):
+            folder = "kwin/decorations" if name == "window" else "plasma/plasmoids"
+            plugin = share / folder / ("org.adamantium." + name)
+            metadata = json.loads((plugin / "metadata.json").read_text())
+            self.assertEqual(metadata["KPlugin"]["Id"], plugin.name)
+            self.assertTrue((plugin / "contents/ui/main.qml").is_file())
+        controls = share / "plasma/plasmoids/org.adamantium.controls/contents/ui"
+        for file in ("Level", "Brightness", "Sound", "ControlPanel"):
+            self.assertTrue((controls / (file + ".qml")).is_file())
+        for file in ("wifi", "focus", "display", "capture"):
+            ET.parse(controls / (file + ".svg"))
+        self.assertIn("org.adamantium.window", (self.xdg / "kwinrc").read_text())
+        self.assertIn("FreeFloating=true", (self.xdg / "krunnerrc").read_text())
+        launch = share / "applications/org.adamantium.search.desktop"
+        self.assertIn("X-KDE-Shortcuts=Meta+Space", launch.read_text())
+        self.assertEqual(launch.read_bytes(), (share / "kglobalaccel" / launch.name).read_bytes())
+        self.assertFalse((self.xdg / "kglobalshortcutsrc").exists())
+
+    def test_shortcut_activation_respects_installed_services(self):
+        service = self.local / "share/dbus-1/services/org.kde.kglobalaccel.service"
+        self.install()
+        self.assertFalse(service.exists())
+        for program in ("bin/kwin_x11", "lib/libexec/kglobalacceld"):
+            path = self.local / program
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch(mode=0o755)
+        self.install()
+        self.assertIn("Exec=/usr/local/lib/libexec/kglobalacceld", service.read_text())
+        for path in (service, self.xdg / "kwinrc", self.xdg / "krunnerrc"):
+            path.write_text("Custom defaults\n")
+        self.install()
+        for path in (service, self.xdg / "kwinrc", self.xdg / "krunnerrc"):
+            self.assertEqual(path.read_text(), "Custom defaults\n")
+
+    def test_search_logout_only_contacts_existing_x11_owner(self):
+        stop = self.xdg / "plasma-workspace/shutdown/adamantium-search.sh"
+        self.install()
+        self.assertFalse(stop.exists())
+        programs = self.local / "bin"
+        programs.mkdir(exist_ok=True)
+        for name in ("dbus-send", "kquitapp6", "kwin_x11"):
+            (programs / name).touch(mode=0o755)
+        self.install()
+        self.assertTrue(stop.stat().st_mode & 0o111)
+        script = stop.read_text().replace("/usr/local/bin/dbus-send", "lookup")
+        script = script.replace("/usr/bin/timeout 2 /usr/local/bin/kquitapp6", "quit_search")
+
+        def logout(session="x11", bus="session", owner="   :1.42"):
+            env = {"XDG_SESSION_TYPE": session, "DBUS_SESSION_BUS_ADDRESS": bus,
+                   "OWNER": owner}
+            mocks = """
+lookup() {
+    [ "$6" = org.freedesktop.DBus.GetNameOwner ] &&
+        [ "$7" = string:org.kde.krunner ] && [ -n "$OWNER" ] &&
+        printf %s "$OWNER"
+}
+quit_search() { echo "$@"; }
+"""
+            return subprocess.check_output(["sh", "-c", mocks + script], env=env, text=True)
+
+        self.assertEqual(logout(), "--service :1.42 krunner\n")
+        self.assertEqual(logout(owner=""), "")
+        self.assertEqual(logout(owner="org.kde.krunner"), "")
+        self.assertEqual(logout(session="wayland"), "")
+        self.assertEqual(logout(bus=""), "")
+
+    def test_framebuffer_backend_is_local_to_x11_kwin(self):
+        self.install()
+        wrapper = self.local / "libexec/freebsd-desktop/kwin-framebuffer"
+        self.assertTrue(wrapper.stat().st_mode & 0o111)
+        self.assertIn('exec /usr/local/bin/kwin_x11 "$@"', wrapper.read_text())
+        env = self.xdg / "plasma-workspace/env/adamantium-env.sh"
+        window_manager = self.local / "bin/kwin_x11"
+        window_manager.parent.mkdir(exist_ok=True)
+        window_manager.touch(mode=0o755)
+        config = self.local / "etc/X11/xorg.conf.d/90-freebsd-desktop-framebuffer.conf"
+        config.parent.mkdir(parents=True)
+        check = (env.read_text().replace("/usr/local/", "/test/") +
+                 '\nprintf "%s %s" "${KDEWM:-default}" "${QT_QUICK_BACKEND:-default}"')
+        # Mirror the installed paths in a private test tree, including spaces.
+        check = check.replace("/test/", '"$BASE"/')
+        def run(session="x11", **settings):
+            return subprocess.check_output(["sh", "-c", check], text=True,
+                env={"XDG_SESSION_TYPE": session, "BASE": str(self.local), **settings})
+        self.assertEqual(run(), "default default")
+        config.write_text('Identifier "Firmware framebuffer"\n')
+        self.assertEqual(run(), str(wrapper) + " default")
+        self.assertEqual(run("wayland"), "default default")
+        self.assertEqual(run(KDEWM="custom"), "custom default")
+        self.assertEqual(run(QT_QUICK_BACKEND="software"), "default software")
+        config.write_text('Identifier "Administrator display"\n')
+        self.assertEqual(run(), "default default")
+
     def test_boot_splash_preserves_configuration_and_passphrase_prompts(self):
         boot = self.target / "boot"
         (boot / "images").mkdir(parents=True)

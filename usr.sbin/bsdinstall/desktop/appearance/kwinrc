@@ -1,0 +1,7 @@
+[org.kde.kdecoration2]
+library=org.kde.kwin.aurorae
+theme=org.adamantium.window
+ButtonsOnLeft=XIA
+ButtonsOnRight=
+BorderSize=None
+BorderSizeAuto=false

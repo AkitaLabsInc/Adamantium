@@ -13,13 +13,15 @@ import ssl
 import stat
 import sys
 
-from PyQt6.QtCore import Qt, QProcess, QSettings, QStorageInfo, QTimer, QUrl
-from PyQt6.QtGui import QIcon, QDesktopServices
-from PyQt6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBox,
+from PyQt6.QtCore import (QEasingCurve, QPropertyAnimation, QProcess, QSettings, QSize,
+                          QStorageInfo, Qt, QTimer, QUrl)
+from PyQt6.QtGui import QDesktopServices, QIcon, QKeySequence, QShortcut
+from PyQt6.QtWidgets import (QApplication, QComboBox, QCompleter, QDialog, QDialogButtonBox,
                              QFileDialog, QFormLayout, QGroupBox,
-                             QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
+                             QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
+                             QListWidgetItem, QMainWindow,
                              QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
-                             QScrollArea, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
+                             QScrollArea, QSpinBox, QStyle, QTabWidget, QVBoxLayout, QWidget)
 
 
 CTL = "/usr/local/sbin/desktopctl"
@@ -157,7 +159,7 @@ class Workstation(QMainWindow):
         mark = QIcon("/usr/local/share/icons/hicolor/scalable/apps/adamantium.svg")
         self.setWindowIcon(mark if not mark.isNull() else QIcon.fromTheme("preferences-system"))
         self.setMinimumSize(640, 480)
-        self.resize(820, 650)
+        self.resize(1010, 716)
         # Retain the existing preference namespace across upgrades.
         self.settings = QSettings("FreeBSD", "Workstation")
         geometry = self.settings.value("geometry")
@@ -182,41 +184,102 @@ class Workstation(QMainWindow):
 
         root = QWidget()
         layout = QVBoxLayout(root)
-        layout.setContentsMargins(18, 14, 18, 12)
+        layout.setContentsMargins(14, 12, 14, 10)
+        layout.setSpacing(10)
         header = QHBoxLayout()
+        self.brand = label("Workstation")
+        self.brand.setWordWrap(False)
+        font = self.brand.font()
+        font.setBold(True)
+        font.setPointSizeF(max(11, font.pointSizeF() + 3))
+        self.brand.setFont(font)
         if not mark.isNull():
             icon = QLabel()
-            icon.setPixmap(mark.pixmap(36, 36))
+            icon.setPixmap(mark.pixmap(31, 31))
             header.addWidget(icon)
-        title = label("Adamantium Workstation")
-        title.setWordWrap(False)
-        font = title.font()
-        font.setBold(True)
-        font.setPointSize(font.pointSize() + 6)
-        title.setFont(font)
-        header.addWidget(title, 1)
+        header.addWidget(self.brand)
+        self.sections = QComboBox()
+        self.sections.setAccessibleName("Settings section")
+        header.addWidget(self.sections)
+        header.addStretch()
+        self.search = QLineEdit()
+        self.search.setAccessibleName("Find a setting")
+        self.search.setPlaceholderText("Find a setting")
+        self.search.setClearButtonEnabled(True)
+        self.search.addAction(QIcon.fromTheme("edit-find"), QLineEdit.ActionPosition.LeadingPosition)
+        self.search.setMinimumWidth(155)
+        self.search.setMaximumWidth(300)
+        header.addWidget(self.search, 1)
         header.addWidget(self.button("Refresh", self.refresh, "view-refresh"))
         layout.addLayout(header)
+        columns = QHBoxLayout()
+        self.navigation = QListWidget()
+        self.navigation.setAccessibleName("Settings sections")
+        self.navigation.setIconSize(QSize(21, 21))
+        self.navigation.setSpacing(2)
+        self.navigation.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.navigation.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.navigation.setStyleSheet("""
+            QListWidget { background: transparent; }
+            QListWidget::item { padding: 10px 8px; border-radius: 10px; }
+            QListWidget::item:hover:!selected { background: palette(alternate-base); }
+            QListWidget::item:selected { background: palette(highlight); color: palette(highlighted-text); }
+        """)
+        columns.addWidget(self.navigation)
         self.tabs = QTabWidget()
-        for title, icon, builder in (
+        self.tabs.setDocumentMode(True)
+        self.tabs.tabBar().hide()
+        self.destinations = {}
+        for index, (title, icon, builder) in enumerate((
             ("System", "computer", self.system_page),
             ("Network && Bluetooth", "network-wireless", self.network_page),
             ("Sound", "audio-volume-high", self.audio_page),
             ("Power && Storage", "preferences-system-power-management", self.power_page),
-            ("Adamantium Control", "computer", self.control_page),
-        ):
+            ("Adamantium Control", "adamantium", self.control_page),
+        )):
+            section = title.replace("&&", "&")
+            entry = QIcon.fromTheme(icon)
+            self.navigation.addItem(QListWidgetItem(entry, section))
+            self.sections.addItem(entry, section)
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
             scroll.setFrameShape(QScrollArea.Shape.NoFrame)
             content = QWidget()
             body = QVBoxLayout(content)
-            body.setContentsMargins(12, 12, 12, 12)
-            body.setSpacing(12)
+            body.setContentsMargins(14, 6, 10, 12)
+            body.setSpacing(14)
+            heading = label(section)
+            heading.setFont(font)
+            body.addWidget(heading)
             builder(body)
             body.addStretch(1)
             scroll.setWidget(content)
-            self.tabs.addTab(scroll, QIcon.fromTheme(icon), title)
-        layout.addWidget(self.tabs, 1)
+            self.tabs.addTab(scroll, entry, title)
+            self.destinations[section] = (index, heading)
+            # Index static names only. Host data and user input stay out of search.
+            for block in content.findChildren(QGroupBox):
+                self.destinations[block.title()] = (index, block)
+                for button in block.findChildren(QPushButton):
+                    if button.text():
+                        self.destinations.setdefault(button.text().rstrip("…"), (index, button))
+        self.navigation.setFixedWidth(max(212, self.navigation.sizeHintForColumn(0) + 12))
+        self.sections.currentIndexChanged.connect(self.tabs.setCurrentIndex)
+        self.navigation.currentRowChanged.connect(self.tabs.setCurrentIndex)
+        self.tabs.currentChanged.connect(self.navigation.setCurrentRow)
+        self.tabs.currentChanged.connect(self.sections.setCurrentIndex)
+        self.navigation.setCurrentRow(PAGES.index(page))
+        columns.addWidget(self.tabs, 1)
+        layout.addLayout(columns, 1)
+        matches = QCompleter(list(self.destinations), self.search)
+        matches.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        matches.setFilterMode(Qt.MatchFlag.MatchContains)
+        matches.activated[str].connect(self.show_setting)
+        self.search.setCompleter(matches)
+        self.search.returnPressed.connect(self.find_setting)
+        QShortcut(QKeySequence.StandardKey.Find, self, activated=self.focus_search)
+        self.scroll_motion = QPropertyAnimation(self)
+        self.scroll_motion.setPropertyName(b"value")
+        self.scroll_motion.setEasingCurve(QEasingCurve.Type.OutCubic)
         self.details = QPlainTextEdit()
         self.details.setReadOnly(True)
         self.details.setMaximumBlockCount(600)
@@ -229,10 +292,51 @@ class Workstation(QMainWindow):
         self.timer.setInterval(15000)
         self.timer.timeout.connect(self.refresh)
         self.timer.start()
-        self.tabs.setCurrentIndex(PAGES.index(page))
         self.update_controls()
         if initial_refresh:
             self.refresh()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        wide = self.width() >= self.navigation.width() + 665
+        self.navigation.setVisible(wide)
+        self.brand.setVisible(wide)
+        self.sections.setVisible(not wide)
+
+    def focus_search(self):
+        self.search.setFocus()
+        self.search.selectAll()
+
+    def find_setting(self):
+        query = self.search.text().strip().casefold()
+        if not query:
+            return
+        match = next((name for name in self.destinations if query in name.casefold()), None)
+        if match:
+            self.show_setting(match)
+        else:
+            self.statusBar().showMessage("No matching setting", 3000)
+
+    def show_setting(self, name):
+        # Navigation may focus a button but must never execute its action.
+        index, target = self.destinations[name]
+        self.search.clear()
+        self.tabs.setCurrentIndex(index)
+        scroll = self.tabs.currentWidget()
+        # An unavailable adapter collapses its actions. Show its status instead.
+        if not target.isVisibleTo(scroll):
+            target = next((group for group in scroll.findChildren(QGroupBox)
+                           if group.isAncestorOf(target)), scroll.widget())
+        bar = scroll.verticalScrollBar()
+        self.scroll_motion.stop()
+        self.scroll_motion.setTargetObject(bar)
+        self.scroll_motion.setStartValue(bar.value())
+        offset = target.mapTo(scroll.widget(), target.rect().topLeft()).y()
+        self.scroll_motion.setEndValue(min(bar.maximum(), max(0, offset - 20)))
+        duration = self.style().styleHint(QStyle.StyleHint.SH_Widget_Animation_Duration)
+        self.scroll_motion.setDuration(max(0, min(190, duration)))
+        self.scroll_motion.start()
+        (target if target.isEnabled() and isinstance(target, QPushButton) else scroll).setFocus()
 
     def button(self, text, action, icon=None, admin=False):
         result = QPushButton(QIcon.fromTheme(icon), text) if icon else QPushButton(text)
@@ -243,8 +347,17 @@ class Workstation(QMainWindow):
 
     def group(self, parent, title):
         box = QGroupBox(title)
+        box.setStyleSheet("""
+            QGroupBox { background-color: palette(alternate-base); border-radius: 14px;
+                        border: 1px solid rgba(132, 146, 164, 44); margin-top: 0;
+                        padding-top: 24px; font-weight: 600; }
+            QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left;
+                               left: 16px; top: 12px; }
+        """)
         form = QFormLayout(box)
+        form.setContentsMargins(16, 17, 16, 15)
         form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         form.setHorizontalSpacing(18)
         form.setVerticalSpacing(8)
         parent.addWidget(box)
@@ -258,6 +371,7 @@ class Workstation(QMainWindow):
 
     def actions(self, form, *buttons):
         row = QHBoxLayout()
+        row.setSpacing(8)
         for button in buttons:
             row.addWidget(button)
         row.addStretch(1)
@@ -361,7 +475,7 @@ class Workstation(QMainWindow):
             self.launch("konsole", "--hold", "-e", "/usr/local/bin/sudo", CONTROL, "update", action, name)
 
     def network_page(self, body):
-        wifi = self.group(body, "Wi-Fi")
+        self.wifi_form = wifi = self.group(body, "Wi-Fi")
         self.wifi = QComboBox()
         self.wifi.currentIndexChanged.connect(self.wifi_details)
         wifi.addRow("Interface", self.wifi)
@@ -385,7 +499,11 @@ class Workstation(QMainWindow):
                      self.button("Capabilities", lambda: self.wifi_action("capabilities"), admin=True),
                      self.button("Recover interface", lambda: self.wifi_action("recover"), admin=True))
         self.wifi_controls = self.admin_controls[start:]
-        bluetooth = self.group(body, "Bluetooth")
+        # Leave connection status and the independent Wi-Fi manager visible.
+        self.wifi_rows = [wifi.getWidgetPosition(widget)[0]
+                          for widget in (self.wifi, self.fields["bssid"], self.portal_button)]
+        self.wifi_rows.extend(range(self.wifi_rows[-1] + 1, wifi.rowCount() - 1))
+        self.ble_form = bluetooth = self.group(body, "Bluetooth")
         self.ble = QComboBox()
         bluetooth.addRow("Controller", self.ble)
         self.data(bluetooth, "Controller status", "ble")
@@ -395,6 +513,7 @@ class Workstation(QMainWindow):
                      self.button("Scan LE devices", lambda: self.ble_action("ble-scan", "auto"), "preferences-system-bluetooth", True),
                      self.button("Controller details", lambda: self.ble_action("ble-status"), admin=True),
                      self.button("Link information", self.link_info, admin=True))
+        classic_row = bluetooth.rowCount()
         self.actions(bluetooth, self.button("Pair classic device", self.pair, "preferences-system-bluetooth"),
                      self.button("Pair LE device…", self.pair_le, "preferences-system-bluetooth", True))
         self.actions(bluetooth,
@@ -402,13 +521,16 @@ class Workstation(QMainWindow):
                      self.button("Remove from controller…", lambda: self.le_device("controller-remove"), admin=True))
         self.actions(bluetooth,
                      self.button("Connect LE input…", lambda: self.le_device("hid-input"), "input-keyboard", True),
-                     self.button("Connect LE playback…", lambda: self.le_device("audio-playback"), "audio-headphones", True),
+                     self.button("Connect LE playback…", lambda: self.le_device("audio-playback"), "audio-headphones", True))
+        self.actions(bluetooth,
                      self.button("Connect LE microphone…", lambda: self.le_device("audio-capture"), "audio-input-microphone", True),
                      self.button("Connect LE headset…", lambda: self.le_device("audio-duplex"), "audio-headset", True))
         self.actions(bluetooth,
                      self.button("Inspect LE audio…", lambda: self.le_device("audio-info"), "audio-headphones", True),
                      self.button("LE audio session…", lambda: self.le_device("audio-session"), "audio-card", True))
         self.ble_controls = self.admin_controls[start:]
+        status_row = bluetooth.getWidgetPosition(self.fields["ble"])[0]
+        self.ble_rows = [i for i in range(bluetooth.rowCount()) if i not in (status_row, classic_row)]
 
     def audio_page(self, body):
         form = self.group(body, "Session audio")
@@ -567,6 +689,12 @@ class Workstation(QMainWindow):
         return self.job.state() == QProcess.ProcessState.NotRunning and os.access(ADMIN, os.X_OK)
 
     def update_controls(self):
+        for form, device, rows in ((self.wifi_form, self.wifi, self.wifi_rows),
+                                   (self.ble_form, self.ble, self.ble_rows)):
+            present = bool(device.currentText())
+            for row in rows:
+                if form.isRowVisible(row) != present:
+                    form.setRowVisible(row, present)
         admin = self.admin_ready()
         self.portal_button.setEnabled(bool(self.portal_host()) and self.job.state() == QProcess.ProcessState.NotRunning)
         for control in self.admin_controls:

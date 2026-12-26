@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <title>Search</title>
+  <defs>
+    <linearGradient id="night" x1=".2" y1="0" x2=".8" y2="1">
+      <stop stop-color="#6de3fa"/><stop offset=".55" stop-color="#197dab"/><stop offset="1" stop-color="#093463"/>
+    </linearGradient>
+    <linearGradient id="glass" x2=".25" y2="1">
+      <stop stop-color="#f2ffff"/><stop offset="1" stop-color="#bbebff"/>
+    </linearGradient>
+  </defs>
+  <rect x="3" y="3" width="58" height="58" rx="15" fill="url(#night)" stroke="#c8eeff" stroke-opacity=".45"/>
+  <circle cx="28" cy="28" r="13" fill="#103469" fill-opacity=".45" stroke="url(#glass)" stroke-width="4.5"/>
+  <path d="m38 38 10 10" stroke="url(#glass)" stroke-width="6" stroke-linecap="round"/>
+  <path d="M19.5 27A9 9 0 0 1 27 19.5" stroke="white" stroke-opacity=".6" stroke-linecap="round" fill="none" stroke-width="2"/>
+</svg>

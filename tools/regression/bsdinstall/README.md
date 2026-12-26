@@ -168,7 +168,9 @@ python3 -B tools/regression/bsdinstall/desktop_profile.py \
 
 Each cycle uses the same test account and a new SDDM session. Later
 screenshots go in `login-02` and subsequent directories. A crash earlier
-in the run fails the test even if every later session worked. Repeat in
+in the run fails the test even if every later session worked. On R16 and
+later, add `--exercise-search` to open search with Meta + Space, capture
+`search.png` and test logout with KRunner still loaded. Repeat in
 a separate output directory with `--early-logout` to exercise logout
 without waiting for splash completion and five seconds of idle time.
 Keep those results separate. An overlay tests the packages and scripts

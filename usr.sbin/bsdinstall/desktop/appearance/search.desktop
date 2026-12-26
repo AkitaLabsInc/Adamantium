@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Search
+GenericName=Desktop Search
+Comment=Find apps and files, switch windows or calculate with KRunner
+Exec=/usr/local/bin/krunner
+Icon=adamantium-search
+Categories=Utility;KDE;
+Keywords=Adamantium;Find;Calculate;Windows;KRunner;
+X-KDE-Shortcuts=Meta+Space
+StartupNotify=false
+Terminal=false

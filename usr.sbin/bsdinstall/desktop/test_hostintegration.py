@@ -180,6 +180,96 @@ class DesktopAuthorization(unittest.TestCase):
             with self.subTest(args=invalid), self.assertRaises(ValueError):
                 admin.operation(invalid)
 
+    def test_settings_search_and_responsive_navigation(self):
+        try:
+            from PyQt6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("PyQt6 unavailable")
+        gui = load("hostsettings", "hostsettings.py")
+        app = QApplication.instance() or QApplication([])
+        window = gui.Workstation("network", initial_refresh=False)
+        window.timer.stop()
+        try:
+            window.resize(1100, 700)
+            window.show()
+            app.processEvents()
+            self.assertTrue(window.navigation.isVisible())
+            self.assertFalse(window.sections.isVisible())
+            self.assertEqual(window.navigation.currentRow(), gui.PAGES.index("network"))
+            with patch.object(window, "privileged") as auth, patch.object(window, "boot_action") as boot:
+                for query, section in (("zfs", "control"), ("PipeWire", "sound"),
+                                       ("stage update", "control"), ("bluetooth", "network")):
+                    window.search.setText(query)
+                    window.find_setting()
+                    app.processEvents()
+                    self.assertEqual(window.tabs.currentIndex(), gui.PAGES.index(section))
+                    self.assertEqual(window.navigation.currentRow(), window.tabs.currentIndex())
+                    self.assertEqual(window.search.text(), "")
+                auth.assert_not_called()
+                boot.assert_not_called()
+            window.resize(640, 480)
+            app.processEvents()
+            self.assertFalse(window.navigation.isVisible())
+            self.assertTrue(window.sections.isVisible())
+            window.sections.setCurrentIndex(gui.PAGES.index("power"))
+            window.search.setText("no such setting")
+            window.find_setting()
+            self.assertEqual(window.tabs.currentIndex(), gui.PAGES.index("power"))
+            self.assertTrue(window.statusBar().currentMessage())
+        finally:
+            window.hide()
+            window.deleteLater()
+            app.processEvents()
+
+    def test_menu_bar_and_dock_layout(self):
+        try:
+            from PyQt6.QtQml import QJSEngine
+            from PyQt6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("Qt QML unavailable")
+        app = QApplication.instance() or QApplication([])
+        layout = (ROOT / "appearance/desktop-layout.js").read_text()
+        fixture = """
+            var list = [], gridUnit = 18, languageId = 'en';
+            var knownWidgetTypes = ['org.freebsd.vmbhyve', 'org.adamantium.controls',
+                'org.adamantium.workspace', 'org.kde.plasma.appmenu', 'org.kde.plasma.trash'];
+            function currentActivity(){return 0;}
+            function desktopsForActivity(){return [];}
+            function screenGeometry(){return {width: width, height: 1080};}
+            function panels(){return list;}
+            function applicationExists(name){return dolphin && name === 'dolphin';}
+            function Panel() {
+                list.push(this);
+                this.entries = {};
+                this.addWidget = function(name) {
+                    this.entries[name] = {writeConfig(k, v){this[k] = v;}};
+                };
+                this.widgets = function(name){return [this.entries[name]];};
+            }
+        """
+        for width, dolphin in ((1920, True), (2560, False), (960, False)):
+            engine = QJSEngine()
+            engine.globalObject().setProperty("width", width)
+            engine.globalObject().setProperty("dolphin", dolphin)
+            self.assertFalse(engine.evaluate(fixture).isError())
+            # Running the seed again must respect existing panels.
+            for _ in range(2):
+                result = engine.evaluate("(function(){" + layout + "})();")
+                self.assertFalse(result.isError(), result.toString())
+            self.assertEqual(engine.evaluate("list.length").toInt(), 2)
+            self.assertEqual(engine.evaluate("list[0].location").toString(), "top")
+            self.assertEqual(engine.evaluate("list[1].location").toString(), "bottom")
+            self.assertTrue(engine.evaluate("list[1].floating").toBool())
+            bar = engine.evaluate("Object.keys(list[0].entries)").toVariant()
+            self.assertIn("org.adamantium.controls", bar)
+            self.assertIn("org.freebsd.vmbhyve", bar)
+            self.assertEqual("org.kde.plasma.appmenu" in bar, width >= 1120)
+            launchers = engine.evaluate("list[1].entries['org.kde.plasma.icontasks'].launchers").toString()
+            self.assertIn("org.adamantium.search.desktop", launchers)
+            self.assertIn("org.kde.dolphin" if dolphin else "org.kde.krusader", launchers)
+            self.assertEqual("org.kde.discover" in launchers, width >= 1120)
+            del engine
+
     def test_plasma_panel_seed(self):
         try:
             from PyQt6.QtQml import QJSEngine

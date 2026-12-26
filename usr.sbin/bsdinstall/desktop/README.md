@@ -304,11 +304,52 @@ Plasma wallpaper picker. Each includes 1920×1080, 2560×1440,
 3840×2160 and 7680×4320 exports upscaled from the generated artwork.
 Text and the logo render separately at display scale.
 
-R15 includes a centered floating panel, translucent Plasma menus and a
-scalable Adamantium application icon theme. The menu and panel use Krusader
-on Plasma LTS and Dolphin on Plasma. The layout is created once on a
-fresh desktop. The installed icon theme inherits the remaining Breeze
-Dark symbols. Systems without compositing have solid surface variants.
+### Workstation controls
+
+R16 creates a top menu bar and a floating app dock on a fresh desktop.
+The Adamantium mark opens applications. Click the active app name for the
+window overview. Applications that export their menus show them next to
+the name. Shorter or narrower displays use a compact layout. The dock
+uses Krusader on Plasma LTS and Dolphin on Plasma. Files can be dropped
+on the Trash icon. The remaining icons inherit Breeze Dark.
+
+Click the switches next to the clock for **Control Center**. Focus silences
+notifications for one hour and can be turned off early. The sound slider
+follows the current output. Brightness controls appear for displays that
+report a controllable backlight. Network opens Workstation Settings,
+Displays opens the Plasma display page, and Screenshot launches Spectacle.
+The header opens Workstation Settings, System Settings or the lock screen.
+
+| Shortcut | Action |
+| --- | --- |
+| Meta + Space | Search apps, files and windows or calculate with KRunner |
+| Alt + Tab | Switch windows |
+| Meta + W | Show the window overview |
+| Meta + arrow | Snap a window to an edge |
+| Meta + T | Edit the tiling layout |
+| Meta + V | Open clipboard history |
+| Meta + D | Peek at the desktop |
+| Meta + L | Lock the session |
+| Ctrl + F in Workstation Settings | Find a page, group or action by name |
+
+Meta is the Windows or Command key on most keyboards. Personal bindings
+take priority. Choose **System Settings → Keyboard → Shortcuts** to change
+them. Workstation Settings uses a section picker when the sidebar would
+crowd a small window. Search selects a setting without running the action.
+
+Plasma LTS on X11 can start KWin before the global shortcut daemon.
+Install the D-Bus activation entry only when both X11 binaries exist and
+there is no service file. On confirmed X11 logout, a Plasma shutdown script
+asks the running KRunner instance on this session bus to quit before the
+display closes. It skips sessions where search never started.
+
+The managed X11 firmware framebuffer can report
+a zero refresh rate. The session selects the software Qt Quick backend
+for KWin alone on that path, since GL window thumbnails can crash this
+version of KWin. Overview can show icons there. Accelerated displays,
+Wayland and explicit window manager or Qt backend choices are unchanged.
+
+The panel and popup theme has solid variants for desktops without compositing.
 The sign-in and session splash share their wordmark. Splash progress tracks
 Plasma startup. The Eclipse lock wallpaper supplies only the artwork.
 Plasma handles unlocking, keyboard layout, accessible controls and power.

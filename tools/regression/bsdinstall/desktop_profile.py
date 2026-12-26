@@ -106,6 +106,17 @@ for attempt in $(jot 60); do
     sleep 1
 done
 grep -x 'plugin=org.freebsd.vmbhyve' "$applets"
+if [ -f /usr/share/bsdinstall/desktop/appearance/Controls.qml ]; then
+    for plugin in org.adamantium.controls org.kde.plasma.icontasks org.kde.plasma.kickoff; do
+        grep -Fx "plugin=$plugin" "$applets"
+    done
+    grep -F 'applications:org.adamantium.search.desktop' "$applets"
+    kreadconfig6 --file kwinrc --group org.kde.kdecoration2 --key theme | grep -Fx org.adamantium.window
+    kreadconfig6 --file krunnerrc --group General --key FreeFloating | grep -Fx true
+    if [ -f /usr/share/bsdinstall/desktop/appearance/stop-search.sh ]; then
+        test -x /usr/local/etc/xdg/plasma-workspace/shutdown/adamantium-search.sh
+    fi
+fi
 bus_owner()
 {
     timeout 5 dbus-send --session --print-reply=literal --dest=org.freedesktop.DBus \\
@@ -396,6 +407,20 @@ def check_session(args, c, password, screens):
                   f"cat {HOME_DIR}/desktop-profile.log && "
                   f"grep -x DESKTOP_SESSION_PASSED {HOME_DIR}/desktop-profile.log", 330)
         snapshot(reader, screens / "plasma.png", resolution=args.resolution)
+        if args.exercise_search:
+            # A hidden KRunner can crash when X11 disconnects during logout.
+            # Open it through the installed shortcut and keep the process alive.
+            reader.key(0xffeb, True)
+            keys(reader, [ord(" ")])
+            reader.key(0xffeb, False)
+            c.command(f"for i in $(jot 20); do pgrep -U {USER} -x krunner >/dev/null "
+                      f"&& break; sleep 1; done; pgrep -U {USER} -x krunner")
+            time.sleep(2)
+            keys(reader, [ord(letter) for letter in "konsole"])
+            time.sleep(2)
+            snapshot(reader, screens / "search.png", resolution=args.resolution)
+            keys(reader, [0xff1b])
+            c.command(f"pgrep -U {USER} -x krunner")
     finally:
         reader.stop()
         reader.join(timeout=10)
@@ -487,6 +512,8 @@ def main():
                         help="test login on a temporary overlay of an existing regression disk")
     parser.add_argument("--login-cycles", type=int, default=1,
                         help="repeat complete SDDM login and logout on the same boot")
+    parser.add_argument("--exercise-search", action="store_true",
+                        help="open Meta+Space search and test logout with KRunner loaded")
     parser.add_argument("--early-logout", action="store_true",
                         help="stress startup by skipping the splash and desktop settling wait")
     parser.add_argument("--cpu", default="host")

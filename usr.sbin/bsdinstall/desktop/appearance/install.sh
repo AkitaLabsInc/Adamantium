@@ -39,6 +39,26 @@ done
 install -m 0644 "$src/adamantium.svg" "$share/icons/hicolor/scalable/apps/"
 install -d -m 0755 "$icons/scalable/apps" "$style/widgets" "$style/dialogs" \
     "$style/opaque/widgets" "$style/opaque/dialogs" "$lock/contents/ui" "$theme/contents/layouts"
+window="$share/kwin/decorations/org.adamantium.window"
+workspace="$share/plasma/plasmoids/org.adamantium.workspace"
+install -d -m 0755 "$window/contents/ui" "$workspace/contents/ui" "$share/applications" "$share/kglobalaccel"
+install -m 0644 "$src/window.json" "$window/metadata.json"
+install -m 0644 "$src/Window.qml" "$window/contents/ui/main.qml"
+install -m 0644 "$src/workspace.json" "$workspace/metadata.json"
+install -m 0644 "$src/Workspace.qml" "$workspace/contents/ui/main.qml"
+for directory in applications kglobalaccel; do
+    install -m 0644 "$src/search.desktop" "$share/$directory/org.adamantium.search.desktop"
+done
+controls="$share/plasma/plasmoids/org.adamantium.controls"
+install -d -m 0755 "$controls/contents/ui"
+install -m 0644 "$src/controls.json" "$controls/metadata.json"
+install -m 0644 "$src/Controls.qml" "$controls/contents/ui/main.qml"
+for file in ControlPanel Level Sound Brightness; do
+    install -m 0644 "$src/$file.qml" "$controls/contents/ui/"
+done
+install -m 0644 "$src/focus.svg" "$src/capture.svg" "$src/display.svg" "$src/wifi.svg" "$controls/contents/ui/"
+install -m 0644 "$src/network.desktop" "$share/applications/org.adamantium.network.desktop"
+install -m 0644 "$src/adamantium-search.svg" "$icons/scalable/apps/"
 install -m 0644 "$src/index.theme" "$icons/"
 for icon in adamantium-vm org.kde.dolphin utilities-terminal utilities-system-monitor \
     plasmadiscover preferences-system system-software-update; do
@@ -76,16 +96,29 @@ install -m 0644 "$src/adamantium-launcher.js" "$updates/"
 # User configuration has priority. Do not rewrite files owned by packages,
 # follow a local symlink, or reset preferences on subsequent installs.
 install -m 0644 "$src/kcm-about-distrorc" "$brand/xdg/"
+install -d -m 0755 "$base/libexec/freebsd-desktop"
+install -m 0555 "$src/kwin-framebuffer.sh" "$base/libexec/freebsd-desktop/kwin-framebuffer"
 install -m 0644 "$src/adamantium-env.sh" "$xdg/plasma-workspace/env/"
 absent()
 {
     [ ! -e "$1" ] && [ ! -L "$1" ]
 }
-for name in kscreenlockerrc plasmarc breezerc; do
+for name in kscreenlockerrc plasmarc breezerc kwinrc krunnerrc; do
     if absent "$xdg/$name"; then
         install -m 0644 "$src/$name" "$xdg/$name"
     fi
 done
+# The LTS X11 package starts the shortcut service after KWin requests it.
+# Allow the session bus to activate the packaged daemon on its first request.
+accel="$share/dbus-1/services/org.kde.kglobalaccel.service"
+if [ -x "$base/lib/libexec/kglobalacceld" ] && [ -x "$base/bin/kwin_x11" ] && absent "$accel"; then
+    install -d -m 0755 "${accel%/*}"
+    install -m 0644 "$src/org.kde.kglobalaccel.service" "$accel"
+fi
+if [ -x "$base/bin/kwin_x11" ] && [ -x "$base/bin/kquitapp6" ] && [ -x "$base/bin/dbus-send" ]; then
+    install -d -m 0755 "$xdg/plasma-workspace/shutdown"
+    install -m 0555 "$src/stop-search.sh" "$xdg/plasma-workspace/shutdown/adamantium-search.sh"
+fi
 if absent "$xdg/kdeglobals"; then
     candidate=$(mktemp "$xdg/.adamantium.XXXXXX")
     trap 'rm -f "$candidate"' EXIT

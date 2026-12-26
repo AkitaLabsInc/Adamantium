@@ -25,7 +25,7 @@ class Mapping(unittest.TestCase):
 
     def test_legacy_and_reverse_lookup(self):
         results = release.lookup(self.rows, "16.0-CURRENT")
-        self.assertTrue({"R12", "R13", "R14", "R15"} <= {r["revision"] for r in results})
+        self.assertTrue({"R12", "R13", "R14", "R15", "R16"} <= {r["revision"] for r in results})
         self.assertNotIn("version", release.lookup(self.rows, "R13")[0])
         with self.assertRaisesRegex(ValueError, "no release"):
             release.lookup(self.rows, "0.999.1")

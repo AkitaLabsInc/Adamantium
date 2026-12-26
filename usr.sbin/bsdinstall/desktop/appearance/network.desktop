@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Network and Bluetooth
+Exec=/usr/local/bin/desktop-settings --page network
+Icon=network-wireless
+NoDisplay=true
+Terminal=false
