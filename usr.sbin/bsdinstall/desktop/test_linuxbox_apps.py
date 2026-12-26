@@ -199,18 +199,28 @@ class LinuxAppTests(unittest.TestCase):
             run.assert_not_called()
             run.return_value = subprocess.CompletedProcess([], 0)
             self.cli("flatpak-check", "Studio", "org.demo.App")
-            cmd = run.call_args.args[0]
-            self.assertEqual(cmd[-1], "flatpak run --sandbox --command=/usr/bin/test "
-                                      "org.demo.App -r /.flatpak-info")
-            for item in ("-x", "ForwardAgent=no", "ControlPath=none", "BatchMode=yes",
-                         "ClearAllForwardings=yes", "tester@work"):
-                self.assertIn(item, cmd)
+            sandbox, portal = [call.args[0] for call in run.call_args_list]
+            self.assertEqual(sandbox[-1], "flatpak run --sandbox --command=/usr/bin/test "
+                                          "org.demo.App -r /.flatpak-info")
+            self.assertEqual(portal[-1], 'flatpak run --command=/bin/sh org.demo.App '
+                                         '-c \'test -S "$XDG_RUNTIME_DIR/bus"\'')
+            for cmd in (sandbox, portal):
+                for item in ("-x", "ForwardAgent=no", "ControlPath=none", "BatchMode=yes",
+                             "ClearAllForwardings=yes", "tester@work"):
+                    self.assertIn(item, cmd)
             self.assertEqual(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
             self.assertFalse(list(applications()))
             for status, reason in [(1, "sandbox"), (255, "SSH")]:
+                run.reset_mock()
                 run.return_value = subprocess.CompletedProcess([], status)
                 with self.assertRaisesRegex(ValueError, reason):
                     self.cli("flatpak-check", "Studio", "org.demo.App")
+            run.reset_mock()
+            run.side_effect = [subprocess.CompletedProcess([], 0),
+                               subprocess.CompletedProcess([], 1)]
+            with self.assertRaisesRegex(ValueError, "portal"):
+                self.cli("flatpak-check", "Studio", "org.demo.App")
+            run.side_effect = None
             run.side_effect = subprocess.TimeoutExpired(cmd, 30)
             with self.assertRaisesRegex(ValueError, "too long"):
                 self.cli("flatpak-check", "Studio", "org.demo.App")
@@ -230,7 +240,14 @@ class LinuxAppTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "not installed"):
                 self.cli("flatpak", "Studio", "org.demo.Missing")
             self.cli("flatpak", "Studio", "org.demo.App", "--install-from", "lab")
-            self.assertEqual(run.call_args_list[-2].args[0][-1], "flatpak install --user lab org.demo.App")
+            self.assertEqual(run.call_args_list[-4].args[0][-1],
+                             "flatpak install --user lab org.demo.App")
+            self.assertEqual(run.call_args_list[-3].args[0][-1],
+                             "flatpak run --sandbox --command=/usr/bin/test "
+                             "org.demo.App -r /.flatpak-info")
+            self.assertEqual(run.call_args_list[-2].args[0][-1],
+                             'flatpak run --command=/bin/sh org.demo.App '
+                             '-c \'test -S "$XDG_RUNTIME_DIR/bus"\'')
             self.assertEqual(run.call_args.args[0][-1], "flatpak list --app --columns=application,name")
         item, = applications()
         self.assertEqual((item.title, item.kind), ("Editor", "Flatpak"))

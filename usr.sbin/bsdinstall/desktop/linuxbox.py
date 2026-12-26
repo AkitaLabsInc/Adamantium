@@ -490,6 +490,11 @@ def flatpak_probe(profile, query):
 def check_flatpak(name, app_id):
     identity = apps.flatpak_id(app_id)
     profile = flatpak_profile(name)
+    check_flatpak_profile(profile, identity)
+    print(f"Sandbox opened for {identity} in {name}.")
+
+
+def check_flatpak_profile(profile, identity):
     # Use the selected runtime's test utility without the application entry
     # point, desktop forwarding or the app's usual extra permissions.
     result = flatpak_probe(profile, ["run", "--sandbox", "--command=/usr/bin/test",
@@ -498,7 +503,13 @@ def check_flatpak(name, app_id):
         raise ValueError("Could not verify the sandbox. Check that the app and its runtime "
                          "are installed, the runtime has /usr/bin/test and the VM allows "
                          "Bubblewrap to create namespaces.")
-    print(f"Sandbox opened for {identity} in {name}.")
+    # A normal run must expose the session bus for Flatpak portals. Keep the
+    # probe restricted to a shell builtin and avoid starting the application.
+    result = flatpak_probe(profile, ["run", "--command=/bin/sh", identity, "-c",
+                                     'test -S "$XDG_RUNTIME_DIR/bus"'])
+    if result.returncode:
+        raise ValueError("Could not verify Flatpak portal access. Check the VM's "
+                         "session bus and the app's runtime.")
 
 
 def installed_flatpaks(profile):
@@ -526,6 +537,7 @@ def add_application(args):
         if args.install_from:
             install = ["flatpak", "install", "--user", args.install_from, app_id]
             subprocess.run(command(profile, install, tty=sys.stdin.isatty()), check=True)
+        check_flatpak_profile(profile, app_id)
         installed = installed_flatpaks(profile)
         if app_id not in installed:
             raise ValueError(f"{app_id} is not installed in {args.profile}. "
