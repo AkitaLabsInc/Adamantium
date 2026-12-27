@@ -34,6 +34,18 @@ WIFI_MODES = {"sae": "WPA3", "transition": "WPA2/WPA3", "psk": "WPA2",
 ZFS_NEW = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]{0,62}")
 
 
+def inside_boot_environment(name, root, datasets):
+    # Match zfsmgr.inside_boot_environment. The settings program is installed
+    # on its own, so it cannot import that module.
+    if not isinstance(name, str) or not isinstance(root, str) or root.count("/") < 2:
+        return False
+    parent = root.rsplit("/", 1)[0]
+    names = {row.get("name") for row in datasets if isinstance(row, dict)}
+    blocked = {root, parent}
+    blocked.update(item for item in names if isinstance(item, str) and item.startswith(parent + "/"))
+    return any(name == item or name.startswith(item + "/") for item in blocked)
+
+
 def wifi_choices(output, saved):
     """Keep byte-exact SSIDs and security modes separate from display text."""
     networks = {}
@@ -675,6 +687,11 @@ class Workstation(QMainWindow):
                                 "Enter a dataset name using letters, digits, _, ., : or -; "
                                 "begin with a letter, digit or _.")
             return
+        if inside_boot_environment(parent["name"], report.get("root") or "",
+                                   report.get("datasets") or []):
+            QMessageBox.warning(self, "ZFS dataset",
+                                "Datasets cannot be created inside a boot environment.")
+            return
         target = f"{parent['name']}/{name}"
         known = ({row.get("name") for row in report.get("datasets", [])} |
                  {row.get("name") for row in report.get("snapshots", [])} |
@@ -997,8 +1014,11 @@ class Workstation(QMainWindow):
         self.zfs_clear.setEnabled(admin and available and bool(pool))
         self.zfs_snapshot_name.setEnabled(admin and available and bool(dataset))
         self.zfs_snapshot_create.setEnabled(admin and available and bool(dataset))
+        be_parent = inside_boot_environment(
+            dataset.get("name", ""), zfs.get("root") or "", datasets)
         self.zfs_new_dataset.setEnabled(
-            admin and available and bool(dataset) and dataset.get("type") == "filesystem")
+            admin and available and bool(dataset) and dataset.get("type") == "filesystem"
+            and not be_parent)
         self.zfs_snapshot_destroy.setEnabled(
             admin and available and bool(snapshot) and
             not any((row.get("origin") or "") == snapshot.get("name") for row in datasets))
@@ -1006,7 +1026,8 @@ class Workstation(QMainWindow):
             admin and available and bool(snapshot) and
             snapshot.get("dataset") not in protected)
         self.zfs_dataset_create.setEnabled(
-            admin and available and bool(dataset) and dataset.get("type") == "filesystem")
+            admin and available and bool(dataset) and dataset.get("type") == "filesystem"
+            and not be_parent)
         name = dataset.get("name", "")
         names = {row.get("name", "") for row in datasets if isinstance(row, dict)}
         destroyable = (

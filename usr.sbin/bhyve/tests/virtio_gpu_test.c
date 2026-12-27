@@ -184,7 +184,7 @@ main(void)
 	cursor.hdr.type = VIRTIO_GPU_CMD_UPDATE_CURSOR;
 	cursor.resource_id = 0;
 	assert(command(&sc, &cursor, sizeof(cursor), NULL, 0, true) == 0);
-	for (int i = 0; i < 2; i++) {
+	for (i = 0; i < 2; i++) {
 		read_frame(&sc, &reader, 4, 2, frame);
 		assert(memcmp(frame, image, 4 * 2 * 4) == 0);
 		assert(frame[1] == 0xffa5a5a5);
@@ -194,7 +194,7 @@ main(void)
 	assert(CMD(&sc, flush, reply) == VIRTIO_GPU_RESP_OK_NODATA);
 	scanout.r.width = scanout.r.height = 1;
 	assert(CMD(&sc, scanout, reply) == VIRTIO_GPU_RESP_OK_NODATA);
-	for (int i = 0; i < 2; i++) {
+	for (i = 0; i < 2; i++) {
 		read_frame(&sc, &reader, 1, 1, frame);
 		assert(frame[0] == 0xff000009);
 	}

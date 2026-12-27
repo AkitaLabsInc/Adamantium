@@ -135,8 +135,9 @@ void
 vi_request_reset(struct virtio_softc *vs)
 {
 	vs->vs_resetting = true;
-	vs->vs_status = 0;
 	vs->vs_vc->vc_reset(DEV_SOFTC(vs));
+	/* The guest may reuse its buffers when it reads status zero. */
+	vs->vs_status = 0;
 	vs->vs_resetting = false;
 }
 

@@ -380,6 +380,12 @@ class ZfsManagement(unittest.TestCase):
             {"zroot/ROOT", "zroot/ROOT/default", "zroot/ROOT/default/usr", "zroot/ROOT/old"})
         self.assertEqual(zfs._be_datasets("zroot", [
             {"name": "zroot"}, {"name": "zroot/home"}]), set())
+        self.assertTrue(zfs.inside_boot_environment(
+            "zroot/ROOT/default/usr", "zroot/ROOT/default", [
+                {"name": "zroot/ROOT/default"}, {"name": "zroot/home"}]))
+        self.assertFalse(zfs.inside_boot_environment(
+            "zroot/home", "zroot/ROOT/default", [{"name": "zroot/home"}]))
+        self.assertFalse(zfs.inside_boot_environment("zroot", "zroot", [{"name": "zroot"}]))
         self.assertEqual(zfs._protected("zroot", [{"name": "zroot"}, {"name": "zroot/home"}]),
                          ["zroot"])
         self.assertEqual(zfs._protected("zroot/ROOT", [

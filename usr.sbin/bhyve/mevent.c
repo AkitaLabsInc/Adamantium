@@ -241,6 +241,8 @@ mevent_build(struct kevent *kev)
 	mevent_qlock();
 
 	LIST_FOREACH_SAFE(mevp, &change_head, me_list, tmpp) {
+		if (i == MEVENT_MAX)
+			break;
 		if (mevp->me_closefd) {
 			/*
 			 * A close of the file descriptor will remove the
@@ -263,8 +265,6 @@ mevent_build(struct kevent *kev)
 		} else {
 			LIST_INSERT_HEAD(&global_head, mevp, me_list);
 		}
-
-		assert(i < MEVENT_MAX);
 	}
 
 	mevent_qunlock();
@@ -562,6 +562,7 @@ mevent_set_name(void)
 void
 mevent_dispatch(void)
 {
+	static const struct timespec nowait = { 0, 0 };
 	struct kevent changelist[MEVENT_MAX];
 	struct kevent eventlist[MEVENT_MAX];
 	struct mevent *pipev;
@@ -616,10 +617,9 @@ mevent_dispatch(void)
 			}
 		}
 
-		/*
-		 * Block awaiting events
-		 */
-		ret = kevent(mfd, NULL, 0, eventlist, MEVENT_MAX, NULL);
+		/* Dispatch ready events before draining another batch of changes. */
+		ret = kevent(mfd, NULL, 0, eventlist, MEVENT_MAX,
+		    numev == MEVENT_MAX ? &nowait : NULL);
 		if (ret == -1 && errno != EINTR) {
 			perror("Error return from kevent monitor");
 		}

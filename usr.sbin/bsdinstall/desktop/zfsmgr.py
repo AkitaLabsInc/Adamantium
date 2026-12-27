@@ -211,6 +211,11 @@ def _be_datasets(root, datasets):
     return result
 
 
+def inside_boot_environment(name, root, datasets):
+    return any(name == item or name.startswith(item + "/")
+               for item in _be_datasets(root, datasets))
+
+
 def _protected(root, datasets):
     names = {row["name"] for row in datasets}
     protected = set()
@@ -325,10 +330,8 @@ def _plan(report, operation, args):
         parent = _dataset(report, args[0])
         name = _new_component(args[1], "dataset")
         require(parent["type"] == "filesystem", "cannot create datasets inside a volume")
-        root = report.get("root", "")
-        be_datasets = _be_datasets(root, report["datasets"])
-        require(not any(parent["name"] == item or parent["name"].startswith(item + "/")
-                        for item in be_datasets),
+        require(not inside_boot_environment(parent["name"], report.get("root", ""),
+                                            report["datasets"]),
                 "cannot create datasets inside a boot environment")
         target = f"{parent['name']}/{name}"
         require(len(target) < MAX_NAME and target.count("/") < MAX_DEPTH,

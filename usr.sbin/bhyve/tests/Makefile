@@ -4,7 +4,7 @@ PACKAGE=	tests
 
 ATF_TESTS_SH+=	bhyve_test
 
-PLAIN_TESTS_C+=	virtio_pci_test block_if_test netmap_tx_test ivshmem_test
+PLAIN_TESTS_C+=	virtio_pci_test block_if_test mevent_test netmap_tx_test ivshmem_test
 PLAIN_TESTS_C+=	xhci_transfer_test
 PLAIN_TESTS_C+=	usb_tablet_test
 CFLAGS.usb_tablet_test=	-I${SRCTOP}/usr.sbin/bhyve -I${SRCTOP}/sys
@@ -50,6 +50,9 @@ LIBADD.virtio_pci_test=	pthread md nv
 CFLAGS.block_if_test=	-I${SRCTOP}/usr.sbin/bhyve -I${SRCTOP}/sys \
 	-DWITHOUT_CAPSICUM
 LIBADD.block_if_test=	pthread
+CFLAGS.mevent_test=	-I${SRCTOP}/usr.sbin/bhyve -I${SRCTOP}/sys \
+	-DWITHOUT_CAPSICUM
+LIBADD.mevent_test=	pthread
 
 # The test compiles the same sources and headers as bhyve.
 NO_WTHREAD_SAFETY=

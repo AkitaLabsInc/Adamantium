@@ -472,7 +472,7 @@ static bool
 blockif_iov_from_buf(const struct blockif_req *br,
     struct blockif_iov_cursor *cur, const uint8_t *buf, size_t len)
 {
-	struct iovec *iov;
+	const struct iovec *iov;
 	size_t avail, chunk;
 
 	while (len > 0) {

@@ -704,7 +704,6 @@ pci_vtblk_init(struct pci_devinst *pi, nvlist_t *nvl)
 fail_link:
 	pi->pi_arg = NULL;
 	pthread_mutex_destroy(&sc->vbsc_vs.vs_isr_mtx);
-fail_cond:
 	pthread_cond_destroy(&sc->vbsc_idle);
 fail_mutex:
 	pthread_mutex_destroy(&sc->vsc_mtx);
