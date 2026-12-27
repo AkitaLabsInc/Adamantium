@@ -2911,6 +2911,7 @@ hci_commands2str(uint8_t *commands, char *buffer, int size)
 		int	n, i, len0, len1;
 
 		memset(buffer, 0, size);
+		len1 = 0;
 		size--;
 
 
@@ -2921,9 +2922,10 @@ hci_commands2str(uint8_t *commands, char *buffer, int size)
 					goto done;
 
 				if (commands[n] & (1 << i)) {
-					if (len1 + strlen(t[n][i]) > 60) {
+					if (len1 > 0 && len1 + strlen(t[n][i]) > 60) {
+						if (len0 > 0)
+							buffer[len0 - 1] = '\n';
 						len1 = 0;
-						buffer[len0 - 1] = '\n';
 					}
 
 					len1 += strlen(t[n][i]);

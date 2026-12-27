@@ -5856,6 +5856,7 @@ pci_describe_parse_line(char **ptr, int *vendor, int *device, char **desc)
 {
 	char	*cp = *ptr;
 	int	left;
+	unsigned int val;
 
 	*device = -1;
 	*vendor = -1;
@@ -5869,12 +5870,16 @@ pci_describe_parse_line(char **ptr, int *vendor, int *device, char **desc)
 
 		/* vendor entry? */
 		if (*cp != '\t' &&
-		    sscanf(cp, "%x\t%80[^\n]", vendor, *desc) == 2)
+		    sscanf(cp, "%x\t%80[^\n]", &val, *desc) == 2) {
+			*vendor = (int)val;
 			break;
+		}
 		/* device entry? */
 		if (*cp == '\t' &&
-		    sscanf(cp, "%x\t%80[^\n]", device, *desc) == 2)
+		    sscanf(cp, "%x\t%80[^\n]", &val, *desc) == 2) {
+			*device = (int)val;
 			break;
+		}
 
 		/* skip to next line */
 		while (*cp != '\n' && left > 0) {

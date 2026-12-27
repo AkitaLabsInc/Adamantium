@@ -2116,8 +2116,13 @@ le_wait_cis(int s, uint16_t handle)
 		n = sizeof(buf);
 		if (hci_recv_until(s, (char *)buf, &n, deadline) == ERROR)
 			return (ERROR);
-		if (n < 7 || buf[0] != NG_HCI_EVENT_PKT || buf[1] != NG_HCI_EVENT_LE ||
-		    buf[2] != n - 3 || le16dec(buf + 5) != handle)
+		if (n < 5 || buf[0] != NG_HCI_EVENT_PKT || buf[1] != NG_HCI_EVENT_LE ||
+		    buf[2] != n - 3 ||
+		    (buf[3] != NG_HCI_LEEV_CIS_ESTABLISHED &&
+		    buf[3] != NG_HCI_LEEV_CIS_ESTABLISHED_V2 &&
+		    buf[3] != NG_HCI_LEEV_CIS_ESTABLISHED_V3))
+			continue;
+		if (buf[4] == 0 && (n < 7 || le16dec(buf + 5) != handle))
 			continue;
 		if (ng_hci_iso_cis_event(&state, buf[3], buf + 4, n - 4) != 0)
 			continue;

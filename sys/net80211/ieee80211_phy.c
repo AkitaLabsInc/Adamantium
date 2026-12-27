@@ -678,6 +678,7 @@ ieee80211_phy_vht_get_mcs_mask(enum net80211_sta_rx_bw bw, uint8_t nss)
 	case NET80211_STA_RX_BW_160:
 		return (ieee80211_vht_mcs_allowed_list_160[nss - 1]);
 	case NET80211_STA_RX_BW_320:
+	default:
 		/* invalid for VHT */
 		return (0);
 	}

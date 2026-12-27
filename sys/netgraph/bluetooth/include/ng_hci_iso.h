@@ -202,10 +202,12 @@ ng_hci_iso_cis_event(struct ng_hci_iso_state *state, uint8_t subevent,
 	default:
 		return (EOPNOTSUPP);
 	}
-	if (len != expected || le16dec(data + 1) > 0x0eff)
+	if (len != expected)
 		return (EINVAL);
 	if (data[0] != 0)
 		return (0);
+	if (le16dec(data + 1) > 0x0eff)
+		return (EINVAL);
 	return (ng_hci_iso_established(state, le16dec(data + 1)));
 }
 

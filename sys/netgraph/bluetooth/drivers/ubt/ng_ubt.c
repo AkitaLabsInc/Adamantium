@@ -715,6 +715,8 @@ ubt_try_serialization(struct ubt_softc *sc, struct usb_device *udev,
 		return (usbd_set_alt_interface_index(udev, iface_index[0], 0) == 0 ?
 		    EOPNOTSUPP : ENXIO);
 	}
+	sc->sc_serial_buf = malloc(UBT_SERIAL_STREAM_SIZE, M_DEVBUF, M_WAITOK);
+	sc->sc_serial_len = 0;
 	sc->sc_serialized = true;
 	device_printf(sc->sc_dev, "Bluetooth USB Bulk Serialization mode\n");
 	return (0);
@@ -902,6 +904,12 @@ ubt_detach(device_t dev)
 
 	/* Free USB transfers, if any */
 	usbd_transfer_unsetup(sc->sc_xfer, UBT_N_TRANSFER);
+
+	if (sc->sc_serial_buf != NULL) {
+		free(sc->sc_serial_buf, M_DEVBUF);
+		sc->sc_serial_buf = NULL;
+	}
+	sc->sc_serial_len = 0;
 
 	/* Destroy queues */
 	UBT_NG_LOCK(sc);
@@ -1158,56 +1166,112 @@ submit_next:
  */
 
 static void
-ubt_serial_read(struct ubt_softc *sc, struct usb_xfer *xfer, int actlen,
-    struct mbuf **result)
+ubt_serial_read(struct ubt_softc *sc, struct usb_xfer *xfer, int actlen)
 {
 	struct usb_page_cache *pc;
 	struct mbuf *m, *part;
 	struct ng_hci_iso_packet iso;
-	uint8_t header[NG_HCI_ISO_MAX_HEADER];
-	size_t headlen, offset = 0, n;
-	bool valid = false;
+	uint8_t *buf;
+	size_t avail, copied, headlen, offset = 0, packet_len;
+	uint16_t length;
 
-	*result = NULL;
-	if (actlen < 3 || actlen > (int)UBT_SERIAL_BUFFER_SIZE)
-		goto invalid;
+	if (actlen <= 0)
+		return;
+	if (actlen > (int)UBT_SERIAL_BUFFER_SIZE || sc->sc_serial_buf == NULL ||
+	    sc->sc_serial_len + (size_t)actlen > UBT_SERIAL_STREAM_SIZE) {
+		UBT_STAT_IERROR(sc);
+		sc->sc_serial_len = 0;
+		return;
+	}
 	pc = usbd_xfer_get_frame(xfer, 0);
-	headlen = MIN((size_t)actlen, sizeof(header));
-	usbd_copy_out(pc, 0, header, headlen);
-	switch (header[0]) {
-	case NG_HCI_EVENT_PKT:
-		valid = actlen == 3 + header[2];
-		break;
-	case NG_HCI_ACL_DATA_PKT:
-		valid = actlen >= 5 && actlen == 5 + le16dec(header + 3);
-		break;
-	case NG_HCI_SCO_DATA_PKT:
-		valid = actlen >= 4 && actlen == 4 + header[3];
-		break;
-	case NG_HCI_ISO_DATA_PKT:
-		valid = ng_hci_iso_decode(header, headlen, actlen, false, &iso) == 0;
-		break;
+	usbd_copy_out(pc, 0, sc->sc_serial_buf + sc->sc_serial_len, actlen);
+	sc->sc_serial_len += actlen;
+
+	while (offset < sc->sc_serial_len) {
+		buf = sc->sc_serial_buf + offset;
+		avail = sc->sc_serial_len - offset;
+		switch (buf[0]) {
+		case NG_HCI_EVENT_PKT:
+			if (avail < 3)
+				goto done;
+			packet_len = 3 + buf[2];
+			break;
+		case NG_HCI_SCO_DATA_PKT:
+			if (avail < 4)
+				goto done;
+			packet_len = 4 + buf[3];
+			break;
+		case NG_HCI_ACL_DATA_PKT:
+			if (avail < 5)
+				goto done;
+			packet_len = 5 + le16dec(buf + 3);
+			break;
+		case NG_HCI_ISO_DATA_PKT:
+			if (avail < 5)
+				goto done;
+			length = le16dec(buf + 3);
+			if ((length & 0xc000) != 0) {
+				UBT_STAT_IERROR(sc);
+				offset++;
+				continue;
+			}
+			packet_len = 5 + (length & NG_HCI_ISO_PKT_SIZE);
+			break;
+		default:
+			UBT_STAT_IERROR(sc);
+			offset++;
+			continue;
+		}
+		if (packet_len > UBT_SERIAL_BUFFER_SIZE) {
+			UBT_STAT_IERROR(sc);
+			offset++;
+			continue;
+		}
+		if (avail < packet_len)
+			goto done;
+		if (buf[0] == NG_HCI_ISO_DATA_PKT) {
+			headlen = MIN(packet_len, (size_t)NG_HCI_ISO_MAX_HEADER);
+			if (ng_hci_iso_decode(buf, headlen, packet_len, false,
+			    &iso) != 0) {
+				UBT_STAT_IERROR(sc);
+				offset++;
+				continue;
+			}
+		}
+		m = m_getm2(NULL, (int)packet_len, M_NOWAIT, MT_DATA, M_PKTHDR);
+		if (m == NULL) {
+			UBT_STAT_IERROR(sc);
+			offset += packet_len;
+			continue;
+		}
+		copied = 0;
+		for (part = m; part != NULL && copied < packet_len;
+		    part = part->m_next) {
+			size_t n = MIN(M_TRAILINGSPACE(part), packet_len - copied);
+
+			memcpy(mtod(part, void *), buf + copied, n);
+			part->m_len = n;
+			copied += n;
+		}
+		if (copied != packet_len) {
+			m_freem(m);
+			UBT_STAT_IERROR(sc);
+			offset += packet_len;
+			continue;
+		}
+		m->m_pkthdr.len = (int)packet_len;
+		UBT_STAT_PCKTS_RECV(sc);
+		UBT_STAT_BYTES_RECV(sc, (uint32_t)packet_len);
+		offset += packet_len;
+		ubt_fwd_mbuf_up(sc, &m);
 	}
-	if (!valid)
-		goto invalid;
-	m = m_getm2(NULL, actlen, M_NOWAIT, MT_DATA, M_PKTHDR);
-	if (m == NULL)
-		goto invalid;
-	for (part = m; part != NULL && offset < actlen; part = part->m_next) {
-		n = MIN(M_TRAILINGSPACE(part), (size_t)actlen - offset);
-		usbd_copy_out(pc, offset, mtod(part, void *), n);
-		part->m_len = n;
-		offset += n;
+done:
+	if (offset > 0) {
+		if (offset < sc->sc_serial_len)
+			memmove(sc->sc_serial_buf, sc->sc_serial_buf + offset,
+			    sc->sc_serial_len - offset);
+		sc->sc_serial_len -= offset;
 	}
-	if (offset != actlen) {
-		m_freem(m);
-		goto invalid;
-	}
-	m->m_pkthdr.len = actlen;
-	*result = m;
-	return;
-invalid:
-	UBT_STAT_IERROR(sc);
 }
 
 static void
@@ -1227,12 +1291,7 @@ ubt_bulk_read_callback(struct usb_xfer *xfer, usb_error_t error)
 	switch (USB_GET_STATE(xfer)) {
 	case USB_ST_TRANSFERRED:
 		if (sc->sc_serialized) {
-			ubt_serial_read(sc, xfer, actlen, &m);
-			if (m != NULL) {
-				UBT_STAT_PCKTS_RECV(sc);
-				UBT_STAT_BYTES_RECV(sc, m->m_pkthdr.len);
-				ubt_fwd_mbuf_up(sc, &m);
-			}
+			ubt_serial_read(sc, xfer, actlen);
 			goto submit_next;
 		}
 		/* Allocate new mbuf */
@@ -1302,6 +1361,9 @@ submit_next:
 		if (error != USB_ERR_CANCELLED) {
 			UBT_WARN(sc, "bulk-in transfer failed: %s\n",
 				usbd_errstr(error));
+
+			if (sc->sc_serialized)
+				sc->sc_serial_len = 0;
 
 			/* Try to clear stall first */
 			usbd_xfer_set_stall(xfer);

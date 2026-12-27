@@ -612,6 +612,8 @@ lkpi_rx_bw_to_cw(enum ieee80211_sta_rx_bandwidth rx_bw)
 		return (NL80211_CHAN_WIDTH_160); /* 80P80 */
 	case IEEE80211_STA_RX_BW_320:
 		return (NL80211_CHAN_WIDTH_320);
+	default:
+		return (NL80211_CHAN_WIDTH_20);
 	}
 }
 
@@ -626,6 +628,16 @@ lkpi_eht_active_mcs(const struct ieee80211_sta *sta)
 	if (sta->deflink.bandwidth == IEEE80211_STA_RX_BW_160)
 		return (&mcs->bw._160);
 	return (&mcs->bw._80);
+}
+
+static bool
+lkpi_eht_20mhz_only(const struct ieee80211_vif *vif,
+    const struct ieee80211_sta *sta)
+{
+	return (vif != NULL && vif->type == NL80211_IFTYPE_AP &&
+	    sta->deflink.bandwidth == IEEE80211_STA_RX_BW_20 &&
+	    (sta->deflink.he_cap.he_cap_elem.phy_cap_info[0] &
+	    IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_MASK_ALL) == 0);
 }
 
 static enum ieee80211_bss_changed
@@ -783,17 +795,36 @@ lkpi_sta_supp_rates(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	memset(lvif->br_mask.control[band].eht_mcs, 0,
 	    sizeof(lvif->br_mask.control[band].eht_mcs));
 	if (sta->deflink.eht_cap.has_eht) {
-		const struct ieee80211_eht_mcs_nss_supp_bw *mcs = lkpi_eht_active_mcs(sta);
+		if (lkpi_eht_20mhz_only(vif, sta)) {
+			const struct ieee80211_eht_mcs_nss_supp_20mhz_only *mcs =
+			    &sta->deflink.eht_cap.eht_mcs_nss_supp.only_20mhz;
 
-		for (unsigned int nss = 1; nss <= 8; nss++) {
-			uint16_t mask = 0;
-			if ((mcs->rx_tx_mcs9_max_nss & 15) >= nss)
-				mask |= 0x03ff;
-			if ((mcs->rx_tx_mcs11_max_nss & 15) >= nss)
-				mask |= 0x0c00;
-			if ((mcs->rx_tx_mcs13_max_nss & 15) >= nss)
-				mask |= 0x3000;
-			lvif->br_mask.control[band].eht_mcs[nss - 1] = mask;
+			for (unsigned int nss = 1; nss <= 8; nss++) {
+				uint16_t mask = 0;
+				if ((mcs->rx_tx_mcs7_max_nss & 15) >= nss)
+					mask |= 0x00ff;
+				if ((mcs->rx_tx_mcs9_max_nss & 15) >= nss)
+					mask |= 0x03ff;
+				if ((mcs->rx_tx_mcs11_max_nss & 15) >= nss)
+					mask |= 0x0fff;
+				if ((mcs->rx_tx_mcs13_max_nss & 15) >= nss)
+					mask |= 0x3fff;
+				lvif->br_mask.control[band].eht_mcs[nss - 1] = mask;
+			}
+		} else {
+			const struct ieee80211_eht_mcs_nss_supp_bw *mcs =
+			    lkpi_eht_active_mcs(sta);
+
+			for (unsigned int nss = 1; nss <= 8; nss++) {
+				uint16_t mask = 0;
+				if ((mcs->rx_tx_mcs9_max_nss & 15) >= nss)
+					mask |= 0x03ff;
+				if ((mcs->rx_tx_mcs11_max_nss & 15) >= nss)
+					mask |= 0x0c00;
+				if ((mcs->rx_tx_mcs13_max_nss & 15) >= nss)
+					mask |= 0x3000;
+				lvif->br_mask.control[band].eht_mcs[nss - 1] = mask;
+			}
 		}
 	}
 
@@ -1095,7 +1126,7 @@ lkpi_sync_he_bss(struct ieee80211_hw *hw, struct ieee80211_vif *vif, struct ieee
 	uint16_t punctured;
 	int color, enabled;
 	bool he, eht, ldpc;
-	enum ieee80211_bss_changed changed = BSS_CHANGED_HE_BSS_COLOR;
+	enum ieee80211_bss_changed changed = 0;
 
 	he = ieee80211_he_get_state(ni, state) == 0;
 	eht = he && state->eht_negotiated;
@@ -1113,6 +1144,12 @@ lkpi_sync_he_bss(struct ieee80211_hw *hw, struct ieee80211_vif *vif, struct ieee
 	    vif->bss_conf.he_ldpc == ldpc &&
 	    vif->bss_conf.chanreq.oper.punctured == punctured)
 		return (0);
+	if (vif->bss_conf.he_support != he ||
+	    vif->bss_conf.he_oper.params != (params & 0xffffff) ||
+	    vif->bss_conf.he_bss_color.color != color ||
+	    vif->bss_conf.he_bss_color.enabled != enabled ||
+	    vif->bss_conf.he_ldpc != ldpc)
+		changed |= BSS_CHANGED_HE_BSS_COLOR;
 	if (vif->bss_conf.eht_support != eht ||
 	    vif->bss_conf.chanreq.oper.punctured != punctured)
 		changed |= BSS_CHANGED_EHT_PUNCTURING;
@@ -1134,8 +1171,8 @@ lkpi_sync_he_bss(struct ieee80211_hw *hw, struct ieee80211_vif *vif, struct ieee
 }
 
 static void
-lkpi_sta_sync_he_from_ni(struct ieee80211_sta *sta,
-    struct ieee80211_node *ni)
+lkpi_sta_sync_he_from_ni(const struct ieee80211_vif *vif,
+    struct ieee80211_sta *sta, struct ieee80211_node *ni)
 {
 	struct ieee80211_he_state snapshot, *state = &snapshot;
 	uint16_t rx;
@@ -1187,16 +1224,34 @@ lkpi_sta_sync_he_from_ni(struct ieee80211_sta *sta,
 	for (i = 0; i < 8; i++)
 		if (((rx >> (2 * i)) & 3) != IEEE80211_HE_MCS_NOT_SUPPORTED)
 			sta->deflink.rx_nss = MAX(sta->deflink.rx_nss, i + 1);
-	if (state->eht_negotiated) {
+	if (state->eht_negotiated &&
+	    state->eht_peer.mcs_len <= sizeof(state->eht_peer.mcs) &&
+	    state->eht_peer.mcs_len <=
+	    sizeof(sta->deflink.eht_cap.eht_mcs_nss_supp) &&
+	    state->eht_peer.ppe_len <= sizeof(state->eht_peer.ppe) &&
+	    state->eht_peer.ppe_len <=
+	    sizeof(sta->deflink.eht_cap.eht_ppe_thres)) {
 		struct ieee80211_sta_eht_cap *cap = &sta->deflink.eht_cap;
 		memcpy(cap->eht_cap_elem.mac_cap_info, state->eht_peer.mac, sizeof(state->eht_peer.mac));
 		memcpy(cap->eht_cap_elem.phy_cap_info, state->eht_peer.phy, sizeof(state->eht_peer.phy));
 		memcpy(&cap->eht_mcs_nss_supp, state->eht_peer.mcs, state->eht_peer.mcs_len);
 		memcpy(cap->eht_ppe_thres, state->eht_peer.ppe, state->eht_peer.ppe_len);
 		cap->has_eht = true;
-		const struct ieee80211_eht_mcs_nss_supp_bw *mcs = lkpi_eht_active_mcs(sta);
-		for (i = 0; i < nitems(mcs->rx_tx_max_nss); i++)
-			sta->deflink.rx_nss = MAX(sta->deflink.rx_nss, mcs->rx_tx_max_nss[i] & 0xf);
+		if (state->eht_peer.mcs_len == 4 && lkpi_eht_20mhz_only(vif, sta)) {
+			const struct ieee80211_eht_mcs_nss_supp_20mhz_only *mcs =
+			    &cap->eht_mcs_nss_supp.only_20mhz;
+
+			for (i = 0; i < nitems(mcs->rx_tx_max_nss); i++)
+				sta->deflink.rx_nss = MAX(sta->deflink.rx_nss,
+				    mcs->rx_tx_max_nss[i] & 0xf);
+		} else {
+			const struct ieee80211_eht_mcs_nss_supp_bw *mcs =
+			    lkpi_eht_active_mcs(sta);
+
+			for (i = 0; i < nitems(mcs->rx_tx_max_nss); i++)
+				sta->deflink.rx_nss = MAX(sta->deflink.rx_nss,
+				    mcs->rx_tx_max_nss[i] & 0xf);
+		}
 	}
 }
 
@@ -1233,7 +1288,7 @@ lkpi_sta_sync_from_ni(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 #if defined(LKPI_80211_VHT)
 	lkpi_sta_sync_vht_from_ni(hw, vif, sta, ni);
 #endif
-	lkpi_sta_sync_he_from_ni(sta, ni);
+	lkpi_sta_sync_he_from_ni(vif, sta, ni);
 	/* Set the actual 6 GHz width and center before applying puncturing. */
 	if (updchnctx && ni->ni_chan != NULL && ni->ni_chan != IEEE80211_CHAN_ANYC &&
 	    IEEE80211_IS_CHAN_6GHZ(ni->ni_chan)) {
@@ -2743,19 +2798,38 @@ lkpi_disassoc(struct ieee80211_sta *sta, struct ieee80211_vif *vif,
     struct lkpi_hw *lhw)
 {
 	struct ieee80211_hw *hw;
+	struct ieee80211_chanctx_conf *chanctx;
 	struct lkpi_vif *lvif;
 	enum ieee80211_bss_changed changed;
 
 	hw = LHW_TO_HW(lhw);
 	lockdep_assert_wiphy(hw->wiphy);
 
+	chanctx = rcu_dereference_protected(vif->bss_conf.chanctx_conf,
+	    lockdep_is_held(&hw->wiphy->mtx));
 	changed = 0;
 	if (vif->bss_conf.he_support || vif->bss_conf.he_oper.params != 0 ||
 	    vif->bss_conf.he_bss_color.color != 0 ||
-	    vif->bss_conf.he_bss_color.enabled)
+	    vif->bss_conf.he_bss_color.enabled || vif->bss_conf.he_ldpc)
 		changed |= BSS_CHANGED_HE_BSS_COLOR;
+	if (vif->bss_conf.eht_support ||
+	    vif->bss_conf.chanreq.oper.punctured != 0 ||
+	    (chanctx != NULL &&
+	    (chanctx->def.punctured != 0 || chanctx->min_def.punctured != 0)))
+		changed |= BSS_CHANGED_EHT_PUNCTURING;
+	if (chanctx != NULL &&
+	    (chanctx->def.punctured != 0 || chanctx->min_def.punctured != 0)) {
+		chanctx->def.punctured = 0;
+		chanctx->min_def.punctured = 0;
+		lkpi_80211_mo_change_chanctx(hw, chanctx,
+		    IEEE80211_CHANCTX_CHANGE_PUNCTURING);
+	}
 	memset(&sta->deflink.he_cap, 0, sizeof(sta->deflink.he_cap));
+	memset(&sta->deflink.eht_cap, 0, sizeof(sta->deflink.eht_cap));
+	sta->deflink.he_6ghz_capa.capa = 0;
 	vif->bss_conf.he_support = false;
+	vif->bss_conf.eht_support = false;
+	vif->bss_conf.chanreq.oper.punctured = 0;
 	vif->bss_conf.he_oper.params = 0;
 	vif->bss_conf.he_bss_color.color = 0;
 	vif->bss_conf.he_bss_color.enabled = 0;

@@ -986,6 +986,16 @@ audio_pac(const void *arg, const uint8_t *codec, const struct bap_lc3_capability
 }
 
 static void
+audio_preferences(unsigned int ase, const uint8_t *data)
+{
+	printf("ASE %u preferences framing=%u phy=%u rtn=%u latency=%u "
+	    "delay-min=%u delay-max=%u preferred-min=%u preferred-max=%u\n",
+	    ase, data[2], data[3], data[4], le16dec(data + 5),
+	    bap_le24(data + 7), bap_le24(data + 10),
+	    bap_le24(data + 13), bap_le24(data + 16));
+}
+
+static void
 audio_discover(struct att_session *s, struct audio_session *audio)
 {
 	struct audio_services services = {0};
@@ -1063,6 +1073,8 @@ audio_discover(struct att_session *s, struct audio_session *audio)
 			    .direction = ch->uuid == BAP_SINK_ASE ? BAP_ASE_SINK : BAP_ASE_SOURCE };
 			printf("ASE %u %s state=%u handle=%#x\n", value[0],
 			    ch->uuid == BAP_SINK_ASE ? "sink" : "source", value[1], ch->value);
+			if (value[1] == BAP_ASE_CODEC)
+				audio_preferences(value[0], value);
 		}
 	}
 	if (audio->control == 0 || audio->cccd == 0)
@@ -1087,11 +1099,7 @@ audio_response(void *arg, uint16_t handle, const uint8_t *data, size_t len)
 			ase->state = data[1];
 			ase->updates++;
 			if (ase->state == BAP_ASE_CODEC)
-				printf("ASE %u preferences framing=%u phy=%u rtn=%u latency=%u "
-				    "delay-min=%u delay-max=%u preferred-min=%u preferred-max=%u\n",
-				    i, data[2], data[3], data[4], le16dec(data + 5),
-				    bap_le24(data + 7), bap_le24(data + 10),
-				    bap_le24(data + 13), bap_le24(data + 16));
+				audio_preferences(i, data);
 			else if (ase->state == BAP_ASE_QOS)
 				printf("ASE %u qos cig=%u cis=%u interval=%u framing=%u phy=%u "
 				    "sdu=%u rtn=%u latency=%u delay=%u\n", i, data[2], data[3],
@@ -1216,12 +1224,12 @@ audio_command(char *line, uint8_t *pdu)
 	}
 	if (n == 0 || arg[0] == 0 || arg[0] > UINT8_MAX)
 		return (0);
-	if (strcmp(cmd, "codec") == 0 && (n == 5 || n == 6) && arg[1] <= 13 &&
+	if (strcmp(cmd, "codec") == 0 && (n == 5 || n == 6) && arg[1] <= 8 &&
 	    arg[2] <= 1 && arg[3] <= 400 && arg[4] <= 3)
 		return (bap_config_codec_channels(pdu, arg[0], arg[1], arg[2],
 		    arg[3], arg[4], n == 6 ? arg[5] : 0));
 	if (strcmp(cmd, "qos") == 0 && n == 10 && arg[1] <= 0xef && arg[2] <= 0xef &&
-	    arg[4] <= 1 && arg[5] <= 3 && arg[6] <= 0xfff && arg[7] <= 15 &&
+	    arg[4] <= 1 && arg[5] <= 7 && arg[6] <= 0xfff && arg[7] <= 15 &&
 	    arg[8] <= 4000)
 		return (bap_config_qos(pdu, arg[0], arg[1], arg[2], arg[3],
 		    arg[4], arg[5], arg[6], arg[7], arg[8], arg[9]));

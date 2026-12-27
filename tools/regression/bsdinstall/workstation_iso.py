@@ -225,14 +225,14 @@ class Console:
                     break
             else:
                 raise RuntimeError("Could not confirm single-user mode in the loader")
-        # A busy OVMF serial console can lose a character. Only retry a
-        # rejected command after the loader explicitly returns to its prompt.
+        # A truncated boot command can return to the prompt with no error
+        # message. Retry only after seeing the loader prompt on its own line.
         target = rb"Console type \[vt100\]:" if install else SINGLE_USER_PROMPT
         for attempt in range(3):
             self.send("boot", loader=True)
-            if self.expect(target + rb"|unknown command[\r\n]+OK ", 180)[0].startswith(b"unknown"):
-                continue
-            break
+            result = self.expect(target + rb"|(?:^|[\r\n])(?P<loader>OK )", 180)
+            if result["loader"] is None:
+                break
         else:
             raise RuntimeError("Firmware repeatedly rejected the boot command")
         if install:

@@ -232,17 +232,33 @@ eht_limit_ppe(struct net80211_eht_cap *cap, unsigned int mask)
 	return (0);
 }
 
+static bool
+eht_mcs_len_valid(size_t mcs_len)
+{
+	return (mcs_len == 3 || mcs_len == 4 || mcs_len == 6 || mcs_len == 9);
+}
+
 int
 ieee80211_eht_limit_width(struct net80211_eht_cap *cap, unsigned int width, bool band6)
 {
 	size_t mcs_len;
 
-	if (cap == NULL || (width != 80 && width != 160 && width != 320) ||
+	if (cap == NULL ||
+	    (width != 20 && width != 80 && width != 160 && width != 320) ||
 	    (width == 320 && !band6))
 		return (EINVAL);
-	mcs_len = width == 320 ? 9 : width == 160 ? 6 : 3;
-	if (cap->mcs_len < mcs_len || cap->mcs_len > sizeof(cap->mcs) ||
-	    !eht_mcs_valid(cap->mcs, cap->mcs_len) || cap->ppe_len > sizeof(cap->ppe) ||
+	if (cap->mcs_len > sizeof(cap->mcs) ||
+	    !eht_mcs_len_valid(cap->mcs_len) ||
+	    !eht_mcs_valid(cap->mcs, cap->mcs_len) || cap->ppe_len > sizeof(cap->ppe))
+		return (ENOTSUP);
+	if (width == 20 && cap->mcs_len == 4)
+		mcs_len = 4;
+	else {
+		if (width != 20 && cap->mcs_len == 4)
+			return (ENOTSUP);
+		mcs_len = width == 320 ? 9 : width == 160 ? 6 : 3;
+	}
+	if (cap->mcs_len < mcs_len ||
 	    (width == 320 && (cap->phy[0] & 2) == 0))
 		return (ENOTSUP);
 	if (width < 320) {
@@ -265,24 +281,94 @@ ieee80211_eht_limit_width(struct net80211_eht_cap *cap, unsigned int width, bool
 	return (eht_limit_ppe(cap, width == 320 ? 31 : width == 160 ? 15 : 7));
 }
 
+static bool
+eht_mcs_match_byte(uint8_t peer, uint8_t local, uint8_t basic,
+    bool require_nonzero, uint8_t *out)
+{
+	uint8_t rx = MIN(peer & 0xf, local >> 4);
+	uint8_t tx = MIN(peer >> 4, local & 0xf);
+
+	if ((require_nonzero && (rx == 0 || tx == 0)) ||
+	    rx < (basic & 0xf) || tx < (basic >> 4))
+		return (false);
+	*out = rx | (tx << 4);
+	return (true);
+}
+
 bool
 ieee80211_eht_match(struct net80211_eht_cap *peer, const struct net80211_eht_cap *local,
     const struct net80211_eht_operation *op)
 {
-	struct net80211_eht_cap matched = *peer;
+	struct net80211_eht_cap matched;
+	uint8_t out, out89;
 
-	if (peer->mcs_len != local->mcs_len || peer->mcs_len == 0 ||
-	    peer->mcs_len > sizeof(peer->mcs) || peer->mcs_len % 3 != 0)
+	if (peer == NULL || local == NULL || op == NULL ||
+	    !eht_mcs_len_valid(peer->mcs_len) ||
+	    !eht_mcs_len_valid(local->mcs_len))
+		return (false);
+	matched = *peer;
+	if (peer->mcs_len == 4 || local->mcs_len == 4) {
+		if (peer->mcs_len == 4 && local->mcs_len == 4) {
+			for (unsigned int i = 0; i < 4; i++) {
+				if (!eht_mcs_match_byte(peer->mcs[i], local->mcs[i],
+				    op->basic[i], i == 0, &out))
+					return (false);
+				matched.mcs[i] = out;
+			}
+		} else if (peer->mcs_len == 4 && local->mcs_len == 3) {
+			if (!eht_mcs_match_byte(peer->mcs[0], local->mcs[0],
+			    op->basic[0], true, &out))
+				return (false);
+			matched.mcs[0] = out;
+			if (!eht_mcs_match_byte(peer->mcs[1], local->mcs[0],
+			    op->basic[1], false, &out))
+				return (false);
+			matched.mcs[1] = out;
+			if (!eht_mcs_match_byte(peer->mcs[2], local->mcs[1],
+			    op->basic[2], false, &out))
+				return (false);
+			matched.mcs[2] = out;
+			if (!eht_mcs_match_byte(peer->mcs[3], local->mcs[2],
+			    op->basic[3], false, &out))
+				return (false);
+			matched.mcs[3] = out;
+		} else if (peer->mcs_len == 3 && local->mcs_len == 4) {
+			uint8_t rx, tx;
+
+			if (!eht_mcs_match_byte(peer->mcs[0], local->mcs[0],
+			    op->basic[0], true, &out) ||
+			    !eht_mcs_match_byte(peer->mcs[0], local->mcs[1],
+			    op->basic[1], false, &out89))
+				return (false);
+			rx = MIN(out & 0xf, out89 & 0xf);
+			tx = MIN(out >> 4, out89 >> 4);
+			if (rx == 0 || tx == 0)
+				return (false);
+			matched.mcs[0] = rx | (tx << 4);
+			for (unsigned int i = 1; i < 3; i++) {
+				if (!eht_mcs_match_byte(peer->mcs[i], local->mcs[i + 1],
+				    op->basic[i + 1], false, &out))
+					return (false);
+				matched.mcs[i] = out;
+			}
+		} else
+			return (false);
+		*peer = matched;
+		return (true);
+	}
+	if (peer->mcs_len != local->mcs_len)
 		return (false);
 	for (unsigned int i = 0; i < peer->mcs_len; i++) {
-		uint8_t rx = MIN(peer->mcs[i] & 0xf, local->mcs[i] >> 4);
-		uint8_t tx = MIN(peer->mcs[i] >> 4, local->mcs[i] & 0xf);
 		uint8_t basic = op->basic[i % 3 + 1];
-		if (rx < (basic & 0xf) || tx < (basic >> 4) ||
-		    (i % 3 == 0 && (rx == 0 || tx == 0 ||
-		    rx < (op->basic[0] & 0xf) || tx < (op->basic[0] >> 4))))
+
+		if (!eht_mcs_match_byte(peer->mcs[i], local->mcs[i], basic,
+		    i % 3 == 0, &out))
 			return (false);
-		matched.mcs[i] = rx | (tx << 4);
+		if (i % 3 == 0 &&
+		    ((out & 0xf) < (op->basic[0] & 0xf) ||
+		    (out >> 4) < (op->basic[0] >> 4)))
+			return (false);
+		matched.mcs[i] = out;
 	}
 	*peer = matched;
 	return (true);
@@ -1274,21 +1360,25 @@ int
 ieee80211_eht_prepare_request(struct ieee80211_node *ni, uint8_t *ie, size_t len,
     size_t *written)
 {
-	struct ieee80211_he_state *state = ni->ni_he;
+	struct ieee80211_he_state *state;
 	struct net80211_he_cap peer_he;
 	struct net80211_eht_cap local, peer;
 	struct net80211_eht_operation op;
 	struct net80211_6ghz_channel channel6;
 	struct net80211_he_6ghz_operation he6;
 	const uint8_t *cap, *oper;
-	bool band6 = ni->ni_chan != NULL && ni->ni_chan != IEEE80211_CHAN_ANYC &&
-	    IEEE80211_IS_CHAN_6GHZ(ni->ni_chan);
+	bool band6;
 	uint8_t local_width;
 	uint16_t punctured;
-	unsigned int cap_width;
+	unsigned int cap_width, peer_width;
 	int error;
 
 	*written = 0;
+	if (ni == NULL || ni->ni_vap == NULL || ni->ni_chan == NULL ||
+	    ni->ni_chan == IEEE80211_CHAN_ANYC || ie == NULL)
+		return (EINVAL);
+	state = ni->ni_he;
+	band6 = IEEE80211_IS_CHAN_6GHZ(ni->ni_chan);
 	if (state == NULL || !(ni->ni_vap->iv_flags_ext & IEEE80211_FEXT_EHT) ||
 	    ni->ni_ic->ic_get_ehtcap == NULL || ni->ni_ies.hecap_ie == NULL)
 		return (ENOTSUP);
@@ -1296,8 +1386,6 @@ ieee80211_eht_prepare_request(struct ieee80211_node *ni, uint8_t *ie, size_t len
 	local_width = state->local.he_cap_elem.phy_cap_info[0];
 	channel6 = state->channel6;
 	mtx_unlock(&state->lock);
-	if (local_width == 0)
-		return (ENOTSUP);
 	cap = eht_find_ie(ni->ni_ies.data, ni->ni_ies.len, IEEE80211_ELEMID_EXT_EHT_CAPA);
 	oper = eht_find_ie(ni->ni_ies.data, ni->ni_ies.len, IEEE80211_ELEMID_EXT_EHT_OPER);
 	if (cap == NULL || oper == NULL || ieee80211_parse_hecap(ni->ni_ies.hecap_ie,
@@ -1311,8 +1399,25 @@ ieee80211_eht_prepare_request(struct ieee80211_node *ni, uint8_t *ie, size_t len
 		return (error);
 	local.mac[0] &= 0xc0;
 	local.mac[1] &= 0x01;
-	cap_width = (local_width & IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_160MHZ_IN_5G) != 0 ?
-	    160 : 80;
+	if (local_width == 0 || local.mcs_len == 4)
+		cap_width = 20;
+	else if ((local_width &
+	    IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_160MHZ_IN_5G) != 0)
+		cap_width = 160;
+	else
+		cap_width = 80;
+	if ((peer_he.he_cap_elem.phy_cap_info[0] &
+	    IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_160MHZ_IN_5G) != 0)
+		peer_width = 160;
+	else if ((peer_he.he_cap_elem.phy_cap_info[0] &
+	    (IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_40MHZ_IN_2G |
+	    IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_40MHZ_80MHZ_IN_5G |
+	    IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_80PLUS80_MHZ_IN_5G)) != 0)
+		peer_width = 80;
+	else
+		peer_width = 20;
+	if (peer_width < cap_width)
+		cap_width = peer_width;
 	if (band6 && cap_width == 160 && (local.phy[0] & peer.phy[0] & 2) != 0 &&
 	    ieee80211_parse_he_6ghz_oper(ni->ni_ies.heoper_ie,
 	    he_ie_available(&ni->ni_ies, ni->ni_ies.heoper_ie), &he6) == 0) {
@@ -1378,8 +1483,9 @@ ieee80211_eht_accept_response(struct ieee80211_node *ni, const uint8_t *he, size
 		error = ENOTSUP;
 		goto out;
 	}
-	cap_width = state->eht_local.mcs_len == 9 ? 320 :
-	    state->eht_local.mcs_len == 6 ? 160 : 80;
+	cap_width = state->eht_width == 320 ? 320 :
+	    state->eht_width == 160 ? 160 :
+	    state->eht_width == 20 ? 20 : 80;
 	if (ieee80211_eht_limit_width(&peer, cap_width, band6) != 0 ||
 	    !ieee80211_eht_match(&peer, &state->eht_local, &op)) {
 		error = ENOTSUP;

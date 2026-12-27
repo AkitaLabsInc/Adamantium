@@ -70,8 +70,9 @@ bap_ase_valid(const uint8_t *p, size_t len)
 		return (len == 2);
 	case BAP_ASE_CODEC:
 		return (len >= 25 && p[2] <= 1 && (p[3] & ~7) == 0 &&
-		    le16dec(p + 5) >= 5 && le16dec(p + 5) <= 4000 &&
+		    p[4] <= 15 && le16dec(p + 5) >= 5 && le16dec(p + 5) <= 4000 &&
 		    bap_le24(p + 7) <= bap_le24(p + 10) &&
+		    bap_le24(p + 13) <= bap_le24(p + 16) &&
 		    len == 25U + p[24] &&
 		    (p[19] != BAP_CODEC_LC3 ||
 		    (le16dec(p + 20) == 0 && le16dec(p + 22) == 0 &&
@@ -79,8 +80,8 @@ bap_ase_valid(const uint8_t *p, size_t len)
 	case BAP_ASE_QOS:
 		return (len == 17 && p[2] <= 0xef && p[3] <= 0xef &&
 		    bap_le24(p + 4) >= 255 && bap_le24(p + 4) <= 0xfffff &&
-		    p[7] <= 1 && p[8] >= 1 && p[8] <= 3 &&
-		    le16dec(p + 9) <= 0xfff &&
+		    p[7] <= 1 && p[8] != 0 && (p[8] & ~7) == 0 &&
+		    le16dec(p + 9) <= 0xfff && p[11] <= 15 &&
 		    le16dec(p + 12) >= 5 && le16dec(p + 12) <= 4000);
 	case BAP_ASE_ENABLING:
 	case BAP_ASE_STREAMING:
@@ -129,7 +130,7 @@ bap_lc3_capability(const uint8_t *p, size_t len, struct bap_lc3_capability *cap)
 {
 	uint8_t seen = 0;
 
-	*cap = (struct bap_lc3_capability){ .channel_mask = 1, .max_frames = 1 };
+	*cap = (struct bap_lc3_capability){ .channel_mask = 1 };
 	if (!bap_ltv_valid(p, len))
 		return (false);
 	while (len != 0) {
@@ -174,7 +175,7 @@ bap_lc3_capability(const uint8_t *p, size_t len, struct bap_lc3_capability *cap)
 	}
 	return (cap->frequency_mask != 0 && cap->duration_mask != 0 &&
 	    cap->channel_mask != 0 && cap->min_octets != 0 &&
-	    cap->max_octets >= cap->min_octets && cap->max_frames != 0);
+	    cap->max_octets >= cap->min_octets);
 }
 
 typedef void bap_pac_handler(const void *, const uint8_t *, const struct bap_lc3_capability *);
@@ -222,7 +223,7 @@ static inline size_t
 bap_config_codec_channels(uint8_t *p, uint8_t ase, uint8_t frequency,
     uint8_t duration, uint16_t octets, uint8_t phy, uint32_t allocation)
 {
-	if (ase == 0 || frequency == 0 || frequency > 13 || duration > 1 ||
+	if (ase == 0 || frequency == 0 || frequency > 8 || duration > 1 ||
 	    octets < 20 || octets > 400 || phy < 1 || phy > 3 ||
 	    (allocation != 0 && allocation != 3))
 		return (0);
@@ -256,7 +257,7 @@ bap_config_qos(uint8_t *p, uint8_t ase, uint8_t cig, uint8_t cis,
     uint8_t rtn, uint16_t latency, uint32_t delay)
 {
 	if (ase == 0 || cig > 0xef || cis > 0xef || interval < 255 ||
-	    interval > 0xfffff || framing > 1 || phy < 1 || phy > 3 ||
+	    interval > 0xfffff || framing > 1 || phy == 0 || (phy & ~7) != 0 ||
 	    sdu == 0 || sdu > 0xfff || rtn > 15 || latency < 5 ||
 	    latency > 4000 || delay > 0xffffff)
 		return (0);

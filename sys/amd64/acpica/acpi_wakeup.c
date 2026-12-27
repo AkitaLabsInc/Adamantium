@@ -296,6 +296,12 @@ acpi_wakeup_machdep(struct acpi_softc *sc, int state, int sleep_result,
 
 	if (!intr_enabled) {
 		/* Wakeup MD procedures in interrupt disabled context */
+		if (sleep_result != 1) {
+#ifdef DEV_PCI
+			/* Restore Q35 ECAM/PM decode before resuming CPUs. */
+			pci_cfgreg_resume_early();
+#endif
+		}
 		if (sleep_result == 1) {
 			ucode_reload();
 			pmap_init_pat();
@@ -402,7 +408,7 @@ acpi_install_wakeup_handler(struct acpi_softc *sc)
 	static void *wakeaddr;
 	void *wakept_pages[ACPI_WAKEPT_PAGES];
 	uint64_t *pt5, *pt4, *pt3, *pt2_0, *pt2_1, *pt2_2, *pt2_3;
-	vm_paddr_t pt5pa, pt4pa, pt3pa, pt2_0pa, pt2_1pa, pt2_2pa, pt2_3pa;
+	vm_paddr_t pt5pa = 0, pt4pa, pt3pa, pt2_0pa, pt2_1pa, pt2_2pa, pt2_3pa;
 	int i;
 
 	if (wakeaddr != NULL)

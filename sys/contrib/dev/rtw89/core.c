@@ -5658,7 +5658,7 @@ static int rtw89_core_set_supported_band(struct rtw89_dev *rtwdev)
 	}
 
 #if defined(__FreeBSD__)
-	if (rtw_eht_support)
+	if (rtw_he_support || rtw_eht_support)
 #endif
 	if (support_bands & BIT(NL80211_BAND_6GHZ)) {
 		sband = rtw89_core_sband_dup(rtwdev, &rtw89_sband_6ghz);

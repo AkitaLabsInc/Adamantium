@@ -353,7 +353,11 @@ hda_init(nvlist_t *nvl)
 	sc->periods = 4;
 	if (value != NULL) {
 		sc->periods = strtonum(value, 2, 32, &errstr);
-		if (errstr != NULL || sc->period_frames == 0) {
+		if (errstr != NULL) {
+			fprintf(stderr, "HDA: invalid buffer_periods\n");
+			goto fail;
+		}
+		if (sc->period_frames == 0) {
 			fprintf(stderr, "HDA: buffer_periods requires period_frames\n");
 			goto fail;
 		}

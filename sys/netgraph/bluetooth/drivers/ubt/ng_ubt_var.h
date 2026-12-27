@@ -145,6 +145,9 @@ struct ubt_softc {
 	struct ng_bt_mbufq	sc_isoq;	/* LE ISO data queue */
 #define UBT_SERIAL_BUFFER_SIZE (NG_HCI_ACL_PKT_SIZE + sizeof(ng_hci_acldata_pkt_t))
 	struct mbuf		*sc_isoc_in_buffer; /* SCO reassembly buffer */
+#define	UBT_SERIAL_STREAM_SIZE	(2 * UBT_SERIAL_BUFFER_SIZE)
+	uint8_t			*sc_serial_buf;	/* serialized bulk-in stream */
+	size_t			sc_serial_len;	/* buffered stream bytes */
 
 	/* Netgraph specific */
 	node_p			sc_node;	/* pointer back to node */

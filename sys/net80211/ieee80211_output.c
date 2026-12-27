@@ -1280,7 +1280,7 @@ ieee80211_classify(struct ieee80211_node *ni, struct mbuf *m)
 #ifdef INET
 	case ETHERTYPE_IP:
 	{
-		uint8_t tos;
+		uint8_t tos = 0;
 		/*
 		 * IP frame, map the DSCP bits from the TOS field.
 		 */
@@ -1295,7 +1295,7 @@ ieee80211_classify(struct ieee80211_node *ni, struct mbuf *m)
 #ifdef INET6
 	case ETHERTYPE_IPV6:
 	{
-		uint32_t flow;
+		uint32_t flow = 0;
 		uint8_t tos;
 		/*
 		 * IPv6 frame, map the DSCP bits from the traffic class field.

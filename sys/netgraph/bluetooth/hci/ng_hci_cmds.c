@@ -847,7 +847,8 @@ process_le_params(ng_hci_unit_p unit, u_int16_t ocf,
 		m_copydata(mcp, 0, setup ? 4 : 3, cp);
 		m_copydata(mrp, 0, sizeof(rp), rp);
 		handle = le16dec(cp);
-		if (handle > 0x0eff || handle != le16dec(rp + 1) || (setup && cp[2] > 1)) {
+		if (handle > 0x0eff || handle != le16dec(rp + 1) ||
+		    (setup ? cp[2] > 1 : (cp[2] == 0 || cp[2] > 3))) {
 			error = EINVAL;
 			break;
 		}

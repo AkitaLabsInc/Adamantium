@@ -63,18 +63,25 @@ def select_preset(capabilities, channel_count=1):
             duration = 1 if preset.duration == 7500 else 2
             if (frequencies & (1 << (preset.code - 1)) and durations & duration and
                     channels & (1 << (channel_count - 1)) and
-                    minimum <= preset.octets <= maximum and frames >= channel_count):
+                    minimum <= preset.octets <= maximum and
+                    (frames == 0 or frames >= channel_count)):
                 return preset
     raise AudioError(f"The endpoint has no compatible {channel_count}-channel LC3 configuration")
 
 
 def select_qos(preset, preferences, local_phys, channels=1):
     framing = preferences["framing"]
-    phys = preferences["phy"] & local_phys or local_phys
-    phy = 2 if phys & 2 else 1 if phys & 1 else 3
+    remote_phys = preferences["phy"]
+    if not 0 <= remote_phys <= 7 or not 1 <= local_phys <= 7:
+        raise AudioError("Invalid LE Audio PHY mask")
+    phys = (local_phys if remote_phys == 0 else remote_phys & local_phys)
+    if not phys:
+        raise AudioError("No common LE Audio PHY")
+    # Advertise a single PHY; some servers reject multi-bit Config QoS masks.
+    phys = 2 if phys & 2 else 1 if phys & 1 else 4
     latency = min(preset.latency, preferences["latency"])
     minimum, maximum = preferences["delay-min"], preferences["delay-max"]
-    if framing not in (0, 1) or not phys or latency < 5 or not 0 <= minimum <= maximum <= 0xffffff:
+    if framing not in (0, 1) or latency < 5 or not 0 <= minimum <= maximum <= 0xffffff:
         raise AudioError("Invalid remote LE Audio QoS preferences")
     preferred_min = preferences["preferred-min"]
     preferred_max = preferences["preferred-max"]
@@ -83,8 +90,18 @@ def select_qos(preset, preferences, local_phys, channels=1):
     delay = max(minimum, min(40000, maximum))
     preferred_rtn = preferences["rtn"]
     rtn = min(preset.rtn, preferred_rtn) if preferred_rtn <= 15 else preset.rtn
-    return {"interval": preset.duration, "framing": framing, "phy": phy,
+    return {"interval": preset.duration, "framing": framing, "phy": phys,
             "sdu": preset.octets * channels, "rtn": rtn, "latency": latency, "delay": delay}
+
+
+def target_phy(phys):
+    if phys & 2:
+        return 2
+    if phys & 1:
+        return 1
+    if phys & 4:
+        return 3
+    raise AudioError("No supported LE Audio PHY")
 
 
 def checked_command(*args, timeout=30):
@@ -339,11 +356,19 @@ class ControllerRoute:
         self.hci("le_iso_enable")
         for endpoint in self.endpoints:
             preset = endpoint.preset
-            parameters = [preset.code, int(preset.duration == 10000), preset.octets,
-                          2 if local_phys & 2 else 1]
+            preferences = session.preferences.get(endpoint.ase)
+            if preferences is not None:
+                phy = target_phy(select_qos(preset, preferences, local_phys,
+                                            endpoint.channels)["phy"])
+            else:
+                phy = target_phy(local_phys)
+            parameters = [preset.code, int(preset.duration == 10000), preset.octets, phy]
             if endpoint.channels == 2:
                 parameters.append(3)  # Front Left and Front Right, one frame block.
             session.command("codec", 1, endpoint.ase, *parameters)
+            if endpoint.ase not in session.preferences:
+                session.wait(lambda ase=endpoint.ase: ase in session.preferences,
+                             f"ASE {endpoint.ase} preferences")
             endpoint.qos = select_qos(preset, session.preferences[endpoint.ase], local_phys,
                                       endpoint.channels)
         # Both directions of a CIS use the same framing mode. A framed-only
@@ -364,7 +389,7 @@ class ControllerRoute:
         reply = self.hci("le_set_cig_parameters", self.cig, tx_qos["interval"], rx_qos["interval"],
                          0, 0, framing, tx_qos["latency"], rx_qos["latency"], 0,
                          tx_qos["sdu"] if tx else 0, rx_qos["sdu"] if rx else 0,
-                         1 << (tx_qos["phy"] - 1), 1 << (rx_qos["phy"] - 1),
+                         tx_qos["phy"], rx_qos["phy"],
                          tx_qos["rtn"] if tx else 0, rx_qos["rtn"] if rx else 0)
         self.cig_owned = True
         match = re.fullmatch(rf"CIG {self.cig} CIS 0 handle (0x[0-9a-f]+|0)\s*", reply)

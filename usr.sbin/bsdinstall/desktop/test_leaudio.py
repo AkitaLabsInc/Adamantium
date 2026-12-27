@@ -75,10 +75,19 @@ class AudioRouteTests(unittest.TestCase):
             leaudio.select_preset([(0x80, 3, 2, 75, 100, 1)])
         stereo = leaudio.select_preset([(0x80, 3, 2, 75, 100, 2)], 2)
         self.assertEqual(stereo.octets, 90)
-        qos = leaudio.select_qos(preset, {"framing": 0, "phy": 2, "rtn": 1, "latency": 15,
-                                        "delay-min": 50000, "delay-max": 60000,
-                                        "preferred-min": 51000, "preferred-max": 55000}, 3)
+        stereo = leaudio.select_preset([(0x80, 3, 2, 75, 100, 0)], 2)
+        self.assertEqual(stereo.octets, 90)
+        preferences = {"framing": 0, "phy": 2, "rtn": 1, "latency": 15,
+                       "delay-min": 50000, "delay-max": 60000,
+                       "preferred-min": 51000, "preferred-max": 55000}
+        qos = leaudio.select_qos(preset, preferences, 3)
         self.assertEqual((qos["phy"], qos["rtn"], qos["delay"]), (2, 1, 51000))
+        for remote, local, expected in ((4, 7, 4), (7, 3, 2), (1, 7, 1), (0, 7, 2), (0, 4, 4)):
+            qos = leaudio.select_qos(preset, {**preferences, "phy": remote}, local)
+            self.assertEqual(qos["phy"], expected)
+        for remote, local in ((8, 7), (4, 3), (2, 0)):
+            with self.assertRaises(leaudio.AudioError):
+                leaudio.select_qos(preset, {**preferences, "phy": remote}, local)
 
     def test_wireplumber_endpoint_properties(self):
         name, media_class, command = leaudio.pipewire_command(
@@ -146,16 +155,20 @@ class AudioRouteTests(unittest.TestCase):
             leaudio.read_graph()
         self.assertEqual(command.call_count, 2)
 
-    def exercise_route(self, direction, wrong_qos=False):
+    def exercise_route(self, direction, wrong_qos=False,
+                       features="LE Features: 00 0x1 00 0x10 00 00 00 00\n",
+                       remote_phy=3, expected_phy=2, expected_target_phy=2):
         events = []
         session = FakeASCS(events, direction, wrong_qos)
+        for preferences in session.preferences.values():
+            preferences["phy"] = remote_phy
         stream = Mock()
         route = leaudio.ControllerRoute(self.args(direction), stream)
 
         def hci(command, *values):
             events.append(("hci", command, *values))
             if command == "le_read_local_supported_features":
-                return "LE Features: 00 0x1 00 0x10 00 00 00 00\n"
+                return features
             if command == "le_set_cig_parameters":
                 self.assertEqual(values[0], 2)
                 return "CIG 2 CIS 0 handle 0x60\n"
@@ -200,12 +213,32 @@ class AudioRouteTests(unittest.TestCase):
             self.assertIn(("hci", "disconnect", 96, 19), events)
             self.assertEqual(any(event[1] == "start" for event in events), direction != "playback")
             self.assertEqual(any(event[1] == "stop" for event in events), direction != "playback")
+            codec = [event for event in events if event[1] == "codec"]
+            self.assertTrue(codec and all(event[6] == expected_target_phy for event in codec))
+            qos = [event for event in events if event[1] == "qos"]
+            self.assertTrue(qos and all(event[7] == expected_phy for event in qos))
+            cig = [event for event in events if event[1] == "le_set_cig_parameters"]
+            self.assertTrue(cig)
+            self.assertEqual((cig[0][13], cig[0][14]), (expected_phy, expected_phy))
         self.assertEqual(events[-1], ("ascs", "close"))
 
     def test_playback_and_capture_negotiation(self):
         self.exercise_route("playback")
         self.exercise_route("capture")
         self.exercise_route("duplex")
+
+    def test_coded_phy_negotiation(self):
+        self.exercise_route("playback",
+                            features="LE Features: 00 0x9 00 0x10 00 00 00 00\n",
+                            remote_phy=4, expected_phy=4, expected_target_phy=3)
+
+    def test_combined_phy_negotiation(self):
+        self.exercise_route("playback", remote_phy=7, expected_phy=2,
+                            expected_target_phy=2)
+
+    def test_no_phy_preference(self):
+        self.exercise_route("playback", remote_phy=0, expected_phy=2,
+                            expected_target_phy=2)
 
     def test_rejects_changed_remote_qos(self):
         self.exercise_route("playback", wrong_qos=True)

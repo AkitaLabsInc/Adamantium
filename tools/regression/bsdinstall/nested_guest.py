@@ -7,7 +7,7 @@ import selectors
 import shutil
 import subprocess
 
-from workstation_iso import Console
+from workstation_iso import Console, check_console
 
 
 def make_iso(source, target, label):
@@ -111,9 +111,10 @@ def _boot(args, out, iso):
             if hasattr(args, "after_setup"):
                 args.after_setup(console)
             console.send("sync; halt -p")
-            if process.wait(timeout=60):
+            if console.wait_for_exit(60):
                 raise RuntimeError("QEMU exited abnormally")
         finally:
             if process.poll() is None:
                 process.kill()
                 process.wait()
+    check_console(out / "serial.log")

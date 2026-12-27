@@ -176,6 +176,7 @@ iso_regression(void)
 	    .hc_iso_data_packet_length = htole16(16),
 	    .hc_total_num_iso_data_packets = 2 };
 	uint8_t cis[50] = {0, 0x60, 0};
+	uint8_t cis_failed[50] = {1, 0xff, 0x0f};
 	uint8_t setup[13] = {0x60, 0, 0, 0, 3};
 	const uint8_t success[] = {0, 0x60, 0};
 	const uint8_t complete[] = {NG_HCI_ISO_DATA_PKT, 0x60, 0x20, 8, 0, 1, 0, 4, 0, 1, 2, 3, 4};
@@ -204,6 +205,8 @@ iso_regression(void)
 	CHECK(!cig_allocated(7));
 	CHECK(ng_hci_iso_cis_event(&state, NG_HCI_LEEV_CIS_ESTABLISHED_V3,
 	    cis, sizeof(cis) - 1) == EINVAL);
+	CHECK(ng_hci_iso_cis_event(&state, NG_HCI_LEEV_CIS_ESTABLISHED_V3,
+	    cis_failed, sizeof(cis_failed)) == 0);
 	CHECK(ng_hci_iso_cis_event(&state, NG_HCI_LEEV_CIS_ESTABLISHED_V3,
 	    cis, sizeof(cis)) == 0);
 	CHECK(ng_hci_iso_set_path(&state, 0x60, NG_HCI_ISO_TX | NG_HCI_ISO_RX, true) == 0);

@@ -41,9 +41,9 @@
 /*
  * HDA Codec defines
  */
-#define INTEL_VENDORID				0x8086
+#define INTEL_VENDORID				0x8086U
 
-#define HDA_CODEC_SUBSYSTEM_ID			((INTEL_VENDORID << 16) | 0x01)
+#define HDA_CODEC_SUBSYSTEM_ID			((INTEL_VENDORID << 16) | 0x01U)
 #define HDA_CODEC_ROOT_NID			0x00
 #define HDA_CODEC_FG_NID			0x01
 #define HDA_CODEC_AUDIO_OUTPUT_NID		0x02
@@ -109,7 +109,7 @@
 	(1 << HDA_PARAM_PIN_CAP_PRESENCE_DETECT_CAP_SHIFT)
 
 #define HDA_CODEC_OUTPUT_AMP_CAP_MUTE_CAP				\
-	(1 << HDA_PARAM_OUTPUT_AMP_CAP_MUTE_CAP_SHIFT)
+	(1U << HDA_PARAM_OUTPUT_AMP_CAP_MUTE_CAP_SHIFT)
 #define HDA_CODEC_OUTPUT_AMP_CAP_STEPSIZE				\
 	(0x03 << HDA_PARAM_OUTPUT_AMP_CAP_STEPSIZE_SHIFT)
 #define HDA_CODEC_OUTPUT_AMP_CAP_NUMSTEPS				\
@@ -120,7 +120,7 @@
 #define HDA_CODEC_SET_AMP_GAIN_MUTE_MUTE	0x80
 #define HDA_CODEC_SET_AMP_GAIN_MUTE_GAIN_MASK	0x7f
 
-#define HDA_CODEC_PIN_SENSE_PRESENCE_PLUGGED	(1 << 31)
+#define HDA_CODEC_PIN_SENSE_PRESENCE_PLUGGED	(1U << 31)
 #define HDA_CODEC_PIN_WIDGET_CTRL_OUT_ENABLE				\
 	(1 << HDA_CMD_GET_PIN_WIDGET_CTRL_OUT_ENABLE_SHIFT)
 #define HDA_CODEC_PIN_WIDGET_CTRL_IN_ENABLE				\
@@ -322,29 +322,29 @@ static uint32_t hda_codec_audio_inout_nid(struct hda_codec_stream *st,
 		[HDA_PARAM_OUTPUT_AMP_CAP] = 0x00,	/* None */	\
 	},								\
 
+#define HDA_CODEC_NODES_COUNT	(HDA_CODEC_PIN_INPUT_NID + 1)
+
 static const uint32_t
-hda_codec_output_parameters[][HDA_CODEC_PARAMS_COUNT] = {
+hda_codec_output_parameters[HDA_CODEC_NODES_COUNT][HDA_CODEC_PARAMS_COUNT] = {
 	HDA_CODEC_ROOT_DESC
 	HDA_CODEC_FG_OUTPUT_DESC
 	HDA_CODEC_OUTPUT_DESC
 };
 
 static const uint32_t
-hda_codec_input_parameters[][HDA_CODEC_PARAMS_COUNT] = {
+hda_codec_input_parameters[HDA_CODEC_NODES_COUNT][HDA_CODEC_PARAMS_COUNT] = {
 	HDA_CODEC_ROOT_DESC
 	HDA_CODEC_FG_INPUT_DESC
 	HDA_CODEC_INPUT_DESC
 };
 
 static const uint32_t
-hda_codec_duplex_parameters[][HDA_CODEC_PARAMS_COUNT] = {
+hda_codec_duplex_parameters[HDA_CODEC_NODES_COUNT][HDA_CODEC_PARAMS_COUNT] = {
 	HDA_CODEC_ROOT_DESC
 	HDA_CODEC_FG_DUPLEX_DESC
 	HDA_CODEC_OUTPUT_DESC
 	HDA_CODEC_INPUT_DESC
 };
-
-#define HDA_CODEC_NODES_COUNT	(ARRAY_SIZE(hda_codec_duplex_parameters))
 
 static const uint8_t
 hda_codec_conn_list[HDA_CODEC_NODES_COUNT][HDA_CODEC_CONN_LIST_COUNT] = {
@@ -409,7 +409,7 @@ hda_codec_init(struct hda_codec_inst *hci, const char *play,
 	sc->conf_default = hda_codec_conf_default;
 	sc->pin_ctrl_default = hda_codec_pin_ctrl_default;
 	sc->verb_handlers = hda_codec_verb_handlers;
-	DPRINTF("HDA Codec nodes: %d", sc->no_nodes);
+	DPRINTF("HDA Codec nodes: %u", sc->no_nodes);
 
 	if (play) {
 		st = &sc->streams[HDA_CODEC_STREAM_OUTPUT];

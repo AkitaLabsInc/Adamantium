@@ -343,6 +343,77 @@ main(void)
 		}
 		assert(tuple == 9 + (i / 2) * 3 + i % 2);
 	}
+	/* EHT 20 MHz-only capabilities use a distinct 4-byte MCS/NSS map. */
+	struct net80211_eht_cap only20 = { .mcs = {0x22, 0x22, 0x11, 0x11},
+	    .mcs_len = 4 }, only20_parsed;
+	struct net80211_eht_operation op20 = { .basic = {0x11, 0x11, 0x11, 0x11} };
+	assert(ieee80211_encode_ehtcap(&only20, eht_ie, sizeof(eht_ie), &size) == 0);
+	assert(ieee80211_parse_ehtcap(eht_ie, size, 0, false, &only20_parsed) == 0);
+	assert(only20_parsed.mcs_len == 4 &&
+	    memcmp(&only20, &only20_parsed, sizeof(only20)) == 0);
+	only20_parsed = only20;
+	assert(ieee80211_eht_limit_width(&only20_parsed, 20, false) == 0 &&
+	    only20_parsed.mcs_len == 4 &&
+	    memcmp(only20_parsed.mcs, only20.mcs, sizeof(only20.mcs)) == 0);
+	only20_parsed = only20;
+	assert(ieee80211_eht_limit_width(&only20_parsed, 80, false) == ENOTSUP);
+	struct net80211_eht_cap only3 = { .mcs = {0x22, 0x22, 0x22},
+	    .mcs_len = 3 };
+	assert(ieee80211_eht_limit_width(&only3, 20, false) == 0 &&
+	    only3.mcs_len == 3);
+	struct net80211_eht_cap badlen = only3;
+	badlen.mcs_len = 5;
+	assert(ieee80211_eht_limit_width(&badlen, 20, false) == ENOTSUP);
+	badlen = only3;
+	badlen.mcs_len = 0;
+	assert(ieee80211_eht_limit_width(&badlen, 80, false) == ENOTSUP);
+	struct net80211_eht_cap match4 = only20;
+	assert(ieee80211_eht_match(&match4, &only20, &op20) &&
+	    memcmp(match4.mcs, only20.mcs, sizeof(only20.mcs)) == 0);
+	match4 = only20;
+	op20.basic[0] = 0x33;
+	assert(!ieee80211_eht_match(&match4, &only20, &op20));
+	op20.basic[0] = 0x11;
+	op20.basic[1] = 0x33;
+	match4 = only20;
+	assert(!ieee80211_eht_match(&match4, &only20, &op20));
+	op20.basic[1] = 0x11;
+	match4 = only20;
+	match4.mcs[0] = 0x02; /* No TX spatial stream. */
+	assert(!ieee80211_eht_match(&match4, &only20, &op20));
+	op20.basic[1] = 0;
+	match4 = only20;
+	match4.mcs[1] = 0;
+	assert(ieee80211_eht_match(&match4, &only20, &op20));
+	op20.basic[1] = 0x11;
+	match4 = only20;
+	match4.mcs_len = 5;
+	assert(!ieee80211_eht_match(&match4, &only20, &op20));
+	match4 = only20;
+	match4.mcs[0] = 0x11;
+	assert(ieee80211_eht_match(&match4, &only20, &op20) &&
+	    match4.mcs[0] == 0x11);
+	struct net80211_eht_cap match3 = only3;
+	assert(ieee80211_eht_match(&match3, &only20, &op20) &&
+	    match3.mcs[0] == 0x22 && match3.mcs[1] == 0x11 &&
+	    match3.mcs[2] == 0x11);
+	match3 = only3;
+	only20_parsed = only20;
+	only20_parsed.mcs[1] = 0;
+	assert(!ieee80211_eht_match(&match3, &only20_parsed, &op20));
+	match3 = only3;
+	op20.basic[2] = 0x33;
+	assert(!ieee80211_eht_match(&match3, &only20, &op20));
+	op20.basic[2] = 0x11;
+	match4 = only20;
+	assert(ieee80211_eht_match(&match4, &only3, &op20) &&
+	    match4.mcs[0] == 0x22 && match4.mcs[1] == 0x22 &&
+	    match4.mcs[2] == 0x11 && match4.mcs[3] == 0x11);
+	match4 = only20;
+	op20.basic[3] = 0x33;
+	assert(!ieee80211_eht_match(&match4, &only3, &op20));
+	op20.basic[3] = 0x11;
+	op20 = (struct net80211_eht_operation){ .basic = {0x11, 0x11, 0, 0} };
 	struct net80211_eht_cap common = wide_cap;
 	assert(ieee80211_eht_match(&common, &wide_cap, &wide));
 	common.mcs[3] = 0;

@@ -705,8 +705,9 @@ static int
 inquiry_result(ng_hci_unit_p unit, struct mbuf *event)
 {
 	ng_hci_inquiry_result_ep	*ep = NULL;
+	ng_hci_inquiry_response		 rsp;
 	ng_hci_neighbor_p		 n = NULL;
-	bdaddr_t			 bdaddr;
+	uint8_t				 num_responses;
 	int				 error = 0;
 
 	NG_HCI_M_PULLUP(event, sizeof(*ep));
@@ -714,15 +715,20 @@ inquiry_result(ng_hci_unit_p unit, struct mbuf *event)
 		return (ENOBUFS);
 
 	ep = mtod(event, ng_hci_inquiry_result_ep *);
+	num_responses = ep->num_responses;
 	m_adj(event, sizeof(*ep));
 
-	for (; ep->num_responses > 0; ep->num_responses --) {
-		/* Get remote unit address */
-		m_copydata(event, 0, sizeof(bdaddr), (caddr_t) &bdaddr);
-		m_adj(event, sizeof(bdaddr));
+	if ((size_t)num_responses * sizeof(rsp) > event->m_pkthdr.len) {
+		NG_FREE_M(event);
+		return (EMSGSIZE);
+	}
+
+	for (; num_responses > 0; num_responses --) {
+		m_copydata(event, 0, sizeof(rsp), (caddr_t) &rsp);
+		m_adj(event, sizeof(rsp));
 
 		/* Lookup entry in the cache */
-		n = ng_hci_get_neighbor(unit, &bdaddr, NG_HCI_LINK_ACL);
+		n = ng_hci_get_neighbor(unit, &rsp.bdaddr, NG_HCI_LINK_ACL);
 		if (n == NULL) {
 			/* Create new entry */
 			n = ng_hci_new_neighbor(unit);
@@ -733,27 +739,13 @@ inquiry_result(ng_hci_unit_p unit, struct mbuf *event)
 		} else
 			getmicrotime(&n->updated);
 
-		bcopy(&bdaddr, &n->bdaddr, sizeof(n->bdaddr));
+		bcopy(&rsp.bdaddr, &n->bdaddr, sizeof(n->bdaddr));
 		n->addrtype = NG_HCI_LINK_ACL;
-
-		/* XXX call m_pullup here? */
-
-		n->page_scan_rep_mode = *mtod(event, u_int8_t *);
-		m_adj(event, sizeof(u_int8_t));
-
-		/* page_scan_period_mode */
-		m_adj(event, sizeof(u_int8_t));
-
-		n->page_scan_mode = *mtod(event, u_int8_t *);
-		m_adj(event, sizeof(u_int8_t));
-
-		/* class */
-		m_adj(event, NG_HCI_CLASS_SIZE);
+		n->page_scan_rep_mode = rsp.page_scan_rep_mode;
+		n->page_scan_mode = rsp.page_scan_mode;
 
 		/* clock offset */
-		m_copydata(event, 0, sizeof(n->clock_offset), 
-			(caddr_t) &n->clock_offset);
-		n->clock_offset = le16toh(n->clock_offset);
+		n->clock_offset = le16toh(rsp.clock_offset);
 	}
 
 	NG_FREE_M(event);
