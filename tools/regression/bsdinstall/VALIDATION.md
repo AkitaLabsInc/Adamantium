@@ -1,11 +1,12 @@
 # Workstation release validation
 
-**December 26, 2026. Use isolated test systems only.** Use a blank VM
+**December 27, 2026. Use isolated test systems only.** Use a blank VM
 or spare hardware. Disconnect unrelated storage. Keep a tested backup
 before installing. The [checklist](../../../usr.sbin/bsdinstall/desktop/TODO.md)
 records the remaining release work.
 
-See the [R19 results](#r19-private-workstation-preview) and
+See the [R20 results](#r20-private-workstation-preview),
+[R19 results](#r19-private-workstation-preview) and
 [R18 Debian test instructions](#r18-private-workstation-preview).
 
 ## Workstation changes after R19
@@ -190,6 +191,129 @@ next key still changed the correct pixels in Boreal.
 The test checks correctness under sustained input. The peaks still exceed
 200 ms. These measurements do not show a live VM speedup. Repeat on
 physical hardware before qualifying interactive workloads.
+
+## R20 private Workstation preview
+
+R20 is an incremental amd64 build on the private R19 image. It carries
+the post-R19 desktop, virtualization, kernel and compatibility changes
+summarized under [Workstation changes after R19](#workstation-changes-after-r19).
+Use the accompanying SHA-256 and SHA-512 files to check
+`Adamantium-0.1.0-dev.20-amd64-workstation.iso`. Keep the unsigned image
+and its private NVIDIA package local. The image is 4,933,193,728 bytes;
+its SHA-256 is
+`4deb793654045c392d2d9eb217a916bb02d2d3c38b830dda818a1b42b135410d`
+and SHA-512 is
+`b18acfc47c8a3b459b05646ed3e3a05216cf5af9f62531e97c98caeeadac9ee2ede2cf89d1550e3aeb15e196689e273d32f15e583ed36224792ddd9fc8d4458`.
+
+The release stamp identifies `0.1.0-dev.20 preview R20 16.0-CURRENT
+1600033 amd64 main latest 271753df62c4632caf96a7ab4dcf9467abb151ac`.
+The product check matched `0.1.0-dev.20`, revision R20 and label
+`ADAMANTIUM_R20_AMD64`. Qualification passed both boot paths, the
+hybrid partition table, all five distribution sets, the live installer,
+53 firmware archives, 1,089 desktop archives and package profiles
+desktop (997), desktop-lts (1,024) and core (13). The image carries
+`xdg-desktop-portal` 1.22.2 and `nvidia-kmod` 620.85.02.1600033_1.
+The image qualification known-issues list is empty.
+
+### Desktop and automated checks
+
+* All 329 automated desktop, installation and release tests passed
+  (217 desktop and virtualization tests in 14.470 s, 77 installation
+  and release tests in 7.101 s and 35 Adamantium release-tool tests in
+  6.748 s). The vm-bhyve fixture suite passed all 15 checks, and desktop
+  entry validation returned 0 with one non-blocking `communications.desktop`
+  Categories hint.
+* A fresh 1080p installation rejected a missing distribution, repeated
+  disk and imported pool before partitioning. It preserved an unrelated
+  ZFS pool, GELI disk and other ESP, installed both primary EFI loaders,
+  verified the NVIDIA package and installed the full desktop profile
+  with portals and PulseAudio on PipeWire 1.6.12. SDDM and Plasma
+  authenticated (`DESKTOP_SESSION_PASSED`) and Quick Launch appeared
+  (`QUICK_LAUNCH_VISIBLE`). The 1920 × 1080 screenshots are kept in
+  `.desktop-release/r20-validation`.
+* A 4K overlay on that installation also passed Plasma login and Quick
+  Launch (3,840 × 2,160 screenshots), including the saved VM and
+  LinuxBox diagnostics launcher.
+* A separate non-nested 1080p overlay passed Plasma login, portals,
+  audio, sudo authorization, VM D-Bus checks, KRunner Meta+Space search
+  for `konsole` and clean logout through `org.kde.Shutdown`, returning
+  to SDDM and completing a clean poweroff. This is the only R20 session
+  that reached logout; display-pair runs did not start.
+* R20's new AppImage/Flatpak, LinuxBox diagnostics, ZFS manager, Wi-Fi
+  profile, LE Audio helper, notification appearance, console batching
+  and bhyve/virtio/kernel changes are covered by the automated suites;
+  the overlay runs confirm login, Quick Launch, search and logout.
+  Hardware radio, speakers, microphones, physical NVIDIA control,
+  third-party Flatpak/AppImage rendering and Debian guests still need
+  workstation runs.
+
+### Nested-VMX host blocker
+
+The fresh 1080p and 4K overlay runs reached Quick Launch, then the
+outer QEMU exited with `KVM internal error. Suberror: 1` and
+`emulation failure` before `DISPLAY_PAIR_VISIBLE`. In the fresh serial
+dump the fault is `RIP=ffffffff823637b3` with
+`Code=...48 8b 3f <0f> 01 c2...`, the VMX `VMLAUNCH` instruction in
+FreeBSD `vmm.ko` `vmx_enter_guest`. No `displays.png` or
+`display-latency.json` was produced.
+
+The exact R19 live ISO, booted single-user with no R20 files on the
+boot path, failed at the first nested `VMLAUNCH` with the same KVM
+internal error. The boot log recorded `FreeBSD 16.0-CURRENT #3
+main-n293109-ee761c5748d6`, root
+`/dev/iso9660/ADAMANTIUM_R19_AMD64_CD`, R19 `vmm.ko` SHA-256
+`b64fa00659a8479ffee0d1633860e53559e5adc7a3330c2ab69651ee4e32e954`,
+R19 `bhyve` SHA-256
+`0030a5b81cafc976360151a4dce800c46b955c0ff9027e3d08ba7a70e34b3ed0`,
+`hw.vmm.vmx.initialized: 1` and `hw.vmm.ept.pmap_flags: 3581`. The
+wrapper recorded `LIVE19_RESULT=HOST_KVM_INTERNAL_ERROR`. Additional
+R19 runs with `-smp 1` without pinning, `-smp 4` on CPU 2 and `-smp 4`
+on CPU 9 failed identically; the CPU 9 dump includes
+`RIP=ffffffff8301d7b3` and the same `VMLAUNCH` code bytes.
+
+R20 stack-isolation probes all failed the same way:
+
+* R20 kernel, `vmm.ko` and `bhyve` baseline.
+* `hw.vmm.vmx.use_vpid=0`, confirmed as `VMX VPID enabled 0`.
+* R19 `vmm.ko`, R19 `bhyve`, the full R19 `/boot/kernel` tree, and
+  the R19 kernel tree with R19 `vmm.ko` and `bhyve`.
+* No vCPU pinning on the R20 overlay.
+
+R19 and R20 `vmm.ko` have identical `vmx_enter_guest` disassembly at
+offset `0x1d6d0`; the only `vmm.ko` source difference in the update was
+the VPID tunable in `vmx_modinit`, and `libvmmapi.so.7` is
+byte-identical. The host is bare metal CachyOS Linux 7.3.9-1-cachyos
+on an Intel Core i7-11700F with QEMU 11.2.0. It booted December 25 at
+09:44:11; `nested`, `ept`, `vpid` and `unrestricted_guest` are all `Y`;
+`kvm_intel` refcount is 0, `kvm` refcount is 1, no QEMU process was
+running, and about 25 GiB memory and 29 GiB swap were free. `sudo -n`
+requires a password, so the host was not rebooted and `kvm_intel` was
+not reloaded.
+
+Reset the host KVM state before more nested testing: a clean host reboot
+is safest, or as root with no KVM users run
+`modprobe -r kvm_intel && modprobe kvm_intel nested=1`. Rerun the exact
+R19 live probe first; it should launch the nested guest without the
+outer KVM internal error. Then rerun R20 fresh and 4K validation with
+display-pair, isolated input, display-latency and full 4K logout
+checks. The host failure is documented in
+`.desktop-release/r20-validation/nested-vmx.txt` with the probe and
+isolation logs.
+
+### Remaining limitations
+
+R20 qualification covers the image and automated/non-nested desktop
+checks. The R19 open items were not all re-run on R20: intermittent 4K
+logout and the WITNESS lock-order warning involving the process tree,
+ZFS and devfs, dock pinning under heavy disk load, Linux `prctl`
+warnings, physical NVIDIA unload/passthrough and GPU reset, USB and VR
+latency, Wi-Fi roaming, Bluetooth, LE Audio, speakers and microphones,
+the Debian nested boot matrix, Clean Copy cloud download/SSH, native
+Flatpak gating/portal qualification and third-party AppImage/Flatpak
+graphics, audio and Wayland behavior. The R20 non-nested logout passed,
+but full 4K logout and the nested Debian matrix remain open. R20 has no
+display-latency measurements; the R19 latency tables above are
+historical and do not qualify R20.
 
 ## R19 private Workstation preview
 

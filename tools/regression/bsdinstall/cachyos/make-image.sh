@@ -55,6 +55,9 @@ while read -r file digest; do
     source=${CACHYOS_CACHE:-/var/cache/pacman/pkg}/$file
     if [[ -f $source && $(sha256sum "$source" | cut -d' ' -f1) == "$digest" ]]; then
         cp --reflink=auto "$source" "cache/$file"
+        if [[ -f $source.sig ]]; then
+            cp --reflink=auto "$source.sig" "cache/$file.sig"
+        fi
     fi
 done <plan
 fakeroot "${pac[@]}" -Sw "${packages[@]}"
