@@ -1192,6 +1192,11 @@ These items track the shared platform work.
 - [x] Reconnect the VM Center console to the installed CachyOS guest.
   Verify guest agent identity, vCPU count, reboot and subsequent clean
   shutdown with the packaged qemu-guest-agent.
+- [ ] Repeat paired guest shutdown and measure input latency on a
+  dedicated host. The R20 nested test reached a 774 ms key-to-frame
+  maximum and logged a CachyOS guest-agent power-off error. Compare the
+  guest drawing time, scanout delivery and actual VM exit status.
+  [R20 follow-up qualification](../../../tools/regression/bsdinstall/VALIDATION.md#r20-follow-up-qualification)
 - [ ] Exercise GUI guest installation, live resize without restarting the
   compositor and further malformed clients. Repeat console and agent
   lifecycle checks on Windows with compatible VirtIO drivers.

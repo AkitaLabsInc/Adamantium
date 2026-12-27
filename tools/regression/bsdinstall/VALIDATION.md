@@ -296,15 +296,10 @@ running, and about 25 GiB memory and 29 GiB swap were free. `sudo -n`
 requires a password, so the host was not rebooted and `kvm_intel` was
 not reloaded.
 
-Reset the host KVM state before more nested testing: a clean host reboot
-is safest, or as root with no KVM users run
-`modprobe -r kvm_intel && modprobe kvm_intel nested=1`. Rerun the exact
-R19 live probe first; it should launch the nested guest without the
-outer KVM internal error. Then rerun R20 fresh and 4K validation with
-display-pair, isolated input, display latency and 4K logout after nested
-guest use. The host failure is documented in
+The original host failure is documented in
 `.desktop-release/r20-validation/nested-vmx.txt` with the probe and
-isolation logs.
+isolation logs. The same host later ran the R20 Debian lifecycle
+checks with its existing KVM modules and the same CPU feature mask.
 
 ### Remaining limitations
 
@@ -314,11 +309,57 @@ load and check the earlier WITNESS warning involving the process tree,
 ZFS and devfs. Other open items include dock pinning under heavy disk
 load, Linux `prctl` warnings, physical NVIDIA unload, passthrough and
 GPU reset, USB and VR latency, Wi-Fi roaming, Bluetooth, LE Audio,
-speakers and microphones, the nested Debian boot matrix, Clean Copy
-cloud download and SSH, native Flatpak gating and portal qualification,
-and third-party AppImage and Flatpak graphics, audio and Wayland
-behavior. The latency tables describe R19. R20 needs its own paired
-display measurements after nested VMX works on the test host.
+speakers and microphones, Clean Copy cloud download and SSH, and
+third-party AppImage and Flatpak graphics, audio, portals and Wayland
+behavior.
+
+### R20 follow-up qualification
+
+The local logs are in `.desktop-release/r20-final-validation`. The
+checks used the checksummed private R20 ISO, disposable overlays of its
+installed disk and the current regression suite at `4606b13a2264`.
+All 331 automated source checks and the Lua loader check passed. The
+Start and Trash panel changes at that revision postdate the ISO.
+
+* All 11 shipped bhyve device regression binaries passed. Native Vulkan
+  readback passed for 32 frames on llvmpipe. The hardware probe correctly
+  refused the CPU device.
+* The R20 installer’s pinned NVIDIA package completed startup, 50 full
+  DRM stack reloads and final unload with WITNESS enabled. The signed
+  stock archive reproduced the duplicate lock warning and the 16-byte
+  unload leak in a separate control VM.
+* Emulated VT-d passed ten xHCI assignments and returns with caching
+  disabled. Caching mode produced the expected refusal, then the host
+  reattached the controller and recognized its USB tablet. The Linux
+  host’s RTX 3070 drives the desktop and has no exposed IOMMU group.
+  Physical assignment, rendering, reset and unload after device use
+  still require a hardware test.
+* Six Debian 13 starts in bhyve passed across three reboot and shutdown
+  pairs. Each verified the agent, two VirtIO block queues, a separate
+  serial on each tablet and three xHCI rebinds. The slowest run still
+  waited beyond 120 seconds for the agent under nested KVM. This sample
+  leaves the intermittent boot issue open.
+* A signed Debian trixie VNET jail passed bootstrap, APT, restart,
+  unprivileged execution and cleanup. Both x86 Linux ABIs passed memfd,
+  reads, seals and normal process and thread checks. Unsupported
+  `prctl` options 27 and 47 still logged warnings. Namespace checks
+  returned `ENOSYS` for `unshare(CLONE_NEWUSER)`. LinuxBox directs
+  users to a Linux VM profile for Flatpak. A locally packaged Type 2
+  CLI AppImage passed import, extraction and cached launch.
+* The installed ZFS manager passed clone protection, inventory, and
+  snapshot rollback on a temporary pool. Emulated USB playback delivered
+  98,304 active samples per channel at the expected frequencies.
+* Two CachyOS bhyve displays passed isolated keyboard and pointer input,
+  scanout changes, dock pinning, tiling and workspace restore on both
+  1080p and 4K host desktops. Each display had 320 key-to-canvas
+  samples per run. The 1080p run reached 774 ms, including 644 ms
+  inside the guest test client's draw call. Its first guest agent
+  reported an abnormal child termination on power-off. At 4K the
+  maximum was 254 ms, both guests powered off and the Plasma session
+  returned to SDDM after using KRunner. In the 1080p repeat the maximum
+  was 246 ms, both guest agents accepted shutdown and both bhyve
+  processes reported the expected power-off exit status. The latency
+  tail and intermittent guest-agent error remain open.
 
 ## R19 private Workstation preview
 
