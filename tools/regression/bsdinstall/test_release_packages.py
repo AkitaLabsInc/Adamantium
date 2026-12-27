@@ -568,6 +568,9 @@ class ReleasePackages(unittest.TestCase):
     def test_required_desktop_assets_are_installed_and_verified(self):
         installer = ROOT.parents[1] / "usr.sbin/bsdinstall"
         makefile = (installer / "Makefile").read_text().split()
+        packaged = {token.removeprefix("desktop/") for token in makefile
+                    if token.startswith("desktop/")}
+        self.assertEqual(packaged, set(verify.DESKTOP_FILES))
         for filename in verify.DESKTOP_FILES:
             with self.subTest(filename=filename):
                 self.assertTrue((installer / "desktop" / filename).is_file())
