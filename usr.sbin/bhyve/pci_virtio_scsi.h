@@ -148,6 +148,13 @@ struct pci_vtscsi_queue {
 	pthread_mutex_t				vsq_fmtx;
 	pthread_mutex_t				vsq_qmtx;
 	pthread_cond_t				vsq_cv;
+	bool					vsq_rmtx_inited;
+	bool					vsq_fmtx_inited;
+	bool					vsq_qmtx_inited;
+	bool					vsq_cv_inited;
+	bool					vsq_resetting;
+	uint32_t				vsq_active;
+	struct pci_vtscsi_worker		*vsq_worker_mem;
 	struct pci_vtscsi_req_queue		vsq_requests;
 	struct pci_vtscsi_req_queue		vsq_free_requests;
 	LIST_HEAD(, pci_vtscsi_worker)		vsq_workers;
@@ -309,6 +316,7 @@ struct pci_vtscsi_backend {
 	const char	*vsb_name;
 	int		(*vsb_init)(struct pci_vtscsi_softc *,
 			    struct pci_vtscsi_backend *, nvlist_t *);
+	void		(*vsb_fini)(struct pci_vtscsi_softc *);
 	int		(*vsb_open)(struct pci_vtscsi_softc *, const char *,
 			    long);
 	void		(*vsb_reset)(struct pci_vtscsi_softc *);

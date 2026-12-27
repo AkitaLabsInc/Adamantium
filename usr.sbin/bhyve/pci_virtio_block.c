@@ -361,7 +361,9 @@ pci_vtblk_proc(struct pci_vtblk_softc *sc, struct vqueue_info *vq)
 	if (n == 0)
 		return (false);
 	if (n < 2 || n > (int)nitems(iov) || req.readable == 0 ||
-	    req.writable == 0 || req.readable + req.writable != n)
+	    req.writable == 0 || req.readable + req.writable != n ||
+	    vq->vq_num >= sc->vbsc_consts.vc_nvq ||
+	    req.idx >= VTBLK_RINGSZ || req.idx >= vq->vq_qsize)
 		goto malformed;
 
 	io = &sc->vbsc_ios[vq->vq_num * VTBLK_RINGSZ + req.idx];
@@ -428,10 +430,15 @@ pci_vtblk_proc(struct pci_vtblk_softc *sc, struct vqueue_info *vq)
 			goto invalid;
 		copied = 0;
 		for (i = 0; i < br->br_iovcnt; i++) {
-			memcpy((uint8_t *)&discard + copied, br->br_iov[i].iov_base,
-			    br->br_iov[i].iov_len);
-			copied += br->br_iov[i].iov_len;
+			len = br->br_iov[i].iov_len;
+			if (len > sizeof(discard) - copied)
+				goto invalid;
+			memcpy((uint8_t *)&discard + copied,
+			    br->br_iov[i].iov_base, len);
+			copied += len;
 		}
+		if (copied != sizeof(discard))
+			goto invalid;
 		if (discard.flags.unmap != 0 || discard.flags.reserved != 0) {
 			pci_vtblk_done_locked(io, EOPNOTSUPP, 0);
 			return (true);
@@ -538,7 +545,7 @@ pci_vtblk_init(struct pci_devinst *pi, nvlist_t *nvl)
 	struct pci_vtblk_softc *sc;
 	off_t size;
 	unsigned int queues, i;
-	int sectsz, sts, sto;
+	int sectsz, sts, sto, err;
 	bool modern;
 
 	queues = 1;
@@ -597,11 +604,11 @@ pci_vtblk_init(struct pci_devinst *pi, nvlist_t *nvl)
 	sc->vbsc_consts.vc_nvq = queues;
 	if (queues > 1)
 		sc->vbsc_consts.vc_hv_caps |= VTBLK_F_MQ;
+	if (blockif_is_ro(sc->bc))
+		sc->vbsc_consts.vc_hv_caps |= VTBLK_F_RO;
 	if (modern) {
 		sc->vbsc_consts.vc_hv_caps |= VIRTIO_F_VERSION_1 |
 		    VIRTIO_RING_F_EVENT_IDX;
-		if (blockif_is_ro(sc->bc))
-			sc->vbsc_consts.vc_hv_caps |= VTBLK_F_RO;
 	}
 
 	if (pthread_mutex_init(&sc->vsc_mtx, NULL) != 0)
@@ -680,16 +687,23 @@ pci_vtblk_init(struct pci_devinst *pi, nvlist_t *nvl)
 		pci_set_cfgdata8(pi, PCIR_REVID, 1);
 
 	if (vi_intr_init(&sc->vbsc_vs, 1, fbsdrun_virtio_msix()))
-		goto fail_cond;
+		goto fail_link;
 	if (modern) {
 		if (vi_set_modern_bar(&sc->vbsc_vs, 0) != 0)
-			goto fail_cond;
+			goto fail_link;
 	} else {
 		vi_set_io_bar(&sc->vbsc_vs, 0);
 	}
-	blockif_register_resize_callback(sc->bc, pci_vtblk_resized, sc);
+	if ((err = blockif_register_resize_callback(sc->bc, pci_vtblk_resized,
+	    sc)) != 0) {
+		WPRINTF(("vtblk: resize callback registration failed: %s",
+		    strerror(err)));
+	}
 	return (0);
 
+fail_link:
+	pi->pi_arg = NULL;
+	pthread_mutex_destroy(&sc->vbsc_vs.vs_isr_mtx);
 fail_cond:
 	pthread_cond_destroy(&sc->vbsc_idle);
 fail_mutex:
@@ -717,8 +731,12 @@ pci_vtblk_cfgread(void *vsc, int offset, int size, uint32_t *retval)
 	struct pci_vtblk_softc *sc = vsc;
 	void *ptr;
 
-	/* our caller has already verified offset and size */
+	if (offset < 0 || size <= 0 || (size_t)size > sizeof(*retval) ||
+	    (size_t)offset > sizeof(sc->vbsc_cfg) ||
+	    (size_t)size > sizeof(sc->vbsc_cfg) - (size_t)offset)
+		return (1);
 	ptr = (uint8_t *)&sc->vbsc_cfg + offset;
+	memset(retval, 0, sizeof(*retval));
 	memcpy(retval, ptr, size);
 	return (0);
 }

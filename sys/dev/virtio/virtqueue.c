@@ -58,6 +58,10 @@ struct virtqueue {
 	device_t		 vq_dev;
 	struct mtx		 vq_ring_mtx;
 	struct mtx		 vq_indirect_mtx;
+	bool			 vq_ring_mtx_init;
+	bool			 vq_ring_loaded;
+	bool			 vq_indirect_mtx_init;
+	int			 vq_ring_load_error;
 	uint16_t		 vq_queue_index;
 	uint16_t		 vq_nentries;
 	uint32_t		 vq_flags;
@@ -103,6 +107,8 @@ struct virtqueue {
 		vm_paddr_t	   indirect_paddr;
 		bus_dmamap_t	   mapp;
 		uint16_t	   ndescs;
+		bool		   indirect_loaded;
+		int		   indirect_load_error;
 	} vq_descx[0];
 };
 
@@ -164,13 +170,18 @@ virtqueue_ring_load_callback(void *arg, bus_dma_segment_t *segs,
 {
 	struct virtqueue *vq;
 
-	if (error != 0)
-		return;
-
-	KASSERT(nsegs == 1, ("%s: %d segments returned!", __func__, nsegs));
-
 	vq = (struct virtqueue *)arg;
+	if (error != 0) {
+		vq->vq_ring_load_error = error;
+		return;
+	}
+	if (nsegs != 1) {
+		vq->vq_ring_load_error = EIO;
+		return;
+	}
+
 	vq->vq_ring_paddr = segs[0].ds_addr;
+	vq->vq_ring_loaded = true;
 }
 
 int
@@ -228,6 +239,7 @@ virtqueue_alloc(device_t dev, uint16_t queue, uint16_t size,
 
 	mtx_init(&vq->vq_ring_mtx, device_get_nameunit(dev),
 	    "VirtIO Queue Lock", MTX_DEF);
+	vq->vq_ring_mtx_init = true;
 
 	error = bus_dma_tag_create(
 	    bus_get_dma_tag(dev),			/* parent */
@@ -274,8 +286,12 @@ virtqueue_alloc(device_t dev, uint16_t queue, uint16_t size,
 	error = bus_dmamap_load(vq->vq_ring_dmat, vq->vq_ring_mapp,
 	    vq->vq_ring_mem, vq->vq_ring_size, virtqueue_ring_load_callback,
 	    vq, BUS_DMA_NOWAIT);
+	if (error == 0)
+		error = vq->vq_ring_load_error;
+	if (error == 0 && !vq->vq_ring_loaded)
+		error = EIO;
 	if (error) {
-		device_printf(dev, "vq->vq_ring_mapp load failed\n");
+		device_printf(dev, "vq->vq_ring_mapp load failed: %d\n", error);
 		goto fail;
 	}
 
@@ -297,13 +313,18 @@ virtqueue_indirect_load_callback(void *arg, bus_dma_segment_t *segs,
 {
 	struct vq_desc_extra *dxp;
 
-	if (error != 0)
-		return;
-
-	KASSERT(nsegs == 1, ("%s: %d segments returned!", __func__, nsegs));
-
 	dxp = (struct vq_desc_extra *)arg;
+	if (error != 0) {
+		dxp->indirect_load_error = error;
+		return;
+	}
+	if (nsegs != 1) {
+		dxp->indirect_load_error = EIO;
+		return;
+	}
+
 	dxp->indirect_paddr = segs[0].ds_addr;
+	dxp->indirect_loaded = true;
 }
 
 static int
@@ -333,10 +354,10 @@ virtqueue_init_indirect(struct virtqueue *vq, int indirect_size)
 	size = indirect_size * sizeof(struct vring_desc);
 	vq->vq_max_indirect_size = indirect_size;
 	vq->vq_indirect_mem_size = size;
-	vq->vq_flags |= VIRTQUEUE_FLAG_INDIRECT;
 
 	mtx_init(&vq->vq_indirect_mtx, device_get_nameunit(dev),
 	    "VirtIO Indirect Queue Lock", MTX_DEF);
+	vq->vq_indirect_mtx_init = true;
 
 	align = size;
 	error = bus_dma_tag_create(
@@ -375,23 +396,28 @@ virtqueue_init_indirect(struct virtqueue *vq, int indirect_size)
 		    BUS_DMA_NOWAIT | BUS_DMA_ZERO | BUS_DMA_COHERENT,
 		    &dxp->mapp);
 		if (error) {
-			panic("dxp->mapp alloc failed\n");
+			device_printf(dev, "cannot allocate indirect descriptor "
+			    "table %d/%d: %d\n", i, vq->vq_nentries, error);
 			return (error);
 		}
 
 		error = bus_dmamap_load(vq->vq_indirect_dmat, dxp->mapp,
 		    dxp->indirect, size, virtqueue_indirect_load_callback, dxp,
 		    BUS_DMA_NOWAIT);
+		if (error == 0)
+			error = dxp->indirect_load_error;
+		if (error == 0 && !dxp->indirect_loaded)
+			error = EIO;
 		if (error) {
-			panic("dxp->mapp load failed\n");
-			bus_dmamem_free(vq->vq_indirect_dmat, dxp->indirect,
-			    dxp->mapp);
-			dxp->indirect = NULL;
+			device_printf(dev, "cannot load indirect descriptor "
+			    "table %d/%d: %d\n", i, vq->vq_nentries, error);
 			return (error);
 		}
 
 		virtqueue_init_indirect_list(vq, dxp->indirect);
 	}
+
+	vq->vq_flags |= VIRTQUEUE_FLAG_INDIRECT;
 
 	return (0);
 }
@@ -405,17 +431,33 @@ virtqueue_free_indirect(struct virtqueue *vq)
 	for (i = 0; i < vq->vq_nentries; i++) {
 		dxp = &vq->vq_descx[i];
 
-		if (dxp->indirect == NULL)
-			break;
-
-		bus_dmamap_unload(vq->vq_indirect_dmat, dxp->mapp);
-		bus_dmamem_free(vq->vq_indirect_dmat, dxp->indirect, dxp->mapp);
-		dxp->indirect = NULL;
+		if (dxp->indirect != NULL) {
+			if (dxp->indirect_loaded) {
+				bus_dmamap_unload(vq->vq_indirect_dmat,
+				    dxp->mapp);
+				dxp->indirect_loaded = false;
+			}
+			bus_dmamem_free(vq->vq_indirect_dmat, dxp->indirect,
+			    dxp->mapp);
+			dxp->indirect = NULL;
+		}
+		dxp->mapp = NULL;
 		dxp->indirect_paddr = 0;
+		dxp->indirect_load_error = 0;
+	}
+
+	if (vq->vq_indirect_dmat != NULL) {
+		bus_dma_tag_destroy(vq->vq_indirect_dmat);
+		vq->vq_indirect_dmat = NULL;
+	}
+	if (vq->vq_indirect_mtx_init) {
+		mtx_destroy(&vq->vq_indirect_mtx);
+		vq->vq_indirect_mtx_init = false;
 	}
 
 	vq->vq_flags &= ~VIRTQUEUE_FLAG_INDIRECT;
 	vq->vq_indirect_mem_size = 0;
+	vq->vq_max_indirect_size = 0;
 }
 
 static void
@@ -463,7 +505,8 @@ virtqueue_reinit(struct virtqueue *vq, uint16_t size)
 		dxp = &vq->vq_descx[i];
 		dxp->cookie = NULL;
 		dxp->ndescs = 0;
-		if (vq->vq_flags & VIRTQUEUE_FLAG_INDIRECT)
+		if ((vq->vq_flags & VIRTQUEUE_FLAG_INDIRECT) != 0 &&
+		    dxp->indirect != NULL)
 			virtqueue_init_indirect_list(vq, dxp->indirect);
 	}
 
@@ -477,24 +520,37 @@ void
 virtqueue_free(struct virtqueue *vq)
 {
 
+	if (vq == NULL)
+		return;
+
 	if (vq->vq_free_cnt != vq->vq_nentries) {
 		device_printf(vq->vq_dev, "%s: freeing non-empty virtqueue, "
 		    "leaking %d entries\n", vq->vq_name,
 		    vq->vq_nentries - vq->vq_free_cnt);
 	}
 
-	if (vq->vq_flags & VIRTQUEUE_FLAG_INDIRECT)
-		virtqueue_free_indirect(vq);
+	virtqueue_free_indirect(vq);
 
 	if (vq->vq_ring_mem != NULL) {
-		bus_dmamap_unload(vq->vq_ring_dmat, vq->vq_ring_mapp);
+		if (vq->vq_ring_loaded) {
+			bus_dmamap_unload(vq->vq_ring_dmat, vq->vq_ring_mapp);
+			vq->vq_ring_loaded = false;
+		}
 		bus_dmamem_free(vq->vq_ring_dmat, vq->vq_ring_mem,
 		    vq->vq_ring_mapp);
+		vq->vq_ring_mem = NULL;
+		vq->vq_ring_mapp = NULL;
 		vq->vq_ring_size = 0;
 	}
 
 	if (vq->vq_ring_dmat != NULL) {
 		bus_dma_tag_destroy(vq->vq_ring_dmat);
+		vq->vq_ring_dmat = NULL;
+	}
+
+	if (vq->vq_ring_mtx_init) {
+		mtx_destroy(&vq->vq_ring_mtx);
+		vq->vq_ring_mtx_init = false;
 	}
 
 	free(vq, M_DEVBUF);
@@ -653,10 +709,10 @@ virtqueue_disable_intr(struct virtqueue *vq)
 	if (vq->vq_flags & VIRTQUEUE_FLAG_EVENT_IDX) {
 		vring_used_event(&vq->vq_ring) = vq_gtoh16(vq,
 		    vq->vq_used_cons_idx - vq->vq_nentries - 1);
-		return;
+	} else {
+		vq->vq_ring.avail->flags |=
+		    vq_gtoh16(vq, VRING_AVAIL_F_NO_INTERRUPT);
 	}
-
-	vq->vq_ring.avail->flags |= vq_gtoh16(vq, VRING_AVAIL_F_NO_INTERRUPT);
 
 	bus_dmamap_sync(vq->vq_ring_dmat, vq->vq_ring_mapp,
 	    BUS_DMASYNC_PREWRITE);
@@ -722,6 +778,7 @@ void *
 virtqueue_dequeue(struct virtqueue *vq, uint32_t *len)
 {
 	struct vring_used_elem *uep;
+	struct vq_desc_extra *dxp;
 	void *cookie;
 	uint16_t used_idx, desc_idx;
 
@@ -732,7 +789,7 @@ virtqueue_dequeue(struct virtqueue *vq, uint32_t *len)
 	    vq_htog16(vq, atomic_load_16(&vq->vq_ring.used->idx)))
 		return (NULL);
 
-	used_idx = vq->vq_used_cons_idx++ & (vq->vq_nentries - 1);
+	used_idx = vq->vq_used_cons_idx & (vq->vq_nentries - 1);
 	uep = &vq->vq_ring.used->ring[used_idx];
 
 	rmb();
@@ -740,11 +797,26 @@ virtqueue_dequeue(struct virtqueue *vq, uint32_t *len)
 	if (len != NULL)
 		*len = vq_htog32(vq, uep->len);
 
-	vq_ring_free_chain(vq, desc_idx);
+	if (desc_idx >= vq->vq_nentries) {
+		device_printf(vq->vq_dev, "%s: invalid used descriptor "
+		    "index %u (max %u)\n", vq->vq_name, desc_idx,
+		    vq->vq_nentries);
+		vq->vq_used_cons_idx++;
+		return (NULL);
+	}
 
-	cookie = vq->vq_descx[desc_idx].cookie;
-	VQASSERT(vq, cookie != NULL, "no cookie for index %d", desc_idx);
-	vq->vq_descx[desc_idx].cookie = NULL;
+	dxp = &vq->vq_descx[desc_idx];
+	cookie = dxp->cookie;
+	if (cookie == NULL) {
+		device_printf(vq->vq_dev, "%s: no cookie for used "
+		    "descriptor index %u\n", vq->vq_name, desc_idx);
+		vq->vq_used_cons_idx++;
+		return (NULL);
+	}
+
+	dxp->cookie = NULL;
+	vq_ring_free_chain(vq, desc_idx);
+	vq->vq_used_cons_idx++;
 
 	return (cookie);
 }
@@ -767,8 +839,15 @@ virtqueue_drain(struct virtqueue *vq, int *last)
 	void *cookie;
 	int idx;
 
+	if (last == NULL)
+		return (NULL);
+
 	cookie = NULL;
 	idx = *last;
+	if (idx < 0)
+		idx = 0;
+	else if (idx > vq->vq_nentries)
+		idx = vq->vq_nentries;
 
 	while (idx < vq->vq_nentries && cookie == NULL) {
 		if ((cookie = vq->vq_descx[idx].cookie) != NULL) {
@@ -1011,28 +1090,77 @@ vq_ring_free_chain(struct virtqueue *vq, uint16_t desc_idx)
 {
 	struct vring_desc *dp;
 	struct vq_desc_extra *dxp;
+	uint16_t idx, remaining;
 
-	VQ_RING_ASSERT_VALID_IDX(vq, desc_idx);
+	if (desc_idx >= vq->vq_nentries) {
+		device_printf(vq->vq_dev, "%s: invalid descriptor index "
+		    "%u (max %u)\n", vq->vq_name, desc_idx,
+		    vq->vq_nentries);
+		return;
+	}
 	dp = &vq->vq_ring.desc[desc_idx];
 	dxp = &vq->vq_descx[desc_idx];
+
+	remaining = dxp->ndescs;
+	if (remaining == 0 || remaining > vq->vq_nentries) {
+		device_printf(vq->vq_dev, "%s: invalid descriptor count "
+		    "%u for index %u\n", vq->vq_name, remaining, desc_idx);
+		dxp->ndescs = 0;
+		return;
+	}
 
 	if (vq->vq_free_cnt == 0)
 		VQ_RING_ASSERT_CHAIN_TERM(vq);
 
-	vq->vq_free_cnt += dxp->ndescs;
-	dxp->ndescs--;
-
-	if ((dp->flags & vq_gtoh16(vq, VRING_DESC_F_INDIRECT)) == 0) {
-		while (dp->flags & vq_gtoh16(vq, VRING_DESC_F_NEXT)) {
-			uint16_t next_idx = vq_htog16(vq, dp->next);
-			VQ_RING_ASSERT_VALID_IDX(vq, next_idx);
-			dp = &vq->vq_ring.desc[next_idx];
-			dxp->ndescs--;
+	if ((dp->flags & vq_gtoh16(vq, VRING_DESC_F_INDIRECT)) != 0) {
+		if (remaining != 1) {
+			device_printf(vq->vq_dev, "%s: invalid indirect "
+			    "descriptor count %u for index %u\n",
+			    vq->vq_name, remaining, desc_idx);
+			dxp->ndescs = 0;
+			return;
 		}
+		vq->vq_free_cnt += 1;
+		dxp->ndescs = 0;
+	} else {
+		idx = desc_idx;
+		for (;;) {
+			if (remaining == 0) {
+				device_printf(vq->vq_dev, "%s: descriptor "
+				    "chain at index %u is longer than %u\n",
+				    vq->vq_name, desc_idx, dxp->ndescs);
+				dxp->ndescs = 0;
+				return;
+			}
+			remaining--;
+			dp = &vq->vq_ring.desc[idx];
+			if ((dp->flags & vq_gtoh16(vq, VRING_DESC_F_NEXT)) == 0)
+				break;
+			idx = vq_htog16(vq, dp->next);
+			if (idx >= vq->vq_nentries) {
+				device_printf(vq->vq_dev, "%s: invalid next "
+				    "descriptor index %u for index %u\n",
+				    vq->vq_name, idx, desc_idx);
+				dxp->ndescs = 0;
+				return;
+			}
+		}
+		if (remaining != 0) {
+			device_printf(vq->vq_dev, "%s: descriptor chain at "
+			    "index %u is shorter than %u\n", vq->vq_name,
+			    desc_idx, dxp->ndescs);
+			dxp->ndescs = 0;
+			return;
+		}
+		if (vq->vq_free_cnt + dxp->ndescs > vq->vq_nentries) {
+			device_printf(vq->vq_dev, "%s: free count overflow "
+			    "for index %u\n", vq->vq_name, desc_idx);
+			dxp->ndescs = 0;
+			return;
+		}
+		vq->vq_free_cnt += dxp->ndescs;
+		dxp->ndescs = 0;
 	}
-
-	VQASSERT(vq, dxp->ndescs == 0,
-	    "failed to free entire desc chain, remaining: %d", dxp->ndescs);
 
 	/*
 	 * We must append the existing free chain, if any, to the end of

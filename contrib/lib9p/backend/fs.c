@@ -2990,9 +2990,16 @@ l9p_backend_fs_init(struct l9p_backend **backendp, int rootfd, bool ro)
 	cap_channel_t *capcas;
 #endif
 
+	if (backendp == NULL) {
+		close(rootfd);
+		errno = EINVAL;
+		return (-1);
+	}
+	*backendp = NULL;
 	if (!fs_attach_mutex_inited) {
 		error = pthread_mutex_init(&fs_attach_mutex, NULL);
 		if (error) {
+			close(rootfd);
 			errno = error;
 			return (-1);
 		}
@@ -3037,17 +3044,33 @@ l9p_backend_fs_init(struct l9p_backend **backendp, int rootfd, bool ro)
 	backend->softc = sc;
 
 #if defined(WITH_CASPER)
+	sc->fs_cappwd = NULL;
+	sc->fs_capgrp = NULL;
 	capcas = cap_init();
-	if (capcas == NULL)
+	if (capcas == NULL) {
+		error = errno;
+		l9p_backend_fs_destroy(backend);
+		errno = error != 0 ? error : EIO;
 		return (-1);
+	}
 
 	sc->fs_cappwd = cap_service_open(capcas, "system.pwd");
-	if (sc->fs_cappwd == NULL)
+	if (sc->fs_cappwd == NULL) {
+		error = errno;
+		cap_close(capcas);
+		l9p_backend_fs_destroy(backend);
+		errno = error != 0 ? error : EIO;
 		return (-1);
+	}
 
 	sc->fs_capgrp = cap_service_open(capcas, "system.grp");
-	if (sc->fs_capgrp == NULL)
+	if (sc->fs_capgrp == NULL) {
+		error = errno;
+		cap_close(capcas);
+		l9p_backend_fs_destroy(backend);
+		errno = error != 0 ? error : EIO;
 		return (-1);
+	}
 
 	cap_setpassent(sc->fs_cappwd, 1);
 	cap_setgroupent(sc->fs_capgrp, 1);
@@ -3058,4 +3081,26 @@ l9p_backend_fs_init(struct l9p_backend **backendp, int rootfd, bool ro)
 
 	*backendp = backend;
 	return (0);
+}
+
+void
+l9p_backend_fs_destroy(struct l9p_backend *backend)
+{
+	struct fs_softc *sc;
+
+	if (backend == NULL)
+		return;
+	sc = backend->softc;
+	if (sc != NULL) {
+#if defined(WITH_CASPER)
+		if (sc->fs_cappwd != NULL)
+			cap_close(sc->fs_cappwd);
+		if (sc->fs_capgrp != NULL)
+			cap_close(sc->fs_capgrp);
+#endif
+		if (sc->fs_rootfd >= 0)
+			close(sc->fs_rootfd);
+		free(sc);
+	}
+	free(backend);
 }

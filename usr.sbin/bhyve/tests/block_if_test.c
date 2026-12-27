@@ -72,6 +72,12 @@ mevent_delete(struct mevent *evp __unused)
 	return (0);
 }
 
+int
+mevent_delete_sync(struct mevent *evp __unused)
+{
+	return (0);
+}
+
 static struct blockif_ctxt *
 fixture(bool sequential)
 {

@@ -56,6 +56,9 @@
 
 #include "pci_virtio_scsi.h"
 
+#define	VTSCSI_CTRL_MAX	MAX(sizeof(struct pci_vtscsi_ctrl_tmf), \
+			    sizeof(struct pci_vtscsi_ctrl_an))
+
 enum pci_vtscsi_walk {
 	PCI_VTSCSI_WALK_CONTINUE = 0,
 	PCI_VTSCSI_WALK_STOP,
@@ -100,8 +103,10 @@ static struct pci_vtscsi_request *pci_vtscsi_get_request(
     struct pci_vtscsi_req_queue *);
 static void pci_vtscsi_put_request(struct pci_vtscsi_req_queue *,
     struct pci_vtscsi_request *);
-static void pci_vtscsi_queue_request(struct pci_vtscsi_softc *,
+static int pci_vtscsi_queue_request(struct pci_vtscsi_softc *,
     struct vqueue_info *);
+static void pci_vtscsi_release_request(struct pci_vtscsi_queue *,
+    struct pci_vtscsi_request *);
 static void pci_vtscsi_return_request(struct pci_vtscsi_queue *,
     struct pci_vtscsi_request *, int);
 static int pci_vtscsi_request_handle(struct pci_vtscsi_softc *, int,
@@ -179,7 +184,8 @@ pci_vtscsi_proc(void *arg)
 
 		pthread_mutex_lock(&q->vsq_rmtx);
 
-		while (STAILQ_EMPTY(&q->vsq_requests) && !worker->vsw_exiting)
+		while (!worker->vsw_exiting &&
+		    (q->vsq_resetting || STAILQ_EMPTY(&q->vsq_requests)))
 			pthread_cond_wait(&q->vsq_cv, &q->vsq_rmtx);
 
 		if (worker->vsw_exiting) {
@@ -188,6 +194,7 @@ pci_vtscsi_proc(void *arg)
 		}
 
 		req = pci_vtscsi_get_request(&q->vsq_requests);
+		q->vsq_active++;
 		pthread_mutex_unlock(&q->vsq_rmtx);
 
 		target = pci_vtscsi_get_target(sc, req->vsr_cmd_rd->lun);
@@ -201,17 +208,62 @@ pci_vtscsi_proc(void *arg)
 		iolen = pci_vtscsi_request_handle(sc, fd, req);
 
 		pci_vtscsi_return_request(q, req, iolen);
+
+		pthread_mutex_lock(&q->vsq_rmtx);
+		q->vsq_active--;
+		if (q->vsq_active == 0)
+			pthread_cond_broadcast(&q->vsq_cv);
+		pthread_mutex_unlock(&q->vsq_rmtx);
 	}
 }
 
 static void
 pci_vtscsi_reset(void *vsc)
 {
-	struct pci_vtscsi_softc *sc;
-
-	sc = vsc;
+	struct pci_vtscsi_softc *sc = vsc;
+	struct pci_vtscsi_queue *q;
+	struct pci_vtscsi_request *req;
+	uint32_t i;
 
 	DPRINTF("device reset requested");
+
+	/*
+	 * Quiesce all request queues before tearing down virtqueue state.
+	 * Workers must not complete requests against stale virtqueue pointers
+	 * after the reset, so stop new work, wait for in-flight requests to
+	 * finish, and discard queued requests without touching the rings.
+	 */
+	if (sc->vss_queues != NULL) {
+		for (i = 0; i < sc->vss_default_config.num_queues; i++) {
+			q = &sc->vss_queues[i];
+			if (!q->vsq_rmtx_inited)
+				continue;
+			pthread_mutex_lock(&q->vsq_rmtx);
+			q->vsq_resetting = true;
+			pthread_mutex_unlock(&q->vsq_rmtx);
+		}
+
+		for (i = 0; i < sc->vss_default_config.num_queues; i++) {
+			q = &sc->vss_queues[i];
+			if (!q->vsq_rmtx_inited)
+				continue;
+			pthread_mutex_lock(&q->vsq_rmtx);
+			if (q->vsq_cv_inited) {
+				while (q->vsq_active > 0)
+					pthread_cond_wait(&q->vsq_cv,
+					    &q->vsq_rmtx);
+			}
+			while ((req = STAILQ_FIRST(&q->vsq_requests)) != NULL) {
+				STAILQ_REMOVE_HEAD(&q->vsq_requests,
+				    vsr_link);
+				pthread_mutex_unlock(&q->vsq_rmtx);
+				pci_vtscsi_release_request(q, req);
+				pthread_mutex_lock(&q->vsq_rmtx);
+			}
+			pthread_mutex_unlock(&q->vsq_rmtx);
+		}
+	}
+
 	vi_reset_dev(&sc->vss_vs);
 
 	/* initialize config structure */
@@ -220,6 +272,19 @@ pci_vtscsi_reset(void *vsc)
 	sc->vss_config.max_target = MAX(1, sc->vss_num_target) - 1;
 
 	sc->vss_backend->vsb_reset(sc);
+
+	if (sc->vss_queues != NULL) {
+		for (i = 0; i < sc->vss_default_config.num_queues; i++) {
+			q = &sc->vss_queues[i];
+			if (!q->vsq_rmtx_inited)
+				continue;
+			pthread_mutex_lock(&q->vsq_rmtx);
+			q->vsq_resetting = false;
+			if (q->vsq_cv_inited)
+				pthread_cond_broadcast(&q->vsq_cv);
+			pthread_mutex_unlock(&q->vsq_rmtx);
+		}
+	}
 }
 
 static void
@@ -234,10 +299,14 @@ static int
 pci_vtscsi_cfgread(void *vsc, int offset, int size, uint32_t *retval)
 {
 	struct pci_vtscsi_softc *sc = vsc;
-	void *ptr;
+	const size_t cfgsize = sizeof(sc->vss_config);
 
-	ptr = (uint8_t *)&sc->vss_config + offset;
-	memcpy(retval, ptr, size);
+	*retval = 0;
+	if (offset < 0 || size <= 0 || size > (int)sizeof(*retval) ||
+	    (size_t)offset > cfgsize ||
+	    (size_t)size > cfgsize - (size_t)offset)
+		return (1);
+	memcpy(retval, (uint8_t *)&sc->vss_config + offset, size);
 	return (0);
 }
 
@@ -749,26 +818,43 @@ pci_vtscsi_put_request(struct pci_vtscsi_req_queue *req_queue,
 	STAILQ_INSERT_TAIL(req_queue, req, vsr_link);
 }
 
-static void
+static int
 pci_vtscsi_queue_request(struct pci_vtscsi_softc *sc, struct vqueue_info *vq)
 {
 	struct pci_vtscsi_queue *q;
 	struct pci_vtscsi_request *req;
 	struct vi_req vireq;
-	size_t res __maybe_unused;
 	int n, numseg;
 
 	q = &sc->vss_queues[vq->vq_num - VIRTIO_SCSI_ADDL_Q];
 
 	pthread_mutex_lock(&q->vsq_fmtx);
+	if (STAILQ_EMPTY(&q->vsq_free_requests)) {
+		pthread_mutex_unlock(&q->vsq_fmtx);
+		WPRINTF("no free requests available");
+		vi_needs_reset(&sc->vss_vs);
+		return (-1);
+	}
 	req = pci_vtscsi_get_request(&q->vsq_free_requests);
-	assert(req != NULL);
 	pthread_mutex_unlock(&q->vsq_fmtx);
 
 	numseg = (int)(sc->vss_config.seg_max + VIRTIO_SCSI_HDR_SEG);
 
 	n = vq_getchain(vq, req->vsr_iov, numseg, &vireq);
-	assert(n >= 1 && n <= numseg);
+	if (n == 0) {
+		pthread_mutex_lock(&q->vsq_fmtx);
+		pci_vtscsi_put_request(&q->vsq_free_requests, req);
+		pthread_mutex_unlock(&q->vsq_fmtx);
+		return (1);
+	}
+	if (n < 0 || n > numseg) {
+		WPRINTF("invalid request chain (n=%d, max=%d)", n, numseg);
+		pthread_mutex_lock(&q->vsq_fmtx);
+		pci_vtscsi_put_request(&q->vsq_free_requests, req);
+		pthread_mutex_unlock(&q->vsq_fmtx);
+		vi_needs_reset(&sc->vss_vs);
+		return (-1);
+	}
 
 	req->vsr_idx = vireq.idx;
 	req->vsr_queue = q;
@@ -786,7 +872,7 @@ pci_vtscsi_queue_request(struct pci_vtscsi_softc *sc, struct vqueue_info *vq)
 		WPRINTF("ignoring request with insufficient output");
 		req->vsr_cmd_wr->response = VIRTIO_SCSI_S_FAILURE;
 		pci_vtscsi_return_request(q, req, 1);
-		return;
+		return (0);
 	}
 
 	if (check_iov_len(req->vsr_iov_in, req->vsr_niov_in,
@@ -794,7 +880,7 @@ pci_vtscsi_queue_request(struct pci_vtscsi_softc *sc, struct vqueue_info *vq)
 		WPRINTF("ignoring request with incomplete header");
 		req->vsr_cmd_wr->response = VIRTIO_SCSI_S_FAILURE;
 		pci_vtscsi_return_request(q, req, 1);
-		return;
+		return (0);
 	}
 
 	/*
@@ -827,20 +913,49 @@ pci_vtscsi_queue_request(struct pci_vtscsi_softc *sc, struct vqueue_info *vq)
 	req->vsr_data_niov_in -= req->vsr_niov_out + req->vsr_data_niov_out;
 
 	/*
-	 * iov_to_buf() realloc()s the buffer given as 3rd argument to the
-	 * total size of all iovecs it will be copying. Since we've just
-	 * truncated it in split_iov(), we know that the size will be
-	 * VTSCSI_IN_HEADER_LEN(q->vsq_sc).
-	 *
-	 * Since we pre-allocated req->vsr_cmd_rd to this size, the realloc()
-	 * should never fail.
+	 * If the input section needed to be split, split_iov() moved the
+	 * output section up by one entry. Recompute all derived pointers from
+	 * the final layout: input header, input data, output header, output
+	 * data.
+	 */
+	req->vsr_data_iov_in = req->vsr_iov_in + req->vsr_niov_in;
+	req->vsr_iov_out = req->vsr_data_iov_in + req->vsr_data_niov_in;
+	req->vsr_data_iov_out = req->vsr_iov_out + req->vsr_niov_out;
+
+	/*
+	 * Copy the command header into the pre-allocated buffer. Its size is
+	 * exactly VTSCSI_IN_HEADER_LEN(q->vsq_sc) after split_iov() truncated
+	 * the input section to the header size.
 	 *
 	 * This will have to change if we begin allowing config space writes
 	 * to change sense size.
 	 */
-	res = iov_to_buf(req->vsr_iov_in, req->vsr_niov_in,
-	    (void **)&req->vsr_cmd_rd);
-	assert(res == VTSCSI_IN_HEADER_LEN(q->vsq_sc));
+	{
+		size_t hdrlen, off;
+		struct iovec *in_iov;
+		size_t i;
+
+		hdrlen = VTSCSI_IN_HEADER_LEN(q->vsq_sc);
+		in_iov = req->vsr_iov_in;
+		for (i = 0, off = 0; i < req->vsr_niov_in; i++) {
+			if (in_iov[i].iov_len > hdrlen - off) {
+				WPRINTF("invalid request header iovec");
+				req->vsr_cmd_wr->response = VIRTIO_SCSI_S_FAILURE;
+				pci_vtscsi_return_request(q, req, 1);
+				return (0);
+			}
+			if (in_iov[i].iov_len != 0)
+				memcpy((uint8_t *)req->vsr_cmd_rd + off,
+				    in_iov[i].iov_base, in_iov[i].iov_len);
+			off += in_iov[i].iov_len;
+		}
+		if (off != hdrlen) {
+			WPRINTF("truncated request header");
+			req->vsr_cmd_wr->response = VIRTIO_SCSI_S_FAILURE;
+			pci_vtscsi_return_request(q, req, 1);
+			return (0);
+		}
+	}
 
 	/* Make sure this request addresses a valid LUN. */
 	if (pci_vtscsi_check_lun(sc, req->vsr_cmd_rd->lun) == false) {
@@ -852,7 +967,7 @@ pci_vtscsi_queue_request(struct pci_vtscsi_softc *sc, struct vqueue_info *vq)
 		    req->vsr_cmd_rd->lun[6], req->vsr_cmd_rd->lun[7]);
 		req->vsr_cmd_wr->response = VIRTIO_SCSI_S_BAD_TARGET;
 		pci_vtscsi_return_request(q, req, 1);
-		return;
+		return (0);
 	}
 
 	pthread_mutex_lock(&q->vsq_rmtx);
@@ -861,24 +976,18 @@ pci_vtscsi_queue_request(struct pci_vtscsi_softc *sc, struct vqueue_info *vq)
 	pthread_mutex_unlock(&q->vsq_rmtx);
 
 	DPRINTF("request <idx=%d> enqueued", vireq.idx);
+	return (0);
 }
 
 static void
-pci_vtscsi_return_request(struct pci_vtscsi_queue *q,
-    struct pci_vtscsi_request *req, int iolen)
+pci_vtscsi_release_request(struct pci_vtscsi_queue *q,
+    struct pci_vtscsi_request *req)
 {
 	struct pci_vtscsi_softc *sc = q->vsq_sc;
 	void *iov = req->vsr_iov;
 	void *cmd_rd = req->vsr_cmd_rd;
 	void *cmd_wr = req->vsr_cmd_wr;
 	void *backend = req->vsr_backend;
-	int idx = req->vsr_idx;
-
-	DPRINTF("request <idx=%d> completed, response %d", idx,
-	    req->vsr_cmd_wr->response);
-
-	iolen += buf_to_iov(cmd_wr, VTSCSI_OUT_HEADER_LEN(q->vsq_sc),
-	    req->vsr_iov_out, req->vsr_niov_out);
 
 	sc->vss_backend->vsb_req_clear(backend);
 
@@ -896,6 +1005,27 @@ pci_vtscsi_return_request(struct pci_vtscsi_queue *q,
 	pthread_mutex_lock(&q->vsq_fmtx);
 	pci_vtscsi_put_request(&q->vsq_free_requests, req);
 	pthread_mutex_unlock(&q->vsq_fmtx);
+}
+
+static void
+pci_vtscsi_return_request(struct pci_vtscsi_queue *q,
+    struct pci_vtscsi_request *req, int iolen)
+{
+	int idx = req->vsr_idx;
+
+	DPRINTF("request <idx=%d> completed, response %d", idx,
+	    req->vsr_cmd_wr->response);
+
+	iolen += (int)buf_to_iov(req->vsr_cmd_wr,
+	    VTSCSI_OUT_HEADER_LEN(q->vsq_sc), req->vsr_iov_out,
+	    req->vsr_niov_out);
+
+	/*
+	 * Make the request available before publishing the used ring entry so
+	 * the guest cannot refill and exhaust the request pool before this
+	 * request is released. All request state is saved in locals first.
+	 */
+	pci_vtscsi_release_request(q, req);
 
 	pthread_mutex_lock(&q->vsq_qmtx);
 	vq_relchain(q->vsq_vq, idx, iolen);
@@ -915,19 +1045,50 @@ pci_vtscsi_controlq_notify(void *vsc, struct vqueue_info *vq)
 {
 	struct pci_vtscsi_softc *sc = vsc;
 	int numseg = (int)(sc->vss_config.seg_max + VIRTIO_SCSI_HDR_SEG);
-	struct iovec *iov = calloc(numseg, sizeof (struct iovec));
+	struct iovec *iov;
 	struct vi_req req;
-	void *buf = NULL;
+	uint64_t ctrl_store[(VTSCSI_CTRL_MAX + sizeof(uint64_t) - 1) /
+	    sizeof(uint64_t)];
+	uint8_t *ctrl = (uint8_t *)ctrl_store;
 	size_t bufsize;
-	int n;
+	int i, n;
+
+	iov = calloc(numseg, sizeof (struct iovec));
+	if (iov == NULL) {
+		WPRINTF("failed to allocate control request iovec");
+		vi_needs_reset(&sc->vss_vs);
+		return;
+	}
 
 	while (vq_has_descs(vq)) {
 		n = vq_getchain(vq, iov, numseg, &req);
-		assert(n >= 1 && n <= numseg);
+		if (n == 0)
+			break;
+		if (n < 0 || n > numseg) {
+			WPRINTF("invalid control request chain (n=%d, max=%d)",
+			    n, numseg);
+			vi_needs_reset(&sc->vss_vs);
+			goto out;
+		}
 
-		bufsize = iov_to_buf(iov, n, &buf);
-		pci_vtscsi_control_handle(sc, buf, bufsize);
-		buf_to_iov((uint8_t *)buf, bufsize, iov, n);
+		for (i = 0, bufsize = 0; i < n; i++) {
+			if (iov[i].iov_len > VTSCSI_CTRL_MAX - bufsize) {
+				bufsize = VTSCSI_CTRL_MAX + 1;
+				break;
+			}
+			memcpy(ctrl + bufsize, iov[i].iov_base,
+			    iov[i].iov_len);
+			bufsize += iov[i].iov_len;
+		}
+		if (bufsize > VTSCSI_CTRL_MAX) {
+			WPRINTF("oversized control request chain");
+			vi_needs_reset(&sc->vss_vs);
+			goto out;
+		}
+
+		pci_vtscsi_control_handle(sc, ctrl, bufsize);
+		if (bufsize > 0)
+			buf_to_iov(ctrl, bufsize, iov, n);
 
 		/*
 		 * Release this chain and handle more
@@ -935,7 +1096,7 @@ pci_vtscsi_controlq_notify(void *vsc, struct vqueue_info *vq)
 		vq_relchain(vq, req.idx, bufsize);
 	}
 	vq_endchains(vq, 1);	/* Generate interrupt if appropriate. */
-	free(buf);
+out:
 	free(iov);
 }
 
@@ -949,7 +1110,8 @@ static void
 pci_vtscsi_requestq_notify(void *vsc, struct vqueue_info *vq)
 {
 	while (vq_has_descs(vq)) {
-		pci_vtscsi_queue_request(vsc, vq);
+		if (pci_vtscsi_queue_request(vsc, vq) != 0)
+			break;
 	}
 }
 
@@ -960,17 +1122,36 @@ pci_vtscsi_init_queue(struct pci_vtscsi_softc *sc,
 	struct pci_vtscsi_worker *workers;
 	char tname[MAXCOMLEN + 1];
 	uint32_t i;
+	int err;
 
 	queue->vsq_sc = sc;
 	queue->vsq_vq = &sc->vss_vq[num];
-
-	pthread_mutex_init(&queue->vsq_rmtx, NULL);
-	pthread_mutex_init(&queue->vsq_fmtx, NULL);
-	pthread_mutex_init(&queue->vsq_qmtx, NULL);
-	pthread_cond_init(&queue->vsq_cv, NULL);
 	STAILQ_INIT(&queue->vsq_requests);
 	STAILQ_INIT(&queue->vsq_free_requests);
 	LIST_INIT(&queue->vsq_workers);
+
+	if ((err = pthread_mutex_init(&queue->vsq_rmtx, NULL)) != 0) {
+		WPRINTF("failed to initialize request mutex: %s",
+		    strerror(err));
+		goto fail;
+	}
+	queue->vsq_rmtx_inited = true;
+	if ((err = pthread_mutex_init(&queue->vsq_fmtx, NULL)) != 0) {
+		WPRINTF("failed to initialize free mutex: %s", strerror(err));
+		goto fail;
+	}
+	queue->vsq_fmtx_inited = true;
+	if ((err = pthread_mutex_init(&queue->vsq_qmtx, NULL)) != 0) {
+		WPRINTF("failed to initialize queue mutex: %s", strerror(err));
+		goto fail;
+	}
+	queue->vsq_qmtx_inited = true;
+	if ((err = pthread_cond_init(&queue->vsq_cv, NULL)) != 0) {
+		WPRINTF("failed to initialize queue condition: %s",
+		    strerror(err));
+		goto fail;
+	}
+	queue->vsq_cv_inited = true;
 
 	for (i = 0; i < sc->vss_req_ringsz; i++) {
 		struct pci_vtscsi_request *req;
@@ -985,12 +1166,18 @@ pci_vtscsi_init_queue(struct pci_vtscsi_softc *sc,
 	workers = calloc(sc->vss_thr_per_q, sizeof(struct pci_vtscsi_worker));
 	if (workers == NULL)
 		goto fail;
+	queue->vsq_worker_mem = workers;
 
 	for (i = 0; i < sc->vss_thr_per_q; i++) {
 		workers[i].vsw_queue = queue;
 
-		pthread_create(&workers[i].vsw_thread, NULL, &pci_vtscsi_proc,
-		    (void *)&workers[i]);
+		err = pthread_create(&workers[i].vsw_thread, NULL,
+		    &pci_vtscsi_proc, (void *)&workers[i]);
+		if (err != 0) {
+			WPRINTF("failed to create worker thread: %s",
+			    strerror(err));
+			goto fail;
+		}
 
 		snprintf(tname, sizeof(tname), "vtscsi:%d-%d", num, i);
 		pthread_set_name_np(workers[i].vsw_thread, tname);
@@ -1009,23 +1196,57 @@ static void
 pci_vtscsi_destroy_queue(struct pci_vtscsi_softc *sc,
     struct pci_vtscsi_queue *queue)
 {
+	struct pci_vtscsi_worker *worker;
+	struct pci_vtscsi_request *req;
+
 	if (queue->vsq_sc == NULL)
 		return;
 
-	for (int i =  sc->vss_req_ringsz; i > 0; i--) {
-		struct pci_vtscsi_request *req;
+	if (queue->vsq_rmtx_inited) {
+		pthread_mutex_lock(&queue->vsq_rmtx);
+		LIST_FOREACH(worker, &queue->vsq_workers, vsw_link)
+			worker->vsw_exiting = true;
+		if (queue->vsq_cv_inited)
+			pthread_cond_broadcast(&queue->vsq_cv);
+		pthread_mutex_unlock(&queue->vsq_rmtx);
 
-		if (STAILQ_EMPTY(&queue->vsq_free_requests))
-			break;
-
-		req = pci_vtscsi_get_request(&queue->vsq_free_requests);
-		pci_vtscsi_free_request(queue->vsq_sc, req);
+		while ((worker = LIST_FIRST(&queue->vsq_workers)) != NULL) {
+			pthread_join(worker->vsw_thread, NULL);
+			LIST_REMOVE(worker, vsw_link);
+		}
 	}
 
-	pthread_cond_destroy(&queue->vsq_cv);
-	pthread_mutex_destroy(&queue->vsq_qmtx);
-	pthread_mutex_destroy(&queue->vsq_fmtx);
-	pthread_mutex_destroy(&queue->vsq_rmtx);
+	free(queue->vsq_worker_mem);
+	queue->vsq_worker_mem = NULL;
+
+	while ((req = STAILQ_FIRST(&queue->vsq_requests)) != NULL) {
+		STAILQ_REMOVE_HEAD(&queue->vsq_requests, vsr_link);
+		pci_vtscsi_free_request(sc, req);
+	}
+	while ((req = STAILQ_FIRST(&queue->vsq_free_requests)) != NULL) {
+		STAILQ_REMOVE_HEAD(&queue->vsq_free_requests, vsr_link);
+		pci_vtscsi_free_request(sc, req);
+	}
+
+	if (queue->vsq_cv_inited) {
+		pthread_cond_destroy(&queue->vsq_cv);
+		queue->vsq_cv_inited = false;
+	}
+	if (queue->vsq_qmtx_inited) {
+		pthread_mutex_destroy(&queue->vsq_qmtx);
+		queue->vsq_qmtx_inited = false;
+	}
+	if (queue->vsq_fmtx_inited) {
+		pthread_mutex_destroy(&queue->vsq_fmtx);
+		queue->vsq_fmtx_inited = false;
+	}
+	if (queue->vsq_rmtx_inited) {
+		pthread_mutex_destroy(&queue->vsq_rmtx);
+		queue->vsq_rmtx_inited = false;
+	}
+
+	queue->vsq_sc = NULL;
+	queue->vsq_vq = NULL;
 }
 
 /*
@@ -1269,6 +1490,7 @@ pci_vtscsi_init(struct pci_devinst *pi, nvlist_t *nvl)
 	uint32_t val;
 	size_t i;
 	int q, err;
+	bool linkup_done = false, mtx_inited = false;
 
 	sc = calloc(1, sizeof(struct pci_vtscsi_softc));
 	if (sc == NULL)
@@ -1323,8 +1545,8 @@ pci_vtscsi_init(struct pci_devinst *pi, nvlist_t *nvl)
 	sc->vss_queues = calloc(sc->vss_default_config.num_queues,
 	    sizeof(struct pci_vtscsi_queue));
 	if (sc->vss_queues == NULL) {
-		EPRINTLN("can't allocate space for %d request queues",
-		    sc->vss_config.num_queues);
+		EPRINTLN("can't allocate space for %u request queues",
+		    sc->vss_default_config.num_queues);
 		goto fail;
 	}
 
@@ -1402,11 +1624,18 @@ pci_vtscsi_init(struct pci_devinst *pi, nvlist_t *nvl)
 	 */
 	for (i = 0; i < sc->vss_num_target; i++)
 		if (sc->vss_targets[i].vst_target == i)
-			assert(sc->vss_targets[i].vst_fd > 0);
+			assert(sc->vss_targets[i].vst_fd >= 0);
 
-	pthread_mutex_init(&sc->vss_mtx, NULL);
+	err = pthread_mutex_init(&sc->vss_mtx, NULL);
+	if (err != 0) {
+		EPRINTLN("failed to initialize device mutex: %s",
+		    strerror(err));
+		goto fail;
+	}
+	mtx_inited = true;
 
 	vi_softc_linkup(&sc->vss_vs, &sc->vss_vi_consts, sc, pi, sc->vss_vq);
+	linkup_done = true;
 	sc->vss_vs.vs_mtx = &sc->vss_mtx;
 
 	/*
@@ -1468,17 +1697,29 @@ fail:
 		}
 	}
 
-	pthread_mutex_destroy(&sc->vss_mtx);
+	if (linkup_done) {
+		pi->pi_arg = NULL;
+		pthread_mutex_destroy(&sc->vss_vs.vs_isr_mtx);
+	}
+	if (mtx_inited)
+		pthread_mutex_destroy(&sc->vss_mtx);
 
-	for (i = 0; i < sc->vss_num_target; i++) {
-		if (sc->vss_targets[i].vst_target == i &&
-		    sc->vss_targets[i].vst_fd >= 0) {
-			close(sc->vss_targets[i].vst_fd);
+	if (sc->vss_targets != NULL) {
+		for (i = 0; i < sc->vss_num_target; i++) {
+			if (sc->vss_targets[i].vst_target == i &&
+			    sc->vss_targets[i].vst_fd >= 0) {
+				close(sc->vss_targets[i].vst_fd);
+			}
 		}
 	}
 
 	free(sc->vss_targets);
-	free(sc->vss_backend);
+	if (sc->vss_backend != NULL) {
+		if (sc->vss_backend->vsb_fini != NULL)
+			sc->vss_backend->vsb_fini(sc);
+		else
+			free(sc->vss_backend);
+	}
 	free(sc->vss_queues);
 	free(sc->vss_vq);
 	free(sc);

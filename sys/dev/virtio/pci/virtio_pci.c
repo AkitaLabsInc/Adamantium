@@ -361,6 +361,12 @@ vtpci_alloc_virtqueues(struct vtpci_common *cn, int nvqs,
 
 		size = vtpci_get_vq_size(cn, idx);
 		notify_offset = vtpci_get_vq_notify_off(cn, idx);
+		if (notify_offset == (bus_size_t)-1) {
+			device_printf(dev,
+			    "invalid notify offset for virtqueue %d\n", idx);
+			error = ENXIO;
+			break;
+		}
 
 		error = virtqueue_alloc(dev, idx, size, notify_offset, align,
 		    ~(vm_paddr_t)0, info, &vq);

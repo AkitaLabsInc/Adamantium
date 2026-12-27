@@ -118,14 +118,27 @@ pci_vtrnd_notify(void *vsc, struct vqueue_info *vq)
 
 	while (vq_has_descs(vq)) {
 		n = vq_getchain(vq, &iov, 1, &req);
-		assert(n == 1);
+		if (n != 1 || req.readable != 0 || req.writable != 1) {
+			vi_needs_reset(&sc->vrsc_vs);
+			return;
+		}
 
-		len = read(sc->vrsc_fd, iov.iov_base, iov.iov_len);
+		if (iov.iov_len == 0) {
+			vq_relchain(vq, req.idx, 0);
+			continue;
+		}
+
+		do {
+			len = read(sc->vrsc_fd, iov.iov_base, iov.iov_len);
+		} while (len < 0 && errno == EINTR);
 
 		DPRINTF(("vtrnd: vtrnd_notify(): %d", len));
 
-		/* Catastrophe if unable to read from /dev/random */
-		assert(len > 0);
+		if (len <= 0) {
+			WPRINTF(("vtrnd: /dev/random read failed: %d", len));
+			vi_needs_reset(&sc->vrsc_vs);
+			return;
+		}
 
 		/*
 		 * Release this chain and handle more
@@ -151,8 +164,11 @@ pci_vtrnd_init(struct pci_devinst *pi, nvlist_t *nvl __unused)
 	 * Should always be able to open /dev/random.
 	 */
 	fd = open("/dev/random", O_RDONLY | O_NONBLOCK);
-
-	assert(fd >= 0);
+	if (fd < 0) {
+		WPRINTF(("vtrnd: unable to open /dev/random: %s",
+		    strerror(errno)));
+		return (1);
+	}
 
 #ifndef WITHOUT_CAPSICUM
 	cap_rights_init(&rights, CAP_READ);
@@ -171,8 +187,17 @@ pci_vtrnd_init(struct pci_devinst *pi, nvlist_t *nvl __unused)
 	}
 
 	sc = calloc(1, sizeof(struct pci_vtrnd_softc));
-
-	pthread_mutex_init(&sc->vrsc_mtx, NULL);
+	if (sc == NULL) {
+		WPRINTF(("vtrnd: unable to allocate softc"));
+		close(fd);
+		return (1);
+	}
+	if (pthread_mutex_init(&sc->vrsc_mtx, NULL) != 0) {
+		WPRINTF(("vtrnd: unable to initialize mutex"));
+		close(fd);
+		free(sc);
+		return (1);
+	}
 
 	vi_softc_linkup(&sc->vrsc_vs, &vtrnd_vi_consts, sc, pi, &sc->vrsc_vq);
 	sc->vrsc_vs.vs_mtx = &sc->vrsc_mtx;
@@ -189,8 +214,14 @@ pci_vtrnd_init(struct pci_devinst *pi, nvlist_t *nvl __unused)
 	pci_set_cfgdata16(pi, PCIR_SUBDEV_0, VIRTIO_ID_ENTROPY);
 	pci_set_cfgdata16(pi, PCIR_SUBVEND_0, VIRTIO_VENDOR);
 
-	if (vi_intr_init(&sc->vrsc_vs, 1, fbsdrun_virtio_msix()))
+	if (vi_intr_init(&sc->vrsc_vs, 1, fbsdrun_virtio_msix())) {
+		pi->pi_arg = NULL;
+		pthread_mutex_destroy(&sc->vrsc_vs.vs_isr_mtx);
+		pthread_mutex_destroy(&sc->vrsc_mtx);
+		close(fd);
+		free(sc);
 		return (1);
+	}
 	vi_set_io_bar(&sc->vrsc_vs, 0);
 
 	return (0);

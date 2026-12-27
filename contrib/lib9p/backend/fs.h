@@ -33,5 +33,6 @@
 #include "backend.h"
 
 int l9p_backend_fs_init(struct l9p_backend **backendp, int rootfd, bool ro);
+void l9p_backend_fs_destroy(struct l9p_backend *backend);
 
 #endif  /* LIB9P_BACKEND_FS_H */

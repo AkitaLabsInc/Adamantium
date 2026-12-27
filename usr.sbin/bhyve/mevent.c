@@ -66,6 +66,7 @@ static int mevent_timid = 43;
 static int mevent_pipefd[2];
 static int mfd;
 static pthread_mutex_t mevent_lmutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t mevent_lcond = PTHREAD_COND_INITIALIZER;
 
 struct mevent {
 	void	(*me_func)(int, enum ev_type, void *);
@@ -78,6 +79,9 @@ struct mevent {
 	int	me_state; /* Desired kevent flags. */
 	int	me_closefd;
 	int	me_fflags;
+	int	me_active;
+	int	me_waiters;
+	int	me_dead;
 	LIST_ENTRY(mevent) me_list;
 };
 
@@ -252,7 +256,10 @@ mevent_build(struct kevent *kev)
 		LIST_REMOVE(mevp, me_list);
 
 		if (mevp->me_state & EV_DELETE) {
-			free(mevp);
+			if (mevp->me_active != 0 || mevp->me_waiters != 0)
+				mevp->me_dead = 1;
+			else
+				free(mevp);
 		} else {
 			LIST_INSERT_HEAD(&global_head, mevp, me_list);
 		}
@@ -276,7 +283,21 @@ mevent_handle(struct kevent *kev, int numev)
 
 		/* XXX check for EV_ERROR ? */
 
+		mevent_qlock();
+		if (mevp->me_state & EV_DELETE) {
+			mevent_qunlock();
+			continue;
+		}
+		mevp->me_active++;
+		mevent_qunlock();
+
 		(*mevp->me_func)(mevp->me_fd, mevp->me_type, mevp->me_param);
+
+		mevent_qlock();
+		mevp->me_active--;
+		if (mevp->me_active == 0)
+			pthread_cond_broadcast(&mevent_lcond);
+		mevent_qunlock();
 	}
 }
 
@@ -477,6 +498,51 @@ mevent_delete(struct mevent *evp)
 {
 
 	return (mevent_delete_event(evp, 0));
+}
+
+/*
+ * Delete an event and wait until any in-progress callback has returned.
+ * Once this returns, the callback cannot run again and its argument may be
+ * released.
+ */
+int
+mevent_delete_sync(struct mevent *evp)
+{
+	bool free_evp;
+
+	pthread_once(&mevent_once, mevent_init);
+
+	free_evp = false;
+	mevent_qlock();
+
+	if (evp->me_cq == 0) {
+		evp->me_cq = 1;
+		LIST_REMOVE(evp, me_list);
+		LIST_INSERT_HEAD(&change_head, evp, me_list);
+		mevent_notify();
+	}
+	evp->me_state = EV_DELETE;
+
+	/*
+	 * A callback running on the mevent thread itself cannot wait for
+	 * itself to finish.  It is already serialized against mevent_build()
+	 * and no other thread can invoke callbacks.
+	 */
+	if (pthread_self() != mevent_tid) {
+		evp->me_waiters++;
+		while (evp->me_active != 0)
+			pthread_cond_wait(&mevent_lcond, &mevent_lmutex);
+		evp->me_waiters--;
+		if (evp->me_waiters == 0 && evp->me_dead)
+			free_evp = true;
+	}
+
+	mevent_qunlock();
+
+	if (free_evp)
+		free(evp);
+
+	return (0);
 }
 
 int

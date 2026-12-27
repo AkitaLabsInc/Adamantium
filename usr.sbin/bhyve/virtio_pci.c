@@ -97,6 +97,9 @@ bool
 vi_modern_vq_map(struct virtio_softc *vs, struct vqueue_info *vq)
 {
 	struct vmctx *ctx = vs->vs_pi->pi_vmctx;
+	struct vring_avail *avail;
+	struct vring_desc *desc;
+	struct vring_used *used;
 	size_t avail_size, desc_size, used_size;
 
 	if (vq->vq_qsize == 0 ||
@@ -106,19 +109,25 @@ vi_modern_vq_map(struct virtio_softc *vs, struct vqueue_info *vq)
 	    vq->vq_used_gpa % VRING_USED_ALIGN_SIZE != 0)
 		return (false);
 
-	desc_size = vq->vq_qsize * sizeof(struct vring_desc);
-	avail_size = sizeof(struct vring_avail) + vq->vq_qsize * sizeof(uint16_t);
+	desc_size = (size_t)vq->vq_qsize * sizeof(struct vring_desc);
+	avail_size = sizeof(struct vring_avail) +
+	    (size_t)vq->vq_qsize * sizeof(uint16_t);
 	used_size = sizeof(struct vring_used) +
-	    vq->vq_qsize * sizeof(struct vring_used_elem);
+	    (size_t)vq->vq_qsize * sizeof(struct vring_used_elem);
 	if ((vs->vs_negotiated_caps & VIRTIO_RING_F_EVENT_IDX) != 0) {
 		avail_size += sizeof(uint16_t);
 		used_size += sizeof(uint16_t);
 	}
 
-	vq->vq_desc = paddr_guest2host(ctx, vq->vq_desc_gpa, desc_size);
-	vq->vq_avail = paddr_guest2host(ctx, vq->vq_avail_gpa, avail_size);
-	vq->vq_used = paddr_guest2host(ctx, vq->vq_used_gpa, used_size);
-	return (vq->vq_desc != NULL && vq->vq_avail != NULL && vq->vq_used != NULL);
+	desc = paddr_guest2host(ctx, vq->vq_desc_gpa, desc_size);
+	avail = paddr_guest2host(ctx, vq->vq_avail_gpa, avail_size);
+	used = paddr_guest2host(ctx, vq->vq_used_gpa, used_size);
+	if (desc == NULL || avail == NULL || used == NULL)
+		return (false);
+	vq->vq_desc = desc;
+	vq->vq_avail = avail;
+	vq->vq_used = used;
+	return (true);
 }
 
 static void
@@ -409,7 +418,9 @@ vi_pci_modern_cfgread(struct pci_devinst *pi, int offset, int bytes,
 	struct virtio_softc *vs = pi->pi_arg;
 	uint32_t baroff, length;
 
-	if (vs->vs_pci_cfg_capoff == 0 || offset != vs->vs_pci_cfg_capoff +
+	if (vs->vs_pci_cfg_capoff == 0 || bytes <= 0 ||
+	    (bytes != 1 && bytes != 2 && bytes != 4) ||
+	    offset != vs->vs_pci_cfg_capoff +
 	    offsetof(struct virtio_pci_cfg_cap, pci_cfg_data))
 		return (1);
 	*value = UINT32_MAX;
@@ -423,23 +434,30 @@ vi_pci_modern_cfgwrite(struct pci_devinst *pi, int offset, int bytes,
     uint32_t value)
 {
 	struct virtio_softc *vs = pi->pi_arg;
-	int rel = offset - vs->vs_pci_cfg_capoff;
+	int rel;
 	uint32_t baroff, length;
 	int i;
 
-	if (vs->vs_pci_cfg_capoff == 0)
+	if (vs->vs_pci_cfg_capoff == 0 || bytes <= 0 || offset < 0)
+		return (1);
+	rel = offset - vs->vs_pci_cfg_capoff;
+	if (rel < 0)
 		return (1);
 	if (rel == VIRTIO_PCI_CAP_BAR) {
+		if (bytes != 1)
+			return (1);
 		pci_set_cfgdata8(pi, offset, value);
 		return (0);
 	}
 	if (rel >= VIRTIO_PCI_CAP_OFFSET &&
-	    rel + bytes <= (int)sizeof(struct virtio_pci_cap)) {
+	    rel <= (int)sizeof(struct virtio_pci_cap) - bytes) {
 		for (i = 0; i < bytes; i++)
 			pci_set_cfgdata8(pi, offset + i, value >> (8 * i));
 		return (0);
 	}
 	if (rel == offsetof(struct virtio_pci_cfg_cap, pci_cfg_data)) {
+		if (bytes != 1 && bytes != 2 && bytes != 4)
+			return (1);
 		if (vi_modern_cfg_window(vs, bytes, &baroff, &length))
 			vi_pci_modern_write(pi, vs->vs_modern_bar, baroff, length,
 			    value);

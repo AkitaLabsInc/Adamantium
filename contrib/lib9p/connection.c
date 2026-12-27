@@ -52,6 +52,15 @@ l9p_server_init(struct l9p_server **serverp, struct l9p_backend *backend)
 	return (0);
 }
 
+void
+l9p_server_free(struct l9p_server *server)
+{
+
+	assert(server != NULL);
+	assert(LIST_EMPTY(&server->ls_conns));
+	free(server);
+}
+
 int
 l9p_connection_init(struct l9p_server *server, struct l9p_connection **conn)
 {
@@ -85,6 +94,18 @@ l9p_connection_free(struct l9p_connection *conn)
 	free(conn);
 }
 
+static void
+l9p_drop_request(struct l9p_connection *conn, struct l9p_request *req,
+    bool free_req)
+{
+	if (conn->lc_lt.lt_drop_response != NULL)
+		conn->lc_lt.lt_drop_response(req, req->lr_resp_msg.lm_iov,
+		    req->lr_resp_msg.lm_niov, conn->lc_lt.lt_aux);
+	if (free_req)
+		l9p_freefcall(&req->lr_req);
+	free(req);
+}
+
 void
 l9p_connection_recv(struct l9p_connection *conn, const struct iovec *iov,
     const size_t niov, void *aux)
@@ -97,23 +118,26 @@ l9p_connection_recv(struct l9p_connection *conn, const struct iovec *iov,
 	req->lr_conn = conn;
 
 	req->lr_req_msg.lm_mode = L9P_UNPACK;
+	req->lr_resp_msg.lm_mode = L9P_PACK;
+
+	if (niov == 0 || niov > L9P_MAX_IOV) {
+		L9P_LOG(L9P_WARNING, "invalid request iov count %zu", niov);
+		l9p_drop_request(conn, req, false);
+		return;
+	}
 	req->lr_req_msg.lm_niov = niov;
 	memcpy(req->lr_req_msg.lm_iov, iov, sizeof (struct iovec) * niov);
 
-	req->lr_resp_msg.lm_mode = L9P_PACK;
-
 	if (l9p_pufcall(&req->lr_req_msg, &req->lr_req, conn->lc_version) != 0) {
 		L9P_LOG(L9P_WARNING, "cannot unpack received message");
-		l9p_freefcall(&req->lr_req);
-		free(req);
+		l9p_drop_request(conn, req, true);
 		return;
 	}
 
 	if (ht_add(&conn->lc_requests, req->lr_req.hdr.tag, req)) {
 		L9P_LOG(L9P_WARNING, "client reusing outstanding tag %d",
 		    req->lr_req.hdr.tag);
-		l9p_freefcall(&req->lr_req);
-		free(req);
+		l9p_drop_request(conn, req, true);
 		return;
 	}
 
@@ -124,8 +148,7 @@ l9p_connection_recv(struct l9p_connection *conn, const struct iovec *iov,
 	if (error) {
 		L9P_LOG(L9P_WARNING, "cannot obtain buffers for response");
 		ht_remove(&conn->lc_requests, req->lr_req.hdr.tag);
-		l9p_freefcall(&req->lr_req);
-		free(req);
+		l9p_drop_request(conn, req, true);
 		return;
 	}
 

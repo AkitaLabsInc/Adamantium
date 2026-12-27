@@ -673,7 +673,7 @@ pci_vtinput_init(struct pci_devinst *pi, nvlist_t *nvl)
 	pthread_mutexattr_t mtx_attr;
 	const char *expected;
 	char serial[256] = { 0 };
-	bool mutex_initialized = false;
+	bool linkup = false, mutex_initialized = false;
 	int error, evversion;
 
 	sc = calloc(1, sizeof(struct pci_vtinput_softc));
@@ -752,6 +752,7 @@ pci_vtinput_init(struct pci_devinst *pi, nvlist_t *nvl)
 	vi_softc_linkup(
 	    &sc->vsc_vs, &vtinput_vi_consts, sc, pi, sc->vsc_queues);
 	sc->vsc_vs.vs_mtx = &sc->vsc_mtx;
+	linkup = true;
 
 	/* init virtio queues */
 	sc->vsc_queues[VTINPUT_EVENTQ].vq_qsize = VTINPUT_RINGSZ;
@@ -785,6 +786,10 @@ pci_vtinput_init(struct pci_devinst *pi, nvlist_t *nvl)
 	return (0);
 
 failed:
+	if (linkup) {
+		pi->pi_arg = NULL;
+		pthread_mutex_destroy(&sc->vsc_vs.vs_isr_mtx);
+	}
 	if (mutex_initialized)
 		pthread_mutex_destroy(&sc->vsc_mtx);
 	if (sc->vsc_fd >= 0)

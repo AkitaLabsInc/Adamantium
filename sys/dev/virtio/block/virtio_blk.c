@@ -37,6 +37,8 @@
 #include <sys/msan.h>
 #include <sys/sglist.h>
 #include <sys/sysctl.h>
+#include <sys/taskqueue.h>
+#include <sys/time.h>
 #include <sys/lock.h>
 #include <sys/mutex.h>
 #include <sys/queue.h>
@@ -67,11 +69,13 @@ struct vtblk_request {
 	uint8_t				*vbr_ack;
 	vm_paddr_t			 vbr_ack_paddr;
 	bus_dmamap_t			 vbr_ack_mapp;
+	struct virtio_blk_discard_write_zeroes *vbr_discard;
 
 	/* Fields after this point are zeroed for each request. */
 	struct bio			*vbr_bp;
 	uint8_t				 vbr_requeue_on_error;
 	uint8_t				 vbr_busdma_wait;
+	uint8_t				 vbr_data_loaded;
 	int				 vbr_error;
 	TAILQ_ENTRY(vtblk_request)	 vbr_link;
 };
@@ -117,6 +121,7 @@ struct vtblk_softc {
 
 	struct bio_queue	 vtblk_dump_queue;
 	struct vtblk_request	 vtblk_dump_request;
+	struct timeout_task	 vtblk_deferred_task;
 };
 
 static struct virtio_feature_desc vtblk_feature_desc[] = {
@@ -200,6 +205,7 @@ static void	vtblk_read_config(struct vtblk_softc *,
 static void	vtblk_ident(struct vtblk_softc *);
 static int	vtblk_poll_request(struct vtblk_softc *,
 		    struct vtblk_request *);
+static void	vtblk_deferred_task(void *, int);
 static int	vtblk_quiesce(struct vtblk_softc *);
 static void	vtblk_vq_intr(void *);
 static void	vtblk_stop(struct vtblk_softc *);
@@ -334,10 +340,16 @@ vtblk_attach(device_t dev)
 	virtio_set_feature_desc(dev, vtblk_feature_desc);
 
 	VTBLK_LOCK_INIT(sc, device_get_nameunit(dev));
+	mtx_init(&sc->vtblk_hdr_mtx, device_get_nameunit(dev),
+	    "VirtIO Block Header DMA Lock", MTX_DEF);
+	mtx_init(&sc->vtblk_ack_mtx, device_get_nameunit(dev),
+	    "VirtIO Block Ack DMA Lock", MTX_DEF);
 	bioq_init(&sc->vtblk_bioq);
 	TAILQ_INIT(&sc->vtblk_dump_queue);
 	TAILQ_INIT(&sc->vtblk_req_free);
 	TAILQ_INIT(&sc->vtblk_req_ready);
+	TIMEOUT_TASK_INIT(taskqueue_thread, &sc->vtblk_deferred_task, 0,
+	    vtblk_deferred_task, sc);
 
 	vtblk_setup_sysctl(sc);
 
@@ -497,8 +509,18 @@ vtblk_detach(device_t dev)
 	sc->vtblk_flags |= VTBLK_FLAG_DETACH;
 	if (device_is_attached(dev))
 		vtblk_stop(sc);
+
+	/*
+	 * A deferred busdma load runs its callback from a taskqueue thread
+	 * with vtblk_mtx held.  Wait for it to finish before tearing down
+	 * requests and DMA tags.
+	 */
+	while ((sc->vtblk_flags & VTBLK_FLAG_BUSDMA_WAIT) != 0)
+		mtx_sleep(&sc->vtblk_vq, VTBLK_MTX(sc), PRIBIO, "vtblkw",
+		    VTBLK_QUIESCE_TIMEOUT);
 	VTBLK_UNLOCK(sc);
 
+	taskqueue_drain_timeout(taskqueue_thread, &sc->vtblk_deferred_task);
 	vtblk_drain(sc);
 
 	if (sc->vtblk_disk != NULL) {
@@ -526,6 +548,8 @@ vtblk_detach(device_t dev)
 		sc->vtblk_sglist = NULL;
 	}
 
+	mtx_destroy(&sc->vtblk_ack_mtx);
+	mtx_destroy(&sc->vtblk_hdr_mtx);
 	VTBLK_LOCK_DESTROY(sc);
 
 	return (0);
@@ -966,12 +990,14 @@ vtblk_ack_load_callback(void *arg, bus_dma_segment_t *segs, int nsegs,
 {
 	struct vtblk_request *req;
 
-	if (error != 0)
+	req = (struct vtblk_request *)arg;
+	if (error != 0) {
+		req->vbr_error = error;
 		return;
+	}
 
 	KASSERT(nsegs == 1, ("%s: %d segments returned!", __func__, nsegs));
 
-	req = (struct vtblk_request *)arg;
 	req->vbr_ack_paddr = segs[0].ds_addr;
 }
 
@@ -981,59 +1007,125 @@ vtblk_hdr_load_callback(void *arg, bus_dma_segment_t *segs, int nsegs,
 {
 	struct vtblk_request *req;
 
-	if (error != 0)
+	req = (struct vtblk_request *)arg;
+	if (error != 0) {
+		req->vbr_error = error;
 		return;
+	}
 
 	KASSERT(nsegs == 1, ("%s: %d segments returned!", __func__, nsegs));
 
-	req = (struct vtblk_request *)arg;
 	req->vbr_hdr_paddr = segs[0].ds_addr;
 }
 
 static int
 vtblk_create_request(struct vtblk_softc *sc, struct vtblk_request *req)
 {
+	int error;
+
+	bzero(req, sizeof(*req));
 	req->vbr_sc = sc;
 
-	if (bus_dmamap_create(sc->vtblk_dmat, 0, &req->vbr_mapp))
-		goto error_free;
+	req->vbr_discard = malloc(sizeof(*req->vbr_discard), M_DEVBUF,
+	    M_NOWAIT | M_ZERO);
+	if (req->vbr_discard == NULL) {
+		error = ENOMEM;
+		goto out;
+	}
 
-	if (bus_dmamem_alloc(sc->vtblk_hdr_dmat, (void **)&req->vbr_hdr,
-	    BUS_DMA_NOWAIT | BUS_DMA_ZERO | BUS_DMA_COHERENT,
-	    &req->vbr_hdr_mapp))
-		goto error_destroy;
+	error = bus_dmamap_create(sc->vtblk_dmat, 0, &req->vbr_mapp);
+	if (error != 0)
+		goto out;
 
-	if (bus_dmamem_alloc(sc->vtblk_ack_dmat, (void **)&req->vbr_ack,
+	error = bus_dmamem_alloc(sc->vtblk_hdr_dmat, (void **)&req->vbr_hdr,
 	    BUS_DMA_NOWAIT | BUS_DMA_ZERO | BUS_DMA_COHERENT,
-	    &req->vbr_ack_mapp))
-		goto error_hdr_free;
+	    &req->vbr_hdr_mapp);
+	if (error != 0)
+		goto out_destroy;
+
+	error = bus_dmamem_alloc(sc->vtblk_ack_dmat, (void **)&req->vbr_ack,
+	    BUS_DMA_NOWAIT | BUS_DMA_ZERO | BUS_DMA_COHERENT,
+	    &req->vbr_ack_mapp);
+	if (error != 0)
+		goto out_hdr_free;
 
 	MPASS(sglist_count(req->vbr_hdr, sizeof(*req->vbr_hdr)) == 1);
 	MPASS(sglist_count(req->vbr_ack, sizeof(*req->vbr_ack)) == 1);
 
-	if (bus_dmamap_load(sc->vtblk_hdr_dmat, req->vbr_hdr_mapp,
+	error = bus_dmamap_load(sc->vtblk_hdr_dmat, req->vbr_hdr_mapp,
 	    req->vbr_hdr, sizeof(struct virtio_blk_outhdr),
-	    vtblk_hdr_load_callback, req, BUS_DMA_NOWAIT))
-		goto error_ack_free;
+	    vtblk_hdr_load_callback, req, BUS_DMA_NOWAIT);
+	KASSERT(error != EINPROGRESS,
+	    ("%s: BUS_DMA_NOWAIT header load deferred", __func__));
+	if (error == 0)
+		error = req->vbr_error;
+	if (error != 0)
+		goto out_ack_free;
 
-	if (bus_dmamap_load(sc->vtblk_ack_dmat, req->vbr_ack_mapp,
+	error = bus_dmamap_load(sc->vtblk_ack_dmat, req->vbr_ack_mapp,
 	    req->vbr_ack, sizeof(uint8_t), vtblk_ack_load_callback,
-	    req, BUS_DMA_NOWAIT))
-		goto error_hdr_unload;
+	    req, BUS_DMA_NOWAIT);
+	KASSERT(error != EINPROGRESS,
+	    ("%s: BUS_DMA_NOWAIT ack load deferred", __func__));
+	if (error == 0)
+		error = req->vbr_error;
+	if (error != 0)
+		goto out_hdr_unload;
 
+	req->vbr_error = 0;
 	return (0);
 
-error_hdr_unload:
+out_hdr_unload:
 	bus_dmamap_unload(sc->vtblk_hdr_dmat, req->vbr_hdr_mapp);
-error_ack_free:
+out_ack_free:
 	bus_dmamem_free(sc->vtblk_ack_dmat, req->vbr_ack, req->vbr_ack_mapp);
-error_hdr_free:
+	req->vbr_ack = NULL;
+	req->vbr_ack_mapp = NULL;
+out_hdr_free:
 	bus_dmamem_free(sc->vtblk_hdr_dmat, req->vbr_hdr, req->vbr_hdr_mapp);
-error_destroy:
+	req->vbr_hdr = NULL;
+	req->vbr_hdr_mapp = NULL;
+out_destroy:
 	bus_dmamap_destroy(sc->vtblk_dmat, req->vbr_mapp);
-error_free:
+	req->vbr_mapp = NULL;
+out:
+	if (req->vbr_discard != NULL) {
+		free(req->vbr_discard, M_DEVBUF);
+		req->vbr_discard = NULL;
+	}
+	return (error);
+}
 
-	return (ENOMEM);
+static void
+vtblk_destroy_request(struct vtblk_softc *sc, struct vtblk_request *req)
+{
+
+	if (req->vbr_data_loaded && req->vbr_mapp != NULL) {
+		bus_dmamap_unload(sc->vtblk_dmat, req->vbr_mapp);
+		req->vbr_data_loaded = 0;
+	}
+	if (req->vbr_ack != NULL) {
+		bus_dmamap_unload(sc->vtblk_ack_dmat, req->vbr_ack_mapp);
+		bus_dmamem_free(sc->vtblk_ack_dmat, req->vbr_ack,
+		    req->vbr_ack_mapp);
+		req->vbr_ack = NULL;
+		req->vbr_ack_mapp = NULL;
+	}
+	if (req->vbr_hdr != NULL) {
+		bus_dmamap_unload(sc->vtblk_hdr_dmat, req->vbr_hdr_mapp);
+		bus_dmamem_free(sc->vtblk_hdr_dmat, req->vbr_hdr,
+		    req->vbr_hdr_mapp);
+		req->vbr_hdr = NULL;
+		req->vbr_hdr_mapp = NULL;
+	}
+	if (req->vbr_mapp != NULL) {
+		bus_dmamap_destroy(sc->vtblk_dmat, req->vbr_mapp);
+		req->vbr_mapp = NULL;
+	}
+	if (req->vbr_discard != NULL) {
+		free(req->vbr_discard, M_DEVBUF);
+		req->vbr_discard = NULL;
+	}
 }
 
 static int
@@ -1080,16 +1172,15 @@ vtblk_request_free(struct vtblk_softc *sc)
 
 	MPASS(TAILQ_EMPTY(&sc->vtblk_req_ready));
 
-	while ((req = vtblk_request_dequeue(sc)) != NULL) {
+	while ((req = TAILQ_FIRST(&sc->vtblk_req_free)) != NULL) {
+		TAILQ_REMOVE(&sc->vtblk_req_free, req, vbr_link);
 		sc->vtblk_request_count--;
-		bus_dmamap_unload(sc->vtblk_ack_dmat, req->vbr_ack_mapp);
-		bus_dmamem_free(sc->vtblk_ack_dmat, req->vbr_ack,
-		    req->vbr_ack_mapp);
-		bus_dmamap_unload(sc->vtblk_hdr_dmat, req->vbr_hdr_mapp);
-		bus_dmamem_free(sc->vtblk_hdr_dmat, req->vbr_hdr,
-		    req->vbr_hdr_mapp);
-		bus_dmamap_destroy(sc->vtblk_dmat, req->vbr_mapp);
+		vtblk_destroy_request(sc, req);
+		free(req, M_DEVBUF);
 	}
+
+	vtblk_destroy_request(sc, &sc->vtblk_dump_request);
+	bzero(&sc->vtblk_dump_request, sizeof(sc->vtblk_dump_request));
 
 	KASSERT(sc->vtblk_request_count == 0,
 	    ("%s: leaked %d requests", __func__, sc->vtblk_request_count));
@@ -1207,27 +1298,36 @@ vtblk_request_execute(struct vtblk_request *req, int flags)
 {
 	struct vtblk_softc *sc = req->vbr_sc;
 	struct bio *bp = req->vbr_bp;
-	int error = 0;
+	int error;
+
+	req->vbr_error = 0;
+	req->vbr_data_loaded = 0;
+	req->vbr_busdma_wait = 0;
 
 	/*
 	 * Call via bus_dmamap_load_bio or directly depending on whether we
 	 * have a buffer we need to map.  If we don't have a busdma map,
-	 * try to perform the I/O directly and hope that it works (this will
-	 * happen when dumping).
+	 * try to perform the I/O directly and hope that it works.
 	 */
 	if ((req->vbr_mapp != NULL) &&
 	    (bp->bio_cmd == BIO_READ || bp->bio_cmd == BIO_WRITE)) {
 		error = bus_dmamap_load_bio(sc->vtblk_dmat, req->vbr_mapp,
 		    req->vbr_bp, vtblk_request_execute_cb, req, flags);
 		if (error == EINPROGRESS) {
+			KASSERT((flags & BUS_DMA_NOWAIT) == 0,
+			    ("%s: BUS_DMA_NOWAIT load deferred", __func__));
 			req->vbr_busdma_wait = 1;
 			sc->vtblk_flags |= VTBLK_FLAG_BUSDMA_WAIT;
+			return (error);
 		}
+		if (error == 0)
+			error = req->vbr_error;
 	} else {
 		vtblk_request_execute_cb(req, NULL, 0, 0);
+		error = req->vbr_error;
 	}
 
-	return (error ? error : req->vbr_error);
+	return (error);
 }
 
 static void
@@ -1239,7 +1339,7 @@ vtblk_request_execute_cb(void * callback_arg, bus_dma_segment_t * segs,
 	struct virtqueue *vq;
 	struct sglist *sg, data;
 	struct bio *bp;
-	int ordered, readable, writable, i;
+	int ordered, readable, writable, was_deferred, i;
 
 	req = (struct vtblk_request *)callback_arg;
 	sc = req->vbr_sc;
@@ -1256,12 +1356,20 @@ vtblk_request_execute_cb(void * callback_arg, bus_dma_segment_t * segs,
 	 * hold the device mutex so nothing will happen until after we return
 	 * anyway.)
 	 */
-	if (req->vbr_busdma_wait)
+	was_deferred = req->vbr_busdma_wait;
+	if (was_deferred) {
+		req->vbr_busdma_wait = 0;
 		sc->vtblk_flags &= ~VTBLK_FLAG_BUSDMA_WAIT;
+		wakeup(&sc->vtblk_vq);
+	}
 
 	/* Fail on errors from busdma. */
 	if (error)
 		goto out1;
+
+	if (req->vbr_mapp != NULL &&
+	    (bp->bio_cmd == BIO_READ || bp->bio_cmd == BIO_WRITE))
+		req->vbr_data_loaded = 1;
 
 	/*
 	 * Some hosts (such as bhyve) do not implement the barrier feature,
@@ -1327,15 +1435,15 @@ vtblk_request_execute_cb(void * callback_arg, bus_dma_segment_t * segs,
 	} else if (bp->bio_cmd == BIO_DELETE) {
 		struct virtio_blk_discard_write_zeroes *discard;
 
-		discard = malloc(sizeof(*discard), M_DEVBUF, M_NOWAIT | M_ZERO);
+		discard = req->vbr_discard;
 		if (discard == NULL) {
 			error = ENOMEM;
 			goto out;
 		}
-
-		bp->bio_driver1 = discard;
+		bzero(discard, sizeof(*discard));
 		discard->sector = vtblk_gtoh64(sc, bp->bio_offset / VTBLK_BSIZE);
-		discard->num_sectors = vtblk_gtoh32(sc, bp->bio_bcount / VTBLK_BSIZE);
+		discard->num_sectors = vtblk_gtoh32(sc, bp->bio_bcount /
+		    VTBLK_BSIZE);
 		error = sglist_append(&data, discard, sizeof(*discard));
 		if (error) {
 			panic("%s: bio %p data buffer too big %d",
@@ -1352,7 +1460,7 @@ vtblk_request_execute_cb(void * callback_arg, bus_dma_segment_t * segs,
 	sg->sg_segs[sg->sg_nseg - 1].ss_len = sizeof(*req->vbr_ack);
 	readable = sg->sg_nseg - writable;
 
-	if (req->vbr_mapp != NULL) {
+	if (req->vbr_mapp != NULL && req->vbr_data_loaded) {
 		switch (bp->bio_cmd) {
 		case BIO_READ:
 			bus_dmamap_sync(sc->vtblk_dmat, req->vbr_mapp,
@@ -1374,18 +1482,43 @@ vtblk_request_execute_cb(void * callback_arg, bus_dma_segment_t * segs,
 	 * we've added a new request, since the notification from startio was
 	 * performed already.
 	 */
-	if (error == 0 && req->vbr_busdma_wait)
+	if (error == 0 && was_deferred &&
+	    (sc->vtblk_flags & VTBLK_FLAG_DETACH) == 0)
 		virtqueue_notify(vq);
 
 out:
-	if (error && (req->vbr_mapp != NULL))
-		bus_dmamap_unload(sc->vtblk_dmat, req->vbr_mapp);
+	if (error) {
+		if (req->vbr_data_loaded && req->vbr_mapp != NULL) {
+			bus_dmamap_unload(sc->vtblk_dmat, req->vbr_mapp);
+			req->vbr_data_loaded = 0;
+		}
+		if (bp->bio_driver1 != NULL) {
+			free(bp->bio_driver1, M_DEVBUF);
+			bp->bio_driver1 = NULL;
+		}
+	}
 out1:
 	if (error && req->vbr_requeue_on_error)
 		vtblk_request_requeue_ready(sc, req);
 	req->vbr_error = error;
-	if (req->vbr_busdma_wait && (sc->vtblk_flags & VTBLK_FLAG_SUSPEND) != 0)
-		wakeup(&sc->vtblk_vq);
+	/*
+	 * Do not re-enter busdma from its callback on the same map; let a
+	 * taskqueue thread restart the queue after the callback returns.
+	 * A successful deferred request may leave more bios queued behind
+	 * it, while a requeued error needs a retry even if the virtqueue is
+	 * empty and no interrupt will arrive.  If the virtqueue is nonempty
+	 * its completion interrupt will restart I/O without busy-looping.
+	 */
+	if (was_deferred && (sc->vtblk_flags & VTBLK_FLAG_DETACH) == 0) {
+		if (error == 0) {
+			taskqueue_enqueue_timeout_sbt(taskqueue_thread,
+			    &sc->vtblk_deferred_task, 0, 0, 0);
+		} else if (req->vbr_requeue_on_error &&
+		    virtqueue_empty(vq)) {
+			taskqueue_enqueue_timeout_sbt(taskqueue_thread,
+			    &sc->vtblk_deferred_task, 10 * SBT_1MS, 0, 0);
+		}
+	}
 }
 
 static int
@@ -1422,7 +1555,7 @@ vtblk_queue_complete_one(struct vtblk_softc *sc, struct vtblk_request *req)
 	}
 
 	bp = req->vbr_bp;
-	if (req->vbr_mapp != NULL) {
+	if (req->vbr_mapp != NULL && req->vbr_data_loaded) {
 		switch (bp->bio_cmd) {
 		case BIO_READ:
 			bus_dmamap_sync(sc->vtblk_dmat, req->vbr_mapp,
@@ -1435,7 +1568,9 @@ vtblk_queue_complete_one(struct vtblk_softc *sc, struct vtblk_request *req)
 			bus_dmamap_unload(sc->vtblk_dmat, req->vbr_mapp);
 			break;
 		}
+		req->vbr_data_loaded = 0;
 	}
+	req->vbr_busdma_wait = 0;
 	bp->bio_error = vtblk_request_error(req);
 	return (bp);
 }
@@ -1477,7 +1612,14 @@ vtblk_drain_vq(struct vtblk_softc *sc)
 	last = 0;
 
 	while ((req = virtqueue_drain(vq, &last)) != NULL) {
+		if (req->vbr_data_loaded && req->vbr_mapp != NULL) {
+			bus_dmamap_unload(sc->vtblk_dmat, req->vbr_mapp);
+			req->vbr_data_loaded = 0;
+		}
+		req->vbr_busdma_wait = 0;
+		req->vbr_requeue_on_error = 0;
 		vtblk_bio_done(sc, req->vbr_bp, ENXIO);
+		req->vbr_bp = NULL;
 		vtblk_request_enqueue(sc, req);
 	}
 
@@ -1505,7 +1647,14 @@ vtblk_drain(struct vtblk_softc *sc)
 	}
 
 	while ((req = vtblk_request_next_ready(sc)) != NULL) {
+		if (req->vbr_data_loaded && req->vbr_mapp != NULL) {
+			bus_dmamap_unload(sc->vtblk_dmat, req->vbr_mapp);
+			req->vbr_data_loaded = 0;
+		}
+		req->vbr_busdma_wait = 0;
+		req->vbr_requeue_on_error = 0;
 		vtblk_bio_done(sc, req->vbr_bp, ENXIO);
+		req->vbr_bp = NULL;
 		vtblk_request_enqueue(sc, req);
 	}
 
@@ -1518,17 +1667,31 @@ vtblk_drain(struct vtblk_softc *sc)
 }
 
 static void
+vtblk_deferred_task(void *arg, int pending __unused)
+{
+	struct vtblk_softc *sc;
+
+	sc = arg;
+
+	VTBLK_LOCK(sc);
+	if ((sc->vtblk_flags & VTBLK_FLAG_DETACH) == 0)
+		vtblk_startio(sc);
+	VTBLK_UNLOCK(sc);
+}
+
+static void
 vtblk_startio(struct vtblk_softc *sc)
 {
 	struct virtqueue *vq;
 	struct vtblk_request *req;
-	int enq;
+	int enq, error;
 
 	VTBLK_LOCK_ASSERT(sc);
 	vq = sc->vtblk_vq;
 	enq = 0;
 
-	if (sc->vtblk_flags & (VTBLK_FLAG_SUSPEND | VTBLK_FLAG_BUSDMA_WAIT))
+	if (sc->vtblk_flags & (VTBLK_FLAG_SUSPEND | VTBLK_FLAG_BUSDMA_WAIT |
+	    VTBLK_FLAG_DETACH))
 		return;
 
 	while (!virtqueue_full(vq)) {
@@ -1537,8 +1700,16 @@ vtblk_startio(struct vtblk_softc *sc)
 			break;
 
 		req->vbr_requeue_on_error = 1;
-		if (vtblk_request_execute(req, BUS_DMA_WAITOK))
+		error = vtblk_request_execute(req, BUS_DMA_WAITOK);
+		if (error != 0) {
+			if (error != EINPROGRESS && virtqueue_empty(vq) &&
+			    (sc->vtblk_flags & VTBLK_FLAG_DETACH) == 0) {
+				taskqueue_enqueue_timeout_sbt(taskqueue_thread,
+				    &sc->vtblk_deferred_task, 10 * SBT_1MS,
+				    0, 0);
+			}
 			break;
+		}
 
 		enq++;
 	}
@@ -1662,24 +1833,33 @@ vtblk_ident(struct vtblk_softc *sc)
 static int
 vtblk_poll_request(struct vtblk_softc *sc, struct vtblk_request *req)
 {
-	struct vtblk_request *req1 __diagused;
+	struct vtblk_request *req1;
 	struct virtqueue *vq;
 	struct bio *bp;
 	int error;
 
 	vq = sc->vtblk_vq;
 
-	if (!virtqueue_empty(vq))
-		return (EBUSY);
+	req->vbr_error = 0;
+	req->vbr_data_loaded = 0;
+	req->vbr_busdma_wait = 0;
+	req->vbr_requeue_on_error = 0;
+
+	if (!virtqueue_empty(vq)) {
+		error = EBUSY;
+		goto out;
+	}
 
 	error = vtblk_request_execute(req, BUS_DMA_NOWAIT);
-	if (error)
-		return (error);
+	KASSERT(error != EINPROGRESS,
+	    ("%s: BUS_DMA_NOWAIT load deferred", __func__));
+	if (error != 0)
+		goto out;
 
 	virtqueue_notify(vq);
 	req1 = virtqueue_poll(vq, NULL);
-	KASSERT(req == req1,
-	    ("%s: polling completed %p not %p", __func__, req1, req));
+	if (req1 != req)
+		panic("%s: polling completed %p not %p", __func__, req1, req);
 
 	bp = vtblk_queue_complete_one(sc, req);
 	error = bp->bio_error;
@@ -1687,8 +1867,20 @@ vtblk_poll_request(struct vtblk_softc *sc, struct vtblk_request *req)
 		device_printf(sc->vtblk_dev,
 		    "%s: IO error: %d\n", __func__, error);
 	}
-	if (req != &sc->vtblk_dump_request)
+
+out:
+	if (req->vbr_data_loaded && req->vbr_mapp != NULL) {
+		bus_dmamap_unload(sc->vtblk_dmat, req->vbr_mapp);
+		req->vbr_data_loaded = 0;
+	}
+	req->vbr_busdma_wait = 0;
+	req->vbr_bp = NULL;
+	if (req == &sc->vtblk_dump_request) {
+		req->vbr_error = 0;
+		req->vbr_requeue_on_error = 0;
+	} else {
 		vtblk_request_enqueue(sc, req);
+	}
 
 	return (error);
 }
@@ -1776,7 +1968,13 @@ vtblk_dump_write(struct vtblk_softc *sc, void *virtual, off_t offset,
 
 	req = &sc->vtblk_dump_request;
 	req->vbr_sc = sc;
+	bzero(req->vbr_hdr, sizeof(*req->vbr_hdr));
 	*req->vbr_ack = -1;
+	req->vbr_bp = NULL;
+	req->vbr_error = 0;
+	req->vbr_data_loaded = 0;
+	req->vbr_busdma_wait = 0;
+	req->vbr_requeue_on_error = 0;
 	req->vbr_hdr->type = vtblk_gtoh32(sc, VIRTIO_BLK_T_OUT);
 	req->vbr_hdr->ioprio = vtblk_gtoh32(sc, 1);
 	req->vbr_hdr->sector = vtblk_gtoh64(sc, offset / VTBLK_BSIZE);
@@ -1799,7 +1997,13 @@ vtblk_dump_flush(struct vtblk_softc *sc)
 
 	req = &sc->vtblk_dump_request;
 	req->vbr_sc = sc;
+	bzero(req->vbr_hdr, sizeof(*req->vbr_hdr));
 	*req->vbr_ack = -1;
+	req->vbr_bp = NULL;
+	req->vbr_error = 0;
+	req->vbr_data_loaded = 0;
+	req->vbr_busdma_wait = 0;
+	req->vbr_requeue_on_error = 0;
 	req->vbr_hdr->type = vtblk_gtoh32(sc, VIRTIO_BLK_T_FLUSH);
 	req->vbr_hdr->ioprio = vtblk_gtoh32(sc, 1);
 	req->vbr_hdr->sector = 0;

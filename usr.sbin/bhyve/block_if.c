@@ -252,10 +252,14 @@ fail:
 static void
 blockif_cache_close(struct blockif_ctxt *bc)
 {
-	if (bc->bc_cache == NULL)
-		return;
-	munmap(bc->bc_cache, sizeof(*bc->bc_cache));
-	close(bc->bc_cache_fd);
+	if (bc->bc_cache != NULL) {
+		munmap(bc->bc_cache, sizeof(*bc->bc_cache));
+		bc->bc_cache = NULL;
+	}
+	if (bc->bc_cache_fd != -1) {
+		close(bc->bc_cache_fd);
+		bc->bc_cache_fd = -1;
+	}
 }
 
 /* Called with bc_mtx held.  Bound work even for a very large guest request. */
@@ -396,23 +400,116 @@ blockif_flush_bc(struct blockif_ctxt *bc)
 	return (0);
 }
 
+struct blockif_iov_cursor {
+	int	i;
+	size_t	off;
+};
+
+static int
+blockif_validate_rw(const struct blockif_req *br)
+{
+	uint64_t total;
+	int i;
+
+	if (br->br_iovcnt < 0 || br->br_iovcnt > BLOCKIF_IOV_MAX)
+		return (EINVAL);
+	if (br->br_resid < 0 || br->br_offset < 0 ||
+	    br->br_offset > OFF_MAX - br->br_resid)
+		return (EINVAL);
+	total = 0;
+	for (i = 0; i < br->br_iovcnt; i++) {
+		if (br->br_iov[i].iov_len != 0 &&
+		    br->br_iov[i].iov_base == NULL)
+			return (EINVAL);
+		if (br->br_iov[i].iov_len > (size_t)OFF_MAX)
+			return (EINVAL);
+		if (br->br_iov[i].iov_len > (size_t)OFF_MAX - total)
+			return (EINVAL);
+		total += br->br_iov[i].iov_len;
+	}
+	if (total != (uint64_t)br->br_resid)
+		return (EINVAL);
+	return (0);
+}
+
+static int
+blockif_validate_range(const struct blockif_req *br)
+{
+	if (br->br_resid < 0 || br->br_offset < 0 ||
+	    br->br_offset > OFF_MAX - br->br_resid)
+		return (EINVAL);
+	return (0);
+}
+
+static bool
+blockif_iov_to_buf(const struct blockif_req *br,
+    struct blockif_iov_cursor *cur, uint8_t *buf, size_t len)
+{
+	const struct iovec *iov;
+	size_t avail, chunk;
+
+	while (len > 0) {
+		while (cur->i < br->br_iovcnt &&
+		    cur->off >= br->br_iov[cur->i].iov_len) {
+			cur->i++;
+			cur->off = 0;
+		}
+		if (cur->i >= br->br_iovcnt)
+			return (false);
+		iov = &br->br_iov[cur->i];
+		avail = iov->iov_len - cur->off;
+		chunk = MIN(len, avail);
+		memcpy(buf, (const uint8_t *)iov->iov_base + cur->off,
+		    chunk);
+		buf += chunk;
+		cur->off += chunk;
+		len -= chunk;
+	}
+	return (true);
+}
+
+static bool
+blockif_iov_from_buf(const struct blockif_req *br,
+    struct blockif_iov_cursor *cur, const uint8_t *buf, size_t len)
+{
+	struct iovec *iov;
+	size_t avail, chunk;
+
+	while (len > 0) {
+		while (cur->i < br->br_iovcnt &&
+		    cur->off >= br->br_iov[cur->i].iov_len) {
+			cur->i++;
+			cur->off = 0;
+		}
+		if (cur->i >= br->br_iovcnt)
+			return (false);
+		iov = &br->br_iov[cur->i];
+		avail = iov->iov_len - cur->off;
+		chunk = MIN(len, avail);
+		memcpy((uint8_t *)iov->iov_base + cur->off, buf, chunk);
+		buf += chunk;
+		cur->off += chunk;
+		len -= chunk;
+	}
+	return (true);
+}
+
 static void
 blockif_proc(struct blockif_ctxt *bc, struct blockif_elem *be, uint8_t *buf)
 {
+	struct blockif_iov_cursor cur;
 	struct spacectl_range range;
 	struct blockif_req *br;
 	off_t arg[2];
-	ssize_t n;
-	size_t clen, len, off, boff, voff;
-	int i, err;
+	ssize_t n, requested;
+	size_t clen, len, off;
+	int err;
 
 	br = be->be_req;
-	assert(br->br_resid >= 0);
+	err = 0;
 
-	if (be->be_op == BOP_FLUSH && bc->bc_rdonly) {
-		err = 0;
+	if (be->be_op == BOP_FLUSH && bc->bc_rdonly)
 		goto done;
-	}
 	if (bc->bc_isgeom && br->br_iovcnt > 1 && buf == NULL &&
 	    (be->be_op == BOP_READ || be->be_op == BOP_WRITE)) {
 		err = ENOMEM;
@@ -420,43 +517,58 @@ blockif_proc(struct blockif_ctxt *bc, struct blockif_elem *be, uint8_t *buf)
 	}
 	if (br->br_iovcnt <= 1)
 		buf = NULL;
-	err = 0;
 	switch (be->be_op) {
 	case BOP_READ:
-		if (buf == NULL) {
-			if ((n = preadv(bc->bc_fd, br->br_iov, br->br_iovcnt,
-			    br->br_offset)) < 0)
-				err = errno;
-			else
-				br->br_resid -= n;
+		err = blockif_validate_rw(br);
+		if (err != 0 || br->br_resid == 0)
 			break;
-		}
-		i = 0;
-		off = voff = 0;
-		while (br->br_resid > 0) {
-			len = MIN(br->br_resid, MAXPHYS);
-			n = pread(bc->bc_fd, buf, len, br->br_offset + off);
-			if (n <= 0) {
-				err = n < 0 ? errno : EIO;
+		if (buf == NULL) {
+			requested = br->br_resid;
+			for (;;) {
+				n = preadv(bc->bc_fd, br->br_iov,
+				    br->br_iovcnt, br->br_offset);
+				if (n < 0 && errno == EINTR)
+					continue;
 				break;
 			}
-			len = (size_t)n;
-			boff = 0;
-			do {
-				clen = MIN(len - boff, br->br_iov[i].iov_len -
-				    voff);
-				memcpy((uint8_t *)br->br_iov[i].iov_base + voff,
-				    buf + boff, clen);
-				if (clen < br->br_iov[i].iov_len - voff)
-					voff += clen;
-				else {
-					i++;
-					voff = 0;
-				}
-				boff += clen;
-			} while (boff < len);
-			off += len;
-			br->br_resid -= len;
+			if (n < 0)
+				err = errno;
+			else if (n == 0 || n > requested)
+				err = EIO;
+			else {
+				br->br_resid -= n;
+				if (n != requested)
+					err = EIO;
+			}
+			break;
+		}
+		cur.i = 0;
+		cur.off = 0;
+		off = 0;
+		while (br->br_resid > 0) {
+			len = MIN((size_t)br->br_resid, (size_t)MAXPHYS);
+			for (;;) {
+				n = pread(bc->bc_fd, buf, len,
+				    br->br_offset + off);
+				if (n < 0 && errno == EINTR)
+					continue;
+				break;
+			}
+			if (n < 0) {
+				err = errno;
+				break;
+			}
+			if (n == 0 || (size_t)n > len) {
+				err = EIO;
+				break;
+			}
+			clen = (size_t)n;
+			if (!blockif_iov_from_buf(br, &cur, buf, clen)) {
+				err = EIO;
+				break;
+			}
+			off += clen;
+			br->br_resid -= clen;
 		}
 		break;
 	case BOP_WRITE:
@@ -464,39 +576,56 @@ blockif_proc(struct blockif_ctxt *bc, struct blockif_elem *be, uint8_t *buf)
 			err = EROFS;
 			break;
 		}
+		err = blockif_validate_rw(br);
+		if (err != 0 || br->br_resid == 0)
+			break;
 		if (buf == NULL) {
-			if ((n = pwritev(bc->bc_fd, br->br_iov, br->br_iovcnt,
-			    br->br_offset)) < 0)
+			requested = br->br_resid;
+			for (;;) {
+				n = pwritev(bc->bc_fd, br->br_iov,
+				    br->br_iovcnt, br->br_offset);
+				if (n < 0 && errno == EINTR)
+					continue;
+				break;
+			}
+			if (n < 0)
 				err = errno;
-			else
+			else if (n == 0 || n > requested)
+				err = EIO;
+			else {
 				br->br_resid -= n;
+				if (n != requested)
+					err = EIO;
+			}
 			break;
 		}
-		i = 0;
-		off = voff = 0;
+		cur.i = 0;
+		cur.off = 0;
+		off = 0;
 		while (br->br_resid > 0) {
-			len = MIN(br->br_resid, MAXPHYS);
-			boff = 0;
-			do {
-				clen = MIN(len - boff, br->br_iov[i].iov_len -
-				    voff);
-				memcpy(buf + boff,
-				    (uint8_t *)br->br_iov[i].iov_base + voff,
-				    clen);
-				if (clen < br->br_iov[i].iov_len - voff)
-					voff += clen;
-				else {
-					i++;
-					voff = 0;
-				}
-				boff += clen;
-			} while (boff < len);
-
-			n = pwrite(bc->bc_fd, buf, len, br->br_offset + off);
-			if (n != (ssize_t)len) {
-				if (n > 0)
-					br->br_resid -= n;
-				err = n < 0 ? errno : EIO;
+			len = MIN((size_t)br->br_resid, (size_t)MAXPHYS);
+			if (!blockif_iov_to_buf(br, &cur, buf, len)) {
+				err = EIO;
+				break;
+			}
+			for (;;) {
+				n = pwrite(bc->bc_fd, buf, len,
+				    br->br_offset + off);
+				if (n < 0 && errno == EINTR)
+					continue;
+				break;
+			}
+			if (n < 0) {
+				err = errno;
+				break;
+			}
+			if (n == 0 || (size_t)n > len) {
+				err = EIO;
+				break;
+			}
+			if ((size_t)n != len) {
+				br->br_resid -= n;
+				err = EIO;
 				break;
 			}
 			off += n;
@@ -511,32 +640,37 @@ blockif_proc(struct blockif_ctxt *bc, struct blockif_elem *be, uint8_t *buf)
 			err = EOPNOTSUPP;
 		else if (bc->bc_rdonly)
 			err = EROFS;
-		else if (bc->bc_ischr) {
-			arg[0] = br->br_offset;
-			arg[1] = br->br_resid;
-			if (ioctl(bc->bc_fd, DIOCGDELETE, arg))
-				err = errno;
-			else
-				br->br_resid = 0;
-		} else {
-			range.r_offset = br->br_offset;
-			range.r_len = br->br_resid;
-
-			while (range.r_len > 0) {
-				off_t previous = range.r_len;
-
-				if (fspacectl(bc->bc_fd, SPACECTL_DEALLOC,
-				    &range, 0, &range) != 0) {
+		else {
+			err = blockif_validate_range(br);
+			if (err != 0 || br->br_resid == 0)
+				break;
+			if (bc->bc_ischr) {
+				arg[0] = br->br_offset;
+				arg[1] = br->br_resid;
+				if (ioctl(bc->bc_fd, DIOCGDELETE, arg))
 					err = errno;
-					break;
+				else
+					br->br_resid = 0;
+			} else {
+				range.r_offset = br->br_offset;
+				range.r_len = br->br_resid;
+
+				while (range.r_len > 0) {
+					off_t previous = range.r_len;
+
+					if (fspacectl(bc->bc_fd, SPACECTL_DEALLOC,
+					    &range, 0, &range) != 0) {
+						err = errno;
+						break;
+					}
+					if (range.r_len >= previous) {
+						err = EIO;
+						break;
+					}
 				}
-				if (range.r_len >= previous) {
-					err = EIO;
-					break;
-				}
+				if (err == 0)
+					br->br_resid = 0;
 			}
-			if (err == 0)
-				br->br_resid = 0;
 		}
 		break;
 	default:
@@ -689,6 +823,7 @@ blockif_open_queues(nvlist_t *nvl, const char *ident, unsigned int queues)
 	int bootindex;
 	int nthreads, nreqs;
 	bool file_lock;
+	bool mtx_inited, cond_inited, work_done_inited;
 
 #ifndef WITHOUT_CAPSICUM
 	cap_rights_t rights;
@@ -699,6 +834,9 @@ blockif_open_queues(nvlist_t *nvl, const char *ident, unsigned int queues)
 
 	bc = NULL;
 	fd = -1;
+	mtx_inited = false;
+	cond_inited = false;
+	work_done_inited = false;
 	extra = 0;
 	ssopt = 0;
 	ro = 0;
@@ -871,6 +1009,7 @@ blockif_open_queues(nvlist_t *nvl, const char *ident, unsigned int queues)
 
 	bc->bc_magic = BLOCKIF_SIG;
 	bc->bc_fd = fd;
+	bc->bc_cache_fd = -1;
 	bc->bc_ischr = S_ISCHR(sbuf.st_mode);
 	bc->bc_isgeom = geom;
 	bc->bc_candelete = candelete;
@@ -887,11 +1026,14 @@ blockif_open_queues(nvlist_t *nvl, const char *ident, unsigned int queues)
 	bc->bc_nreqs = nreqs;
 	if (pthread_mutex_init(&bc->bc_mtx, NULL) != 0)
 		goto err;
+	mtx_inited = true;
 	if (pthread_cond_init(&bc->bc_cond, NULL) != 0)
 		goto err;
+	cond_inited = true;
 	bc->bc_paused = 0;
 	if (pthread_cond_init(&bc->bc_work_done_cond, NULL) != 0)
 		goto err;
+	work_done_inited = true;
 	TAILQ_INIT(&bc->bc_freeq);
 	TAILQ_INIT(&bc->bc_pendq);
 	TAILQ_INIT(&bc->bc_busyq);
@@ -915,19 +1057,22 @@ blockif_open_queues(nvlist_t *nvl, const char *ident, unsigned int queues)
 err:
 	if (bc != NULL) {
 		void *jval;
-		if (bc->bc_cond != NULL) {
+		if (mtx_inited) {
 			pthread_mutex_lock(&bc->bc_mtx);
 			bc->bc_closing = 1;
 			pthread_mutex_unlock(&bc->bc_mtx);
+		}
+		if (cond_inited) {
 			pthread_cond_broadcast(&bc->bc_cond);
 			for (i = 0; i < bc->bc_nthreads; i++)
 				pthread_join(bc->bc_btid[i], &jval);
-			pthread_cond_destroy(&bc->bc_cond);
 		}
-		if (bc->bc_mtx != NULL)
-			pthread_mutex_destroy(&bc->bc_mtx);
-		if (bc->bc_work_done_cond != NULL)
+		if (work_done_inited)
 			pthread_cond_destroy(&bc->bc_work_done_cond);
+		if (cond_inited)
+			pthread_cond_destroy(&bc->bc_cond);
+		if (mtx_inited)
+			pthread_mutex_destroy(&bc->bc_mtx);
 		blockif_cache_close(bc);
 		free(bc);
 	}
@@ -941,6 +1086,8 @@ blockif_resized(int fd, enum ev_type type __unused, void *arg)
 {
 	struct blockif_ctxt *bc;
 	struct stat sb;
+	blockif_resize_cb *cb;
+	void *cb_arg;
 	off_t mediasize;
 
 	if (fstat(fd, &sb) != 0)
@@ -955,9 +1102,13 @@ blockif_resized(int fd, enum ev_type type __unused, void *arg)
 	} else
 		mediasize = sb.st_size;
 
+	if (mediasize < 0)
+		return;
+
 	bc = arg;
 	pthread_mutex_lock(&bc->bc_mtx);
-	if (mediasize == bc->bc_size) {
+	if (bc->bc_closing || bc->bc_resize_cb == NULL ||
+	    mediasize == bc->bc_size) {
 		pthread_mutex_unlock(&bc->bc_mtx);
 		return;
 	}
@@ -966,9 +1117,11 @@ blockif_resized(int fd, enum ev_type type __unused, void *arg)
 		memset(bc->bc_cache->entries, 0, sizeof(bc->bc_cache->entries));
 		bc->bc_cache->media_size = htole64(mediasize);
 	}
+	cb = bc->bc_resize_cb;
+	cb_arg = bc->bc_resize_cb_arg;
 	pthread_mutex_unlock(&bc->bc_mtx);
 	/* Frontends may hold their device lock while submitting requests. */
-	bc->bc_resize_cb(bc, bc->bc_resize_cb_arg, mediasize);
+	cb(bc, cb_arg, mediasize);
 }
 
 int
@@ -984,27 +1137,28 @@ blockif_register_resize_callback(struct blockif_ctxt *bc, blockif_resize_cb *cb,
 	err = 0;
 
 	pthread_mutex_lock(&bc->bc_mtx);
-	if (bc->bc_resize_cb != NULL) {
+	if (bc->bc_closing || bc->bc_resize_cb != NULL ||
+	    bc->bc_resize_event != NULL) {
 		err = EBUSY;
 		goto out;
 	}
-
-	assert(bc->bc_closing == 0);
 
 	if (fstat(bc->bc_fd, &sb) != 0) {
 		err = errno;
 		goto out;
 	}
 
+	bc->bc_resize_cb = cb;
+	bc->bc_resize_cb_arg = cb_arg;
 	bc->bc_resize_event = mevent_add_flags(bc->bc_fd, EVF_VNODE,
 	    EVFF_ATTRIB, blockif_resized, bc);
 	if (bc->bc_resize_event == NULL) {
+		bc->bc_resize_cb = NULL;
+		bc->bc_resize_cb_arg = NULL;
 		err = ENXIO;
 		goto out;
 	}
 
-	bc->bc_resize_cb = cb;
-	bc->bc_resize_cb_arg = cb_arg;
 out:
 	pthread_mutex_unlock(&bc->bc_mtx);
 
@@ -1154,6 +1308,7 @@ blockif_cancel(struct blockif_ctxt *bc, struct blockif_req *breq)
 int
 blockif_close(struct blockif_ctxt *bc)
 {
+	struct mevent *resize_event;
 	void *jval;
 	int i;
 
@@ -1164,9 +1319,13 @@ blockif_close(struct blockif_ctxt *bc)
 	 */
 	pthread_mutex_lock(&bc->bc_mtx);
 	bc->bc_closing = 1;
-	if (bc->bc_resize_event != NULL)
-		mevent_delete(bc->bc_resize_event);
+	resize_event = bc->bc_resize_event;
+	bc->bc_resize_event = NULL;
+	bc->bc_resize_cb = NULL;
+	bc->bc_resize_cb_arg = NULL;
 	pthread_mutex_unlock(&bc->bc_mtx);
+	if (resize_event != NULL)
+		mevent_delete_sync(resize_event);
 	pthread_cond_broadcast(&bc->bc_cond);
 	for (i = 0; i < bc->bc_nthreads; i++)
 		pthread_join(bc->bc_btid[i], &jval);

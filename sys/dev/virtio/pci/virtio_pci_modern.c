@@ -59,9 +59,10 @@ struct vtpci_modern_resource_map {
 	struct resource_map	vtrm_map;
 	int			vtrm_cap_offset;
 	int			vtrm_bar;
-	int			vtrm_offset;
-	int			vtrm_length;
+	uint32_t		vtrm_offset;
+	uint32_t		vtrm_length;
 	int			vtrm_type;	/* SYS_RES_{MEMORY, IOPORT} */
+	bool			vtrm_mapped;
 };
 
 struct vtpci_modern_bar_resource {
@@ -130,7 +131,7 @@ static int	vtpci_modern_find_cap(device_t, uint8_t, int *);
 static int	vtpci_modern_map_configs(struct vtpci_modern_softc *);
 static void	vtpci_modern_unmap_configs(struct vtpci_modern_softc *);
 static int	vtpci_modern_find_cap_resource(struct vtpci_modern_softc *,
-		     uint8_t, int, int, struct vtpci_modern_resource_map *);
+		     uint8_t, uint32_t, int, struct vtpci_modern_resource_map *);
 static int	vtpci_modern_bar_type(struct vtpci_modern_softc *, int);
 static struct resource *vtpci_modern_get_bar_resource(
 		    struct vtpci_modern_softc *, int, int);
@@ -570,7 +571,10 @@ vtpci_modern_hibernate_info(device_t dev, struct g_hibernate_disk *disk)
 	struct vtpci_modern_softc *sc = device_get_softc(dev);
 
 	/* The isolated writer uses coherent guest physical addresses. */
-	if (sc->vtpci_common_res_map.vtrm_type != SYS_RES_MEMORY ||
+	if (!sc->vtpci_common_res_map.vtrm_mapped ||
+	    !sc->vtpci_notify_res_map.vtrm_mapped ||
+	    !sc->vtpci_device_res_map.vtrm_mapped ||
+	    sc->vtpci_common_res_map.vtrm_type != SYS_RES_MEMORY ||
 	    sc->vtpci_notify_res_map.vtrm_type != SYS_RES_MEMORY ||
 	    sc->vtpci_device_res_map.vtrm_type != SYS_RES_MEMORY ||
 	    sc->vtpci_common_res_map.vtrm_map.r_size < sizeof(struct virtio_pci_common_cfg) ||
@@ -690,9 +694,17 @@ vtpci_modern_read_dev_config(device_t dev, bus_size_t offset, void *dst,
 
 	sc = device_get_softc(dev);
 
-	if (sc->vtpci_device_res_map.vtrm_map.r_size == 0) {
+	if (!sc->vtpci_device_res_map.vtrm_mapped) {
 		panic("%s: attempt to read dev config but not present",
 		    __func__);
+	}
+	if (offset > sc->vtpci_device_res_map.vtrm_map.r_size ||
+	    length <= 0 ||
+	    (bus_size_t)length > sc->vtpci_device_res_map.vtrm_map.r_size -
+	    offset) {
+		panic("%s: device %s invalid device read length %d offset %jd",
+		    __func__, device_get_nameunit(dev), length,
+		    (intmax_t)offset);
 	}
 
 	switch (length) {
@@ -722,9 +734,17 @@ vtpci_modern_write_dev_config(device_t dev, bus_size_t offset, const void *src,
 
 	sc = device_get_softc(dev);
 
-	if (sc->vtpci_device_res_map.vtrm_map.r_size == 0) {
+	if (!sc->vtpci_device_res_map.vtrm_mapped) {
 		panic("%s: attempt to write dev config but not present",
 		    __func__);
+	}
+	if (offset > sc->vtpci_device_res_map.vtrm_map.r_size ||
+	    length <= 0 ||
+	    (bus_size_t)length > sc->vtpci_device_res_map.vtrm_map.r_size -
+	    offset) {
+		panic("%s: device %s invalid device write length %d offset %jd",
+		    __func__, device_get_nameunit(dev), length,
+		    (intmax_t)offset);
 	}
 
 	switch (length) {
@@ -793,6 +813,11 @@ vtpci_modern_find_cap(device_t dev, uint8_t cfg_type, int *cap_offset)
 	     error == 0;
 	     error = pci_find_next_cap(dev, PCIY_VENDOR, capreg, &capreg)) {
 
+		if (pci_read_config(dev, capreg +
+		    offsetof(struct virtio_pci_cap, cap_len), 1) <
+		    sizeof(struct virtio_pci_cap))
+			continue;
+
 		type = pci_read_config(dev, capreg +
 		    offsetof(struct virtio_pci_cap, cfg_type), 1);
 		bar = pci_read_config(dev, capreg +
@@ -845,7 +870,7 @@ vtpci_modern_map_notify_config(struct vtpci_modern_softc *sc)
 	dev = sc->vtpci_dev;
 
 	error = vtpci_modern_find_cap_resource(sc, VIRTIO_PCI_CAP_NOTIFY_CFG,
-	    -1, 2, &sc->vtpci_notify_res_map);
+	    0, 2, &sc->vtpci_notify_res_map);
 	if (error) {
 		device_printf(dev, "cannot find cap NOTIFY_CFG resource\n");
 		return (error);
@@ -898,7 +923,7 @@ vtpci_modern_map_device_config(struct vtpci_modern_softc *sc)
 	dev = sc->vtpci_dev;
 
 	error = vtpci_modern_find_cap_resource(sc, VIRTIO_PCI_CAP_DEVICE_CFG,
-	    -1, 4, &sc->vtpci_device_res_map);
+	    0, 4, &sc->vtpci_device_res_map);
 	if (error == ENOENT) {
 		/* Device configuration is optional depending on device. */
 		return (0);
@@ -959,11 +984,13 @@ vtpci_modern_unmap_configs(struct vtpci_modern_softc *sc)
 
 static int
 vtpci_modern_find_cap_resource(struct vtpci_modern_softc *sc, uint8_t cfg_type,
-    int min_size, int alignment, struct vtpci_modern_resource_map *res)
+    uint32_t min_size, int alignment, struct vtpci_modern_resource_map *res)
 {
 	device_t dev;
-	int cap_offset, offset, length, error;
+	int cap_offset, error;
+	uint32_t length, offset;
 	uint8_t bar, cap_length;
+	uint8_t min_cap_length;
 
 	dev = sc->vtpci_dev;
 
@@ -973,33 +1000,43 @@ vtpci_modern_find_cap_resource(struct vtpci_modern_softc *sc, uint8_t cfg_type,
 
 	cap_length = pci_read_config(dev,
 	    cap_offset + offsetof(struct virtio_pci_cap, cap_len), 1);
-
-	if (cap_length < sizeof(struct virtio_pci_cap)) {
-		device_printf(dev, "cap %u length %d less than expected\n",
-		    cfg_type, cap_length);
+	min_cap_length = sizeof(struct virtio_pci_cap);
+	if (cfg_type == VIRTIO_PCI_CAP_NOTIFY_CFG)
+		min_cap_length = sizeof(struct virtio_pci_notify_cap);
+	if (cap_length < min_cap_length) {
+		device_printf(dev, "cap %u length %u less than expected %u\n",
+		    cfg_type, (unsigned)cap_length,
+		    (unsigned)min_cap_length);
 		return (ENXIO);
 	}
 
 	bar = pci_read_config(dev,
 	    cap_offset + offsetof(struct virtio_pci_cap, bar), 1);
+	if (bar >= VTPCI_MODERN_MAX_BARS) {
+		device_printf(dev, "cap %u invalid BAR %u\n", cfg_type,
+		    (unsigned)bar);
+		return (ENXIO);
+	}
 	offset = pci_read_config(dev,
 	    cap_offset + offsetof(struct virtio_pci_cap, offset), 4);
 	length = pci_read_config(dev,
 	    cap_offset + offsetof(struct virtio_pci_cap, length), 4);
 
-	if (min_size != -1 && length < min_size) {
-		device_printf(dev, "cap %u struct length %d less than min %d\n",
+	if (length == 0 || (min_size != 0 && length < min_size)) {
+		device_printf(dev, "cap %u struct length %u less than min %u\n",
 		    cfg_type, length, min_size);
 		return (ENXIO);
 	}
-
-	if (offset % alignment) {
-		device_printf(dev, "cap %u struct offset %d not aligned to %d\n",
+	if (length > UINT32_MAX - offset) {
+		device_printf(dev, "cap %u offset %u length %u overflow\n",
+		    cfg_type, offset, length);
+		return (ENXIO);
+	}
+	if (alignment <= 0 || offset % alignment) {
+		device_printf(dev, "cap %u struct offset %u not aligned to %d\n",
 		    cfg_type, offset, alignment);
 		return (ENXIO);
 	}
-
-	/* BMV: TODO Can we determine the size of the BAR here? */
 
 	res->vtrm_cap_offset = cap_offset;
 	res->vtrm_bar = bar;
@@ -1093,7 +1130,8 @@ vtpci_modern_alloc_resource_map(struct vtpci_modern_softc *sc,
 {
 	struct resource_map_request req;
 	struct resource *res;
-	int type;
+	rman_res_t bar_size;
+	int error, type;
 
 	type = map->vtrm_type;
 
@@ -1101,12 +1139,26 @@ vtpci_modern_alloc_resource_map(struct vtpci_modern_softc *sc,
 	if (res == NULL)
 		return (ENXIO);
 
+	bar_size = rman_get_size(res);
+	if (map->vtrm_offset > bar_size ||
+	    map->vtrm_length > bar_size - map->vtrm_offset) {
+		device_printf(sc->vtpci_dev,
+		    "cap at %d offset %u length %u exceeds BAR %d size %ju\n",
+		    map->vtrm_cap_offset, map->vtrm_offset, map->vtrm_length,
+		    map->vtrm_bar, (uintmax_t)bar_size);
+		return (ENXIO);
+	}
+
 	resource_init_map_request(&req);
 	req.offset = map->vtrm_offset;
 	req.length = map->vtrm_length;
 
-	return (bus_map_resource(sc->vtpci_dev, type, res, &req,
-	    &map->vtrm_map));
+	error = bus_map_resource(sc->vtpci_dev, type, res, &req,
+	    &map->vtrm_map);
+	if (error == 0)
+		map->vtrm_mapped = true;
+
+	return (error);
 }
 
 static void
@@ -1116,19 +1168,21 @@ vtpci_modern_free_resource_map(struct vtpci_modern_softc *sc,
 	struct resource *res;
 	int type;
 
+	if (!map->vtrm_mapped)
+		return;
+
 	type = map->vtrm_type;
 	res = vtpci_modern_get_bar_resource(sc, map->vtrm_bar, type);
-
-	if (res != NULL && map->vtrm_map.r_size != 0) {
+	if (res != NULL)
 		bus_unmap_resource(sc->vtpci_dev, type, res, &map->vtrm_map);
-		bzero(map, sizeof(struct vtpci_modern_resource_map));
-	}
+	bzero(map, sizeof(struct vtpci_modern_resource_map));
 }
 
 static void
 vtpci_modern_alloc_msix_resource(struct vtpci_modern_softc *sc)
 {
 	device_t dev;
+	struct resource *res;
 	int bar;
 
 	dev = sc->vtpci_dev;
@@ -1138,10 +1192,13 @@ vtpci_modern_alloc_msix_resource(struct vtpci_modern_softc *sc)
 		return;
 
 	/* TODO: Can this BAR be in the 0-5 range? */
-	sc->vtpci_msix_bar = bar;
-	if ((sc->vtpci_msix_res = bus_alloc_resource_any(dev, SYS_RES_MEMORY,
-	    &bar, RF_ACTIVE)) == NULL)
+	res = bus_alloc_resource_any(dev, SYS_RES_MEMORY, &bar, RF_ACTIVE);
+	if (res == NULL) {
 		device_printf(dev, "Unable to map MSIX table\n");
+		return;
+	}
+	sc->vtpci_msix_bar = rman_get_rid(res);
+	sc->vtpci_msix_res = res;
 }
 
 static void
@@ -1288,13 +1345,26 @@ vtpci_modern_get_vq_notify_off(device_t dev, int idx)
 {
 	struct vtpci_modern_softc *sc;
 	uint16_t q_notify_off;
+	uint64_t notify_off;
 
 	sc = device_get_softc(dev);
 
 	vtpci_modern_select_virtqueue(sc, idx);
 	q_notify_off = vtpci_modern_read_common_2(sc, VIRTIO_PCI_COMMON_Q_NOFF);
 
-	return (q_notify_off * sc->vtpci_notify_offset_multiplier);
+	notify_off = (uint64_t)q_notify_off *
+	    sc->vtpci_notify_offset_multiplier;
+	if (!sc->vtpci_notify_res_map.vtrm_mapped ||
+	    sc->vtpci_notify_res_map.vtrm_map.r_size < sizeof(uint16_t) ||
+	    notify_off > sc->vtpci_notify_res_map.vtrm_map.r_size -
+	    sizeof(uint16_t)) {
+		device_printf(dev,
+		    "virtqueue %d notify offset %ju out of range\n", idx,
+		    (uintmax_t)notify_off);
+		return ((bus_size_t)-1);
+	}
+
+	return ((bus_size_t)notify_off);
 }
 
 static void
@@ -1401,6 +1471,12 @@ static void
 vtpci_modern_write_notify_2(struct vtpci_modern_softc *sc, bus_size_t off,
     uint16_t val)
 {
+
+	if (!sc->vtpci_notify_res_map.vtrm_mapped ||
+	    off > sc->vtpci_notify_res_map.vtrm_map.r_size ||
+	    sizeof(uint16_t) >
+	    sc->vtpci_notify_res_map.vtrm_map.r_size - off)
+		return;
 	bus_write_2(&sc->vtpci_notify_res_map.vtrm_map, off, val);
 }
 

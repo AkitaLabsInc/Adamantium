@@ -219,6 +219,7 @@ int l9p_pack_stat(struct l9p_message *msg, struct l9p_request *req,
 ssize_t l9p_pudirent(struct l9p_message *msg, struct l9p_dirent *de);
 
 int l9p_server_init(struct l9p_server **serverp, struct l9p_backend *backend);
+void l9p_server_free(struct l9p_server *server);
 
 int l9p_connection_init(struct l9p_server *server,
     struct l9p_connection **connp);

@@ -135,8 +135,8 @@ void
 vi_request_reset(struct virtio_softc *vs)
 {
 	vs->vs_resetting = true;
-	vs->vs_vc->vc_reset(DEV_SOFTC(vs));
 	vs->vs_status = 0;
+	vs->vs_vc->vc_reset(DEV_SOFTC(vs));
 	vs->vs_resetting = false;
 }
 
@@ -174,8 +174,10 @@ vi_intr_init(struct virtio_softc *vs, int barnum, int use_msix)
 		vi_reset_dev(vs); /* set all vectors to NO_VECTOR */
 		VS_UNLOCK(vs);
 		nvec = vs->vs_vc->vc_nvq + 1;
-		if (pci_emul_add_msixcap(vs->vs_pi, nvec, barnum))
+		if (pci_emul_add_msixcap(vs->vs_pi, nvec, barnum)) {
+			vs->vs_flags &= ~VIRTIO_USE_MSIX;
 			return (1);
+		}
 	} else
 		vs->vs_flags &= ~VIRTIO_USE_MSIX;
 
@@ -244,10 +246,16 @@ _vq_record(int i, struct vring_desc *vd, struct vmctx *ctx, struct iovec *iov,
 	uint32_t len;
 	uint64_t addr;
 
-	if (i >= n_iov)
-		return (true);
 	len = atomic_load_32(&vd->len);
 	addr = atomic_load_64(&vd->addr);
+	if ((vd->flags & VRING_DESC_F_WRITE) == 0) {
+		if (reqp->writable != 0)
+			return (false);
+		reqp->readable++;
+	} else
+		reqp->writable++;
+	if (i >= n_iov)
+		return (true);
 	iov[i].iov_len = len;
 	iov[i].iov_base = paddr_guest2host(ctx, addr, len);
 	if (iov[i].iov_base == NULL) {
@@ -255,12 +263,6 @@ _vq_record(int i, struct vring_desc *vd, struct vmctx *ctx, struct iovec *iov,
 		    __func__, addr, len));
 		return (false);
 	}
-	if ((vd->flags & VRING_DESC_F_WRITE) == 0) {
-		if (reqp->writable != 0)
-			return (false);
-		reqp->readable++;
-	} else
-		reqp->writable++;
 	return (true);
 }
 #define	VQ_MAX_DESCRIPTORS	512	/* see below */
@@ -351,7 +353,6 @@ vq_getchain(struct vqueue_info *vq, struct iovec *iov, int niov,
 	 */
 	ctx = vs->vs_pi->pi_vmctx;
 	req.idx = next = vq->vq_avail->ring[idx & (vq->vq_qsize - 1)];
-	vq->vq_last_avail++;
 	for (i = 0; i < VQ_MAX_DESCRIPTORS; next = vdir->next) {
 		if (next >= vq->vq_qsize) {
 			EPRINTLN(
@@ -435,6 +436,7 @@ loopy:
 
 done:
 	*reqp = req;
+	vq->vq_last_avail++;
 	return (i);
 }
 
@@ -608,9 +610,8 @@ vi_pci_read(struct pci_devinst *pi, int baridx, uint64_t offset, int size)
 	struct virtio_softc *vs = pi->pi_arg;
 	struct virtio_consts *vc;
 	struct config_reg *cr;
-	uint64_t virtio_config_size, max;
+	uint64_t virtio_config_size, max, newoff;
 	const char *name;
-	uint32_t newoff;
 	uint32_t value;
 	int error;
 
@@ -646,10 +647,12 @@ vi_pci_read(struct pci_devinst *pi, int baridx, uint64_t offset, int size)
 		 */
 		newoff = offset - virtio_config_size;
 		max = vc->vc_cfgsize ? vc->vc_cfgsize : 0x100000000;
-		if (newoff + size > max)
+		if (newoff > max || (uint64_t)size > max - newoff ||
+		    newoff > INT_MAX)
 			goto bad;
 		if (vc->vc_cfgread != NULL)
-			error = (*vc->vc_cfgread)(DEV_SOFTC(vs), newoff, size, &value);
+			error = (*vc->vc_cfgread)(DEV_SOFTC(vs), (int)newoff,
+			    size, &value);
 		else
 			error = 0;
 		if (!error)
@@ -728,9 +731,8 @@ vi_pci_write(struct pci_devinst *pi, int baridx, uint64_t offset, int size,
 	struct vqueue_info *vq;
 	struct virtio_consts *vc;
 	struct config_reg *cr;
-	uint64_t virtio_config_size, max;
+	uint64_t virtio_config_size, max, newoff;
 	const char *name;
-	uint32_t newoff;
 	int error;
 
 	if ((vs->vs_vc->vc_hv_caps & VIRTIO_F_VERSION_1) != 0) {
@@ -768,10 +770,12 @@ vi_pci_write(struct pci_devinst *pi, int baridx, uint64_t offset, int size,
 		 */
 		newoff = offset - virtio_config_size;
 		max = vc->vc_cfgsize ? vc->vc_cfgsize : 0x100000000;
-		if (newoff + size > max)
+		if (newoff > max || (uint64_t)size > max - newoff ||
+		    newoff > INT_MAX)
 			goto bad;
 		if (vc->vc_cfgwrite != NULL)
-			error = (*vc->vc_cfgwrite)(DEV_SOFTC(vs), newoff, size, value);
+			error = (*vc->vc_cfgwrite)(DEV_SOFTC(vs), (int)newoff,
+			    size, value);
 		else
 			error = 0;
 		if (!error)
@@ -842,7 +846,7 @@ bad:
 		if (value == 0)
 			vi_request_reset(vs);
 		else
-			vs->vs_status = value;
+			vs->vs_status |= value;
 		break;
 	case VIRTIO_MSI_CONFIG_VECTOR:
 		vs->vs_msix_cfg_idx = value;

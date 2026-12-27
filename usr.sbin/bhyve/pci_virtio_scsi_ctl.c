@@ -73,6 +73,7 @@ struct vtscsi_ctl_backend {
 
 static int vtscsi_ctl_init(struct pci_vtscsi_softc *,
     struct pci_vtscsi_backend *, nvlist_t *);
+static void vtscsi_ctl_fini(struct pci_vtscsi_softc *);
 static int vtscsi_ctl_open(struct pci_vtscsi_softc *, const char *, long);
 static void vtscsi_ctl_reset(struct pci_vtscsi_softc *);
 
@@ -112,6 +113,7 @@ vtscsi_ctl_init(struct pci_vtscsi_softc *sc, struct pci_vtscsi_backend *backend,
 	int count = 0;
 	int ret = 0;
 	struct vtscsi_ctl_backend *ctl_backend;
+	nvlist_t *targets;
 	const char *value;
 
 	ctl_backend = calloc(1, sizeof(struct vtscsi_ctl_backend));
@@ -122,7 +124,6 @@ vtscsi_ctl_init(struct pci_vtscsi_softc *sc, struct pci_vtscsi_backend *backend,
 	}
 
 	ctl_backend->vcb_backend = *backend;
-	sc->vss_backend = &ctl_backend->vcb_backend;
 
 	value = get_config_value_node(nvl, "iid");
 	if (value != NULL)
@@ -132,17 +133,35 @@ vtscsi_ctl_init(struct pci_vtscsi_softc *sc, struct pci_vtscsi_backend *backend,
 	 * Count configured targets. If no targets were configured, use
 	 * /dev/cam/ctl to remain compatible with previous versions.
 	 */
-	nvl = find_relative_config_node(nvl, "target");
-	assert(nvl != NULL);
+	targets = find_relative_config_node(nvl, "target");
+	if (targets == NULL)
+		targets = create_relative_config_node(nvl, "target");
+	if (targets == NULL) {
+		EPRINTLN("failed to create virtio-scsi target config node");
+		free(ctl_backend);
+		errno = EINVAL;
+		return (-1);
+	}
 
-	ret = walk_config_nodes("", nvl, &count, vtscsi_ctl_count_targets);
-	if (ret != 0)
+	ret = walk_config_nodes("", targets, &count, vtscsi_ctl_count_targets);
+	if (ret != 0) {
+		free(ctl_backend);
 		return (ret);
+	}
 
 	if (count == 0)
-		set_config_value_node(nvl, "0", "/dev/cam/ctl");
+		set_config_value_node(targets, "0", "/dev/cam/ctl");
+
+	sc->vss_backend = &ctl_backend->vcb_backend;
 
 	return (0);
+}
+
+static void
+vtscsi_ctl_fini(struct pci_vtscsi_softc *sc)
+{
+	free(sc->vss_backend);
+	sc->vss_backend = NULL;
 }
 
 static int
@@ -184,7 +203,8 @@ vtscsi_ctl_req_alloc(struct pci_vtscsi_softc *sc)
 static void
 vtscsi_ctl_req_clear(void *io)
 {
-	ctl_scsi_zero_io(io);
+	if (io != NULL)
+		ctl_scsi_zero_io(io);
 }
 
 static void
@@ -284,7 +304,7 @@ vtscsi_ctl_req_hdl(struct pci_vtscsi_softc *sc, int fd,
 	void *ext_data_ptr = NULL;
 	uint32_t ext_data_len = 0, ext_sg_entries = 0;
 	struct vtscsi_ctl_backend *ctl;
-	int err, nxferred;
+	int err, nxferred = 0;
 
 	ctl = (struct vtscsi_ctl_backend *)sc->vss_backend;
 
@@ -330,8 +350,9 @@ vtscsi_ctl_req_hdl(struct pci_vtscsi_softc *sc, int fd,
 	io->scsiio.ext_data_ptr = ext_data_ptr;
 	io->scsiio.ext_data_len = ext_data_len;
 	io->scsiio.ext_data_filled = 0;
-	io->scsiio.cdb_len = sc->vss_config.cdb_size;
-	memcpy(io->scsiio.cdb, req->vsr_cmd_rd->cdb, sc->vss_config.cdb_size);
+	io->scsiio.cdb_len = MIN(sc->vss_config.cdb_size,
+	    (uint32_t)sizeof(io->scsiio.cdb));
+	memcpy(io->scsiio.cdb, req->vsr_cmd_rd->cdb, io->scsiio.cdb_len);
 
 	if (pci_vtscsi_debug) {
 		struct sbuf *sb = sbuf_new_auto();
@@ -346,23 +367,26 @@ vtscsi_ctl_req_hdl(struct pci_vtscsi_softc *sc, int fd,
 		WPRINTF("CTL_IO: err=%d (%s)", errno, strerror(errno));
 		req->vsr_cmd_wr->response = VIRTIO_SCSI_S_FAILURE;
 	} else {
-		req->vsr_cmd_wr->sense_len =
-		    MIN(io->scsiio.sense_len, sc->vss_config.sense_size);
-		req->vsr_cmd_wr->residual = ext_data_len -
-		    io->scsiio.ext_data_filled;
+		req->vsr_cmd_wr->sense_len = MIN((uint32_t)io->scsiio.sense_len,
+		    MIN(sc->vss_config.sense_size,
+		    (uint32_t)sizeof(io->scsiio.sense_data)));
+		req->vsr_cmd_wr->residual =
+		    io->scsiio.ext_data_filled < ext_data_len ?
+		    ext_data_len - io->scsiio.ext_data_filled : 0;
 		req->vsr_cmd_wr->status = io->scsiio.scsi_status;
 		req->vsr_cmd_wr->response = VIRTIO_SCSI_S_OK;
 		memcpy(&req->vsr_cmd_wr->sense, &io->scsiio.sense_data,
 		    req->vsr_cmd_wr->sense_len);
+		nxferred = io->scsiio.ext_data_filled;
 	}
 
-	nxferred = io->scsiio.ext_data_filled;
 	return (nxferred);
 }
 
 static const struct pci_vtscsi_backend vtscsi_ctl_backend = {
 	.vsb_name = "ctl",
 	.vsb_init = vtscsi_ctl_init,
+	.vsb_fini = vtscsi_ctl_fini,
 	.vsb_open = vtscsi_ctl_open,
 	.vsb_reset = vtscsi_ctl_reset,
 
