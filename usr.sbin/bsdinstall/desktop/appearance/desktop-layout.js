@@ -19,9 +19,16 @@ for (const desktop of desktopsForActivity(currentActivity()))
     for (const widget of bar.widgets("org.kde.plasma.kickoff")) {
         widget.currentConfigGroup = ["General"];
         widget.writeConfig("icon", "adamantium");
-        widget.writeConfig("favorites", [files + ".desktop", "org.kde.konsole.desktop",
-            "freebsd-vmcenter.desktop", "systemsettings.desktop", "org.kde.plasma-systemmonitor.desktop",
-            "org.kde.discover.desktop", "freebsd-adamantium.desktop", "freebsd-updates.desktop"].join(","));
+        widget.writeConfig("menuLabel", "Start");
+        // Kickoff's Session preset keeps the Power menu beside the session actions.
+        widget.writeConfig("primaryActions", 1);
+        widget.writeConfig("systemFavorites", "lock-screen,logout,save-session,switch-user");
+        widget.writeConfig("systemApplications", "freebsd-host-settings.desktop,systemsettings.desktop," +
+            "org.kde.kinfocenter.desktop,freebsd-updates.desktop");
+        widget.writeConfig("favorites", [files + ".desktop", "freebsd-host-settings.desktop",
+            "systemsettings.desktop", "org.kde.konsole.desktop", "freebsd-vmcenter.desktop",
+            "org.kde.plasma-systemmonitor.desktop", "org.kde.discover.desktop",
+            "freebsd-updates.desktop"].join(","));
     }
     if (!compact && knownWidgetTypes.includes("org.adamantium.workspace"))
         bar.addWidget("org.adamantium.workspace");
@@ -65,8 +72,16 @@ for (const desktop of desktopsForActivity(currentActivity()))
         widget.writeConfig("launchers", launchers.map(name =>
             "applications:" + name + ".desktop").join(","));
     }
-    if (!compact && knownWidgetTypes.includes("org.kde.plasma.trash")) {
+    if (!compact && knownWidgetTypes.includes("org.kde.plasma.folder")) {
         dock.addWidget("org.kde.plasma.marginsseparator");
-        dock.addWidget("org.kde.plasma.trash");
+        const trash = dock.addWidget("org.kde.plasma.folder");
+        if (trash) {
+            // Open the Trash in the dock and keep KDE's file actions.
+            trash.currentConfigGroup = ["General"];
+            trash.writeConfig("url", "trash:/");
+            trash.writeConfig("useCustomIcon", true);
+            trash.writeConfig("icon", "user-trash");
+            trash.writeConfig("previews", false);
+        }
     }
 })();

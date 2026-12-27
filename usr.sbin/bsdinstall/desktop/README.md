@@ -316,12 +316,16 @@ Apps that draw their own title bars may use different controls.
 
 ### Workstation controls
 
-R16 creates a top menu bar and a floating app dock on a fresh desktop.
-The Adamantium mark opens applications. Click the active app name for the
-window overview. Applications that export their menus show them next to
-the name. Shorter or narrower displays use a compact layout. The dock
-uses Krusader on Plasma LTS and Dolphin on Plasma. Files can be dropped
-on the Trash icon. The remaining icons inherit Breeze Dark.
+Fresh desktops have a top menu bar and a floating app dock.
+Click the Adamantium **Start** button to browse or search applications,
+open Workstation Settings, lock the screen, or find restart and shutdown
+under **Power**. Click the active app name for the window overview.
+Applications that export their menus show them next to the name. Shorter
+or narrower displays use a compact layout. The dock
+uses Krusader on Plasma LTS and Dolphin on Plasma. Click the Trash icon
+to view deleted files from the dock. Drop files onto the icon to move
+them to Trash. To recover a file, right-click it and choose **Restore
+to Former Location**. The remaining icons inherit Breeze Dark.
 
 Click the switches next to the clock for **Control Center**. Focus silences
 notifications for one hour and can be turned off early. The sound slider
@@ -342,6 +346,7 @@ timer, Focus exceptions and job controls.
 
 | Shortcut | Action |
 | --- | --- |
+| Meta | Open Start |
 | Meta + Space | Search apps, files and windows or calculate with KRunner |
 | Alt + Tab | Switch windows |
 | Meta + W | Show the window overview |

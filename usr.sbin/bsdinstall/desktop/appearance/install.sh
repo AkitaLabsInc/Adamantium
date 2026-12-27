@@ -15,6 +15,7 @@ style="$share/plasma/desktoptheme/adamantium"
 icons="$share/icons/Adamantium"
 lock="$share/plasma/wallpapers/org.adamantium.eclipse"
 brand="$share/adamantium"
+updates="$share/plasma/shells/org.kde.plasma.desktop/contents/updates"
 install -d -m 0755 "$theme/contents/splash" "$theme/contents/previews" \
     "$share/icons/hicolor/scalable/apps" "$share/color-schemes" \
     "$login" "$brand/xdg" "$xdg/plasma-workspace/env" "$base/etc/sddm.conf.d"
@@ -79,6 +80,9 @@ done
 install -m 0644 "$src/lock.json" "$lock/metadata.json"
 install -m 0644 "$src/LockWallpaper.qml" "$lock/contents/ui/main.qml"
 install -m 0644 "$src/desktop-layout.js" "$theme/contents/layouts/org.kde.plasma.desktop-layout.js"
+install -d -m 0755 "$updates"
+install -m 0444 "$src/trash-panel.js" "$updates/adamantium-trash-panel.js"
+install -m 0444 "$src/start-menu.js" "$updates/adamantium-start-menu.js"
 install -m 0644 "$src/Signature.qml" "$login/"
 install -m 0644 "$src/Signature.qml" "$theme/contents/splash/"
 install -m 0644 "$src/Adamantium.colors" "$share/color-schemes/"
@@ -90,8 +94,6 @@ ln -sfn ../../../../../wallpapers/AdamantiumVeil/contents/images/1920x1080.jpg \
 install -m 0644 "$src/Main.qml" "$src/metadata.desktop" "$src/theme.conf" "$login/"
 ln -sfn ../../../wallpapers/AdamantiumEclipse/contents/images/1920x1080.jpg "$login/preview.jpg"
 
-updates="$share/plasma/shells/org.kde.plasma.desktop/contents/updates"
-install -d -m 0755 "$updates"
 install -m 0644 "$src/adamantium-launcher.js" "$updates/"
 
 # User configuration has priority. Do not rewrite files owned by packages,

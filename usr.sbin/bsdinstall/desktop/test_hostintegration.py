@@ -321,7 +321,7 @@ class DesktopAuthorization(unittest.TestCase):
         fixture = """
             var list = [], gridUnit = 18, languageId = 'en';
             var knownWidgetTypes = ['org.freebsd.vmbhyve', 'org.adamantium.controls',
-                'org.adamantium.workspace', 'org.kde.plasma.appmenu', 'org.kde.plasma.trash'];
+                'org.adamantium.workspace', 'org.kde.plasma.appmenu', 'org.kde.plasma.folder'];
             function currentActivity(){return 0;}
             function desktopsForActivity(){return [];}
             function screenGeometry(){return {width: width, height: 1080};}
@@ -332,6 +332,7 @@ class DesktopAuthorization(unittest.TestCase):
                 this.entries = {};
                 this.addWidget = function(name) {
                     this.entries[name] = {writeConfig(k, v){this[k] = v;}};
+                    return this.entries[name];
                 };
                 this.widgets = function(name){return [this.entries[name]];};
             }
@@ -353,11 +354,109 @@ class DesktopAuthorization(unittest.TestCase):
             self.assertIn("org.adamantium.controls", bar)
             self.assertIn("org.freebsd.vmbhyve", bar)
             self.assertEqual("org.kde.plasma.appmenu" in bar, width >= 1120)
+            start = engine.evaluate("list[0].entries['org.kde.plasma.kickoff']").toVariant()
+            self.assertEqual(start["menuLabel"], "Start")
+            self.assertEqual(start["icon"], "adamantium")
+            self.assertEqual(start["primaryActions"], 1)
+            self.assertIn("lock-screen", start["systemFavorites"])
+            self.assertIn("freebsd-host-settings.desktop", start["favorites"])
             launchers = engine.evaluate("list[1].entries['org.kde.plasma.icontasks'].launchers").toString()
             self.assertIn("org.adamantium.search.desktop", launchers)
             self.assertIn("org.kde.dolphin" if dolphin else "org.kde.krusader", launchers)
             self.assertEqual("org.kde.discover" in launchers, width >= 1120)
+            popup = engine.evaluate("list[1].entries['org.kde.plasma.folder']").toVariant()
+            if width >= 1120:
+                self.assertEqual(popup["url"], "trash:/")
+                self.assertEqual(popup["icon"], "user-trash")
+                self.assertTrue(popup["useCustomIcon"])
+                self.assertFalse(popup["previews"])
+            else:
+                self.assertIsNone(popup)
             del engine
+
+    def test_start_update_respects_existing_launcher_customizations(self):
+        try:
+            from PyQt6.QtQml import QJSEngine
+            from PyQt6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("Qt QML unavailable")
+        app = QApplication.instance() or QApplication([])
+        engine = QJSEngine()
+        fixture = """
+            var launchers = [
+                {icon: 'adamantium', favorites: 'personal.desktop'},
+                {icon: 'adamantium', menuLabel: 'Apps', systemFavorites: 'shutdown',
+                 systemApplications: 'custom-settings.desktop'},
+                {icon: 'adamantium', menuLabel: '', primaryActions: 2},
+                {icon: 'my-icon'}
+            ].map(config => ({
+                config,
+                readConfig: (k, fallback) => k in config ? config[k] : fallback,
+                writeConfig: (k, value) => { config[k] = value; }
+            }));
+            function panels() {
+                return [{widgets: plugin => plugin === 'org.kde.plasma.kickoff' ? launchers : []}];
+            }
+        """
+        self.assertFalse(engine.evaluate(fixture).isError())
+        script = (ROOT / "appearance/start-menu.js").read_text()
+        for _ in range(2):
+            result = engine.evaluate(script)
+            self.assertFalse(result.isError(), result.toString())
+        normal, custom, unlabeled, unrelated = engine.evaluate("launchers.map(w => w.config)").toVariant()
+        self.assertEqual(normal["menuLabel"], "Start")
+        self.assertEqual(normal["favorites"], "personal.desktop")
+        self.assertEqual(normal["primaryActions"], 1)
+        self.assertIn("logout", normal["systemFavorites"])
+        self.assertIn("freebsd-host-settings.desktop", normal["systemApplications"])
+        self.assertEqual(custom["menuLabel"], "Apps")
+        self.assertEqual(custom["systemFavorites"], "shutdown")
+        self.assertEqual(custom["systemApplications"], "custom-settings.desktop")
+        self.assertEqual(unlabeled["menuLabel"], "")
+        self.assertEqual(unlabeled["primaryActions"], 2)
+        self.assertEqual(unrelated, {"icon": "my-icon"})
+
+    def test_trash_update_keeps_the_existing_dock(self):
+        try:
+            from PyQt6.QtQml import QJSEngine
+            from PyQt6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("Qt QML unavailable")
+        app = QApplication.instance() or QApplication([])
+        engine = QJSEngine()
+        fixture = """
+            var knownWidgetTypes = ['org.kde.plasma.folder'];
+            function panel(location) {
+                const result = {location};
+                result.children = ['org.kde.plasma.icontasks', 'org.kde.plasma.trash']
+                    .map((type, index) => ({
+                        type, index,
+                        remove() { result.children = result.children.filter(w => w !== this); }
+                    }));
+                result.widgets = type => result.children.filter(w => w.type === type);
+                result.addWidget = type => {
+                    const widget = {type, writeConfig(k, v) { this[k] = v; }};
+                    result.children.push(widget);
+                    return widget;
+                };
+                return result;
+            }
+            var dock = panel('bottom'), other = panel('top');
+            function panels() { return [dock, other]; }
+        """
+        self.assertFalse(engine.evaluate(fixture).isError())
+        script = (ROOT / "appearance/trash-panel.js").read_text()
+        for _ in range(2):
+            result = engine.evaluate(script)
+            self.assertFalse(result.isError(), result.toString())
+        widgets = engine.evaluate("dock.children").toVariant()
+        self.assertEqual([widget["type"] for widget in widgets],
+                         ["org.kde.plasma.icontasks", "org.kde.plasma.folder"])
+        self.assertEqual(widgets[1]["index"], 1)
+        self.assertEqual(widgets[1]["url"], "trash:/")
+        self.assertTrue(widgets[1]["useCustomIcon"])
+        self.assertEqual(engine.evaluate("other.children[1].type").toString(),
+                         "org.kde.plasma.trash")
 
     def test_plasma_panel_seed(self):
         try:

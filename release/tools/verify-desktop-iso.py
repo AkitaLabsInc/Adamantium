@@ -61,8 +61,9 @@ DESKTOP_FILES = ("setup.sh", "desktop-packages", "plasma-select.sh", "plasma-log
                      "org.kde.dolphin.svg", "org.kde.kglobalaccel.service", "panel.svg",
                      "plasmadiscover.svg", "plasmanotifyrc", "plasmarc", "popup.svg",
                      "preferences-system.svg",
-                     "search.desktop", "stop-search.sh", "style.conf",
-                     "system-software-update.svg", "theme.conf", "utilities-system-monitor.svg",
+                     "search.desktop", "start-menu.js", "stop-search.sh", "style.conf",
+                     "system-software-update.svg", "theme.conf", "trash-panel.js",
+                     "utilities-system-monitor.svg",
                      "utilities-terminal.svg", "wifi.svg", "window.json", "workspace.json")),
                  *(f"appearance/Adamantium{scene}-{size}.jpg"
                    for scene in ("Veil", "Tide", "Eclipse")

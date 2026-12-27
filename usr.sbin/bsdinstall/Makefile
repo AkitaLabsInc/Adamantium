@@ -142,10 +142,12 @@ APPEARANCE=	desktop/appearance/Adamantium.colors \
 		desktop/appearance/popup.svg \
 		desktop/appearance/preferences-system.svg \
 		desktop/appearance/search.desktop \
+		desktop/appearance/start-menu.js \
 		desktop/appearance/stop-search.sh \
 		desktop/appearance/style.conf \
 		desktop/appearance/system-software-update.svg \
 		desktop/appearance/theme.conf \
+		desktop/appearance/trash-panel.js \
 		desktop/appearance/utilities-system-monitor.svg \
 		desktop/appearance/utilities-terminal.svg \
 		desktop/appearance/wifi.svg \

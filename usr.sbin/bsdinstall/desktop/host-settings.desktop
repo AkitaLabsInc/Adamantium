@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=Adamantium Workstation Settings
+Name=Workstation Settings
 Comment=Adamantium hardware, virtual machines, recovery and power management
 Exec=/usr/local/bin/desktop-settings
-Icon=adamantium
+Icon=applications-system
 Categories=Settings;HardwareSettings;
 Keywords=Adamantium;Wi-Fi;Bluetooth;Audio;Power;Hibernate;Virtual Machines;
 Terminal=false

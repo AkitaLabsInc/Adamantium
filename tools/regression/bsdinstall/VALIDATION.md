@@ -237,8 +237,14 @@ The image qualification known-issues list is empty.
 * A separate non-nested 1080p overlay passed Plasma login, portals,
   audio, sudo authorization, VM D-Bus checks, KRunner Meta+Space search
   for `konsole` and clean logout through `org.kde.Shutdown`, returning
-  to SDDM and completing a clean poweroff. This is the only R20 session
-  that reached logout; display-pair runs did not start.
+  to SDDM and completing a clean poweroff. A follow-up passed the same
+  checks on separate 1920 × 1080 and 3840 × 2160 overlays, one login
+  and logout at each resolution.
+* The R20 ISO showed the centered graphical countdown in QEMU with UEFI
+  video and the serial port disabled. Dual video and serial selects the
+  80 × 25 text menu, which appears in the upper left on a larger display.
+  The local GTK launcher uses video only. The boot, 1080p desktop and
+  4K search captures are in `.desktop-release/r20-desktop-test`.
 * R20's new AppImage/Flatpak, LinuxBox diagnostics, ZFS manager, Wi-Fi
   profile, LE Audio helper, notification appearance, console batching
   and bhyve/virtio/kernel changes are covered by the automated suites;
@@ -295,25 +301,24 @@ is safest, or as root with no KVM users run
 `modprobe -r kvm_intel && modprobe kvm_intel nested=1`. Rerun the exact
 R19 live probe first; it should launch the nested guest without the
 outer KVM internal error. Then rerun R20 fresh and 4K validation with
-display-pair, isolated input, display-latency and full 4K logout
-checks. The host failure is documented in
+display-pair, isolated input, display latency and 4K logout after nested
+guest use. The host failure is documented in
 `.desktop-release/r20-validation/nested-vmx.txt` with the probe and
 isolation logs.
 
 ### Remaining limitations
 
-R20 qualification covers the image and automated/non-nested desktop
-checks. The R19 open items were not all re-run on R20: intermittent 4K
-logout and the WITNESS lock-order warning involving the process tree,
-ZFS and devfs, dock pinning under heavy disk load, Linux `prctl`
-warnings, physical NVIDIA unload/passthrough and GPU reset, USB and VR
-latency, Wi-Fi roaming, Bluetooth, LE Audio, speakers and microphones,
-the Debian nested boot matrix, Clean Copy cloud download/SSH, native
-Flatpak gating/portal qualification and third-party AppImage/Flatpak
-graphics, audio and Wayland behavior. The R20 non-nested logout passed,
-but full 4K logout and the nested Debian matrix remain open. R20 has no
-display-latency measurements; the R19 latency tables above are
-historical and do not qualify R20.
+R20 qualification covers the image and desktop checks in QEMU. The
+successful 4K logout covered one desktop session. Repeat it under guest
+load and check the earlier WITNESS warning involving the process tree,
+ZFS and devfs. Other open items include dock pinning under heavy disk
+load, Linux `prctl` warnings, physical NVIDIA unload, passthrough and
+GPU reset, USB and VR latency, Wi-Fi roaming, Bluetooth, LE Audio,
+speakers and microphones, the nested Debian boot matrix, Clean Copy
+cloud download and SSH, native Flatpak gating and portal qualification,
+and third-party AppImage and Flatpak graphics, audio and Wayland
+behavior. The latency tables describe R19. R20 needs its own paired
+display measurements after nested VMX works on the test host.
 
 ## R19 private Workstation preview
 

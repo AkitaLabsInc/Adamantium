@@ -112,6 +112,10 @@ class DesktopAppearance(unittest.TestCase):
     def test_workstation_controls_and_window_decoration(self):
         self.install()
         share = self.local / "share"
+        update = share / "plasma/shells/org.kde.plasma.desktop/contents/updates/adamantium-trash-panel.js"
+        self.assertEqual(update.read_bytes(), (self.desktop / "appearance/trash-panel.js").read_bytes())
+        start = update.with_name("adamantium-start-menu.js")
+        self.assertEqual(start.read_bytes(), (self.desktop / "appearance/start-menu.js").read_bytes())
         for name in ("controls", "workspace", "window"):
             folder = "kwin/decorations" if name == "window" else "plasma/plasmoids"
             plugin = share / folder / ("org.adamantium." + name)
