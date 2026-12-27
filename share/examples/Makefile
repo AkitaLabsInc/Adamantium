@@ -51,7 +51,7 @@ PACKAGE_bhyve/vmrun.sh=	bhyve
 .if ${MACHINE_CPUARCH} == "amd64"
 SE_BHYVE+=	vmprofile.sh gaming.profile gaming.conf README.profile \
 		development.profile development.conf radio.conf radio.profile \
-		radio-gateway-setup.sh cachyos-guest-setup.sh acceptance.json
+		radio-gateway-setup.sh cachyos-guest-setup.sh cachyos-game.sh acceptance.json
 .endif
 .endif
 .endif

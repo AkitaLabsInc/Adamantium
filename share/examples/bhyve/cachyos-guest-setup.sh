@@ -8,6 +8,13 @@ set -eu
 [ "$(id -u)" -eq 0 ] || { echo 'Run as root in the guest.' >&2; exit 1; }
 pacman -Syu --needed cachyos-gaming-meta cachyos-gaming-applications \
     vulkan-tools pciutils usbutils fio iperf3 qemu-guest-agent
+examples=$(CDPATH= cd "$(dirname "$0")" && pwd)
+if [ -r "$examples/cachyos-game.sh" ]; then
+    install -D -m 0755 "$examples/cachyos-game.sh" /usr/local/bin/adamantium-game
+    printf 'Run adamantium-game check as the guest desktop user.\n'
+else
+    printf 'Copy cachyos-game.sh beside this script for the optional Adamantium game launcher.\n'
+fi
 if [ -e /dev/virtio-ports/org.qemu.guest_agent.0 ]; then
 	systemctl start qemu-guest-agent.service
 else
@@ -27,4 +34,4 @@ if command -v nvidia-smi >/dev/null 2>&1; then
 fi
 printf '\nCPU topology\n'
 lscpu
-printf '\nRun vulkaninfo --summary and MangoHud inside the guest desktop session.\n'
+printf '\nUse vulkaninfo --summary and MangoHud inside the guest desktop session.\n'

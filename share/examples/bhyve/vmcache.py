@@ -5,6 +5,7 @@
 import argparse
 import fcntl
 import os
+from pathlib import Path
 import re
 import stat
 import struct
@@ -21,6 +22,9 @@ ENTRY = struct.Struct("<QQ")
 PROFILE_SIZE = HEADER.size + COUNT * ENTRY.size
 ARC = "kstat.zfs.misc.arcstats."
 VM = "vm.stats.vm."
+PROFILE_GUESTS = Path("/var/run/bhyve-profile/guests")
+MANAGER_PROFILE = Path("/var/run/vm-bhyve/profile.active")
+MANAGER = "/usr/local/sbin/vm"
 
 
 def size(value, *, guest=False):
@@ -115,7 +119,56 @@ def disk_geometry(path, fd):
     return media_size, sector
 
 
-def warm_disk(path, profile_path, budget, needed, rate):
+def latency_sensitive_vm():
+    for marker in PROFILE_GUESTS.glob("*/active/latency-sensitive"):
+        guest = marker.parent.parent
+        try:
+            fd = os.open(guest / "lock", os.O_RDONLY | os.O_NOFOLLOW |
+                         os.O_NONBLOCK | os.O_CLOEXEC)
+        except FileNotFoundError:
+            continue
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                continue
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                # The runner or bhyve still owns the profile lock.
+                if marker.is_file():
+                    return guest.name
+        finally:
+            os.close(fd)
+    return None
+
+
+def gaming_workspace_marker():
+    try:
+        with MANAGER_PROFILE.open("rb") as marker:
+            if marker.read(8) == b"gaming\n":
+                info = os.fstat(marker.fileno())
+                return info.st_ino, info.st_mtime_ns
+    except OSError:
+        pass
+    return None
+
+
+def gaming_workspace():
+    if gaming_workspace_marker() is None:
+        return None
+    try:
+        # The file names the last applied workspace. Ask the manager
+        # whether its guests and devices are still active.
+        status = subprocess.run([MANAGER, "profile", "status", "-T"], check=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                timeout=2, text=True)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if "gaming\tActive" in status.stdout.splitlines():
+        return "the Gaming workspace"
+    return None
+
+
+def warm_disk(path, profile_path, budget, needed, rate, *, initial_workspace):
     path = os.path.abspath(path)
     disk_fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
     try:
@@ -136,6 +189,16 @@ def warm_disk(path, profile_path, budget, needed, rate):
             for offset in offsets:
                 try:
                     if warmed >= next_check:
+                        guest = latency_sensitive_vm()
+                        # The manager publishes its marker atomically. Yield
+                        # to a new activation without running its status
+                        # command under the memory admission lock.
+                        if guest is None:
+                            workspace = gaming_workspace_marker()
+                            if workspace is not None and workspace != initial_workspace:
+                                guest = "the Gaming workspace"
+                        if guest is not None:
+                            return warmed, guest
                         available, _ = memory_status()
                         ceiling = min(budget, warmed + max(0, available - needed))
                         next_check = warmed + 64 * CHUNK
@@ -153,7 +216,7 @@ def warm_disk(path, profile_path, budget, needed, rate):
                 delay = warmed / rate - (time.monotonic() - start)
                 if delay > 0:
                     time.sleep(delay)
-            return warmed
+            return warmed, None
         finally:
             os.close(hint_fd)
     finally:
@@ -199,6 +262,11 @@ def warm(args):
             else:
                 raise ValueError("invalid virtio-gpu renderer")
     needed = guest_memory + reserve + display_memory
+    initial_workspace = gaming_workspace_marker()
+    interactive = latency_sensitive_vm() or gaming_workspace()
+    if interactive is not None:
+        print(f"Cache warming deferred while {interactive} is running.")
+        return
     # Coordinate with bhyve's existing memory admission check.
     lock = os.open("/var/run/bhyve-memory.lock", os.O_RDWR | os.O_CREAT |
                    os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
@@ -219,12 +287,16 @@ def warm(args):
             if not path:
                 continue
             try:
-                count = warm_disk(path, profile_path, remaining, needed, args.rate)
+                count, interactive = warm_disk(path, profile_path, remaining, needed, args.rate,
+                                               initial_workspace=initial_workspace)
             except (OSError, ValueError, subprocess.CalledProcessError) as error:
                 print(f"vmcache: {path}: {error}", file=sys.stderr)
                 continue
             warmed += count
             remaining -= count
+            if interactive is not None:
+                print(f"Remaining cache warming deferred while {interactive} is running.")
+                break
         print(f"Pre-read {warmed // CHUNK} MiB of profiled ZFS guest storage.")
     finally:
         os.close(lock)
@@ -247,6 +319,12 @@ def main():
             print(f"ARC maximum: {arc['c_max'] // CHUNK} MiB")
             print(f"Free and reclaimable host memory: {available // CHUNK} MiB")
             print(f"ARC hits: {arc['hits']}  misses: {arc['misses']}")
+            # The guest lock tree is private to root. ARC statistics are
+            # useful to desktop users without access to those profiles.
+            if os.geteuid() == 0:
+                interactive = latency_sensitive_vm() or gaming_workspace()
+                if interactive is not None:
+                    print(f"Cache warming deferred while {interactive} is running.")
         else:
             if args.rate <= 0:
                 parser.error("rate must be positive")

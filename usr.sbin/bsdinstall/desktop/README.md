@@ -1712,10 +1712,12 @@ desktopctl vm-cache
 desktopctl devices
 ```
 
-Use the provided `cachyos-guest-setup.sh` inside the installed CachyOS guest
-to install its current gaming packages, including the distro's Proton
-flavors. Obtain the NVIDIA driver matching the guest kernel through
-CachyOS. See the [CachyOS gaming guide](https://wiki.cachyos.org/configuration/gaming/).
+Copy `cachyos-guest-setup.sh` and `cachyos-game.sh` from the bhyve examples
+into the installed CachyOS guest. The setup script installs the CachyOS
+gaming packages and `adamantium-game` for per-game scaling, Proton runners
+and frame-time capture. Obtain the NVIDIA driver matching the guest kernel
+through CachyOS. See the [guest setup and benchmarks](../../../share/examples/bhyve/README.profile)
+and the [CachyOS gaming guide](https://wiki.cachyos.org/configuration/gaming/).
 
 The netmap and VALE backends publish deferred VirtIO transmissions at the
 end of bounded batches, reclaim slots before dropping a packet and reserve

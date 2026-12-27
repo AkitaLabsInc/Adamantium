@@ -1043,6 +1043,14 @@ These items track the shared platform work.
   on both boots. Both Linux 32-bit Vulkan runs passed. The separate Steam
   query returned 254 because the client requires an online update.
   Retain the guest version report when testing an update.
+- [x] Add per-game Proton prefixes, opt-in CachyOS performance settings,
+  Gamescope scaling and logging compatible with `vmbench`. Native CachyOS
+  imported 240 Gamescope and 229 MangoHud Vulkan frame samples and ran a
+  Windows command with Proton-CachyOS through UMU. Adamantium loaded the
+  updated NTSync service and passed unprivileged Linux wait tests for both
+  process ABIs, including zero-timeout event polling.
+- [x] Defer optional disk warming during a latency-sensitive VM profile.
+  Check the FreeBSD profile lock and the active vm-bhyve Gaming workspace.
 - [ ] Measure Satmux for TCP downloads and development on an actual
   high-delay link. Keep latency-sensitive guest game traffic on the direct path.
 

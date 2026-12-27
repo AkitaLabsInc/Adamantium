@@ -61,7 +61,7 @@ valid_bdf()
 read_profile()
 {
 	vm_name= config= devices= resets= snapshots= jails= prepare= restore= host_cores=
-	cache_warm= irq_cpus= wc_bars=
+	cache_warm= irq_cpus= wc_bars= latency_sensitive=no
 	console=off agent=off shared_view=off shared_source=auto stream_host= stream_app=Desktop
 	while IFS= read -r line || [ -n "$line" ]; do
 		value=${line#*=}
@@ -101,6 +101,12 @@ read_profile()
 			printf '%s\n' "$value" | grep -Eq '^[0-9]+[KMGTPE]?$' ||
 			    die "invalid cache_warm size: $value"
 			cache_warm=$value
+			;;
+		latency_sensitive=*)
+			case "$value" in
+			yes|no) latency_sensitive=$value ;;
+			*) die "invalid latency_sensitive mode: $value" ;;
+			esac
 			;;
 		irq_cpu=*)
 			set -- $value
@@ -2111,6 +2117,9 @@ if [ -n "$cache_warm" ]; then
 	fi
 fi
 stop_if_requested
+if [ "$latency_sensitive" = yes ]; then
+	touch "$active/latency-sensitive" || die "cannot mark latency-sensitive VM"
+fi
 if [ -n "$restore" ]; then
 	touch "$active/needs-restore" || die "cannot record restore hook"
 fi

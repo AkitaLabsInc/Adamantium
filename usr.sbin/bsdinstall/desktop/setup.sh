@@ -562,6 +562,9 @@ if [ ! -e "$target/etc/bluetooth/bthidd.conf" ] && [ ! -L "$target/etc/bluetooth
 fi
 in_target /usr/sbin/sysrc dbus_enable=YES linux_enable=YES \
     hcsecd_enable=YES sdpd_enable=YES bthidd_enable=YES desktop_sleep_enable=YES
+if [ "$arch" = amd64 ] && [ -r "$target/boot/kernel/linux_ntsync.ko" ]; then
+	in_target /usr/sbin/sysrc 'kld_list+=linux_ntsync'
+fi
 install -d -m 0755 "$target/boot/loader.conf.d"
 if [ ! -e "$target/boot/loader.conf.d/desktop-power.conf" ]; then
 	printf 'hw.acpi.suspend_require_ack="1"\n' > "$target/boot/loader.conf.d/desktop-power.conf"

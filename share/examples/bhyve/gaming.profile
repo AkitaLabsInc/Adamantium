@@ -13,6 +13,8 @@ agent=managed
 host_cores=2
 # Warm the last guest read working set when the host has spare memory.
 cache_warm=2G
+# Defer cache warming for other profiles while this VM is active.
+latency_sensitive=yes
 
 # Detach HDMI/DisplayPort audio before the GPU, and restore the GPU first.
 device=pci0:2:0:1 hdac

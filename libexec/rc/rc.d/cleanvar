@@ -32,6 +32,12 @@ cleanvar_start()
 	if [ -d /var/run -a ! -f /var/run/clean_var ]; then
 		# Skip over logging sockets
 		find -x /var/run \( -type f -or -type s ! -name log -and ! -name logpriv \) -delete
+		# An interrupted login can leave an empty root-owned directory
+		# before pam_xdg assigns it to the user. Let PAM recreate it.
+		if [ -d /var/run/xdg ] && [ ! -L /var/run/xdg ]; then
+			find -x /var/run/xdg -mindepth 1 -maxdepth 1 -type d \
+			    -uid 0 -perm 0700 -empty -delete
+		fi
 		>/var/run/clean_var
 	fi
 	if [ -d /var/spool/lock -a ! -f /var/spool/lock/clean_var ]; then

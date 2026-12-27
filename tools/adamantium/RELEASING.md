@@ -219,3 +219,25 @@ before advancing the base. The reviewed stable/15 and releng/15.2 tips were
 The optional [private driver](../tools/nvidia-witness/README.md) is a
 separate local package. Omit `DESKTOP_PRIVATE_NVIDIA` from distribution
 builds. The original R17 NVIDIA package still fails driver qualification.
+
+## 2026-12-27 upstream review
+
+FreeBSD main advanced 198 commits across 246 paths from the pinned base.
+The reviewed `stable/15` tip was `7084d8fba345`. Carry the focused fixes
+below on the current base and package ABI. [FreeBSD main comparison](https://github.com/freebsd/freebsd-src/compare/271753df62c4632caf96a7ab4dcf9467abb151ac...eb60fc95d20f80bf3c764c55a54be985f3e2d551)
+
+| Area | Change | FreeBSD commits |
+| --- | --- | --- |
+| Linux applications | NTSync wait completion, timeout and ABI fixes | [de08be7a5236](https://github.com/freebsd/freebsd-src/commit/de08be7a5236), [883cc6b72461](https://github.com/freebsd/freebsd-src/commit/883cc6b72461), [ad59cbf4779e](https://github.com/freebsd/freebsd-src/commit/ad59cbf4779e), [a15ad78c1513](https://github.com/freebsd/freebsd-src/commit/a15ad78c1513), [e60ff86f365e](https://github.com/freebsd/freebsd-src/commit/e60ff86f365e), [cb245bbdd613](https://github.com/freebsd/freebsd-src/commit/cb245bbdd613) |
+| Bhyve shares | FIFO and Unix socket creation and the minor device number in 9P | [8851fab72c2f](https://github.com/freebsd/freebsd-src/commit/8851fab72c2f), [625e9a9994e7](https://github.com/freebsd/freebsd-src/commit/625e9a9994e7) |
+
+On disposable R20 overlays, the startup service loaded the rebuilt NTSync
+module and both Linux ABIs passed unprivileged wait tests. The rebuilt
+lib9p passed FIFO and Unix socket creation under Capsicum. Debian repeated
+both operations and exchanged a regular file over VirtIO 9P after applying
+the [nested KVM compatibility settings](../regression/bsdinstall/VALIDATION.md#repeating-the-debian-13-startup-test).
+
+The narrow-terminal snapshot guard was already present. Review the wider
+Linux `munmap` changes with the generated per-architecture syscall tables
+in a base update. [Snapshot guard](https://github.com/freebsd/freebsd-src/commit/9544e737e487)
+[Linux `munmap` change](https://github.com/freebsd/freebsd-src/commit/8c41e8a5e280)

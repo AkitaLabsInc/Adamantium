@@ -1,0 +1,175 @@
+# SPDX-License-Identifier: BSD-2-Clause
+"""Check guest launcher argument handling and the host cache-warming guard."""
+
+from argparse import Namespace
+import fcntl
+import importlib.util
+import io
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+EXAMPLES = Path(__file__).resolve().parents[3] / "share/examples/bhyve"
+spec = importlib.util.spec_from_file_location("vmcache", EXAMPLES / "vmcache.py")
+vmcache = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(vmcache)
+
+
+@unittest.skipIf(os.geteuid() == 0, "game commands require an ordinary user")
+class GuestGameTest(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.env = dict(os.environ, HOME=str(self.root), PATH=f"{self.root}:{os.defpath}",
+                        XDG_STATE_HOME=str(self.root / "state"))
+        for key in ("PROTONPATH", "WINEPREFIX", "XDG_DATA_HOME"):
+            self.env.pop(key, None)
+
+    def tool(self, name, text):
+        path = self.root / name
+        path.write_text("#!/bin/sh\n" + text + "\n")
+        path.chmod(0o755)
+
+    def launch(self, *options):
+        return subprocess.run(["/bin/sh", EXAMPLES / "cachyos-game.sh", *options],
+                              env=self.env, capture_output=True, text=True)
+
+    def test_gamescope_logging_preserves_game_arguments(self):
+        self.tool("game-performance", 'echo performance; exec "$@"')
+        self.tool("mangoapp", "exit 1")  # Gamescope starts this itself.
+        self.tool("gamescope", """\
+            while [ "$1" != -- ]; do printf '%s\n' "$1"; shift; done
+            shift
+            cat "$MANGOHUD_CONFIGFILE"
+            exec "$@"
+        """)
+        result = self.launch("--performance", "--render-height", "1080", "--output-height",
+                             "2160", "--fps", "120", "--benchmark", "60", "--",
+                             "/bin/printf", "%s\n", "two words")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(result.stdout.startswith("performance\n--mangoapp\n-r\n120\n"
+                                                 "-h\n1080\n-H\n2160\n"))
+        self.assertIn("log_interval=0\nlog_duration=60\n", result.stdout)
+        self.assertTrue(result.stdout.endswith("two words\n"))
+        self.assertEqual(len(list((self.root / "state").rglob("MangoHud.conf"))), 1)
+
+    def test_umu_prefers_selected_runner_and_uses_a_private_prefix(self):
+        runner = self.root / "custom Proton"
+        runner.mkdir()
+        (runner / "proton").touch(mode=0o755)
+        self.tool("umu-run", """\
+            printf '%s\n' "$GAMEID" "$WINEPREFIX" "$PROTONPATH"
+            printf '<%s>\n' "$@"
+        """)
+        result = self.launch("--umu", "umu-42", "--proton", str(runner), "--", "Demo Game.exe")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        prefix = self.root / ".local/share/adamantium/games/umu-42/prefix"
+        self.assertEqual(result.stdout.splitlines(),
+                         ["umu-42", str(prefix), str(runner), "<Demo Game.exe>"])
+        self.assertEqual(prefix.stat().st_mode & 0o777, 0o700)
+        self.assertNotEqual(self.launch("--umu", "../escape", "--", "game.exe").returncode, 0)
+
+    def test_direct_launch_keeps_existing_runner_and_validates_options(self):
+        result = self.launch("--", "/bin/printf", "%s", "game started")
+        self.assertEqual((result.returncode, result.stdout), (0, "game started"))
+        self.assertNotEqual(self.launch("--fps", "0", "--", "/bin/true").returncode, 0)
+        self.assertNotEqual(self.launch("--proton", str(self.root), "--", "/bin/true").returncode, 0)
+
+    def test_unlisted_titles_get_distinct_prefixes(self):
+        runner = self.root / "proton"
+        runner.mkdir()
+        (runner / "proton").touch(mode=0o755)
+        self.tool("umu-run", 'printf "%s\n" "$WINEPREFIX"')
+        options = ("--umu", "umu-0", "--proton", str(runner), "--")
+        first = self.launch(*options, str(self.root / "Game A.exe"))
+        second = self.launch(*options, str(self.root / "Game B.exe"))
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertNotEqual(first.stdout, second.stdout)
+        self.assertEqual(self.launch(*options, str(self.root / "Game A.exe")).stdout, first.stdout)
+        self.env["WINEPREFIX"] = str(self.root / "existing-prefix")
+        self.assertEqual(self.launch(*options, str(self.root / "Game B.exe")).stdout,
+                         self.env["WINEPREFIX"] + "\n")
+
+
+class CacheGuardTest(unittest.TestCase):
+    def test_status_keeps_private_profile_checks_for_root(self):
+        arc = {"size": 2 << 20, "c_max": 8 << 20, "hits": 7, "misses": 3}
+        for uid in (1001, 0):
+            with (self.subTest(uid=uid), patch.object(vmcache.sys, "argv", ["vmcache", "status"]),
+                  patch.object(vmcache.os, "geteuid", return_value=uid),
+                  patch.object(vmcache, "memory_status", return_value=(4 << 20, arc)),
+                  patch.object(vmcache, "latency_sensitive_vm", return_value="game") as profiles,
+                  patch.object(vmcache, "gaming_workspace") as workspace,
+                  patch.object(vmcache.sys, "stdout", new_callable=io.StringIO) as output):
+                self.assertEqual(vmcache.main(), 0)
+                self.assertIn("ARC hits: 7  misses: 3", output.getvalue())
+                self.assertEqual(profiles.called, uid == 0)
+                self.assertEqual("deferred while game" in output.getvalue(), uid == 0)
+                workspace.assert_not_called()
+
+    def test_manager_confirms_active_workspace(self):
+        with tempfile.TemporaryDirectory() as directory:
+            marker = Path(directory) / "profile.active"
+            with (patch.object(vmcache, "MANAGER_PROFILE", marker),
+                  patch.object(vmcache.subprocess, "run") as status):
+                self.assertIsNone(vmcache.gaming_workspace())
+                status.assert_not_called()
+                marker.write_text("gaming\n")
+                status.return_value.stdout = "PROFILE\tSTATE\ngaming\tDegraded\n"
+                self.assertIsNone(vmcache.gaming_workspace())
+                status.return_value.stdout = "PROFILE\tSTATE\ngaming\tActive\n"
+                self.assertEqual(vmcache.gaming_workspace(), "the Gaming workspace")
+                self.assertEqual(status.call_args.args[0],
+                                 [vmcache.MANAGER, "profile", "status", "-T"])
+
+    def test_only_locked_profiles_defer_warming(self):
+        with tempfile.TemporaryDirectory() as directory:
+            profiles = Path(directory)
+            guest = profiles / "game"
+            active = guest / "active"
+            active.mkdir(parents=True)
+            marker = active / "latency-sensitive"
+            config = profiles / "other-vm.conf"
+            config.write_text("memory.size=2G\n")
+            args = Namespace(config=config)
+            with patch.object(vmcache, "PROFILE_GUESTS", profiles), (guest / "lock").open("wb") as lock:
+                marker.touch()
+                self.assertIsNone(vmcache.latency_sensitive_vm())
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                self.assertEqual(vmcache.latency_sensitive_vm(), "game")
+                with patch.object(vmcache, "memory_status") as stats:
+                    vmcache.warm(args)
+                    stats.assert_not_called()
+                marker.unlink()
+                self.assertIsNone(vmcache.latency_sensitive_vm())
+                marker.touch()
+                fcntl.flock(lock, fcntl.LOCK_UN)
+                self.assertIsNone(vmcache.latency_sensitive_vm())
+
+    def test_warm_in_progress_yields_at_next_check(self):
+        with tempfile.TemporaryDirectory() as directory:
+            disk = Path(directory) / "disk"
+            hints = Path(directory) / "hints"
+            budget = 128 * vmcache.CHUNK
+            with disk.open("wb") as backing:
+                backing.truncate(budget)
+            hints.touch()
+            for guest, workspace, expected in (("game", None, "game"),
+                                                (None, (1, 1), "the Gaming workspace")):
+                with (self.subTest(profile=expected),
+                      patch.object(vmcache, "disk_geometry", return_value=(budget, 512)),
+                      patch.object(vmcache, "read_profile", return_value=range(0, budget, vmcache.CHUNK)),
+                      patch.object(vmcache, "latency_sensitive_vm", side_effect=[None, guest]),
+                      patch.object(vmcache, "gaming_workspace_marker", side_effect=[None, workspace]),
+                      patch.object(vmcache, "memory_status", return_value=(budget, {})),
+                      patch.object(vmcache.os, "pread", return_value=bytes(vmcache.CHUNK)) as read):
+                    warmed, active = vmcache.warm_disk(disk, hints, budget, 0, 1 << 40,
+                                                       initial_workspace=None)
+                    self.assertEqual((warmed, active), (64 * vmcache.CHUNK, expected))
+                    self.assertEqual(read.call_count, 64)

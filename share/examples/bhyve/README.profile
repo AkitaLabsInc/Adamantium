@@ -547,6 +547,13 @@ Use vmcache status to inspect ARC size, hits, misses and estimated reclaimable
 memory. A missing or invalid profile is skipped. ZFS remains responsible for
 actual data caching, write durability and eviction.
 
+Set latency_sensitive=yes to defer optional warming for other VMs while
+this profile starts or runs. The gaming example enables it after its own
+warm-up. A warmer already reading stops at its next 64 MiB check. A profile
+that exits or loses its lock no longer defers warming.
+The vm-bhyve Gaming workspace also defers warming while the manager reports
+it active. A running warmer yields when the manager activates the workspace.
+
 Wireless communications VM
 --------------------------
 
@@ -593,12 +600,41 @@ https://networkmanager.dev/docs/api/latest/settings-ipv4.html.
 CachyOS and performance validation
 ---------------------------------
 
-Install the correct NVIDIA driver for the kernel selected in CachyOS, and
-run cachyos-guest-setup.sh inside the guest. It installs the distribution's
-gaming meta packages using pacman, including Steam and Proton-CachyOS, along
-with Vulkan, I/O and network measurement tools, the QEMU guest agent and
-Sunshine when available in the configured repositories. Keep the guest on a complete
-distribution upgrade cadence. Use direct GPU output or the accelerated GPU stream for gaming.
+Install the NVIDIA driver matching the CachyOS guest kernel. Copy
+cachyos-guest-setup.sh and cachyos-game.sh into the same guest directory.
+Run sudo sh cachyos-guest-setup.sh there to install Adamantium's guest
+launcher, the CachyOS gaming packages, Vulkan and measurement tools, the
+guest agent and Sunshine when available. Keep the guest on a complete
+distribution upgrade cadence. Use direct GPU output or the accelerated
+GPU stream for gaming.
+
+Run adamantium-game check as the guest desktop user to see the available
+tools, NTSync device access, package versions and active Vulkan driver.
+To render at 1080p and present at 4K with a 120 Hz target, put this command
+in a Steam game's launch options.
+
+    adamantium-game --fps 120 --render-height 1080 --output-height 2160 -- %command%
+
+Add --performance for the CachyOS performance power profile for that
+session when supported. All launch options are per game. For a non-Steam
+Windows application, use the game's UMU ID and the installed Proton-CachyOS
+SLR runner. --proton can select another installed Proton directory, and
+WINEPREFIX can select an existing prefix. The default prefix is private
+to the game under $XDG_DATA_HOME/adamantium/games (or ~/.local/share).
+
+    adamantium-game --umu umu-0 -- /path/to/game.exe
+
+Use the game's ID in place of umu-0 when the title is in the UMU database.
+For umu-0, the path to the executable determines the default prefix.
+For Windows games with anti-cheat, check the publisher's Proton support.
+
+Add --benchmark 30 to capture up to 30 seconds in a private directory
+under $XDG_STATE_HOME/adamantium/benchmarks (or ~/.local/state). The
+launcher prints the path. Use the raw CSV with vmbench. Use the same tool
+on both systems because MangoApp samples the Gamescope compositor and
+MangoHud samples the application.
+
+    adamantium-game --benchmark 30 -- /path/to/linux/game
 
 Compare the same game and driver settings on native Linux and bhyve using
 MangoHud frame-time logging. Collect the median, 95th, 99th and 99.9th

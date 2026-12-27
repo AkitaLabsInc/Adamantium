@@ -23,6 +23,7 @@ for filename in ("adamantium.png", "adamantium-hidpi.png"):
     INSTALLER["boot/images/" + filename] = "logos/" + filename
 INSTALLER["boot/lua/local.lua"] = "logos/loader/boot/lua/local.lua"
 INSTALLER["etc/rc.d/os-release"] = "libexec/rc/rc.d/os-release"
+INSTALLER["etc/rc.d/cleanvar"] = "libexec/rc/rc.d/cleanvar"
 INSTALLER["usr/share/misc/adamantium-release"] = "share/misc/adamantium-release"
 INSTALLER.update({
     "usr/libexec/bsdinstall/" + name: "usr.sbin/bsdinstall/scripts/" + name
@@ -69,7 +70,9 @@ DESKTOP_FILES = ("setup.sh", "desktop-packages", "plasma-select.sh", "plasma-log
                    for scene in ("Veil", "Tide", "Eclipse")
                    for size in ("1920x1080", "2560x1440", "3840x2160", "7680x4320")))
 HOST_TOOLS = {"usr/share/examples/bhyve/" + name: "share/examples/bhyve/" + name
-              for name in ("vmaccept.py", "acceptance.json", "vmprofile.sh", "vmbench.py", "vmwake.c", "vmcache.py")}
+              for name in ("vmaccept.py", "acceptance.json", "vmprofile.sh", "vmbench.py", "vmwake.c",
+                           "vmcache.py", "gaming.profile", "README.profile",
+                           "cachyos-guest-setup.sh", "cachyos-game.sh")}
 MANAGER_FILES = {"Makefile", "vm", "vm.8", "lib/vm-native", "lib/vm-perf", "rc.d/vm", "rc.d/vm_network",
                  "src/vm-lockfd.c", "src/vm-waitchange.c", "src/vm-bhyve-inventory", "ui/plasma_window.py"}
 RELEASE_SOURCES = {
@@ -109,6 +112,11 @@ RELEASE_SOURCES = {
     "release/tools/verify-desktop-iso.py",
     "sys/dev/acpica/acpi.c",
     "sys/kern/sys_generic.c",
+    "sys/dev/ntsync/ntsync.c",
+    "sys/dev/ntsync/ntsyncvar.h",
+    "sys/dev/ntsync/linux_ntsync.c",
+    "contrib/lib9p/backend/fs.c",
+    "usr.sbin/bhyve/pci_virtio_9p.c",
     "sys/sys/errno.h",
     "tools/regression/bsdinstall/desktop_profile.py",
     "tools/regression/bsdinstall/core_profile.py",
@@ -131,13 +139,14 @@ RELEASE_SOURCES = {
 EXPECTED = {
     "base.txz": ("usr/bin/cc", "usr/bin/clang", "usr/bin/ld.lld",
                  "libexec/ld-elf32.so.1",
-                 "usr/sbin/bhyve", *INSTALLER, *HOST_TOOLS,
+                 "usr/sbin/bhyve", "usr/lib/libprivate9p.so.1", *INSTALLER, *HOST_TOOLS,
                  *(ASSETS + "/" + file for file in DESKTOP_FILES),
                  ASSETS + "/vm-bhyve-source.tar.gz"),
     "kernel.txz": ("boot/kernel/kernel", "boot/kernel/vmm.ko",
-                   "boot/kernel/linux64.ko", "boot/kernel/linux.ko"),
+                   "boot/kernel/linux64.ko", "boot/kernel/linux.ko",
+                   "boot/kernel/ntsync.ko", "boot/kernel/linux_ntsync.ko"),
     "lib32.txz": ("usr/lib32/libc.so.7",
-                  "usr/lib32/libc++.so.1"),
+                  "usr/lib32/libc++.so.1", "usr/lib32/libprivate9p.so.1"),
     "src.txz": ("usr/src/Makefile", "usr/src/sys/conf/newvers.sh",
                 *("usr/src/" + path for path in sorted(RELEASE_SOURCES))),
     "tests.txz": ("usr/tests/usr.sbin/bhyve/virtio_pci_test",),
@@ -306,9 +315,12 @@ def verify_distsets(root, source=None, manager=None, full=True, live=None):
                             verify_live(live, key, data, executable)
                     elif key in HOST_TOOLS:
                         require(member.isfile(), f"Expected a host tool: {key}")
+                        data = archive.extractfile(member).read()
                         if source:
-                            require(archive.extractfile(member).read() == (source / HOST_TOOLS[key]).read_bytes(),
+                            require(data == (source / HOST_TOOLS[key]).read_bytes(),
                                     f"Host tool mismatch: {key}")
+                        if live:
+                            verify_live(live, key, data)
                     elif name == "src.txz" or key.startswith(ASSETS + "/"):
                         require(member.isfile(), f"Expected a regular file: {key}")
                 if name == "src.txz":
@@ -370,7 +382,7 @@ def main():
             extract = ["xorriso", "-osirrox", "on", "-indev", iso]
             for key in ("usr/sbin/bsdinstall", "usr/libexec/bsdinstall", ASSETS,
                         "usr/share/bsdconfig/common.subr", "boot/lua", "boot/images", "etc/rc.d/os-release",
-                        "usr/share/misc/adamantium-release"):
+                        "etc/rc.d/cleanvar", "usr/share/examples/bhyve", "usr/share/misc/adamantium-release"):
                 (live / key).parent.mkdir(parents=True, exist_ok=True)
                 extract.extend(["-extract", "/" + key, live / key])
             subprocess.run(extract, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
