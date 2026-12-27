@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -147,18 +148,60 @@ hw.hibernate.polled_writer: 0
         self.assertTrue(result["hibernate"])
         self.assertTrue(result["software_enabled"])
 
+    def test_collect_includes_zfs_inventory(self):
+        host = {"release": "16.0-CURRENT", "cpu": "Test CPU", "cpus": 8,
+                "memory": {}, "power": {}, "graphics": {}}
+        zfs = {"available": True, "error": "", "root": "zroot/ROOT/default",
+               "boot_environments": [], "protected": [], "pools": [],
+               "datasets": [], "snapshots": []}
+        with patch.object(state, "host_values", return_value=dict(host)), \
+                patch.object(state, "wireless", return_value=[]), \
+                patch.object(state, "bluetooth", return_value=[]), \
+                patch.object(state, "audio", return_value={"server": "PipeWire"}), \
+                patch.object(state.zfsmgr, "probe", return_value=zfs) as probe:
+            result = state.collect()
+        self.assertEqual(result["zfs"], zfs)
+        self.assertEqual(result["audio"], {"server": "PipeWire"})
+        self.assertEqual(result["version"], 1)
+        probe.assert_called_once_with(timeout=3)
+
 
 
 class DesktopAuthorization(unittest.TestCase):
-    def test_control_authorization_is_read_only(self):
+    def test_control_authorization(self):
         for request in (["control", "inventory"], ["control", "update", "status"],
                         ["control", "plan", "--guest", "gaming"],
                         ["control", "plan", "--cores", "2", "--memory-mib", "768"]):
             self.assertEqual(admin.operation(request), request)
+        for request in (
+                ["control", "zfs", "status"],
+                ["control", "zfs", "snapshot-create", "zroot/home", "backup_1"],
+                ["control", "zfs", "snapshot-destroy", "zroot/home@backup_1"],
+                ["control", "zfs", "snapshot-rollback", "zroot/home@backup_1"],
+                ["control", "zfs", "dataset-create", "zroot/home", "media"],
+                ["control", "zfs", "dataset-destroy", "zroot/home/media"],
+                ["control", "zfs", "scrub-start", "zroot"],
+                ["control", "zfs", "scrub-stop", "zroot"],
+                ["control", "zfs", "clear", "zroot"]):
+            self.assertEqual(admin.operation(request), request)
         for invalid in (["control", "update", "stage"], ["control", "update", "rollback", "old"],
                         ["control", "plan", "--guest", "--help"], ["control", "vm", "stop", "gaming"],
-                        ["control", "plan", "--cores", "2", "--memory-mib", "768", "--pci", "pci0:3:0:0"]):
-            with self.assertRaises(ValueError):
+                        ["control", "plan", "--cores", "2", "--memory-mib", "768", "--pci", "pci0:3:0:0"],
+                        ["control", "zfs"], ["control", "zfs", "status", "zroot"],
+                        ["control", "zfs", "snapshot-create", "zroot/home"],
+                        ["control", "zfs", "snapshot-create", "zroot/home", "bad name"],
+                        ["control", "zfs", "snapshot-create", "zroot/home", "../escape"],
+                        ["control", "zfs", "snapshot-destroy", "zroot/home"],
+                        ["control", "zfs", "snapshot-destroy", "zroot/home@a@b"],
+                        ["control", "zfs", "snapshot-rollback", "zroot/.."],
+                        ["control", "zfs", "dataset-create", "zroot/home", "a/b"],
+                        ["control", "zfs", "dataset-destroy", "zroot/"],
+                        ["control", "zfs", "dataset-destroy", "zroot/home/.."],
+                        ["control", "zfs", "scrub-start", "zroot/child"],
+                        ["control", "zfs", "scrub-start", "mirror"],
+                        ["control", "zfs", "scrub-start", "zroot", "extra"],
+                        ["control", "zfs", "clear", "zroot@snap"]):
+            with self.subTest(args=invalid), self.assertRaises(ValueError):
                 admin.operation(invalid)
 
     def test_action_validation(self):
@@ -177,6 +220,52 @@ class DesktopAuthorization(unittest.TestCase):
                         ["wifi", "recover", "wlan0;sh"], ["ble-scan", "ubt0hci", "anything"],
                         ["ble-link", "ubt0hci", "3840"], ["hibernate-storage", "../ada0"],
                         ["hibernate-storage", "ada0p2", "extra"], ["hibernate-test", "3"]):
+            with self.subTest(args=invalid), self.assertRaises(ValueError):
+                admin.operation(invalid)
+
+    def test_vm_monitor_and_jail_authorization(self):
+        for request in (
+                ["vm", "web"], ["vm-start", "web"], ["vm-check", "web"],
+                ["vm-log", "web"], ["vm-stop", "web"],
+                ["vm-stop", "web", "graceful"], ["vm-stop", "web", "force"],
+                ["vm-recover", "web"], ["vm-agent", "web", "ping"],
+                ["vm-agent", "web", "info"], ["vm-agent", "web", "shutdown"],
+                ["vm-agent", "web", "reboot"], ["vm-stop", "_dev", "force"],
+                ["vm", "..hidden"], ["monitor", "identify", "iic0"],
+                ["monitor", "identify", "iic12345"],
+                ["monitor", "identify", "status"], ["monitor", "web", "host"],
+                ["monitor", "web.2-dev", "guest"], ["jail", "start", "deb"],
+                ["jail", "stop", "deb", "7"], ["jail", "stop", "_deb.2", "1234567890"]):
+            self.assertEqual(admin.operation(request), request)
+        for invalid in (
+                ["vm"], ["vm", "."], ["vm", ".."], ["vm", "-bad"],
+                ["vm", ". bad"], ["vm", "a/b"], ["vm", "a" * 256],
+                ["vm", "web", "extra"], ["vm-start"], ["vm-start", "web", "extra"],
+                ["vm-check", "web\n"], ["vm-log", "-bad"],
+                ["vm-stop"], ["vm-stop", "web", "auto"],
+                ["vm-stop", "web", "graceful", "extra"],
+                ["vm-stop", "-bad", "force"], ["vm-stop", "web\n"],
+                ["vm-recover"], ["vm-recover", "web", "force"],
+                ["vm-agent", "web"], ["vm-agent", "web", "start"],
+                ["vm-agent", "web", "info", "extra"],
+                ["monitor", "identify"], ["monitor", "identify", "iic"],
+                ["monitor", "identify", "iic123456"],
+                ["monitor", "identify", "iic0\n"],
+                ["monitor", "identify", "status", "extra"],
+                ["monitor", "-bad", "status"], ["monitor", ".bad", "status"],
+                ["monitor", "bad name", "status"], ["monitor", "", "status"],
+                ["monitor", "a" * 129, "status"],
+                ["monitor", "web", "other"], ["monitor", "web"],
+                ["monitor", "web", "status", "extra"],
+                ["jail"], ["jail", "start"], ["jail", "start", "-bad"],
+                ["jail", "start", ".bad"], ["jail", "start", "123"],
+                ["jail", "start", "bad name"], ["jail", "start", "a/b"],
+                ["jail", "start", "a" * 256], ["jail", "start", "deb", "7"],
+                ["jail", "stop", "deb"], ["jail", "stop", "deb", "0"],
+                ["jail", "stop", "deb", "07"], ["jail", "stop", "deb", "abc"],
+                ["jail", "stop", "deb", "12345678901"],
+                ["jail", "stop", "deb", "7", "extra"],
+                ["jail", "stop", "-deb", "7"], ["jail", "other", "deb"]):
             with self.subTest(args=invalid), self.assertRaises(ValueError):
                 admin.operation(invalid)
 
@@ -564,6 +653,725 @@ class DesktopAuthorization(unittest.TestCase):
         window.timer.stop()
         window.deleteLater()
         app.processEvents()
+
+
+class DesktopControlScripts(unittest.TestCase):
+    def test_monitor_and_vm_stop_dispatch(self):
+        source = (ROOT / "desktopctl.sh").read_text()
+        body = "\n".join(
+            WiFiScripts.function(source, name)
+            for name in ("monitor_dispatch", "vm_stop_dispatch"))
+        script = '''
+            set -efu
+            fail() { printf 'fail:%s\\n' "$*" >&2; exit 11; }
+            usage() { printf 'usage\\n' >&2; exit 12; }
+        ''' + body + '\n"$@"\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log = root / "log"
+
+            def stub(name, label):
+                path = root / name
+                path.write_text(
+                    f'#!/bin/sh\nprintf "%s %s\\n" {label} "$*" >> "$LOG"\n')
+                path.chmod(0o755)
+                return path
+
+            monitor = stub("monitor-log", "monitor")
+            vm = stub("vm-log", "vm")
+            vmprofile = stub("vmprofile-log", "vmprofile")
+
+            def run(*args):
+                if log.exists():
+                    log.unlink()
+                result = subprocess.run(
+                    ["sh", "-c", script, "sh", *args],
+                    env={**os.environ, "LOG": str(log)},
+                    capture_output=True, text=True, check=False)
+                output = log.read_text() if log.exists() else ""
+                return result.returncode, output, result.stderr
+
+            for name, action in (("identify", "iic0"), ("identify", "iic12345"),
+                                 ("identify", "status"), ("web", "host"),
+                                 ("web.2-dev", "guest")):
+                rc, output, err = run("monitor_dispatch", name, action, str(monitor))
+                self.assertEqual(rc, 0, err)
+                self.assertEqual(output, f"monitor {name} {action}\n")
+            for name, action, expected_rc in (
+                    ("", "status", 11), ("-bad", "status", 11),
+                    (".bad", "status", 11), ("bad name", "status", 11),
+                    ("a" * 129, "status", 11), ("web", "other", 12),
+                    ("web", "", 12), ("identify", "iic", 12),
+                    ("identify", "iic123456", 12)):
+                rc, output, _ = run("monitor_dispatch", name, action, str(monitor))
+                self.assertEqual(rc, expected_rc, (name, action))
+                self.assertEqual(output, "", (name, action))
+
+            state = root / "state"
+            state.mkdir()
+            (state / "web").write_text("manager=vm-bhyve\nstate=ready\n")
+            (state / "other").write_text("manager=other\n")
+            self.assertEqual(
+                run("vm_stop_dispatch", "web", "graceful", str(vm), str(vmprofile),
+                    str(state))[:2],
+                (0, "vm desktop stop web graceful\n"))
+            self.assertEqual(
+                run("vm_stop_dispatch", "web", "force", str(vm), str(vmprofile),
+                    str(state))[:2],
+                (0, "vm desktop stop web force\n"))
+            for name, mode in (("other", "graceful"), ("missing", "force")):
+                rc, output, err = run("vm_stop_dispatch", name, mode, str(vm),
+                                      str(vmprofile), str(state))
+                self.assertEqual(rc, 0, err)
+                self.assertEqual(output, f"vmprofile stop {name} {mode}\n")
+            rc, output, err = run("vm_stop_dispatch", "web", "graceful",
+                                  str(root / "not-executable"), str(vmprofile),
+                                  str(state))
+            self.assertEqual((rc, output), (0, "vmprofile stop web graceful\n"))
+            outside = root / "outside-state"
+            outside.write_text("manager=vm-bhyve\nstate=ready\n")
+            (state / "linked").symlink_to(outside)
+            self.assertEqual(
+                run("vm_stop_dispatch", "linked", "force", str(vm), str(vmprofile),
+                    str(state))[:2],
+                (0, "vmprofile stop linked force\n"))
+            for name, mode, expected_rc in (
+                    ("", "graceful", 11), (".", "graceful", 11),
+                    ("..", "graceful", 11), ("-bad", "graceful", 11),
+                    ("bad name", "graceful", 11), ("web", "auto", 11),
+                    ("web", "", 11)):
+                rc, output, _ = run("vm_stop_dispatch", name, mode, str(vm),
+                                    str(vmprofile), str(state))
+                self.assertEqual(rc, expected_rc, (name, mode))
+                self.assertEqual(output, "", (name, mode))
+
+
+class WiFiScripts(unittest.TestCase):
+    @staticmethod
+    def function(source, name):
+        match = re.search(rf"^{re.escape(name)}\(\)\n\{{.*?\n\}}", source, re.M | re.S)
+        if match is None:
+            raise AssertionError(f"{name} missing from shell script")
+        return match.group(0)
+
+    def test_profile_reload_retries_and_forgets_last_network(self):
+        source = (ROOT / "wifi-profiles.sh").read_text()
+        reload = self.function(source, "reload")
+        script = '''
+            set -efu
+            sleep() { :; }
+            fail() { printf '%s\\n' "$*" >&2; exit 1; }
+            live="$1"
+            log="$2"
+            counter="$3"
+            threshold="$4"
+            cli() {
+                printf '%s\\n' "$*" >> "$log"
+                case "$1" in
+                reconfigure)
+                    count=0
+                    if [ -f "$counter" ]; then count=$(cat "$counter"); fi
+                    count=$((count + 1))
+                    printf '%s' "$count" > "$counter"
+                    if [ "$count" -ge "$threshold" ]; then printf OK; else printf FAIL; fi
+                    ;;
+                reassociate) printf '%s' "${REASSOCIATE:-OK}" ;;
+                *) return 1 ;;
+                esac
+            }
+        ''' + reload + "\nreload\n"
+        cases = [
+            ("# no networks\n", 1, "OK", 0, ["reconfigure"]),
+            ("network={\n\tssid=4142\n}\n", 2, "OK", 0,
+             ["reconfigure", "reconfigure", "reassociate"]),
+            ("network={\n\tssid=4142\n}\n", 1, "FAIL", 1,
+             ["reconfigure", "reassociate", "reconfigure", "reassociate",
+              "reconfigure", "reassociate"]),
+        ]
+        for live_text, threshold, reassociate, expected_rc, expected in cases:
+            with self.subTest(live=live_text, reassociate=reassociate), \
+                    tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                live = root / "live.conf"
+                live.write_text(live_text)
+                log = root / "log"
+                counter = root / "counter"
+                result = subprocess.run(
+                    ["sh", "-c", script, "sh", str(live), str(log), str(counter),
+                     str(threshold)],
+                    env={**os.environ, "REASSOCIATE": reassociate},
+                    capture_output=True, text=True, check=False)
+                self.assertEqual(result.returncode, expected_rc, result.stderr)
+                calls = log.read_text().splitlines() if log.exists() else []
+                self.assertEqual(calls, expected)
+
+    def test_profile_waits_for_supplicant_pong(self):
+        source = (ROOT / "wifi-profiles.sh").read_text()
+        body = "\n".join(self.function(source, name)
+                         for name in ("ping_supplicant", "wait_supplicant"))
+        script = '''
+            set -efu
+            sleep() { :; }
+            iface=wlan0
+            counter="$1"
+            threshold="$2"
+            timeout() { local cmd="$2"; shift 2; "$cmd" "$@"; }
+            wpa_cli() {
+                count=0
+                if [ -f "$counter" ]; then count=$(cat "$counter"); fi
+                count=$((count + 1))
+                printf '%s' "$count" > "$counter"
+                if [ "$count" -ge "$threshold" ]; then printf PONG; else printf FAIL; fi
+            }
+        ''' + body + "\nwait_supplicant\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            counter = Path(tmp) / "counter"
+            result = subprocess.run(["sh", "-c", script, "sh", str(counter), "3"],
+                                    capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(counter.read_text(), "3")
+            counter.unlink()
+            result = subprocess.run(["sh", "-c", script, "sh", str(counter), "99"],
+                                    capture_output=True, text=True, check=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(counter.read_text(), "6")
+
+    def test_recover_preserves_active_connection_states(self):
+        source = (ROOT / "desktopctl.sh").read_text()
+        functions = "\n".join(self.function(source, name)
+                              for name in ("wifi_wait_pong", "wifi_ensure_supplicant",
+                                           "wifi_reconnect_request", "wifi_recover"))
+        script = '''
+            set -eu
+            sleep() { :; }
+            fail() { printf '%s\\n' "$*" >&2; exit 1; }
+            log="$1"
+            timeout() { local cmd="$2"; shift 2; "$cmd" "$@"; }
+            wpa_cli() {
+                printf '%s\\n' "$*" >> "$log"
+                case " $* " in
+                *" status "*) printf '%s\\n' "$STATUS" ;;
+                *) return 1 ;;
+                esac
+            }
+            service() { printf 'service %s\\n' "$*" >> "$log"; return 0; }
+            ifconfig() { printf 'ifconfig %s\\n' "$*" >> "$log"; return 0; }
+            known_wlan() { return 0; }
+        ''' + functions + "\nwifi_recover wlan0\n"
+        for status in ("wpa_state=COMPLETED", "wpa_state=ASSOCIATING",
+                       "wpa_state=4WAY_HANDSHAKE"):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as tmp:
+                log = Path(tmp) / "log"
+                result = subprocess.run(
+                    ["sh", "-c", script, "sh", str(log)],
+                    env={**os.environ, "STATUS": status},
+                    capture_output=True, text=True, check=False)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                calls = log.read_text()
+                self.assertNotIn("service", calls)
+                self.assertNotIn("reconfigure", calls)
+                self.assertNotIn("reassociate", calls)
+
+    def test_recover_starts_supplicant_and_retries_reconfigure(self):
+        source = (ROOT / "desktopctl.sh").read_text()
+        functions = "\n".join(self.function(source, name)
+                              for name in ("wifi_wait_pong", "wifi_ensure_supplicant",
+                                           "wifi_reconnect_request", "wifi_recover"))
+        script = '''
+            set -eu
+            sleep() { :; }
+            fail() { printf '%s\\n' "$*" >&2; exit 1; }
+            log="$1"
+            up="$2"
+            counter="$3"
+            timeout() { local cmd="$2"; shift 2; "$cmd" "$@"; }
+            wpa_cli() {
+                printf '%s\\n' "$*" >> "$log"
+                case " $* " in
+                *" status "*) return 1 ;;
+                *" ping "*)
+                    if [ -f "$up" ]; then printf PONG; else printf FAIL; fi
+                    ;;
+                *" reconfigure "*)
+                    count=0
+                    if [ -f "$counter" ]; then count=$(cat "$counter"); fi
+                    count=$((count + 1))
+                    printf '%s' "$count" > "$counter"
+                    if [ "$count" -ge 2 ]; then printf OK; else printf FAIL; fi
+                    ;;
+                *" reassociate "*) printf OK ;;
+                *) return 1 ;;
+                esac
+            }
+            service() {
+                printf 'service %s\\n' "$*" >> "$log"
+                case "$1 $2" in
+                "netif start") return 0 ;;
+                "wpa_supplicant onestatus")
+                    if [ -f "$up" ]; then return 0; else return 1; fi ;;
+                "wpa_supplicant start"|"wpa_supplicant restart") : > "$up"; return 0 ;;
+                esac
+                return 1
+            }
+            ifconfig() { return 0; }
+            known_wlan() { return 0; }
+        ''' + functions + "\nwifi_recover wlan0\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log = root / "log"
+            result = subprocess.run(
+                ["sh", "-c", script, "sh", str(log), str(root / "up"),
+                 str(root / "counter")],
+                capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "OK")
+            calls = log.read_text().splitlines()
+            self.assertIn("service netif start wlan0", calls)
+            self.assertIn("service wpa_supplicant start wlan0", calls)
+            self.assertEqual(sum(call.endswith(" reconfigure") for call in calls), 2)
+            self.assertEqual(sum(call.endswith(" reassociate") for call in calls), 1)
+
+    def test_ensure_supplicant_restarts_unresponsive_service(self):
+        source = (ROOT / "desktopctl.sh").read_text()
+        functions = "\n".join(self.function(source, name)
+                              for name in ("wifi_wait_pong", "wifi_ensure_supplicant"))
+        script = '''
+            set -eu
+            sleep() { :; }
+            up="$1"
+            restarted="$2"
+            log="$3"
+            timeout() { local cmd="$2"; shift 2; "$cmd" "$@"; }
+            wpa_cli() {
+                printf '%s\\n' "$*" >> "$log"
+                case " $* " in
+                *" ping "*)
+                    if [ -f "$restarted" ]; then printf PONG; else printf FAIL; fi
+                    ;;
+                *) return 1 ;;
+                esac
+            }
+            service() {
+                printf 'service %s\\n' "$*" >> "$log"
+                case "$1 $2" in
+                "wpa_supplicant onestatus")
+                    if [ -f "$up" ]; then return 0; else return 1; fi ;;
+                "wpa_supplicant restart") : > "$restarted"; return 0 ;;
+                "wpa_supplicant start") return 1 ;;
+                esac
+                return 1
+            }
+        ''' + functions + "\nwifi_ensure_supplicant wlan0\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            up = root / "up"
+            up.touch()
+            restarted = root / "restarted"
+            log = root / "log"
+            result = subprocess.run(
+                ["sh", "-c", script, "sh", str(up), str(restarted), str(log)],
+                capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            calls = log.read_text()
+            self.assertIn("service wpa_supplicant restart wlan0", calls)
+            self.assertNotIn("service wpa_supplicant start wlan0", calls)
+
+    def test_reconnect_requires_current_interface_and_reconfigures(self):
+        source = (ROOT / "desktopctl.sh").read_text()
+        functions = "\n".join(self.function(source, name)
+                              for name in ("wifi_wait_pong", "wifi_ensure_supplicant",
+                                           "wifi_reconnect_request", "wifi_reconnect"))
+        script = '''
+            set -eu
+            sleep() { :; }
+            fail() { printf '%s\\n' "$*" >&2; exit 1; }
+            log="$1"
+            timeout() { local cmd="$2"; shift 2; "$cmd" "$@"; }
+            ifconfig() {
+                case "$*" in
+                "-g wlan") printf 'wlan0\\n' ;;
+                *) return 1 ;;
+                esac
+            }
+            wpa_cli() {
+                printf '%s\\n' "$*" >> "$log"
+                case " $* " in
+                *" ping "*) printf PONG ;;
+                *" reconfigure "*) printf OK ;;
+                *" reassociate "*) printf OK ;;
+                *) return 1 ;;
+                esac
+            }
+        ''' + functions + '\nwifi_reconnect "$2"\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "log"
+            result = subprocess.run(
+                ["sh", "-c", script, "sh", str(log), "wlan0"],
+                capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "OK")
+            calls = log.read_text().splitlines()
+            self.assertTrue(any(call.endswith(" reconfigure") for call in calls))
+            self.assertTrue(any(call.endswith(" reassociate") for call in calls))
+            log.unlink()
+            result = subprocess.run(
+                ["sh", "-c", script, "sh", str(log), "wlan1"],
+                capture_output=True, text=True, check=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("select a current wireless interface", result.stderr)
+            self.assertFalse(log.exists())
+
+
+class ZfsDesktop(unittest.TestCase):
+    @staticmethod
+    def fixture():
+        return {
+            "version": 1, "release": "16.0-CURRENT", "cpu": "Test CPU", "cpus": 8,
+            "memory": {"total": 40960, "free": 4096, "inactive": 8192},
+            "power": {"suspend": True, "hibernate": False, "storage_supported": True},
+            "graphics": {}, "audio": {}, "wifi": [], "bluetooth": [],
+            "zfs": {
+                "available": True, "error": "", "root": "zroot/ROOT/default",
+                "boot_environments": [{"name": "default", "flags": "NR", "mount": "/"}],
+                "protected": ["zroot", "zroot/ROOT", "zroot/ROOT/default"],
+                "pools": [{"name": "zroot", "size": 1099511627776, "alloc": 1073741824,
+                           "free": 1098437885952, "frag": 4, "cap": 1, "dedup": "1.00x",
+                           "health": "ONLINE", "state": "ONLINE",
+                           "scan": "scrub repaired 0B in 00:01:00",
+                           "errors": "No known data errors", "scrub_active": False,
+                           "scrub_paused": False, "resilver_active": False}],
+                "datasets": [
+                    {"name": "zroot", "type": "filesystem", "used": 1073741824,
+                     "avail": 1098437885952, "mountpoint": "none", "compression": "lz4",
+                     "readonly": False, "origin": "", "mounted": False},
+                    {"name": "zroot/ROOT", "type": "filesystem", "used": 4096,
+                     "avail": 1098437885952, "mountpoint": "none", "compression": "lz4",
+                     "readonly": False, "origin": "", "mounted": False},
+                    {"name": "zroot/ROOT/default", "type": "filesystem", "used": 1048576,
+                     "avail": 1098437885952, "mountpoint": "/", "compression": "lz4",
+                     "readonly": False, "origin": "", "mounted": True},
+                    {"name": "zroot/home", "type": "filesystem", "used": 32768,
+                     "avail": 1098437885952, "mountpoint": "/home", "compression": "zstd",
+                     "readonly": False, "origin": "", "mounted": True},
+                    {"name": "zroot/empty", "type": "filesystem", "used": 0,
+                     "avail": 1098437885952, "mountpoint": "/empty", "compression": "lz4",
+                     "readonly": False, "origin": "", "mounted": False},
+                    {"name": "zroot/scratch", "type": "filesystem", "used": 0,
+                     "avail": 1098437885952, "mountpoint": "/scratch", "compression": "lz4",
+                     "readonly": False, "origin": "", "mounted": False},
+                    {"name": "zroot/vol", "type": "volume", "used": 0,
+                     "avail": 1098437885952, "mountpoint": "-", "compression": "lz4",
+                     "readonly": False, "origin": "", "mounted": False},
+                    {"name": "zroot/clone", "type": "filesystem", "used": 0,
+                     "avail": 1098437885952, "mountpoint": "/clone", "compression": "lz4",
+                     "readonly": False, "origin": "zroot/home@before", "mounted": False},
+                ],
+                "snapshots": [
+                    {"name": "zroot/home@before", "dataset": "zroot/home",
+                     "snapshot": "before", "pool": "zroot", "used": 0, "refer": 4096,
+                     "creation": 1700000000, "creation_text": ""},
+                    {"name": "zroot/empty@clean", "dataset": "zroot/empty",
+                     "snapshot": "clean", "pool": "zroot", "used": 0, "refer": 4096,
+                     "creation": 1700000000, "creation_text": ""},
+                    {"name": "zroot/ROOT/default@boot", "dataset": "zroot/ROOT/default",
+                     "snapshot": "boot", "pool": "zroot", "used": 0, "refer": 4096,
+                     "creation": 1700000000, "creation_text": ""},
+                ],
+            },
+        }
+
+    def test_zfs_inventory_controls_and_actions(self):
+        try:
+            from PyQt6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("PyQt6 unavailable")
+        gui = load("hostsettings", "hostsettings.py")
+        app = QApplication.instance() or QApplication([])
+        window = gui.Workstation("control", initial_refresh=False)
+        window.timer.stop()
+        data = self.fixture()
+        try:
+            with patch.object(gui.os, "access", return_value=True):
+                window.show_inventory(data)
+                self.assertIn("zroot", window.fields["zfs_pools"].text())
+                self.assertIn("ONLINE", window.fields["zfs_pools"].text())
+                self.assertIn("scrub repaired", window.fields["zfs_pools"].text())
+                self.assertEqual(window.fields["zfs_root"].text(),
+                                 "zroot/ROOT/default · 1 boot environment")
+                self.assertEqual(window.zfs_pool.currentText(), "zroot")
+                self.assertIn("1% used", window.fields["zfs_pool_detail"].text())
+                self.assertIn("scan: scrub repaired", window.fields["zfs_pool_detail"].text())
+                self.assertTrue(window.zfs_details_button.isEnabled())
+                self.assertTrue(window.zfs_scrub_start.isEnabled())
+                self.assertFalse(window.zfs_scrub_stop.isEnabled())
+                self.assertTrue(window.zfs_clear.isEnabled())
+                window.zfs_dataset.setCurrentText("zroot/home")
+                self.assertIn("mounted", window.fields["zfs_dataset_detail"].text())
+                self.assertIn("compression zstd", window.fields["zfs_dataset_detail"].text())
+                self.assertTrue(window.zfs_snapshot_name.isEnabled())
+                self.assertTrue(window.zfs_snapshot_create.isEnabled())
+                self.assertTrue(window.zfs_new_dataset.isEnabled())
+                self.assertTrue(window.zfs_dataset_create.isEnabled())
+                self.assertFalse(window.zfs_dataset_destroy.isEnabled())
+                window.zfs_snapshot.setCurrentText("zroot/home@before")
+                self.assertIn("clone origin", window.fields["zfs_snapshot_detail"].text())
+                self.assertFalse(window.zfs_snapshot_destroy.isEnabled())
+                self.assertTrue(window.zfs_snapshot_rollback.isEnabled())
+                window.zfs_snapshot.setCurrentText("zroot/empty@clean")
+                self.assertTrue(window.zfs_snapshot_destroy.isEnabled())
+                self.assertTrue(window.zfs_snapshot_rollback.isEnabled())
+                window.zfs_dataset.setCurrentText("zroot/ROOT/default")
+                self.assertIn("protected", window.fields["zfs_dataset_detail"].text())
+                self.assertFalse(window.zfs_dataset_destroy.isEnabled())
+                window.zfs_snapshot.setCurrentText("zroot/ROOT/default@boot")
+                self.assertFalse(window.zfs_snapshot_rollback.isEnabled())
+                window.zfs_dataset.setCurrentText("zroot/scratch")
+                self.assertTrue(window.zfs_dataset_destroy.isEnabled())
+                window.zfs_dataset.setCurrentText("zroot/vol")
+                self.assertFalse(window.zfs_dataset_create.isEnabled())
+                self.assertFalse(window.zfs_new_dataset.isEnabled())
+                self.assertTrue(window.zfs_dataset_destroy.isEnabled())
+
+                window.zfs_dataset.setCurrentText("zroot/home")
+                window.zfs_snapshot_name.setText("backup")
+                with patch.object(window, "privileged") as auth, \
+                        patch.object(gui.QMessageBox, "question",
+                                     return_value=gui.QMessageBox.StandardButton.No) as question:
+                    window.zfs_snapshot_create_action()
+                    auth.assert_not_called()
+                    question.return_value = gui.QMessageBox.StandardButton.Yes
+                    window.zfs_snapshot_create_action()
+                    auth.assert_called_once_with("control", "zfs", "snapshot-create",
+                                                 "zroot/home", "backup")
+                    self.assertIn("zroot/home@backup", question.call_args.args[2])
+                window.zfs_snapshot_name.setText("bad name")
+                with patch.object(window, "privileged") as auth, \
+                        patch.object(gui.QMessageBox, "warning") as warning:
+                    window.zfs_snapshot_create_action()
+                    warning.assert_called_once()
+                    auth.assert_not_called()
+                window.zfs_snapshot_name.setText("before")
+                with patch.object(window, "privileged") as auth, \
+                        patch.object(gui.QMessageBox, "warning") as warning:
+                    window.zfs_snapshot_create_action()
+                    warning.assert_called_once()
+                    auth.assert_not_called()
+
+                window.zfs_dataset.setCurrentText("zroot/home")
+                window.zfs_new_dataset.setText("media")
+                with patch.object(window, "privileged") as auth, \
+                        patch.object(gui.QMessageBox, "question",
+                                     return_value=gui.QMessageBox.StandardButton.Yes) as question:
+                    window.zfs_dataset_create_action()
+                    auth.assert_called_once_with("control", "zfs", "dataset-create",
+                                                 "zroot/home", "media")
+                    self.assertIn("zroot/home/media", question.call_args.args[2])
+                window.zfs_new_dataset.setText("bad/name")
+                with patch.object(window, "privileged") as auth, \
+                        patch.object(gui.QMessageBox, "warning") as warning:
+                    window.zfs_dataset_create_action()
+                    warning.assert_called_once()
+                    auth.assert_not_called()
+                window.zfs_dataset.setCurrentText("zroot")
+                window.zfs_new_dataset.setText("home")
+                with patch.object(window, "privileged") as auth, \
+                        patch.object(gui.QMessageBox, "warning") as warning:
+                    window.zfs_dataset_create_action()
+                    warning.assert_called_once()
+                    auth.assert_not_called()
+                window.zfs_dataset.setCurrentText("zroot/scratch")
+                with patch.object(window, "privileged") as auth, \
+                        patch.object(gui.QMessageBox, "question",
+                                     return_value=gui.QMessageBox.StandardButton.Yes) as question:
+                    window.zfs_dataset_destroy_action()
+                    auth.assert_called_once_with("control", "zfs", "dataset-destroy",
+                                                 "zroot/scratch")
+                    self.assertIn("Permanently destroy", question.call_args.args[2])
+
+                window.zfs_snapshot.setCurrentText("zroot/empty@clean")
+                with patch.object(window, "privileged") as auth, \
+                        patch.object(gui.QMessageBox, "question",
+                                     return_value=gui.QMessageBox.StandardButton.Yes):
+                    window.zfs_snapshot_action("snapshot-destroy")
+                    auth.assert_called_once_with("control", "zfs", "snapshot-destroy",
+                                                 "zroot/empty@clean")
+                with patch.object(window, "privileged") as auth, \
+                        patch.object(gui.QMessageBox, "question",
+                                     return_value=gui.QMessageBox.StandardButton.Yes):
+                    window.zfs_snapshot_action("snapshot-rollback")
+                    auth.assert_called_once_with("control", "zfs", "snapshot-rollback",
+                                                 "zroot/empty@clean")
+
+                window.zfs_pool.setCurrentText("zroot")
+                for operation, args in (("scrub-start", ["zroot"]), ("scrub-stop", ["zroot"]),
+                                        ("clear", ["zroot"])):
+                    with patch.object(window, "privileged") as auth, \
+                            patch.object(gui.QMessageBox, "question",
+                                         return_value=gui.QMessageBox.StandardButton.Yes):
+                        window.zfs_scrub(operation)
+                        auth.assert_called_once_with("control", "zfs", operation, *args)
+                with patch.object(window, "privileged") as auth:
+                    window.zfs_details_button.click()
+                    auth.assert_called_once_with("control", "zfs", "status")
+
+                pool = data["zfs"]["pools"][0]
+                active = dict(data, zfs=dict(data["zfs"], pools=[dict(pool, scrub_active=True)]))
+                window.show_inventory(active)
+                self.assertFalse(window.zfs_scrub_start.isEnabled())
+                self.assertTrue(window.zfs_scrub_stop.isEnabled())
+                paused = dict(data, zfs=dict(data["zfs"],
+                                             pools=[dict(pool, scrub_active=True, scrub_paused=True)]))
+                window.show_inventory(paused)
+                self.assertTrue(window.zfs_scrub_start.isEnabled())
+                self.assertTrue(window.zfs_scrub_stop.isEnabled())
+                resilver = dict(data, zfs=dict(data["zfs"], pools=[dict(pool, resilver_active=True)]))
+                window.show_inventory(resilver)
+                self.assertFalse(window.zfs_scrub_start.isEnabled())
+                self.assertFalse(window.zfs_scrub_stop.isEnabled())
+
+                window.clear_inventory("Disconnected")
+                self.assertEqual(window.zfs_pool.count(), 0)
+                self.assertEqual(window.zfs_dataset.count(), 0)
+                self.assertEqual(window.zfs_snapshot.count(), 0)
+                self.assertEqual(window.fields["zfs_pools"].text(), "Unavailable")
+                self.assertEqual(window.fields["zfs_dataset_detail"].text(), "Unavailable")
+                self.assertFalse(window.zfs_details_button.isEnabled())
+                self.assertFalse(window.zfs_new_dataset.isEnabled())
+                unavailable = dict(data, zfs={"available": False,
+                                             "error": "ZFS module not loaded"})
+                window.show_inventory(unavailable)
+                self.assertIn("ZFS module not loaded", window.fields["zfs_pools"].text())
+                self.assertFalse(window.zfs_details_button.isEnabled())
+                self.assertEqual(window.fields["zfs_pool_detail"].text(), "Unavailable")
+        finally:
+            window.timer.stop()
+            window.deleteLater()
+            app.processEvents()
+
+
+class DesktopAppearance(unittest.TestCase):
+    appearance = ROOT / "appearance"
+
+    def test_notification_defaults(self):
+        values = {}
+        group = None
+        for raw in (self.appearance / "plasmanotifyrc").read_text().splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("[") and line.endswith("]"):
+                group = line[1:-1]
+                values.setdefault(group, {})
+                continue
+            key, value = line.split("=", 1)
+            values[group][key.strip()] = value.strip()
+        self.assertEqual(values, {
+            "Notifications": {
+                "CriticalInDndMode": "true", "LowPriorityPopups": "true",
+                "LowPriorityHistory": "false", "PopupPosition": "3",
+                "PopupTimeout": "6000", "ShowPopupTimeout": "true",
+            },
+            "DoNotDisturb": {
+                "WhenScreensMirrored": "true", "WhenScreenSharing": "true",
+                "WhenFullscreen": "true", "NotificationSoundsMuted": "false",
+            },
+            "Jobs": {"InNotifications": "true", "PermanentPopups": "true"},
+            "Badges": {"InTaskManager": "true"},
+            "Applications][org.kde.spectacle": {"ShowPopupsInDndMode": "true"},
+            "Applications][org.kde.powerdevil": {"ShowPopupsInDndMode": "true"},
+            "Applications][org.kde.klipper": {"ShowInHistory": "false"},
+            "Applications][org.kde.drkonqi": {"ShowInHistory": "false"},
+            "Services][libnotificationmanager": {"ShowInHistory": "false"},
+        })
+
+    def test_control_panel_compiles(self):
+        script = """import sys
+try:
+    from PyQt6.QtCore import QUrl
+    from PyQt6.QtGui import QGuiApplication
+    from PyQt6.QtQml import QQmlComponent, QQmlEngine
+except ImportError:
+    raise SystemExit(77)
+app = QGuiApplication([])
+engine = QQmlEngine()
+component = QQmlComponent(engine, QUrl.fromLocalFile(sys.argv[1]))
+if component.status() != QQmlComponent.Status.Ready:
+    print(component.errorString(), file=sys.stderr)
+    raise SystemExit(1)
+root = component.create()
+if root is None:
+    print(component.errorString(), file=sys.stderr)
+    raise SystemExit(1)
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", script, str(self.appearance / "ControlPanel.qml")],
+            env={**os.environ, "QT_QPA_PLATFORM": "offscreen", "QT_QUICK_BACKEND": "software"},
+            capture_output=True, text=True)
+        if result.returncode == 77:
+            self.skipTest("PyQt6 QtQml unavailable")
+        self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
+
+    def test_notification_icon_and_panel(self):
+        icon = (self.appearance / "notifications.svg").read_text()
+        self.assertIn('viewBox="0 0 24 24"', icon)
+        self.assertIn('fill="white"', icon)
+        self.assertIn("<path", icon)
+        qml = (self.appearance / "ControlPanel.qml").read_text()
+        positions = re.findall(r"Notifications\.Settings\.(CloseToWidget|TopLeft|TopCenter|"
+                               r"TopRight|BottomLeft|BottomCenter|BottomRight)", qml)
+        self.assertEqual(positions, ["CloseToWidget", "TopLeft", "TopCenter", "TopRight",
+                                     "BottomLeft", "BottomCenter", "BottomRight"])
+        for property_name in ("popupPosition", "popupTimeout", "showPopupTimeout",
+                              "lowPriorityPopups", "lowPriorityHistory",
+                              "criticalPopupsInDoNotDisturbMode",
+                              "notificationSoundsInhibited", "jobsInNotifications",
+                              "permanentJobPopups", "badgesInTaskManager",
+                              "inhibitNotificationsWhenFullscreen",
+                              "inhibitNotificationsWhenScreenSharing",
+                              "inhibitNotificationsWhenScreensMirrored",
+                              "notificationsInhibitedUntil"):
+            with self.subTest(property=property_name):
+                self.assertIn("notifications." + property_name, qml)
+        self.assertIn("onValueChanged", qml)
+        self.assertIn("timeoutSave.restart()", qml)
+        self.assertIn("timeoutSave.stop()", qml)
+        self.assertGreaterEqual(qml.count("notifications.save()"), 15)
+        makefile = (ROOT.parent / "Makefile").read_text()
+        for entry in ("desktop/appearance/notifications.svg",
+                      "desktop/appearance/plasmanotifyrc",
+                      "desktop/appearance/ControlPanel.qml", "desktop/zfsmgr.py"):
+            with self.subTest(entry=entry):
+                self.assertIn(entry, makefile)
+
+    def test_install_preserves_notification_configuration(self):
+        source = (self.appearance / "plasmanotifyrc").read_bytes()
+        script = str(self.appearance / "install.sh")
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp)
+            result = subprocess.run(["sh", script, str(target)],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            xdg = target / "usr/local/etc/xdg"
+            installed = xdg / "plasmanotifyrc"
+            self.assertEqual(installed.read_bytes(), source)
+            self.assertEqual((target / "usr/local/share/plasma/plasmoids/org.adamantium.controls/"
+                              "contents/ui/notifications.svg").read_bytes(),
+                             (self.appearance / "notifications.svg").read_bytes())
+            custom = b"[Notifications]\nPopupPosition=0\n"
+            installed.write_bytes(custom)
+            result = subprocess.run(["sh", script, str(target)],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(installed.read_bytes(), custom)
+            installed.unlink()
+            target_file = target / "custom-notifyrc"
+            target_file.write_bytes(custom)
+            installed.symlink_to(target_file)
+            result = subprocess.run(["sh", script, str(target)],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(installed.is_symlink())
+            self.assertEqual(target_file.read_bytes(), custom)
 
 
 if __name__ == "__main__":

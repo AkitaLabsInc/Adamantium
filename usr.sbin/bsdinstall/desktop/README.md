@@ -19,7 +19,7 @@ source distribution for links to the build and test tools.
 | Install and verify the machine | [Media](#workstation-test-installation-media) · [First boot](#first-boot) · [Audio and updates](#audio-graphics-and-updates) |
 | Run a guest | [Profiles](#native-and-virtual-desktops) · [VM Center](#vm-center-and-guest-display) · [Monitor switching](#switching-a-physical-monitor) |
 | Plan capacity | [Admission](#shared-workload-admission) · [Memory management](#automatic-guest-memory-management) · [Performance](PERFORMANCE.md) |
-| Configure services | [LinuxBox](#linuxbox) · [Jails](#private-networking-and-standalone-jails) · [Power and disks](#power-networking-and-disks) |
+| Configure services | [LinuxBox](#linuxbox) · [Jails](#private-networking-and-standalone-jails) · [ZFS storage](#zfs-storage) · [Power and disks](#power-networking-and-disks) |
 | Connect devices | [Wi-Fi, Bluetooth and mesh](#wireless-and-mesh-communications) · [Hardware checklist](TODO.md) |
 
 ## Installation
@@ -75,9 +75,10 @@ sudo adamantiumctl vm list
 
 Open **Adamantium Control** from Plasma or run
 `desktop-settings --page control`. The page links to the existing manager
-and uses the same local commands as Core. Inventory, preview and boot
-status use a fixed list of Polkit operations. Boot changes open a terminal
-for sudo. No browser listener or remote administration service is enabled.
+and uses the same local commands as Core. Inventory, preview, boot status
+and ZFS storage use a fixed list of PolicyKit operations through the typed
+desktop helper. Boot environment changes open a terminal for sudo. No
+browser listener or remote administration service is enabled.
 
 The previous command name remains a compatibility alias to the same
 installed executable. Existing boot environment names and update
@@ -329,6 +330,16 @@ report a controllable backlight. Network opens Workstation Settings,
 Displays opens the Plasma display page, and Screenshot launches Spectacle.
 The header opens Workstation Settings, System Settings or the lock screen.
 
+Fresh installations write `/usr/local/etc/xdg/plasmanotifyrc` once and keep
+an existing file or symlink. Banners default to the top-right corner, stay
+for 6 seconds and accept a timer from 2 to 30 seconds in Control Center.
+Low-priority banners stay enabled while low-priority history stays off.
+Urgent alerts continue during Focus, sounds stay unmuted, application jobs
+and task-manager badges remain visible, and Focus inhibits notifications on
+full-screen, shared or mirrored displays. The third Control Center page,
+**Notifications**, edits these options, including popup position, banner
+timer, Focus exceptions and job controls.
+
 | Shortcut | Action |
 | --- | --- |
 | Meta + Space | Search apps, files and windows or calculate with KRunner |
@@ -411,12 +422,13 @@ updates from the same session D-Bus service. They invoke the manager's
 validated guest and workspace actions through its PolicyKit path. Existing
 widgets are detected and Plasma records execution of the update script.
 
-**Workstation Settings** opens native system, network, Bluetooth, audio, power
-and hibernation storage controls. It refreshes host metrics asynchronously and
-uses a typed PolicyKit helper for privileged operations with active local
-user authorization. The VM tray links to these settings, and the Plasma power
-menu uses the FreeBSD desktop sleep workflow through ConsoleKit. The manager
-inhibits automatic suspend during active guests and workspace changes.
+**Workstation Settings** opens native system, network, Bluetooth, audio, power,
+hibernation storage and ZFS storage controls. It refreshes host metrics
+asynchronously and uses a typed PolicyKit helper for privileged operations
+with active local user authorization. The VM tray links to these settings,
+and the Plasma power menu uses the FreeBSD desktop sleep workflow through
+ConsoleKit. The manager inhibits automatic suspend during active guests
+and workspace changes.
 
 ```sh
 vm-bhyve-plasma --open cachyos
@@ -624,6 +636,29 @@ when the examples are present. See `/usr/share/examples/bhyve/README.profile`.
 sudo vmprofile check /etc/bhyve/gaming.profile
 sudo desktopctl vm gaming
 ```
+
+Stop a running guest from the command line. `vmprofile stop` accepts a
+profile file or a bare VM name and defaults to graceful. `desktopctl vm-stop`
+selects `vm desktop stop` for a managed vm-bhyve guest and `vmprofile stop`
+for a profile-managed guest; `vm desktop stop` handles vm-bhyve's own guests.
+
+```
+sudo vmprofile stop /etc/bhyve/gaming.profile
+sudo vmprofile stop gaming graceful
+sudo desktopctl vm-stop gaming force
+sudo vm desktop stop gaming graceful
+```
+
+A graceful stop asks a running profile runner to stop the guest. The runner
+stops a running bhyve process with `SIGTERM`, or a managed vm-bhyve guest
+with the guest agent first and an ACPI power event otherwise. A forced stop
+uses `bhyvectl --force-poweroff` and `--destroy` when a VMM still exists and
+falls back to the normal stop when it does not. If the profile runner or the
+guest journal is left behind, the command reports that recovery is required;
+`sudo vmprofile recover NAME` restores host devices after the guest has
+stopped. Both managers serialize stop with the shared lifecycle lock, so a
+profile transition or another lifecycle operation reports that it is in
+progress instead of overlapping.
 
 The **Gaming VM** application menu item opens the gaming workspace in the
 vm-bhyve Plasma manager when installed. Open **Virtual Machines** to use that
@@ -894,9 +929,13 @@ bhyve launches using the same files.
 
 ## VM Center and guest display
 
-VM Center runs as the desktop user. Start, preflight, shutdown, reboot,
-device recovery, guest information and log inspection use individual
-password-authenticated sudo operations. The application displays running
+VM Center runs as the desktop user. Start, preflight, stop, shutdown,
+reboot, device recovery, guest information and log inspection use the typed
+PolicyKit helper with active local user authorization. **Stop** requests a
+graceful stop and **Force stop** asks for confirmation, defaulting to No,
+because unsaved guest data may be lost. A stopping guest is tracked for up to
+two minutes while it releases devices; its controls stay disabled until it
+reaches Stopped or the timeout expires. The application displays running
 jails, guest profiles and host CPU, memory, wired pages and ZFS ARC size.
 
 ### Quick Launch and workspaces
@@ -1586,6 +1625,51 @@ first.** The partition index and label are retained, the partition UUID can
 change, and old data remains in the vacated space. Update UUID references
 before booting or mounting the moved partition.
 
+### ZFS storage
+
+**Workstation Settings → Adamantium Control** includes **ZFS storage** when
+the host reports available pools and datasets. The page shows pool health,
+capacity, allocation, fragmentation, deduplication, scrub and resilver state,
+the root dataset, and details for the selected pool, dataset and snapshot.
+It creates and destroys snapshots and datasets, rolls snapshots back, starts
+and stops scrubs, and clears pool errors. Host inventory refreshes need no
+privilege; each action is sent through the typed PolicyKit helper with
+active local user authorization and asks for confirmation first, defaulting
+to No. The same operations are available from the command line:
+
+```sh
+adamantiumctl zfs status
+adamantiumctl --json zfs status
+sudo adamantiumctl zfs snapshot-create zroot/data demo-2026
+sudo adamantiumctl zfs snapshot-rollback zroot/data@demo-2026
+sudo adamantiumctl zfs snapshot-destroy zroot/data@demo-2026
+sudo adamantiumctl zfs dataset-create zroot/data/scratch
+sudo adamantiumctl zfs dataset-destroy zroot/data/scratch
+sudo adamantiumctl zfs scrub-start zroot
+sudo adamantiumctl zfs scrub-stop zroot
+sudo adamantiumctl zfs clear zroot
+```
+
+`status` is read-only. Mutations require root in a host session (not a
+jail) on FreeBSD and take an exclusive lock at
+`/var/run/adamantium-zfs.lock`; a second concurrent operation reports that
+another ZFS operation is in progress. Under the lock, the manager reads
+fresh status, validates the request against OpenZFS naming rules, runs the
+command and returns refreshed status with a message.
+
+The manager protects boot environments. It refuses to roll a snapshot back
+when the snapshot's dataset is the root dataset, an ancestor of the root
+dataset or a boot-environment dataset. Dataset destruction is refused for
+protected datasets, pool root datasets, mounted datasets, datasets with
+children or snapshots, and datasets that are the origin of a dependent
+clone. New datasets are refused under boot-environment datasets, inside
+volumes and on name conflicts, and must fit OpenZFS component, 50-level
+depth and 256-byte full-name limits. A scrub start is refused while a pool is
+resilvering or already scrubbing (not paused), and a scrub stop requires an
+active scrub. Pool creation and destruction, device replacement, properties,
+encryption and send/receive are not part of this page; use `zpool` and `zfs`
+directly for those.
+
 ## High-performance guests and resource placement
 
 Bhyve provides modern VirtIO PCI block, network, input and console devices. The
@@ -1617,6 +1701,7 @@ See the bhyve examples for configuration details, cache warming and
 benchmark procedures. On the FreeBSD desktop, use:
 
 ```
+sudo vmprofile stop /etc/bhyve/gaming.profile
 sudo vmprofile status
 desktopctl vm-cache
 desktopctl devices
@@ -1675,6 +1760,11 @@ Failure restores the
 previous networks. Only interfaces configured for DHCP trigger a lease
 restart. Forgetting a desktop network leaves the primary configuration
 untouched, so an independently configured entry there can still connect.
+Profile transactions retry the supplicant ping and `reconfigure` command a
+bounded number of times. `desktopctl wifi reconnect` restarts an
+unresponsive supplicant and requests reconnection; `desktopctl wifi recover`
+also starts an absent configured interface and skips a connection that is
+already complete or making progress.
 
 To repeat the [Wi-Fi regression](../../../tools/regression/net80211/assoc/desktop_wifi.sh),
 use a disposable FreeBSD installation before desktop setup, without a

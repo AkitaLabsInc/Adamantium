@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import beupdate
 import hostbroker as broker
 import vmpressure as pressure
+import zfsmgr
 from hostbroker import require
 
 SYSCTL = "/sbin/sysctl"
@@ -335,6 +336,8 @@ def display(action, data):
             print(f"IRQ {irq['irq']}  {irq['source']}  CPUs {irq['cpus']}")
         for warning in data["warnings"]:
             print(warning)
+    elif action == "zfs":
+        zfsmgr.display(data)
     else:
         print(f"Running {data['active']}  Default {data['default']}  Trial {data['trial'] or '—'}")
         for name, entry in data["entries"].items():
@@ -359,6 +362,11 @@ def main():
     update = commands.add_parser("update", help="manage a staged Ports upgrade")
     update.add_argument("operation", choices=("status", "stage", "trial", "confirm", "rollback"))
     update.add_argument("name", nargs="?")
+    zfs = commands.add_parser("zfs", help="inspect and manage ZFS pools, datasets and snapshots")
+    zfs.add_argument("--json", action="store_true", default=argparse.SUPPRESS,
+                     help="emit the versioned local report")
+    zfs.add_argument("operation", choices=tuple(zfsmgr.OPERATIONS))
+    zfs.add_argument("arguments", nargs="*", metavar="ARG")
     check = commands.add_parser("qualify", help="evaluate Workstation hardware and guest evidence")
     check.add_argument("--manifest", type=Path, required=True)
     args = parser.parse_args()
@@ -373,6 +381,8 @@ def main():
             result = preview(args)
         elif args.action == "qualify":
             return qualify(args.manifest, args.json)
+        elif args.action == "zfs":
+            result = zfsmgr.manage(args.operation, args.arguments)
         else:
             if args.operation == "status" and args.name:
                 parser.error("status takes no name")

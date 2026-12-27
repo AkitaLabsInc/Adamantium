@@ -19,9 +19,47 @@ cli()
 	timeout 5 wpa_cli -i "$iface" "$@" 2>/dev/null
 }
 
+ping_supplicant()
+{
+	[ "$(timeout 1 wpa_cli -i "$iface" ping 2>/dev/null)" = PONG ]
+}
+
+wait_supplicant()
+{
+	local attempt=1
+	while [ "$attempt" -le 6 ]; do
+		if ping_supplicant; then
+			return 0
+		fi
+		if [ "$attempt" -eq 6 ]; then
+			return 1
+		fi
+		sleep 0.25
+		attempt=$((attempt + 1))
+	done
+	return 1
+}
+
 reload()
 {
-	[ "$(cli reconfigure)" = OK ] && [ "$(cli reassociate)" = OK ]
+	local attempt=1 configured=no
+	if grep -q '^network=' "$live"; then
+		configured=yes
+	fi
+	while [ "$attempt" -le 3 ]; do
+		if [ "$(cli reconfigure)" = OK ]; then
+			if [ "$configured" = no ] ||
+			    [ "$(cli reassociate)" = OK ]; then
+				return 0
+			fi
+		fi
+		if [ "$attempt" -eq 3 ]; then
+			return 1
+		fi
+		sleep 1
+		attempt=$((attempt + 1))
+	done
+	return 1
 }
 
 scan()
@@ -179,15 +217,24 @@ access-points|roam)
 	fi
 	exit 0 ;;
 esac
-if [ "$(cli ping || :)" != PONG ]; then
-	# A background supplicant must not inherit the transaction lock.
-	service wpa_supplicant start "$iface" 9>&- >/dev/null ||
-	    fail "Could not start wpa_supplicant on $iface."
+if ! ping_supplicant; then
+	if service wpa_supplicant onestatus "$iface" >/dev/null 2>&1; then
+		if ! wait_supplicant; then
+			# A background supplicant must not inherit the transaction lock.
+			service wpa_supplicant restart "$iface" 9>&- >/dev/null ||
+			    fail "Could not restart wpa_supplicant on $iface."
+		fi
+	else
+		service wpa_supplicant start "$iface" 9>&- >/dev/null ||
+		    fail "Could not start wpa_supplicant on $iface."
+	fi
+	wait_supplicant || fail "wpa_supplicant is not responding on $iface."
 elif [ ! -f "$live" ]; then
 	service wpa_supplicant onestatus "$iface" >/dev/null 2>&1 ||
 	    fail "Another supplicant manages $iface."
 	service wpa_supplicant restart "$iface" 9>&- >/dev/null ||
 	    fail "Could not enable desktop profiles on $iface."
+	wait_supplicant || fail "wpa_supplicant is not responding on $iface."
 fi
 [ -f "$live" ] || fail 'The wireless service needs desktop profile support.'
 if [ "$action" = nearby ]; then

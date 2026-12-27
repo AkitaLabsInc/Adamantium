@@ -1,17 +1,19 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Exercise Adamantium placement and the boot-environment state machine."""
 
-from contextlib import nullcontext, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 import io
 import json
 from pathlib import Path
 import subprocess
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import call, patch
 
 import adamantium as control
 import beupdate as be
+import zfsmgr as zfs
 
 
 class Management(unittest.TestCase):
@@ -201,3 +203,380 @@ class BootEnvironment(unittest.TestCase):
         mounts.side_effect = [dict(root, **{"/test/dev": ("other", "zfs")})]
         with self.assertRaisesRegex(ValueError, "unexpected mount"):
             be.unmount("test", Path("/test"), "z/ROOT/test")
+
+
+class ZfsManagement(unittest.TestCase):
+    POOL_LIST = ("zroot\t1099511627776\t1073741824\t1098437885952\t0\t1\t1.00x\tONLINE\n")
+    POOL_STATUS = ("  pool: zroot\n state: ONLINE\n  scan: scrub repaired 0B in 00:01:00 "
+                   "with 0 errors on Sun Dec  1 00:00:00 2026\nconfig:\n\tzroot ONLINE\n"
+                   " errors: No known data errors\n")
+
+    def dataset(self, name, kind="filesystem", used=1024, avail=2048, refer=512,
+                mountpoint="/mnt", compression="lz4", readonly="off", quota="none",
+                origin="-", mounted="no"):
+        return "\t".join((name, kind, str(used), str(avail), str(refer), mountpoint,
+                          compression, readonly, quota, origin, mounted)) + "\n"
+
+    def row(self, name, kind="filesystem", mounted=False, origin="", compression="lz4"):
+        return {"name": name, "pool": name.split("/", 1)[0], "type": kind, "used": 1024,
+                "avail": 2048, "refer": 512, "mountpoint": "/mnt", "compression": compression,
+                "readonly": False, "quota": None, "origin": origin, "mounted": mounted}
+
+    def snapshot(self, name):
+        dataset, snapshot = name.split("@")
+        return {"name": name, "dataset": dataset, "snapshot": snapshot,
+                "pool": dataset.split("/", 1)[0], "used": 128, "refer": 512,
+                "creation": 1700000000, "creation_text": ""}
+
+    def pool(self, scrub_active=False, scrub_paused=False):
+        return {"name": "zroot", "size": 1099511627776, "alloc": 1073741824,
+                "free": 1098437885952, "frag": 0, "cap": 1, "dedup": "1.00x",
+                "health": "ONLINE", "state": "ONLINE", "scan": "",
+                "errors": "No known data errors", "scrub_active": scrub_active,
+                "scrub_paused": scrub_paused}
+
+    def report(self):
+        return {
+            "available": True, "error": "", "root": "zroot/ROOT/default",
+            "boot_environments": [{"name": "default", "flags": "NR", "mount": "/"}],
+            "protected": ["zroot", "zroot/ROOT", "zroot/ROOT/default",
+                          "zroot/ROOT/default/usr", "zroot/ROOT/old"],
+            "pools": [self.pool()],
+            "datasets": [
+                self.row("zroot", mounted=True),
+                self.row("zroot/ROOT", mounted=False),
+                self.row("zroot/ROOT/default", mounted=True),
+                self.row("zroot/ROOT/default/usr"),
+                self.row("zroot/ROOT/old"),
+                self.row("zroot/home", mounted=True),
+                self.row("zroot/home/child"),
+                self.row("zroot/vol", kind="volume"),
+                self.row("zroot/clone", origin="zroot/home@snap1"),
+            ],
+            "snapshots": [self.snapshot("zroot/home@snap1"),
+                          self.snapshot("zroot/ROOT/default@boot")],
+        }
+
+    def test_parsers(self):
+        pools = zfs.parse_pool_list(self.POOL_LIST)
+        self.assertEqual(pools[0]["name"], "zroot")
+        self.assertEqual(pools[0]["size"], 1099511627776)
+        self.assertEqual(pools[0]["dedup"], "1.00x")
+        status = zfs.parse_pool_status(self.POOL_STATUS)
+        self.assertEqual(status["zroot"]["state"], "ONLINE")
+        self.assertIn("scrub repaired", status["zroot"]["scan"])
+        self.assertEqual(status["zroot"]["errors"], "No known data errors")
+        zfs._merge_pool_status(pools, status)
+        self.assertEqual(pools[0]["state"], "ONLINE")
+        self.assertFalse(pools[0]["scrub_active"])
+        paused = [self.pool()]
+        zfs._merge_pool_status(paused, zfs.parse_pool_status(
+            "pool: zroot\n state: DEGRADED\n scan: scrub paused since Dec 1\n"
+            " errors: 1 data errors\n"))
+        self.assertTrue(paused[0]["scrub_active"])
+        self.assertTrue(paused[0]["scrub_paused"])
+        self.assertEqual(paused[0]["errors"], "1 data errors")
+        resilver = [self.pool()]
+        zfs._merge_pool_status(resilver, zfs.parse_pool_status(
+            "pool: zroot\n state: ONLINE\n scan: resilver in progress since Dec 1\n"
+            " errors: No known data errors\n"))
+        self.assertFalse(resilver[0]["scrub_active"])
+        self.assertTrue(resilver[0]["resilver_active"])
+        for bad in ("too\tfew\n", "a\tb\tc\td\te\tf\tg\th\textra\n",
+                    "mirror\t1\t2\t3\t4\t5\t6\tONLINE\n",
+                    "1pool\t1\t2\t3\t4\t5\t6\tONLINE\n"):
+            with self.assertRaises(ValueError):
+                zfs.parse_pool_list(bad)
+        self.assertEqual(zfs.parse_pool_list("no pools available\n"), [])
+        self.assertEqual(zfs.parse_datasets("no datasets available\n"), [])
+        self.assertEqual(zfs.parse_snapshots("no datasets available\n"), [])
+        datasets = zfs.parse_datasets(
+            self.dataset("zroot/home", used=4096, avail=8192, refer=1024, mounted="yes") +
+            self.dataset("zroot/clone", origin="zroot/home@snap1", mounted="-") +
+            self.dataset("zroot/vol", kind="volume", quota="1048576") +
+            self.dataset("zroot/.hidden") + self.dataset("zroot/%recv") +
+            self.dataset("zroot/with space"))
+        self.assertEqual((datasets[0]["used"], datasets[0]["avail"], datasets[0]["mounted"]),
+                         (4096, 8192, True))
+        self.assertEqual(datasets[1]["origin"], "zroot/home@snap1")
+        self.assertFalse(datasets[1]["mounted"])
+        self.assertEqual(datasets[2]["quota"], 1048576)
+        self.assertEqual([row["name"] for row in datasets[3:]],
+                         ["zroot/.hidden", "zroot/%recv", "zroot/with space"])
+        snaps = zfs.parse_snapshots(
+            "zroot/home@backup\t1024\t2048\t1700000000\n"
+            "zroot/home@legacy\t-\t2048\tWed Dec 31 12:00 2026\n"
+            "zroot/home@backup%1\t-\t2048\t1700000000\n")
+        self.assertEqual(snaps[0]["snapshot"], "backup")
+        self.assertEqual(snaps[0]["creation"], 1700000000)
+        self.assertEqual(snaps[1]["creation"], None)
+        self.assertEqual(snaps[1]["creation_text"], "Wed Dec 31 12:00 2026")
+        self.assertEqual(snaps[2]["snapshot"], "backup%1")
+        for bad in ("zroot/home\t1\t2\t3\n", "zroot/home@a@b\t1\t2\t3\n",
+                    "-bad@snap\t1\t2\t3\n"):
+            with self.assertRaises(ValueError):
+                zfs.parse_snapshots(bad)
+        self.assertTrue(zfs._valid_pool("tank"))
+        self.assertTrue(zfs._valid_pool("a" * 239))
+        self.assertFalse(zfs._valid_pool("a" * 240))
+        for bad in ("1pool", "-pool", "pool%x", "zroot/home",
+                    "mirror", "raidz", "draid", "anymirror", "anyraid"):
+            self.assertFalse(zfs._valid_pool(bad))
+        self.assertTrue(zfs._valid_dataset("zroot"))
+        self.assertTrue(zfs._valid_dataset("zroot/" + "a" * 249))
+        self.assertFalse(zfs._valid_dataset("zroot/" + "a" * 250))
+        self.assertTrue(zfs._valid_dataset("zroot/.hidden"))
+        self.assertTrue(zfs._valid_dataset("zroot/%recv"))
+        self.assertFalse(zfs._valid_dataset("zroot/.."))
+        self.assertTrue(zfs._valid_dataset("zroot/" + "/".join(["a"] * 49)))
+        self.assertFalse(zfs._valid_dataset("zroot/" + "/".join(["a"] * 50)))
+        self.assertTrue(zfs._valid_snapshot("zroot@" + "a" * 249))
+        self.assertFalse(zfs._valid_snapshot("zroot@" + "a" * 250))
+        self.assertTrue(zfs._valid_snapshot("zroot/home@backup%1"))
+        self.assertFalse(zfs._valid_snapshot("zroot/home@.."))
+
+    def test_probe_and_protection(self):
+        def command(*args, timeout=15):
+            if args[0] == zfs.ZPOOL and "list" in args:
+                return self.POOL_LIST
+            if args[0] == zfs.ZPOOL and "status" in args:
+                return self.POOL_STATUS
+            if args[0] == zfs.ZFS and "filesystem,volume" in args:
+                return (self.dataset("zroot", mounted="yes") +
+                        self.dataset("zroot/ROOT") +
+                        self.dataset("zroot/ROOT/default", mounted="yes") +
+                        self.dataset("zroot/ROOT/default/usr") +
+                        self.dataset("zroot/ROOT/old") +
+                        self.dataset("zroot/home"))
+            if args[0] == zfs.ZFS and "snapshot" in args:
+                return "zroot/home@snap1\t128\t512\t1700000000\n"
+            if args[0] == zfs.MOUNT:
+                return "zroot/ROOT/default\t/\tzfs\trw\t0\t0\n"
+            if args[0] == zfs.BECTL:
+                return "default\tNR\t/\nold\t-\t-\n"
+            raise AssertionError(args)
+
+        with patch.object(zfs, "command", side_effect=command):
+            report = zfs.probe()
+        self.assertTrue(report["available"])
+        self.assertEqual(report["root"], "zroot/ROOT/default")
+        self.assertEqual(report["pools"][0]["health"], "ONLINE")
+        self.assertEqual(report["pools"][0]["errors"], "No known data errors")
+        self.assertEqual(report["datasets"][2]["mounted"], True)
+        self.assertEqual(report["snapshots"][0]["name"], "zroot/home@snap1")
+        self.assertEqual(len(report["boot_environments"]), 2)
+        self.assertEqual(report["protected"],
+                         ["zroot", "zroot/ROOT", "zroot/ROOT/default",
+                          "zroot/ROOT/default/usr", "zroot/ROOT/old"])
+        self.assertEqual(zfs._protected("zroot/ROOT/default", [
+            {"name": "zroot"}, {"name": "zroot/ROOT"},
+            {"name": "zroot/ROOT/default"}, {"name": "zroot/ROOT/old"},
+            {"name": "zroot/home"}]),
+            ["zroot", "zroot/ROOT", "zroot/ROOT/default", "zroot/ROOT/old"])
+        self.assertEqual(zfs._be_datasets("zroot/ROOT/default", [
+            {"name": "zroot"}, {"name": "zroot/ROOT"},
+            {"name": "zroot/ROOT/default"}, {"name": "zroot/ROOT/default/usr"},
+            {"name": "zroot/ROOT/old"}, {"name": "zroot/home"}]),
+            {"zroot/ROOT", "zroot/ROOT/default", "zroot/ROOT/default/usr", "zroot/ROOT/old"})
+        self.assertEqual(zfs._be_datasets("zroot", [
+            {"name": "zroot"}, {"name": "zroot/home"}]), set())
+        self.assertEqual(zfs._protected("zroot", [{"name": "zroot"}, {"name": "zroot/home"}]),
+                         ["zroot"])
+        self.assertEqual(zfs._protected("zroot/ROOT", [
+            {"name": "zroot"}, {"name": "zroot/ROOT"}, {"name": "zroot/home"}]),
+            ["zroot", "zroot/ROOT"])
+        calls = []
+
+        def no_pools(*args, timeout=15):
+            calls.append(args)
+            if args[0] == zfs.ZPOOL and "list" in args:
+                return "no pools available\n"
+            raise AssertionError(args)
+
+        with patch.object(zfs, "command", side_effect=no_pools):
+            empty = zfs.probe()
+        self.assertTrue(empty["available"])
+        self.assertEqual(empty["error"], "")
+        self.assertEqual((empty["root"], empty["pools"], empty["datasets"],
+                          empty["snapshots"], empty["protected"], empty["boot_environments"]),
+                         ("", [], [], [], [], []))
+        self.assertEqual(len(calls), 1)
+        with patch.object(zfs, "command", side_effect=ValueError("zpool not found")):
+            unavailable = zfs.probe()
+        self.assertFalse(unavailable["available"])
+        self.assertIn("zpool not found", unavailable["error"])
+        with patch.object(zfs, "command", side_effect=ValueError("zpool not found")):
+            with self.assertRaisesRegex(ValueError, "zpool not found"):
+                zfs.status()
+
+    def test_plan_snapshots_and_datasets(self):
+        report = self.report()
+        plan = lambda op, *args: zfs._plan(report, op, list(args))
+        self.assertEqual(plan("snapshot-create", "zroot/home", "backup"),
+                         ((zfs.ZFS, "snapshot", "zroot/home@backup"),
+                          "Created snapshot 'zroot/home@backup'."))
+        for dataset, name in (("zroot/home", "snap1"), ("zroot/home", "bad name"),
+                              ("zroot/home", "-bad"), ("missing", "backup"),
+                              ("zroot/home", "a" * 64)):
+            with self.subTest(dataset=dataset, name=name), self.assertRaises(ValueError):
+                plan("snapshot-create", dataset, name)
+        self.assertEqual(plan("snapshot-destroy", "zroot/ROOT/default@boot")[0],
+                         (zfs.ZFS, "destroy", "zroot/ROOT/default@boot"))
+        with self.assertRaisesRegex(ValueError, "dependent clone"):
+            plan("snapshot-destroy", "zroot/home@snap1")
+        self.assertEqual(plan("snapshot-rollback", "zroot/home@snap1")[0],
+                         (zfs.ZFS, "rollback", "zroot/home@snap1"))
+        with self.assertRaisesRegex(ValueError, "protected"):
+            plan("snapshot-rollback", "zroot/ROOT/default@boot")
+        with self.assertRaisesRegex(ValueError, "unknown snapshot"):
+            plan("snapshot-rollback", "zroot/home@missing")
+        nested_snapshot = self.report()
+        nested_snapshot["snapshots"].append(self.snapshot("zroot/ROOT/default/usr@boot"))
+        with self.assertRaisesRegex(ValueError, "protected"):
+            zfs._plan(nested_snapshot, "snapshot-rollback",
+                      ["zroot/ROOT/default/usr@boot"])
+        with self.assertRaisesRegex(ValueError, "protected"):
+            zfs._plan(nested_snapshot, "dataset-destroy", ["zroot/ROOT/default/usr"])
+        self.assertEqual(plan("dataset-create", "zroot/home", "new"),
+                         ((zfs.ZFS, "create", "zroot/home/new"),
+                          "Created dataset 'zroot/home/new'."))
+        self.assertEqual(plan("dataset-create", "zroot", "new")[0],
+                         (zfs.ZFS, "create", "zroot/new"))
+        pool_root = self.report()
+        pool_root["root"] = "zroot"
+        pool_root["protected"] = ["zroot"]
+        self.assertEqual(zfs._plan(pool_root, "dataset-create", ["zroot", "new"])[0],
+                         (zfs.ZFS, "create", "zroot/new"))
+        for parent, name in (("zroot/ROOT/default", "new"), ("zroot/ROOT", "new"),
+                             ("zroot/ROOT/default/usr", "new"), ("zroot/ROOT/old", "new"),
+                             ("zroot/vol", "new"), ("zroot/home", "child"),
+                             ("zroot/home", "bad/name"), ("zroot/home", ".hidden"),
+                             ("missing", "new")):
+            with self.subTest(parent=parent, name=name), self.assertRaises(ValueError):
+                plan("dataset-create", parent, name)
+        self.assertEqual(plan("dataset-destroy", "zroot/home/child")[0],
+                         (zfs.ZFS, "destroy", "zroot/home/child"))
+        with self.assertRaisesRegex(ValueError, "protected"):
+            plan("dataset-destroy", "zroot/ROOT/old")
+        for name in ("zroot", "zroot/ROOT"):
+            with self.assertRaisesRegex(ValueError, "protected"):
+                zfs._plan(self.report(), "dataset-destroy", [name])
+        mounted = self.report()
+        for row in mounted["datasets"]:
+            if row["name"] == "zroot/home":
+                row["mounted"] = True
+        with self.assertRaisesRegex(ValueError, "mounted"):
+            zfs._plan(mounted, "dataset-destroy", ["zroot/home"])
+        copy = self.report()
+        copy["datasets"].append(self.row("zroot/parent"))
+        copy["datasets"].append(self.row("zroot/parent/kid"))
+        with self.assertRaisesRegex(ValueError, "child datasets"):
+            zfs._plan(copy, "dataset-destroy", ["zroot/parent"])
+        copy = self.report()
+        copy["datasets"].append(self.row("zroot/snapme"))
+        copy["snapshots"].append(self.snapshot("zroot/snapme@one"))
+        with self.assertRaisesRegex(ValueError, "has snapshots"):
+            zfs._plan(copy, "dataset-destroy", ["zroot/snapme"])
+        copy = self.report()
+        copy["datasets"].append(self.row("zroot/source"))
+        copy["datasets"].append(self.row("zroot/source-clone", origin="zroot/source@snap"))
+        with self.assertRaisesRegex(ValueError, "dependent clones"):
+            zfs._plan(copy, "dataset-destroy", ["zroot/source"])
+
+    def test_plan_scrub_and_clear(self):
+        report = self.report()
+        self.assertEqual(zfs._plan(report, "scrub-start", ["zroot"])[0],
+                         (zfs.ZPOOL, "scrub", "zroot"))
+        with self.assertRaisesRegex(ValueError, "no active scrub"):
+            zfs._plan(report, "scrub-stop", ["zroot"])
+        self.assertEqual(zfs._plan(report, "clear", ["zroot"])[0],
+                         (zfs.ZPOOL, "clear", "zroot"))
+        report["pools"] = [self.pool(scrub_active=True)]
+        with self.assertRaisesRegex(ValueError, "already scrubbing"):
+            zfs._plan(report, "scrub-start", ["zroot"])
+        self.assertEqual(zfs._plan(report, "scrub-stop", ["zroot"])[0],
+                         (zfs.ZPOOL, "scrub", "-s", "zroot"))
+        report["pools"] = [self.pool(scrub_active=True, scrub_paused=True)]
+        self.assertEqual(zfs._plan(report, "scrub-start", ["zroot"])[0],
+                         (zfs.ZPOOL, "scrub", "zroot"))
+        report["pools"] = [dict(self.pool(), resilver_active=True)]
+        with self.assertRaisesRegex(ValueError, "resilvering"):
+            zfs._plan(report, "scrub-start", ["zroot"])
+        with self.assertRaisesRegex(ValueError, "no active scrub"):
+            zfs._plan(report, "scrub-stop", ["zroot"])
+        for operation in ("scrub-start", "scrub-stop", "clear"):
+            for name in ("missing", "-zroot", "zroot/home", ""):
+                with self.subTest(operation=operation, name=name), self.assertRaises(ValueError):
+                    zfs._plan(self.report(), operation, [name])
+
+    def test_manage_status_mutations_and_lock(self):
+        report = self.report()
+        with patch.object(zfs, "status", return_value=report) as status:
+            self.assertEqual(zfs.manage("status", []), report)
+        status.assert_called_once_with()
+        for operation, args in (("status", ["extra"]), ("unknown", []),
+                                ("snapshot-destroy", []), ("snapshot-destroy", ["a", "b"])):
+            with self.subTest(operation=operation, args=args), self.assertRaises(ValueError):
+                zfs.manage(operation, args)
+        updated = dict(report, message="Created snapshot 'zroot/home@backup'.")
+        with patch.object(zfs, "require_host_root") as root, \
+             patch.object(zfs, "locked", return_value=nullcontext()) as lock, \
+             patch.object(zfs, "status", side_effect=[report, updated]), \
+             patch.object(zfs, "command") as command:
+            result = zfs.manage("snapshot-create", ["zroot/home", "backup"])
+        root.assert_called_once_with()
+        lock.assert_called_once_with()
+        command.assert_called_once_with(zfs.ZFS, "snapshot", "zroot/home@backup")
+        self.assertEqual(result["message"], updated["message"])
+        with patch.object(zfs, "require_host_root", side_effect=ValueError("requires root")), \
+             patch.object(zfs, "locked") as lock, patch.object(zfs, "status") as status, \
+             patch.object(zfs, "command") as command:
+            with self.assertRaisesRegex(ValueError, "requires root"):
+                zfs.manage("scrub-start", ["zroot"])
+        lock.assert_not_called()
+        status.assert_not_called()
+        command.assert_not_called()
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(zfs, "LOCK", str(Path(tmp) / "lock")):
+                with zfs.locked():
+                    with self.assertRaisesRegex(ValueError, "in progress"):
+                        with zfs.locked():
+                            pass
+
+    def test_display_and_cli(self):
+        report = self.report()
+        with redirect_stdout(io.StringIO()) as output:
+            zfs.display(report)
+        text = output.getvalue()
+        self.assertIn("zroot  ONLINE", text)
+        self.assertIn("Datasets", text)
+        self.assertIn("zroot/home", text)
+        self.assertIn("Snapshots", text)
+        self.assertIn("zroot/home@snap1", text)
+        with redirect_stdout(io.StringIO()) as output:
+            zfs.display(dict(report, message="Destroyed dataset 'zroot/home/child'."))
+        text = output.getvalue()
+        self.assertIn("Destroyed dataset 'zroot/home/child'.", text)
+        self.assertNotIn("Datasets", text)
+        with redirect_stdout(io.StringIO()) as output:
+            zfs.display({"available": False, "error": "zpool not found"})
+        self.assertIn("ZFS unavailable: zpool not found", output.getvalue())
+        for argv in (["adamantiumctl", "--json", "zfs", "status"],
+                     ["adamantiumctl", "zfs", "status", "--json"]):
+            with self.subTest(argv=argv), patch.object(zfs, "manage", return_value=report) as manage, \
+                 patch.object(control.sys, "argv", argv), redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(control.main(), 0)
+                self.assertEqual(manage.call_args, call("status", []))
+                payload = json.loads(output.getvalue())
+                self.assertEqual((payload["version"], payload["kind"], payload["available"]),
+                                 (1, "zfs", True))
+        with patch.object(zfs, "manage", return_value=dict(report, message="Started scrub on pool 'zroot'.")), \
+             patch.object(control.sys, "argv", ["adamantiumctl", "zfs", "scrub-start", "zroot"]), \
+             redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(control.main(), 0)
+        self.assertIn("Started scrub on pool 'zroot'.", output.getvalue())
+        with patch.object(zfs, "manage", side_effect=ValueError("invalid pool name")), \
+             patch.object(control.sys, "argv", ["adamantiumctl", "zfs", "scrub-start", "bad/pool"]), \
+             redirect_stderr(io.StringIO()) as output:
+            self.assertEqual(control.main(), 1)
+        self.assertIn("invalid pool name", output.getvalue())

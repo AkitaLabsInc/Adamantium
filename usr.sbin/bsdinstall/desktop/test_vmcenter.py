@@ -650,6 +650,136 @@ class ViewerTests(unittest.TestCase):
             stream_args("--help", "Desktop", "1920x1080", 60, 50,
                         "auto", "auto", False, True, "fullscreen")
 
+    def test_stop_and_force_stop(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+        from vmcenter import (ADMIN, PKEXEC, QApplication, QMessageBox, QProcess,
+                              VMCenter, Guest, apply_theme)
+
+        class Window(VMCenter):
+            def refresh_metrics(self):
+                pass
+
+        app = QApplication.instance() or QApplication([])
+        apply_theme(app)
+        running = Guest("profile/dev", "dev", "dev",
+                        {"console": "managed", "agent": "managed"},
+                        (), (), True, "running", True)
+        current = [running]
+        window = Window("dev", discovery=lambda: list(current))
+        try:
+            self.assertTrue(window.stop_button.isEnabled())
+            self.assertTrue(window.force_stop_button.isEnabled())
+            with patch.object(window, "start_operation") as start:
+                window.stop_button.click()
+                start.assert_called_once_with(
+                    "vm-stop", running, PKEXEC,
+                    ["--disable-internal-agent", ADMIN, "vm-stop", "dev", "graceful"])
+                start.reset_mock()
+                with patch.object(QMessageBox, "question",
+                                  return_value=QMessageBox.StandardButton.No) as ask:
+                    window.force_stop_button.click()
+                    self.assertEqual(ask.call_args.kwargs["defaultButton"],
+                                     QMessageBox.StandardButton.No)
+                    start.assert_not_called()
+                with patch.object(QMessageBox, "question",
+                                  return_value=QMessageBox.StandardButton.Yes):
+                    window.force_stop_button.click()
+                    start.assert_called_once_with(
+                        "vm-force-stop", running, PKEXEC,
+                        ["--disable-internal-agent", ADMIN, "vm-stop", "dev", "force"])
+
+            self.want_console = True
+            launched = time.monotonic() + 999
+            window.launches[running.key] = launched
+            class Session:
+                stopped = False
+
+                def stop(self):
+                    self.stopped = True
+
+            session = Session()
+            window.session = session
+            window.admin_action = "vm-stop"
+            window.admin_guest = running
+            window.admin_finished(0, QProcess.ExitStatus.NormalExit)
+            self.assertTrue(session.stopped)
+            self.assertFalse(window.want_console)
+            self.assertNotIn(running.key, window.launches)
+            self.assertIn("Stop requested for dev", window.activity.text())
+            self.assertEqual(window.guest_status.text(), "Stopping")
+            self.assertFalse(window.stop_button.isEnabled())
+            self.assertTrue(window.force_stop_button.isEnabled())
+            self.assertFalse(window.start_button.isEnabled())
+            self.assertFalse(window.shutdown_button.isEnabled())
+            self.assertFalse(window.reboot_button.isEnabled())
+            self.assertFalse(window.info_button.isEnabled())
+            self.assertFalse(window.recover_button.isEnabled())
+
+            current[:] = [replace(running, present=False, managed=False, phase="")]
+            window.refresh()
+            self.assertEqual(window.guest_status.text(), "Stopped")
+            self.assertNotIn(running.key, window.stopping)
+            self.assertTrue(window.start_button.isEnabled())
+            self.assertFalse(window.stop_button.isEnabled())
+            self.assertFalse(window.force_stop_button.isEnabled())
+            self.assertIn("dev · Stopped", window.activity.text())
+
+            current[:] = [running]
+            window.refresh()
+            window.launches[running.key] = time.monotonic() + 999
+            window.open_after_start = running
+            window.admin_action = "vm-force-stop"
+            window.admin_guest = running
+            window.admin_finished(0, QProcess.ExitStatus.NormalExit)
+            self.assertIn("Force stop requested for dev", window.activity.text())
+            self.assertIsNone(window.open_after_start)
+            self.assertNotIn(running.key, window.launches)
+            self.assertFalse(window.stop_button.isEnabled())
+            self.assertTrue(window.force_stop_button.isEnabled())
+
+            window.admin_action = "vm-stop"
+            window.admin_guest = running
+            window.admin_output = bytearray(b"busy")
+            window.admin_finished(1, QProcess.ExitStatus.NormalExit)
+            self.assertNotIn(running.key, window.stopping)
+            self.assertEqual(window.guest_status.text(), "Running")
+            self.assertIn("operation failed", window.activity.text())
+            self.assertEqual(window.output.toPlainText(), "busy")
+            self.assertTrue(window.stop_button.isEnabled())
+
+            window.admin_action = "vm-stop"
+            window.admin_guest = running
+            window.admin_finished(0, QProcess.ExitStatus.NormalExit)
+            self.assertIn(running.key, window.stopping)
+            window.admin_action = "vm-force-stop"
+            window.admin_guest = running
+            window.admin_failed(QProcess.ProcessError.FailedToStart)
+            self.assertNotIn(running.key, window.stopping)
+            self.assertTrue(window.stop_button.isEnabled())
+
+            window.admin_action = "vm-stop"
+            window.admin_guest = running
+            window.admin_finished(0, QProcess.ExitStatus.NormalExit)
+            window.stopping[running.key] = time.monotonic() - 1
+            window.refresh()
+            self.assertNotIn(running.key, window.stopping)
+            self.assertIn("stop timeout", window.activity.text())
+            self.assertTrue(window.stop_button.isEnabled())
+
+            plain = Guest("vm/cachyos", "cachyos", None, {}, (), (), True,
+                          "running", True)
+            window.discovery = lambda: [plain]
+            window.refresh()
+            self.assertTrue(window.stop_button.isEnabled())
+            with patch.object(window, "start_operation") as start:
+                window.stop_button.click()
+                start.assert_called_once_with(
+                    "vm-stop", plain, PKEXEC,
+                    ["--disable-internal-agent", ADMIN, "vm-stop", "cachyos", "graceful"])
+        finally:
+            window.close()
+
     def test_inventory_and_selection(self):
         from unittest.mock import patch
         from vmcenter import QApplication, VMCenter, discover_guests, apply_theme

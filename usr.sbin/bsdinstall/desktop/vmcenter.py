@@ -24,7 +24,7 @@ from vmagent import valid_name, VIEW_ROOT, VMM_ROOT
 from vmquick import CleanCopy, QuickLaunch, pin_to_dock, SystemHealth, SYSCTLS, host_metrics
 from vmworkspace import LinuxApp, WorkspaceStore, guest_id, valid_id, xdg
 
-from PyQt6.QtCore import (QEvent, QObject, QProcess, QProcessEnvironment, QPropertyAnimation, QRect, QRectF,
+from PyQt6.QtCore import (QEvent, QObject, QProcess, QPropertyAnimation, QRect, QRectF,
                           Qt, QTimer, pyqtSignal, pyqtSlot)
 from PyQt6.QtGui import QColor, QIcon, QImage, QKeySequence, QPainter, QPalette, QRadialGradient, QShortcut
 from PyQt6.QtWidgets import (
@@ -38,11 +38,12 @@ from PyQt6.QtWidgets import (
 PROFILE_ROOT = Path("/etc/bhyve")
 JAIL_ROOT = Path("/etc/jail.conf.d")
 LINUXBOX = "/usr/local/bin/linuxbox"
-DESKTOPCTL = "/usr/local/sbin/desktopctl"
-SUDO = "/usr/local/bin/sudo"
+ADMIN = "/usr/local/libexec/freebsd-desktop/desktop-admin"
+PKEXEC = "pkexec"
 MOONLIGHT = "/usr/local/bin/moonlight-qt"
 HOST = re.compile(r"[A-Za-z0-9:.%_][A-Za-z0-9:.%_-]{0,254}\Z")
 MAX_OUTPUT = 1024 * 1024
+STOP_TIMEOUT = 120
 
 
 @dataclass(frozen=True)
@@ -798,6 +799,7 @@ class VMCenter(QMainWindow):
         self.want_console = False
         self.retry_at = 0.0
         self.launches = {}
+        self.stopping = {}
         self.last_cpu = None
         self.last_metrics = 0.0
         self.background = False
@@ -913,10 +915,13 @@ class VMCenter(QMainWindow):
         controls.addLayout(title_row)
         actions = QHBoxLayout()
         self.start_button = button("Start", lambda: self.action("vm-start"), "media-playback-start", True)
+        self.stop_button = button("Stop", lambda: self.action("vm-stop"), "process-stop")
+        self.force_stop_button = button("Force stop", lambda: self.action("vm-force-stop"), "dialog-warning")
         self.shutdown_button = button("Shut down", lambda: self.action("shutdown"), "system-shutdown")
         self.reboot_button = button("Restart", lambda: self.action("reboot"), "system-reboot")
         self.recover_button = button("Recover devices", lambda: self.action("vm-recover"), "tools-wizard")
-        for widget in (self.start_button, self.shutdown_button, self.reboot_button, self.recover_button):
+        for widget in (self.start_button, self.stop_button, self.force_stop_button,
+                       self.shutdown_button, self.reboot_button, self.recover_button):
             actions.addWidget(widget)
         actions.addStretch()
         controls.addLayout(actions)
@@ -1159,9 +1164,15 @@ class VMCenter(QMainWindow):
         name = (guest.vm if guest else self.view_vm) or "Virtual Machines"
         recover = bool(guest and guest.phase == "recovering")
         launching = bool(guest and guest.key in self.launches)
+        stopping = bool(guest and guest.key in self.stopping)
         can_retry = bool(guest and guest.can_tile)
         if self.admin_action == "vm-start" and guest == self.admin_guest:
             stage, hint = "STARTING", "Authorizing startup and checking resources…"
+        elif (self.admin_action in ("vm-stop", "vm-force-stop") and
+              guest == self.admin_guest):
+            stage, hint = "STOPPING", "Authorizing guest stop…"
+        elif stopping:
+            stage, hint = "STOPPING", "Waiting for the guest to stop and release devices."
         elif recover:
             stage, hint = "RECOVERING", "Waiting for devices to return to the host."
         elif launching or (guest and guest.phase == "starting"):
@@ -1189,7 +1200,7 @@ class VMCenter(QMainWindow):
         if stage in ("STARTING", "CONNECTING", "RECONNECTING") and time.monotonic() - self.status_since > 20:
             hint = "Taking longer than usual. Check the guest log in Virtual Machines."
         self.stage_hint.setText(hint)
-        self.retry_button.setVisible(can_retry)
+        self.retry_button.setVisible(can_retry and not stopping)
         self.review_button.setVisible(bool(self.view_vm or guest))
         self.review_button.setText("Manage" if self.view_vm else "Details")
         self.card.show()
@@ -1308,6 +1319,17 @@ class VMCenter(QMainWindow):
         old_guest = self.current_guest()
         old_selection = self.selected
         self.guests = {guest.key: guest for guest in guests}
+        now = time.monotonic()
+        for key in list(self.stopping):
+            guest = self.guests.get(key)
+            if guest is None or guest.status == "Stopped":
+                del self.stopping[key]
+                if guest and self.selected == key:
+                    self.activity.setText(f"{guest.vm} · stopped")
+            elif now >= self.stopping[key]:
+                del self.stopping[key]
+                if self.selected == key:
+                    self.activity.setText(f"{guest.vm} · still running after stop timeout")
         self.guest_list.blockSignals(True)
         old_keys = [self.guest_list.item(i).data(Qt.ItemDataRole.UserRole)
                     for i in range(self.guest_list.count())]
@@ -1316,9 +1338,10 @@ class VMCenter(QMainWindow):
             self.guest_list.clear()
         selected_item = None
         for index, guest in enumerate(guests):
-            status = guest.status
+            status = "Stopping" if guest.key in self.stopping else guest.status
             if guest.key in self.launches:
-                if guest.present or guest.managed or time.monotonic() >= self.launches[guest.key]:
+                if (guest.key in self.stopping or guest.present or guest.managed or
+                        time.monotonic() >= self.launches[guest.key]):
                     del self.launches[guest.key]
                 else:
                     status = "Launching"
@@ -1352,6 +1375,8 @@ class VMCenter(QMainWindow):
         self.startup()
         if (self.open_after_start and self.open_after_start.key != self.selected):
             self.open_after_start = None
+        if guest and guest.key in self.stopping:
+            return
         if self.paused or not guest or not guest.can_tile:
             return
         if (self.open_after_start and self.admin_action is None and
@@ -1420,14 +1445,15 @@ class VMCenter(QMainWindow):
         if guest:
             self.stream_host.setEditText(guest.settings.get("stream_host", ""))
             self.stream_app.setText(guest.settings.get("stream_app", "Desktop"))
-            if self.display_source.count():
+            stopping = guest.key in self.stopping
+            if self.display_source.count() and not stopping:
                 self.want_console = True
                 self.tabs.setCurrentIndex(0)
             elif guest.settings.get("stream_host") or guest.settings.get("agent") == "managed":
                 self.tabs.setCurrentIndex(1)
             else:
                 self.tabs.setCurrentIndex(2)
-            self.activity.setText(f"{guest.vm} · {guest.status}")
+            self.activity.setText(f"{guest.vm} · {'Stopping' if stopping else guest.status}")
         self.update_controls()
 
     def update_controls(self):
@@ -1438,38 +1464,52 @@ class VMCenter(QMainWindow):
         monitor = bool(guest and (PROFILE_ROOT / "monitors" / (guest.vm + ".json")).is_file())
         self.host_input.setVisible(monitor)
         self.guest_input.setVisible(monitor)
-        self.host_input.setEnabled(idle and monitor)
-        self.guest_input.setEnabled(idle and monitor and guest.present)
         present = bool(guest and guest.present)
         profile = bool(guest and guest.profile)
         managed = bool(guest and guest.managed)
         agent = bool(guest and guest.agent and present)
         launching = bool(guest and guest.key in self.launches)
+        stopping = bool(guest and guest.key in self.stopping)
+        self.host_input.setEnabled(idle and monitor and not stopping)
+        self.guest_input.setEnabled(idle and monitor and guest.present and not stopping)
+        recovering = bool(guest and guest.phase == "recovering")
+        active = bool(guest and not stopping and not recovering and
+                      (present or launching or guest.phase in ("starting", "running")))
         self.guest_title.setText(guest.vm if guest else "Select a guest")
-        self.guest_status.setText(("Launching" if launching else guest.status) if guest else "")
+        self.guest_status.setText(
+            ("Stopping" if stopping else "Launching" if launching else guest.status)
+            if guest else "")
         self.guest_status.setProperty("running", present)
         self.guest_status.style().unpolish(self.guest_status)
         self.guest_status.style().polish(self.guest_status)
-        self.start_button.setEnabled(idle and profile and not present and not managed and not launching)
-        self.check_button.setEnabled(idle and profile and not present and not managed and not launching)
+        self.start_button.setEnabled(idle and profile and not present and not managed and
+                                     not launching and not stopping)
+        self.stop_button.setEnabled(idle and active)
+        self.force_stop_button.setEnabled(
+            idle and bool(guest and not recovering and
+                          (present or launching or stopping or guest.phase in ("starting", "running"))))
+        self.check_button.setEnabled(idle and profile and not present and not managed and
+                                     not launching and not stopping)
         self.log_button.setEnabled(idle and profile)
         self.pin_button.setEnabled(bool(guest))
-        self.shutdown_button.setEnabled(idle and agent)
-        self.reboot_button.setEnabled(idle and agent)
-        self.recover_button.setEnabled(idle and (profile or managed) and not present and not launching)
-        self.info_button.setEnabled(idle and agent)
-        self.exchange_button.setEnabled(idle and present and os.access(LINUXBOX, os.X_OK))
-        self.address_button.setEnabled(idle and agent)
+        self.shutdown_button.setEnabled(idle and agent and not stopping)
+        self.reboot_button.setEnabled(idle and agent and not stopping)
+        self.recover_button.setEnabled(idle and (profile or managed) and not present and
+                                       not launching and not stopping)
+        self.info_button.setEnabled(idle and agent and not stopping)
+        self.exchange_button.setEnabled(idle and present and not stopping and
+                                        os.access(LINUXBOX, os.X_OK))
+        self.address_button.setEnabled(idle and agent and not stopping)
         moonlight = os.access(MOONLIGHT, os.X_OK)
-        self.pair_button.setEnabled(present and moonlight)
-        self.play_button.setEnabled(present and moonlight)
+        self.pair_button.setEnabled(present and not stopping and moonlight)
+        self.play_button.setEnabled(present and not stopping and moonlight)
         if not self.stream_status.text():
             self.stream_status.setText(
                 "Sunshine must be running in the guest desktop session."
                 if moonlight else "Install the moonlight-qt package to enable GPU streaming.")
         console = bool(guest and guest.settings.get(
             "shared_view" if self.shared_mode else "console") == "managed")
-        self.connect_button.setEnabled(console and present)
+        self.connect_button.setEnabled(console and present and not stopping)
         self.connect_button.setText("Disconnect" if self.want_console and present else "Connect")
         if self.view_vm and (not self.session or self.canvas.image.isNull()):
             self.display_summary("Connecting" if guest and self.want_console else
@@ -1847,7 +1887,16 @@ class VMCenter(QMainWindow):
         guest = self.current_guest()
         if guest is None or self.admin_action is not None:
             return
-        if action in ("info", "shutdown", "reboot"):
+        if action == "vm-stop":
+            args = [action, guest.vm, "graceful"]
+        elif action == "vm-force-stop":
+            if QMessageBox.question(
+                    self, "Force stop",
+                    f"Force stop {guest.vm}? Unsaved guest data may be lost.",
+                    defaultButton=QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                return
+            args = ["vm-stop", guest.vm, "force"]
+        elif action in ("info", "shutdown", "reboot"):
             args = ["vm-agent", guest.vm, action]
         elif action in ("monitor-host", "monitor-guest"):
             args = ["monitor", guest.vm, action.removeprefix("monitor-")]
@@ -1857,15 +1906,11 @@ class VMCenter(QMainWindow):
             args = [action, guest.profile]
         else:
             return
-        self.start_operation(action, guest, SUDO, ["-A", "--", DESKTOPCTL, *args])
+        self.start_operation(action, guest, PKEXEC, ["--disable-internal-agent", ADMIN, *args])
 
     def start_operation(self, action, guest, program, args):
         if self.admin_action is not None:
             return
-        env = QProcessEnvironment.systemEnvironment()
-        if not env.contains("SUDO_ASKPASS"):
-            env.insert("SUDO_ASKPASS", "/usr/local/bin/ksshaskpass")
-        self.admin.setProcessEnvironment(env)
         self.admin_output.clear()
         self.admin_action = action
         self.admin_guest = guest
@@ -1881,8 +1926,11 @@ class VMCenter(QMainWindow):
 
     def admin_failed(self, error):
         if error == QProcess.ProcessError.FailedToStart:
+            action, guest = self.admin_action, self.admin_guest
             self.admin_action = None
             self.admin_guest = None
+            if action in ("vm-stop", "vm-force-stop") and guest:
+                self.stopping.pop(guest.key, None)
             self.activity.setText("Could not start the selected operation")
             self.update_controls()
 
@@ -1901,11 +1949,24 @@ class VMCenter(QMainWindow):
             return
         if not success:
             self.open_after_start = None
+            if action in ("vm-stop", "vm-force-stop"):
+                self.stopping.pop(guest.key, None)
             self.activity.setText(f"{guest.vm} · operation failed")
             if self.selected == guest.key:
                 self.output.setPlainText(output or "The selected operation failed.")
                 self.tabs.setCurrentIndex(2)
+            self.refresh()
+            return
+        if action in ("vm-stop", "vm-force-stop"):
+            self.stopping[guest.key] = time.monotonic() + STOP_TIMEOUT
+            self.launches.pop(guest.key, None)
+            self.open_after_start = None
+            if self.selected == guest.key:
+                self.disconnect_console()
+            label = "Force stop" if action == "vm-force-stop" else "Stop"
+            self.activity.setText(f"{label} requested for {guest.vm}. Waiting for guest state.")
         elif action == "vm-start":
+            self.stopping.pop(guest.key, None)
             self.launches[guest.key] = time.monotonic() + 120
             if self.store:
                 self.store.remember(used=guest_id(guest))
@@ -2006,7 +2067,8 @@ class VMCenter(QMainWindow):
                 defaultButton=QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
             return
         args = ["stop", name, jid] if jid else ["start", name]
-        self.start_operation("jail-" + args[0], None, SUDO, ["-A", "--", DESKTOPCTL, "jail", *args])
+        self.start_operation("jail-" + args[0], None, PKEXEC,
+                             ["--disable-internal-agent", ADMIN, "jail", *args])
 
     def create_jail(self):
         dialog = QDialog(self)

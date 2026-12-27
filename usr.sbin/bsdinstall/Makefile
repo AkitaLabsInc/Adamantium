@@ -45,6 +45,7 @@ DESKTOP=	desktop/setup.sh \
 		desktop/hostbroker.py \
 		desktop/adamantium.py \
 		desktop/beupdate.py \
+		desktop/zfsmgr.py \
 		desktop/vmsleep.py \
 		desktop/hoststate.py \
 		desktop/hostsettings.py \
@@ -130,11 +131,13 @@ APPEARANCE=	desktop/appearance/Adamantium.colors \
 		desktop/appearance/metadata.desktop \
 		desktop/appearance/metadata.json \
 		desktop/appearance/network.desktop \
+		desktop/appearance/notifications.svg \
 		desktop/appearance/opaque.svg \
 		desktop/appearance/org.kde.dolphin.svg \
 		desktop/appearance/org.kde.kglobalaccel.service \
 		desktop/appearance/panel.svg \
 		desktop/appearance/plasmadiscover.svg \
+		desktop/appearance/plasmanotifyrc \
 		desktop/appearance/plasmarc \
 		desktop/appearance/popup.svg \
 		desktop/appearance/preferences-system.svg \

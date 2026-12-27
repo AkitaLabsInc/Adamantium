@@ -137,14 +137,32 @@ These commands check the configuration and launch the guest as root.
     /usr/local/sbin/vmprofile run /etc/bhyve/gaming.profile
 
 A desktop shortcut can invoke the run command for a specific trusted profile.
-Shut the guest down using its operating system.  The runner takes ownership
-of the devices for the duration of the guest, including guest reboots.  It
-uses bhyve monitor mode to destroy the VM context when it exits.  Use status
-to inspect the active profile.  If a crash or failed hardware operation
-interrupts restoration, run recover after the VM has shut down.
+Shut the guest down using its operating system, or request a stop through the
+runner.  The runner takes ownership of the devices for the duration of the
+guest, including guest reboots.  It uses bhyve monitor mode to destroy the VM
+context when it exits.  Use status to inspect the active profile.  If a
+crash or failed hardware operation interrupts restoration, run recover after
+the VM has shut down.
 
     /usr/local/sbin/vmprofile status
     /usr/local/sbin/vmprofile recover
+    /usr/local/sbin/vmprofile stop /etc/bhyve/gaming.profile
+    /usr/local/sbin/vmprofile stop fedora graceful
+    /usr/local/sbin/vmprofile stop gamebox force
+
+The stop command accepts a profile file or a bare VM name and defaults to
+graceful.  A graceful stop asks an active runner to stop the guest: the
+runner notices the stop request at the next loop boundary and sends SIGTERM
+to a running bhyve process.  When a bhyve process exists without a live
+runner, the command sends SIGTERM to that process.  A force stop uses
+bhyvectl to force power off and destroy a remaining VM context and falls back
+to the normal stop for a dead runner.  The command waits briefly when
+another operation holds the guest lock and reports that the VM is busy.  If
+a recovery journal remains after the guest stops, the command reports that
+recovery is required; run recover before starting the guest again.  The
+desktop vm-bhyve manager also provides `vm desktop stop <guest>
+[graceful|force]`, which uses the guest agent or an ACPI power event for a
+graceful stop.
 
 A recovery record under /var/run/bhyve-profile/guests/VM/active identifies
 devices, their original drivers, and resources started by the profile.
@@ -264,7 +282,8 @@ a per-guest lock and the guest's own shutdown mechanism. For example:
     sudo desktopctl vm-agent fedora info
     sudo desktopctl vm-agent fedora shutdown
 
-VM Center runs unprivileged. Its native console handles raw and zlib
+VM Center runs as the desktop user; privileged lifecycle actions use the
+typed PolicyKit helper. Its native console handles raw and zlib
 rectangles, automatic resizing, keyboard and mouse input, fullscreen mode,
 and reconnects after a guest reboot. The viewer supports one connection per
 emulated console. Use vmcenter gaming to select the gaming profile, or

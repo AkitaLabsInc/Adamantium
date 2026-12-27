@@ -56,7 +56,8 @@ install -m 0644 "$src/Controls.qml" "$controls/contents/ui/main.qml"
 for file in ControlPanel Level Sound Brightness; do
     install -m 0644 "$src/$file.qml" "$controls/contents/ui/"
 done
-install -m 0644 "$src/focus.svg" "$src/capture.svg" "$src/display.svg" "$src/wifi.svg" "$controls/contents/ui/"
+install -m 0644 "$src/focus.svg" "$src/capture.svg" "$src/display.svg" "$src/notifications.svg" \
+    "$src/wifi.svg" "$controls/contents/ui/"
 install -m 0644 "$src/network.desktop" "$share/applications/org.adamantium.network.desktop"
 install -m 0644 "$src/adamantium-search.svg" "$icons/scalable/apps/"
 install -m 0644 "$src/index.theme" "$icons/"
@@ -103,7 +104,7 @@ absent()
 {
     [ ! -e "$1" ] && [ ! -L "$1" ]
 }
-for name in kscreenlockerrc plasmarc breezerc kwinrc krunnerrc; do
+for name in kscreenlockerrc plasmarc breezerc kwinrc krunnerrc plasmanotifyrc; do
     if absent "$xdg/$name"; then
         install -m 0644 "$src/$name" "$xdg/$name"
     fi

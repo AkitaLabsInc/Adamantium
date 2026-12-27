@@ -31,6 +31,7 @@ PAGES = ("system", "network", "sound", "power", "control")
 WIFI_MODES = {"sae": "WPA3", "transition": "WPA2/WPA3", "psk": "WPA2",
               "enterprise": "WPA2/WPA3 Enterprise", "enterprise6": "6 GHz Enterprise",
               "owe": "Enhanced Open", "open": "Open"}
+ZFS_NEW = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]{0,62}")
 
 
 def wifi_choices(output, saved):
@@ -171,6 +172,7 @@ class Workstation(QMainWindow):
         self.wifi_query = None
         self.wifi_results = ""
         self.ble_controls = []
+        self.zfs_controls = []
         self.fields = {}
         self.status_process = QProcess(self)
         self.status_process.finished.connect(self.status_ready)
@@ -441,6 +443,60 @@ class Workstation(QMainWindow):
         self.actions(updates, self.button("Try once…", lambda: self.boot_action("trial")),
                      self.button("Confirm…", lambda: self.boot_action("confirm")),
                      self.button("Roll back…", lambda: self.boot_action("rollback")))
+        zfs = self.group(body, "ZFS storage")
+        self.data(zfs, "Pools", "zfs_pools")
+        self.data(zfs, "Root dataset", "zfs_root")
+        self.zfs_pool = QComboBox()
+        self.zfs_pool.setAccessibleName("ZFS pool")
+        self.zfs_pool.currentIndexChanged.connect(self.zfs_details)
+        zfs.addRow("Pool", self.zfs_pool)
+        self.data(zfs, "Pool detail", "zfs_pool_detail")
+        self.zfs_dataset = QComboBox()
+        self.zfs_dataset.setAccessibleName("ZFS dataset")
+        self.zfs_dataset.currentIndexChanged.connect(self.zfs_details)
+        zfs.addRow("Dataset", self.zfs_dataset)
+        self.data(zfs, "Dataset detail", "zfs_dataset_detail")
+        self.zfs_snapshot = QComboBox()
+        self.zfs_snapshot.setAccessibleName("ZFS snapshot")
+        self.zfs_snapshot.currentIndexChanged.connect(self.zfs_details)
+        zfs.addRow("Snapshot", self.zfs_snapshot)
+        self.data(zfs, "Snapshot detail", "zfs_snapshot_detail")
+        self.zfs_snapshot_name = QLineEdit()
+        self.zfs_snapshot_name.setMaxLength(63)
+        self.zfs_snapshot_name.setPlaceholderText("Name for a snapshot of the selected dataset")
+        zfs.addRow("New snapshot", self.zfs_snapshot_name)
+        self.zfs_new_dataset = QLineEdit()
+        self.zfs_new_dataset.setMaxLength(63)
+        self.zfs_new_dataset.setPlaceholderText("Child dataset name under the selected dataset")
+        zfs.addRow("New dataset", self.zfs_new_dataset)
+        start = len(self.admin_controls)
+        self.zfs_details_button = self.button(
+            "Storage details", lambda: self.privileged("control", "zfs", "status"),
+            "view-list-details", True)
+        self.zfs_scrub_start = self.button(
+            "Start scrub…", lambda: self.zfs_scrub("scrub-start"), "view-refresh", True)
+        self.zfs_scrub_stop = self.button(
+            "Stop scrub…", lambda: self.zfs_scrub("scrub-stop"), "process-stop", True)
+        self.zfs_clear = self.button(
+            "Clear errors…", lambda: self.zfs_scrub("clear"), "edit-clear", True)
+        self.actions(zfs, self.zfs_details_button, self.zfs_scrub_start,
+                     self.zfs_scrub_stop, self.zfs_clear)
+        self.zfs_snapshot_create = self.button(
+            "Create snapshot…", self.zfs_snapshot_create_action, "document-new", True)
+        self.zfs_snapshot_destroy = self.button(
+            "Destroy snapshot…", lambda: self.zfs_snapshot_action("snapshot-destroy"),
+            "edit-delete", True)
+        self.zfs_snapshot_rollback = self.button(
+            "Roll back snapshot…", lambda: self.zfs_snapshot_action("snapshot-rollback"),
+            "edit-undo", True)
+        self.actions(zfs, self.zfs_snapshot_create, self.zfs_snapshot_destroy,
+                     self.zfs_snapshot_rollback)
+        self.zfs_dataset_create = self.button(
+            "Create dataset…", self.zfs_dataset_create_action, "list-add", True)
+        self.zfs_dataset_destroy = self.button(
+            "Destroy dataset…", self.zfs_dataset_destroy_action, "edit-delete", True)
+        self.actions(zfs, self.zfs_dataset_create, self.zfs_dataset_destroy)
+        self.zfs_controls = self.admin_controls[start:]
 
     def preview(self):
         name = self.plan_guest.text().strip()
@@ -473,6 +529,170 @@ class Workstation(QMainWindow):
                 self.boot_name.setText(name)
                 self.settings.setValue("lastUpdateName", name)
             self.launch("konsole", "--hold", "-e", "/usr/local/bin/sudo", CONTROL, "update", action, name)
+
+    def zfs_report(self):
+        report = self.inventory.get("zfs") or {}
+        if not isinstance(report, dict) or not report.get("available"):
+            return {}
+        return report
+
+    @staticmethod
+    def zfs_row(rows, name):
+        return next((row for row in rows if isinstance(row, dict) and row.get("name") == name), {})
+
+    @staticmethod
+    def zfs_size(value):
+        return "—" if value is None else size(value)
+
+    def zfs_details(self):
+        report = self.zfs_report()
+        pool = self.zfs_row(report.get("pools", []), self.zfs_pool.currentText())
+        if pool:
+            parts = [pool.get("health") or "UNKNOWN"]
+            if pool.get("cap") is not None:
+                parts.append(f"{pool['cap']}% used")
+            if pool.get("alloc") is not None or pool.get("size") is not None:
+                parts.append(f"{self.zfs_size(pool.get('alloc'))} / {self.zfs_size(pool.get('size'))} allocated")
+            if pool.get("free") is not None:
+                parts.append(f"{self.zfs_size(pool.get('free'))} free")
+            if pool.get("frag") is not None:
+                parts.append(f"frag {pool['frag']}%")
+            if pool.get("dedup") not in (None, "", "-"):
+                parts.append(f"dedup {pool['dedup']}")
+            lines = [" · ".join(parts)]
+            if pool.get("scan"):
+                lines.append(f"scan: {pool['scan']}")
+            if pool.get("errors"):
+                lines.append(f"errors: {pool['errors']}")
+            self.fields["zfs_pool_detail"].setText("\n".join(lines))
+        else:
+            self.fields["zfs_pool_detail"].setText("Unavailable" if not report else "—")
+        dataset = self.zfs_row(report.get("datasets", []), self.zfs_dataset.currentText())
+        if dataset:
+            parts = [dataset.get("type") or "dataset"]
+            if dataset.get("used") is not None:
+                parts.append(f"used {self.zfs_size(dataset['used'])}")
+            if dataset.get("avail") is not None:
+                parts.append(f"avail {self.zfs_size(dataset['avail'])}")
+            if dataset.get("compression"):
+                parts.append(f"compression {dataset['compression']}")
+            if dataset.get("mountpoint"):
+                parts.append(dataset["mountpoint"])
+            parts.append("mounted" if dataset.get("mounted") else "unmounted")
+            if dataset.get("readonly"):
+                parts.append("read-only")
+            if dataset.get("origin"):
+                parts.append(f"origin {dataset['origin']}")
+            if dataset.get("name") in report.get("protected", []):
+                parts.append("protected")
+            self.fields["zfs_dataset_detail"].setText(" · ".join(parts))
+        else:
+            self.fields["zfs_dataset_detail"].setText("Unavailable" if not report else "—")
+        snapshot = self.zfs_row(report.get("snapshots", []), self.zfs_snapshot.currentText())
+        if snapshot:
+            parts = [snapshot["dataset"]] if snapshot.get("dataset") else []
+            if snapshot.get("used") is not None:
+                parts.append(f"used {self.zfs_size(snapshot['used'])}")
+            creation = snapshot.get("creation_text") or ""
+            if snapshot.get("creation") is not None:
+                try:
+                    creation = datetime.fromtimestamp(snapshot["creation"]).strftime("%Y-%m-%d %H:%M")
+                except (OSError, OverflowError, ValueError):
+                    creation = ""
+            if creation:
+                parts.append(creation)
+            if any((row.get("origin") or "") == snapshot.get("name")
+                   for row in report.get("datasets", [])):
+                parts.append("clone origin")
+            self.fields["zfs_snapshot_detail"].setText(" · ".join(filter(None, parts)))
+        else:
+            self.fields["zfs_snapshot_detail"].setText("Unavailable" if not report else "—")
+        self.update_controls()
+
+    def zfs_operate(self, operation, *args, prompt=None):
+        if not self.admin_ready() or not self.zfs_report():
+            return
+        if prompt is not None and QMessageBox.question(
+                self, "ZFS storage", prompt,
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        self.privileged("control", "zfs", operation, *args)
+
+    def zfs_scrub(self, operation):
+        pool = self.zfs_row(self.zfs_report().get("pools", []), self.zfs_pool.currentText())
+        if not pool:
+            return
+        name = pool["name"]
+        if operation == "scrub-start":
+            prompt = (f"Start a scrub on pool {name}? It checks all data and may reduce "
+                      "guest performance while it runs.")
+        elif operation == "scrub-stop":
+            prompt = f"Stop the active scrub on pool {name}?"
+        else:
+            prompt = f"Clear recorded errors on pool {name}? Correct any underlying fault first."
+        self.zfs_operate(operation, name, prompt=prompt)
+
+    def zfs_snapshot_create_action(self):
+        report = self.zfs_report()
+        dataset = self.zfs_row(report.get("datasets", []), self.zfs_dataset.currentText())
+        if not dataset:
+            return
+        name = self.zfs_snapshot_name.text().strip()
+        if not ZFS_NEW.fullmatch(name):
+            QMessageBox.warning(self, "ZFS snapshot",
+                                "Enter a snapshot name using letters, digits, _, ., : or -; "
+                                "begin with a letter, digit or _.")
+            return
+        snapshot = f"{dataset['name']}@{name}"
+        if any(row.get("name") == snapshot for row in report.get("snapshots", [])):
+            QMessageBox.warning(self, "ZFS snapshot", f"Snapshot {snapshot} already exists.")
+            return
+        self.zfs_operate("snapshot-create", dataset["name"], name,
+                         prompt=f"Create snapshot {snapshot}?")
+
+    def zfs_snapshot_action(self, operation):
+        report = self.zfs_report()
+        snapshot = self.zfs_row(report.get("snapshots", []), self.zfs_snapshot.currentText())
+        if not snapshot:
+            return
+        if operation == "snapshot-destroy":
+            prompt = (f"Permanently destroy snapshot {snapshot['name']}? "
+                      "Dependent clones must be removed first.")
+        else:
+            prompt = (f"Roll back {snapshot['dataset']} to {snapshot['name']}? "
+                      "Data written after this snapshot will be lost and cannot be recovered.")
+        self.zfs_operate(operation, snapshot["name"], prompt=prompt)
+
+    def zfs_dataset_create_action(self):
+        report = self.zfs_report()
+        parent = self.zfs_row(report.get("datasets", []), self.zfs_dataset.currentText())
+        if not parent:
+            return
+        name = self.zfs_new_dataset.text().strip()
+        if not ZFS_NEW.fullmatch(name):
+            QMessageBox.warning(self, "ZFS dataset",
+                                "Enter a dataset name using letters, digits, _, ., : or -; "
+                                "begin with a letter, digit or _.")
+            return
+        target = f"{parent['name']}/{name}"
+        known = ({row.get("name") for row in report.get("datasets", [])} |
+                 {row.get("name") for row in report.get("snapshots", [])} |
+                 {row.get("name") for row in report.get("pools", [])})
+        if target in known or any(item and item.startswith(target + "/") for item in known):
+            QMessageBox.warning(self, "ZFS dataset", f"Dataset {target} already exists.")
+            return
+        self.zfs_operate("dataset-create", parent["name"], name,
+                         prompt=f"Create dataset {target}?")
+
+    def zfs_dataset_destroy_action(self):
+        report = self.zfs_report()
+        dataset = self.zfs_row(report.get("datasets", []), self.zfs_dataset.currentText())
+        if not dataset:
+            return
+        self.zfs_operate("dataset-destroy", dataset["name"],
+                         prompt=(f"Permanently destroy dataset {dataset['name']}? It must be "
+                                 "unmounted, empty and have no snapshots or clones."))
 
     def network_page(self, body):
         self.wifi_form = wifi = self.group(body, "Wi-Fi")
@@ -616,6 +836,53 @@ class Workstation(QMainWindow):
         self.choices(self.ble, [row["node"] for row in data.get("bluetooth", [])])
         self.wifi_details()
         self.ble_details()
+        zfs = data.get("zfs")
+        if not isinstance(zfs, dict):
+            zfs = {}
+        if zfs.get("available"):
+            pools = [row for row in zfs.get("pools", []) if isinstance(row, dict) and row.get("name")]
+            lines = []
+            for row in pools:
+                parts = [row["name"], row.get("health") or "UNKNOWN"]
+                if row.get("cap") is not None:
+                    parts.append(f"{row['cap']}% used")
+                if row.get("alloc") is not None or row.get("size") is not None:
+                    parts.append(f"{self.zfs_size(row.get('alloc'))} / {self.zfs_size(row.get('size'))} allocated")
+                if row.get("free") is not None:
+                    parts.append(f"{self.zfs_size(row.get('free'))} free")
+                if row.get("frag") is not None:
+                    parts.append(f"frag {row['frag']}%")
+                if row.get("dedup"):
+                    parts.append(f"dedup {row['dedup']}")
+                if row.get("scan"):
+                    parts.append(f"scan: {row['scan']}")
+                if row.get("errors"):
+                    parts.append(f"errors: {row['errors']}")
+                lines.append(" · ".join(parts))
+            self.fields["zfs_pools"].setText("\n".join(lines) if lines else "No ZFS pools imported")
+            root = zfs.get("root") or ""
+            environments = zfs.get("boot_environments") or []
+            root_text = root or "Unavailable"
+            if root and environments:
+                count = len(environments)
+                root_text += f" · {count} boot environment{'s' if count != 1 else ''}"
+            self.fields["zfs_root"].setText(root_text)
+            self.choices(self.zfs_pool, [row["name"] for row in pools])
+            self.choices(self.zfs_dataset, [
+                row["name"] for row in zfs.get("datasets", [])
+                if isinstance(row, dict) and row.get("name")])
+            self.choices(self.zfs_snapshot, [
+                row["name"] for row in zfs.get("snapshots", [])
+                if isinstance(row, dict) and row.get("name")])
+        else:
+            error = zfs.get("error") or ""
+            self.fields["zfs_pools"].setText(
+                f"ZFS unavailable: {error}" if error else "ZFS unavailable")
+            self.fields["zfs_root"].setText("Unavailable")
+            self.choices(self.zfs_pool, [])
+            self.choices(self.zfs_dataset, [])
+            self.choices(self.zfs_snapshot, [])
+        self.zfs_details()
         self.update_controls()
 
     def wifi_details(self):
@@ -710,6 +977,45 @@ class Workstation(QMainWindow):
         self.release_button.setEnabled(admin and bool(power.get("storage")))
         self.storage_test.setEnabled(admin and bool(power.get("polled_writer")))
         self.image_test.setEnabled(admin and bool(power.get("polled_writer")))
+        zfs = self.inventory.get("zfs") or {}
+        available = isinstance(zfs, dict) and bool(zfs.get("available"))
+        pools = zfs.get("pools", []) if available else []
+        datasets = zfs.get("datasets", []) if available else []
+        snapshots = zfs.get("snapshots", []) if available else []
+        protected = set(zfs.get("protected", [])) if available else set()
+        pool = self.zfs_row(pools, self.zfs_pool.currentText())
+        dataset = self.zfs_row(datasets, self.zfs_dataset.currentText())
+        snapshot = self.zfs_row(snapshots, self.zfs_snapshot.currentText())
+        for control in self.zfs_controls:
+            control.setEnabled(admin and available)
+        self.zfs_details_button.setEnabled(admin and available)
+        self.zfs_scrub_start.setEnabled(
+            admin and available and bool(pool) and not pool.get("resilver_active") and
+            not (pool.get("scrub_active") and not pool.get("scrub_paused")))
+        self.zfs_scrub_stop.setEnabled(
+            admin and available and bool(pool) and bool(pool.get("scrub_active")))
+        self.zfs_clear.setEnabled(admin and available and bool(pool))
+        self.zfs_snapshot_name.setEnabled(admin and available and bool(dataset))
+        self.zfs_snapshot_create.setEnabled(admin and available and bool(dataset))
+        self.zfs_new_dataset.setEnabled(
+            admin and available and bool(dataset) and dataset.get("type") == "filesystem")
+        self.zfs_snapshot_destroy.setEnabled(
+            admin and available and bool(snapshot) and
+            not any((row.get("origin") or "") == snapshot.get("name") for row in datasets))
+        self.zfs_snapshot_rollback.setEnabled(
+            admin and available and bool(snapshot) and
+            snapshot.get("dataset") not in protected)
+        self.zfs_dataset_create.setEnabled(
+            admin and available and bool(dataset) and dataset.get("type") == "filesystem")
+        name = dataset.get("name", "")
+        names = {row.get("name", "") for row in datasets if isinstance(row, dict)}
+        destroyable = (
+            bool(dataset) and "/" in name and name not in protected and
+            not dataset.get("mounted") and
+            not any(item.startswith(name + "/") for item in names if item) and
+            not any(row.get("dataset") == name for row in snapshots) and
+            not any((row.get("origin") or "").startswith(name + "@") for row in datasets))
+        self.zfs_dataset_destroy.setEnabled(admin and available and destroyable)
 
     def refresh(self):
         if self.status_process.state() == QProcess.ProcessState.NotRunning:
@@ -736,6 +1042,10 @@ class Workstation(QMainWindow):
         self.set_fields(dict.fromkeys(self.fields))
         self.choices(self.wifi, [])
         self.choices(self.ble, [])
+        self.choices(self.zfs_pool, [])
+        self.choices(self.zfs_dataset, [])
+        self.choices(self.zfs_snapshot, [])
+        self.zfs_details()
         self.update_controls()
         self.statusBar().showMessage(message)
 

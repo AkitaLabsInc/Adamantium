@@ -19,7 +19,7 @@ root_required()
 
 usage()
 {
-	fail 'usage: desktopctl monitor identify iicN|monitor VM status,host,guest|jail start name|jail stop name jid|status|status-json|devices|radios|wifi status|wifi access-points interface|wifi roam interface|wifi nearby interface|wifi saved interface|wifi join interface|wifi connect interface|wifi forget interface|wifi capabilities interface|wifi scan interface|wifi scan6 interface|wifi reconnect interface|wifi recover interface|ble-status node|ble-link node handle|ble-scan node [auto|legacy|extended|coded [interval window [duplicates]]]|vm-cache|workloads|vm-pressure check,preview,run|audio|audio-devices|audio-stats|audio-latency [auto|frames]|graphics|updates|upgrade|sleep [--guests]|hibernate [--guests]|hibernate-storage [provider|off]|hibernate-test sector|image|sleep-status|sleep-recover|wake-report|wake-recover|vm profile|vm-start profile|vm-check profile|vm-log profile|vm-recover vm-name|vm-agent vm-name action'
+	fail 'usage: desktopctl monitor identify iicN|monitor VM status,host,guest|jail start name|jail stop name jid|status|status-json|devices|radios|wifi status|wifi access-points interface|wifi roam interface|wifi nearby interface|wifi saved interface|wifi join interface|wifi connect interface|wifi forget interface|wifi capabilities interface|wifi scan interface|wifi scan6 interface|wifi reconnect interface|wifi recover interface|ble-status node|ble-link node handle|ble-scan node [auto|legacy|extended|coded [interval window [duplicates]]]|vm-cache|workloads|vm-pressure check,preview,run|audio|audio-devices|audio-stats|audio-latency [auto|frames]|graphics|updates|upgrade|sleep [--guests]|hibernate [--guests]|hibernate-storage [provider|off]|hibernate-test sector|image|sleep-status|sleep-recover|wake-report|wake-recover|vm profile|vm-start profile|vm-check profile|vm-log profile|vm-stop name [graceful|force]|vm-recover vm-name|vm-agent vm-name action'
 }
 
 known_wlan()
@@ -38,6 +38,62 @@ known_wlan()
 	    END { exit !found }'
 }
 
+wifi_wait_pong()
+{
+	local iface="$1" attempt=1
+	while [ "$attempt" -le 8 ]; do
+		if [ "$(timeout 1 wpa_cli -i "$iface" ping 2>/dev/null)" = PONG ]; then
+			return 0
+		fi
+		if [ "$attempt" -eq 8 ]; then
+			return 1
+		fi
+		sleep 0.25
+		attempt=$((attempt + 1))
+	done
+	return 1
+}
+
+wifi_ensure_supplicant()
+{
+	local iface="$1"
+	if [ "$(timeout 1 wpa_cli -i "$iface" ping 2>/dev/null)" = PONG ]; then
+		return 0
+	fi
+	if service wpa_supplicant onestatus "$iface" >/dev/null 2>&1; then
+		if wifi_wait_pong "$iface"; then
+			return 0
+		fi
+		service wpa_supplicant restart "$iface" >/dev/null 2>&1 ||
+		    return 1
+	else
+		service wpa_supplicant start "$iface" >/dev/null 2>&1 ||
+		    return 1
+	fi
+	wifi_wait_pong "$iface"
+}
+
+wifi_reconnect_request()
+{
+	local iface="$1" attempt=1 status
+	while [ "$attempt" -le 3 ]; do
+		if [ "$(timeout 5 wpa_cli -i "$iface" reconfigure 2>/dev/null)" = OK ]; then
+			status=$(timeout 5 wpa_cli -i "$iface" reassociate 2>/dev/null) ||
+			    status=
+			if [ "$status" = OK ]; then
+				printf '%s\n' "$status"
+				return 0
+			fi
+		fi
+		if [ "$attempt" -eq 3 ]; then
+			return 1
+		fi
+		sleep 0.25
+		attempt=$((attempt + 1))
+	done
+	return 1
+}
+
 wifi_recover()
 {
 	local iface="$1" status
@@ -53,13 +109,26 @@ wifi_recover()
 		return 0
 	fi
 	if ! printf '%s\n' "$status" | grep -q '^wpa_state='; then
-		service netif start "$iface" || fail "cannot restore $iface"
+		service netif start "$iface" >/dev/null 2>&1 || :
 	fi
-	status=$(timeout 5 wpa_cli -i "$iface" reassociate) ||
+	wifi_ensure_supplicant "$iface" ||
+	    fail "cannot restore wpa_supplicant on $iface"
+	status=$(wifi_reconnect_request "$iface") ||
 	    fail "cannot request reassociation on $iface"
 	printf '%s\n' "$status"
-	printf '%s\n' "$status" | grep -qx OK ||
-	    fail "reassociation request failed on $iface"
+}
+
+wifi_reconnect()
+{
+	local iface="$1" status
+	if ! ifconfig -g wlan 2>/dev/null | grep -Fxq "$iface"; then
+		fail 'select a current wireless interface'
+	fi
+	wifi_ensure_supplicant "$iface" ||
+	    fail "wpa_supplicant is not responding on $iface"
+	status=$(wifi_reconnect_request "$iface") ||
+	    fail "cannot request reassociation on $iface"
+	printf '%s\n' "$status"
 }
 
 wifi_status()
@@ -71,6 +140,47 @@ wifi_status()
 		timeout 3 wpa_cli -i "$iface" status 2>/dev/null || :
 		ifconfig "$iface" list caps 2>/dev/null || :
 	done
+}
+
+monitor_dispatch()
+{
+	local name="$1" action="$2" monitor="$3"
+	if [ "$name" = identify ]; then
+		case "$action" in
+		iic[0-9]|iic[0-9][0-9]|iic[0-9][0-9][0-9]|\
+		iic[0-9][0-9][0-9][0-9]|iic[0-9][0-9][0-9][0-9][0-9])
+			exec "$monitor" "$name" "$action"
+			;;
+		esac
+	fi
+	case "$name" in
+	''|*[!a-zA-Z0-9_.-]*) fail 'invalid VM name' ;;
+	esac
+	case "$name" in
+	[a-zA-Z0-9]*) ;;
+	*) fail 'invalid VM name' ;;
+	esac
+	[ "${#name}" -le 128 ] || fail 'invalid VM name'
+	case "$action" in status|host|guest) ;; *) usage ;; esac
+	exec "$monitor" "$name" "$action"
+}
+
+vm_stop_dispatch()
+{
+	local name="$1" mode="$2" vm="$3" vmprofile="$4" state_dir="$5" state
+	case "$name" in
+	''|.|..|-*|*[!a-zA-Z0-9_.-]*) fail 'invalid VM name' ;;
+	esac
+	case "$mode" in
+	graceful|force) ;;
+	*) fail 'stop mode must be graceful or force' ;;
+	esac
+	state="$state_dir/$name"
+	if [ -f "$state" ] && [ ! -L "$state" ] && [ -x "$vm" ] &&
+	    grep -Fxq 'manager=vm-bhyve' "$state"; then
+		exec "$vm" desktop stop "$name" "$mode"
+	fi
+	exec "$vmprofile" stop "$name" "$mode"
 }
 
 case "${1:-}" in
@@ -204,6 +314,10 @@ wifi)
 			wifi_recover "$3"
 			exit 0
 		fi
+		if [ "$2" = reconnect ]; then
+			wifi_reconnect "$3"
+			exit 0
+		fi
 		ifconfig -g wlan | grep -Fxq "$3" || fail 'select a current wireless interface'
 		if [ "$2" = scan ] && [ "$(timeout 3 wpa_cli -i "$3" ping 2>/dev/null)" = PONG ]; then
 			[ "$(timeout 45 wpa_cli -i "$3" scan_wait 30)" = OK ] ||
@@ -213,7 +327,6 @@ wifi)
 		if [ "$2" = scan ] || [ "$2" = scan6 ]; then
 			exec ifconfig -v "$3" "$2"
 		fi
-		exec wpa_cli -i "$3" reassociate
 		;;
 	*) usage ;;
 	esac
@@ -339,7 +452,7 @@ wake-report)
 monitor)
 	root_required
 	[ "$#" -eq 3 ] || usage
-	exec /usr/local/libexec/freebsd-desktop/monitor "$2" "$3"
+	monitor_dispatch "$2" "$3" /usr/local/libexec/freebsd-desktop/monitor
 	;;
 jail)
 	root_required
@@ -411,6 +524,13 @@ vm-agent|vm-recover)
 	[ "$#" -eq 3 ] || usage
 	case "$3" in ping|info|shutdown|reboot) ;; *) usage ;; esac
 	exec /usr/local/libexec/freebsd-desktop/vmagent.py "$2" "$3"
+	;;
+vm-stop)
+	root_required
+	case "$#" in 2|3) ;; *) usage ;; esac
+	vm_stop_dispatch "$2" "${3:-graceful}" \
+	    /usr/local/sbin/vm /usr/local/sbin/vmprofile \
+	    /var/run/bhyve-profile/vm-bhyve
 	;;
 vm|vm-start|vm-check|vm-log)
 	[ "$#" -eq 2 ] || usage

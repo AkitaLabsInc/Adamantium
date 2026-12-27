@@ -31,6 +31,36 @@ Item {
         }
     }
     Notifications.Settings { id: notifications; live: true }
+    readonly property var popupPositions: [
+        Notifications.Settings.CloseToWidget,
+        Notifications.Settings.TopLeft,
+        Notifications.Settings.TopCenter,
+        Notifications.Settings.TopRight,
+        Notifications.Settings.BottomLeft,
+        Notifications.Settings.BottomCenter,
+        Notifications.Settings.BottomRight
+    ]
+    function popupPositionLabels() {
+        return [
+            i18n("Near notification icon"),
+            i18n("Top left"),
+            i18n("Top center"),
+            i18n("Top right"),
+            i18n("Bottom left"),
+            i18n("Bottom center"),
+            i18n("Bottom right")
+        ]
+    }
+    function popupPositionIndex(position) {
+        var index = popupPositions.indexOf(position)
+        return index < 0 ? 0 : index
+    }
+    readonly property string popupPositionText: popupPositionLabels()[popupPositionIndex(notifications.popupPosition)]
+    Timer {
+        id: timeoutSave
+        interval: 200
+        onTriggered: notifications.save()
+    }
     property double now: Date.now()
     readonly property bool focused: notifications.notificationsInhibitedUntil > now
     Timer {
@@ -128,6 +158,45 @@ Item {
             }
         }
     }
+    component Option: Rectangle {
+        id: option
+        required property string title
+        required property string caption
+        property bool value
+        signal switched(bool enabled)
+        Layout.fillWidth: true
+        implicitHeight: optionBody.implicitHeight + 22
+        radius: 14
+        color: Qt.alpha(panel.ink, 0.06)
+        border.color: Qt.alpha(panel.ink, 0.05)
+        RowLayout {
+            id: optionBody
+            anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 12 }
+            spacing: 10
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 2
+                QQC.Label {
+                    text: option.title
+                    font.weight: Font.DemiBold
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                }
+                QQC.Label {
+                    text: option.caption
+                    font: Kirigami.Theme.smallFont
+                    opacity: 0.72
+                    wrapMode: Text.Wrap
+                    Layout.fillWidth: true
+                }
+            }
+            QQC.Switch {
+                checked: option.value
+                Accessible.name: option.title
+                onClicked: option.switched(checked)
+            }
+        }
+    }
     QQC.ScrollView {
         anchors { fill: parent; margins: 9 }
         clip: true
@@ -140,7 +209,7 @@ Item {
             RowLayout {
                 spacing: 7
                 RoundButton {
-                    visible: pages.currentIndex === 1
+                    visible: pages.currentIndex > 0
                     text: i18n("Back")
                     glyph: "go-previous"
                     onClicked: pages.currentIndex = 0
@@ -150,7 +219,9 @@ Item {
                     Layout.leftMargin: 5
                     font.pixelSize: Math.round(1.07 * panel.unit)
                     font.weight: Font.DemiBold
-                    text: pages.currentIndex ? i18n("Default shortcuts") : i18n("Control Center")
+                    text: pages.currentIndex === 1 ? i18n("Default shortcuts")
+                        : pages.currentIndex === 2 ? i18n("Notifications")
+                        : i18n("Control Center")
                     elide: Text.ElideRight
                 }
                 RoundButton {
@@ -190,6 +261,10 @@ Item {
                     duration: Kirigami.Units.shortDuration
                 }
                 Layout.fillWidth: true
+                Layout.preferredHeight: {
+                    var current = itemAt(currentIndex)
+                    return current ? current.implicitHeight : 0
+                }
                 ColumnLayout {
                     spacing: 10
                     GridLayout {
@@ -235,6 +310,14 @@ Item {
                             caption: i18n("Scale and layout")
                             enabled: displays.count > 0
                             onClicked: panel.launch(displays)
+                        }
+                        Tile {
+                            Layout.columnSpan: 2
+                            text: i18n("Notifications")
+                            glyph: "notifications"
+                            tint: "#ffcf70"
+                            caption: i18n("%1 · %2 s", panel.popupPositionText, Math.round(notifications.popupTimeout / 1000))
+                            onClicked: pages.currentIndex = 2
                         }
                     }
                     // Machines without a supported backlight keep the display settings tile.
@@ -309,6 +392,205 @@ Item {
                         Layout.topMargin: 9
                         Layout.alignment: Qt.AlignHCenter
                         opacity: 0.76
+                    }
+                }
+                ColumnLayout {
+                    id: notificationSettings
+                    spacing: 10
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: placement.implicitHeight + 24
+                        radius: 14
+                        color: Qt.alpha(panel.ink, 0.06)
+                        border.color: Qt.alpha(panel.ink, 0.05)
+                        ColumnLayout {
+                            id: placement
+                            anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 12 }
+                            spacing: 5
+                            QQC.Label {
+                                text: i18n("Popup position")
+                                font.weight: Font.DemiBold
+                            }
+                            QQC.ComboBox {
+                                id: position
+                                Layout.fillWidth: true
+                                model: panel.popupPositionLabels()
+                                currentIndex: panel.popupPositionIndex(notifications.popupPosition)
+                                Accessible.name: i18n("Popup position")
+                                onActivated: index => {
+                                    notifications.popupPosition = panel.popupPositions[index]
+                                    notifications.save()
+                                }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: duration.implicitHeight + 24
+                        radius: 14
+                        color: Qt.alpha(panel.ink, 0.06)
+                        border.color: Qt.alpha(panel.ink, 0.05)
+                        ColumnLayout {
+                            id: duration
+                            anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 12 }
+                            spacing: 3
+                            RowLayout {
+                                QQC.Label {
+                                    text: i18n("Banner duration")
+                                    font.weight: Font.DemiBold
+                                    Layout.fillWidth: true
+                                }
+                                QQC.Label {
+                                    text: i18n("%1 s", Math.round(notifications.popupTimeout / 1000))
+                                    opacity: 0.8
+                                }
+                            }
+                            QQC.Slider {
+                                id: timeout
+                                Layout.fillWidth: true
+                                from: 2
+                                to: 30
+                                stepSize: 1
+                                snapMode: QQC.Slider.SnapAlways
+                                value: Math.max(2, Math.min(30, Math.round(notifications.popupTimeout / 1000)))
+                                Accessible.name: i18n("Banner duration")
+                                onValueChanged: {
+                                    const milliseconds = Math.round(value) * 1000
+                                    if (milliseconds === notifications.popupTimeout)
+                                        return
+                                    notifications.popupTimeout = milliseconds
+                                    timeoutSave.restart()
+                                }
+                                onPressedChanged: if (!pressed && timeoutSave.running) {
+                                    timeoutSave.stop()
+                                    notifications.save()
+                                }
+                            }
+                            QQC.Label {
+                                text: i18n("How long alerts stay on screen unless dismissed.")
+                                font: Kirigami.Theme.smallFont
+                                opacity: 0.72
+                                wrapMode: Text.Wrap
+                                Layout.fillWidth: true
+                            }
+                        }
+                    }
+                    QQC.Label {
+                        text: i18n("Alerts")
+                        font.weight: Font.DemiBold
+                        Layout.leftMargin: 4
+                        Layout.topMargin: 2
+                    }
+                    Option {
+                        title: i18n("Low-priority popups")
+                        caption: i18n("Show banners for chat and background notifications")
+                        value: notifications.lowPriorityPopups
+                        onSwitched: enabled => {
+                            notifications.lowPriorityPopups = enabled
+                            notifications.save()
+                        }
+                    }
+                    Option {
+                        title: i18n("Low-priority history")
+                        caption: i18n("Keep low-priority notifications in the list")
+                        value: notifications.lowPriorityHistory
+                        onSwitched: enabled => {
+                            notifications.lowPriorityHistory = enabled
+                            notifications.save()
+                        }
+                    }
+                    Option {
+                        title: i18n("Banner timer")
+                        caption: i18n("Show when a banner is about to disappear")
+                        value: notifications.showPopupTimeout
+                        onSwitched: enabled => {
+                            notifications.showPopupTimeout = enabled
+                            notifications.save()
+                        }
+                    }
+                    Option {
+                        title: i18n("Urgent alerts in Focus")
+                        caption: i18n("Let critical alerts through while Focus is on")
+                        value: notifications.criticalPopupsInDoNotDisturbMode
+                        onSwitched: enabled => {
+                            notifications.criticalPopupsInDoNotDisturbMode = enabled
+                            notifications.save()
+                        }
+                    }
+                    Option {
+                        title: i18n("Mute notification sounds")
+                        caption: i18n("Silence sounds from notifications")
+                        value: notifications.notificationSoundsInhibited
+                        onSwitched: enabled => {
+                            notifications.notificationSoundsInhibited = enabled
+                            notifications.save()
+                        }
+                    }
+                    QQC.Label {
+                        text: i18n("Background activity")
+                        font.weight: Font.DemiBold
+                        Layout.leftMargin: 4
+                        Layout.topMargin: 2
+                    }
+                    Option {
+                        title: i18n("Application jobs")
+                        caption: i18n("Show copy, download and other jobs as notifications")
+                        value: notifications.jobsInNotifications
+                        onSwitched: enabled => {
+                            notifications.jobsInNotifications = enabled
+                            notifications.save()
+                        }
+                    }
+                    Option {
+                        title: i18n("Persistent job banners")
+                        caption: i18n("Keep job banners visible until the job finishes")
+                        value: notifications.permanentJobPopups
+                        onSwitched: enabled => {
+                            notifications.permanentJobPopups = enabled
+                            notifications.save()
+                        }
+                    }
+                    Option {
+                        title: i18n("Task manager badges")
+                        caption: i18n("Show unread counts on task icons")
+                        value: notifications.badgesInTaskManager
+                        onSwitched: enabled => {
+                            notifications.badgesInTaskManager = enabled
+                            notifications.save()
+                        }
+                    }
+                    QQC.Label {
+                        text: i18n("Automatic Focus")
+                        font.weight: Font.DemiBold
+                        Layout.leftMargin: 4
+                        Layout.topMargin: 2
+                    }
+                    Option {
+                        title: i18n("Fullscreen apps")
+                        caption: i18n("Silence notifications while an app is fullscreen")
+                        value: notifications.inhibitNotificationsWhenFullscreen
+                        onSwitched: enabled => {
+                            notifications.inhibitNotificationsWhenFullscreen = enabled
+                            notifications.save()
+                        }
+                    }
+                    Option {
+                        title: i18n("Screen sharing")
+                        caption: i18n("Silence notifications during screen sharing")
+                        value: notifications.inhibitNotificationsWhenScreenSharing
+                        onSwitched: enabled => {
+                            notifications.inhibitNotificationsWhenScreenSharing = enabled
+                            notifications.save()
+                        }
+                    }
+                    Option {
+                        title: i18n("Mirrored displays")
+                        caption: i18n("Silence notifications when displays are mirrored")
+                        value: notifications.inhibitNotificationsWhenScreensMirrored
+                        onSwitched: enabled => {
+                            notifications.inhibitNotificationsWhenScreensMirrored = enabled
+                            notifications.save()
+                        }
                     }
                 }
             }

@@ -12,10 +12,76 @@ CONTROL = "/usr/local/sbin/adamantiumctl"
 INTERFACE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}")
 NODE = re.compile(r"ubt[0-9]+hci")
 PROVIDER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+VM_NAME = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.-]{0,254}")
+MONITOR_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+MONITOR_BUS = re.compile(r"iic[0-9]{1,5}")
+JAIL_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}")
+JAIL_JID = re.compile(r"[1-9][0-9]{0,9}")
+ZFS_NEW = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]{0,62}")
+ZFS_COMPONENT = re.compile(r"[A-Za-z0-9_.: %\-]{1,255}")
+ZFS_POOL = re.compile(r"[A-Za-z][A-Za-z0-9_.: \-]{0,238}")
+ZFS_MAX_NAME = 256
+ZFS_MAX_DEPTH = 50
+ZFS_RESERVED_POOLS = frozenset(("mirror", "raidz", "draid", "anymirror", "anyraid"))
+
+
+def vm_name(value):
+    return VM_NAME.fullmatch(value) is not None and value not in (".", "..")
+
+
+def jail_name(value):
+    return JAIL_NAME.fullmatch(value) is not None and not value.isdigit()
+
+
+def zfs_pool(value):
+    return (ZFS_POOL.fullmatch(value) is not None and
+            value not in ZFS_RESERVED_POOLS)
+
+
+def zfs_dataset(value):
+    if not 1 <= len(value) < ZFS_MAX_NAME:
+        return False
+    parts = value.split("/")
+    if len(parts) > ZFS_MAX_DEPTH or not zfs_pool(parts[0]):
+        return False
+    return all(ZFS_COMPONENT.fullmatch(part) is not None and part not in (".", "..")
+               for part in parts[1:])
+
+
+def zfs_snapshot(value):
+    if len(value) >= ZFS_MAX_NAME or value.count("@") != 1:
+        return False
+    dataset, name = value.split("@")
+    return (zfs_dataset(dataset) and ZFS_COMPONENT.fullmatch(name) is not None and
+            name not in (".", ".."))
+
+
+def zfs_operation(args):
+    if args == ["control", "zfs", "status"]:
+        return True
+    if len(args) == 5 and args[:3] == ["control", "zfs", "snapshot-create"]:
+        return zfs_dataset(args[3]) and ZFS_NEW.fullmatch(args[4]) is not None
+    if len(args) == 5 and args[:3] == ["control", "zfs", "dataset-create"]:
+        return zfs_dataset(args[3]) and ZFS_NEW.fullmatch(args[4]) is not None
+    if len(args) == 4 and args[:3] == ["control", "zfs", "snapshot-destroy"]:
+        return zfs_snapshot(args[3])
+    if len(args) == 4 and args[:3] == ["control", "zfs", "snapshot-rollback"]:
+        return zfs_snapshot(args[3])
+    if len(args) == 4 and args[:3] == ["control", "zfs", "dataset-destroy"]:
+        return zfs_dataset(args[3])
+    if len(args) == 4 and args[:3] == ["control", "zfs", "scrub-start"]:
+        return zfs_pool(args[3])
+    if len(args) == 4 and args[:3] == ["control", "zfs", "scrub-stop"]:
+        return zfs_pool(args[3])
+    if len(args) == 4 and args[:3] == ["control", "zfs", "clear"]:
+        return zfs_pool(args[3])
+    return False
 
 
 def operation(args):
     if args in (["control", "inventory"], ["control", "update", "status"]):
+        return args
+    if zfs_operation(args):
         return args
     if (len(args) == 4 and args[:3] == ["control", "plan", "--guest"]
             and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", args[3])):
@@ -45,6 +111,27 @@ def operation(args):
     if len(args) == 2 and args[0] == "hibernate-storage" and PROVIDER.fullmatch(args[1]):
         return args
     if args in (["hibernate-test", "sector"], ["hibernate-test", "image"]):
+        return args
+    if len(args) == 3 and args[0] == "monitor":
+        if args[1] == "identify" and MONITOR_BUS.fullmatch(args[2]):
+            return args
+        if MONITOR_NAME.fullmatch(args[1]) and args[2] in ("status", "host", "guest"):
+            return args
+    if (len(args) == 3 and args[0] == "vm-agent" and vm_name(args[1]) and
+            args[2] in ("ping", "info", "shutdown", "reboot")):
+        return args
+    if len(args) == 2 and args[0] == "vm-recover" and vm_name(args[1]):
+        return args
+    if (args and args[0] == "vm-stop" and len(args) in (2, 3) and vm_name(args[1]) and
+            (len(args) == 2 or args[2] in ("graceful", "force"))):
+        return args
+    if len(args) == 2 and args[0] in ("vm", "vm-start", "vm-check", "vm-log") and vm_name(args[1]):
+        return args
+    if (len(args) == 3 and args[0] == "jail" and args[1] == "start" and
+            jail_name(args[2])):
+        return args
+    if (len(args) == 4 and args[0] == "jail" and args[1] == "stop" and
+            jail_name(args[2]) and JAIL_JID.fullmatch(args[3])):
         return args
     raise ValueError("Unsupported desktop operation")
 

@@ -12,6 +12,10 @@ shared_active=$runtime/active
 active=$shared_active
 vmmdev=/dev/vmm
 view_root=/var/run/bhyve-view
+guest_dir=
+runner_token=
+journal_ready=0
+staging=
 
 say()
 {
@@ -29,6 +33,7 @@ usage()
 	say "usage: vmprofile.sh check|run profile-file"
 	say "       vmprofile.sh status"
 	say "       vmprofile.sh recover [vm-name]"
+	say "       vmprofile.sh stop profile-file|vm-name [graceful|force]"
 	say "       vmprofile.sh resources expanded-bhyve-config"
 	say "       vmprofile.sh ppt-recover vm-bhyve-guest"
 	say "       vmprofile.sh usb-claim vm-bhyve-guest expanded-bhyve-config"
@@ -1065,7 +1070,7 @@ preflight()
 	[ ! -e "$vmmdev/$vm_name" ] || die "VM $vm_name already exists"
 	# Use the same expanded config for validation and every guest boot.
 	config_dump=$(bhyve -k "$config" -M $wire -o monitor.no_reboot=true \
-	    -o config.dump=true -o config.validate=true "$vm_name")
+	    -o config.dump=true -o config.validate=true "$vm_name" 10>&-)
 	[ "$?" -eq 1 ] && [ -n "$config_dump" ] ||
 	    die "could not dump bhyve configuration"
 	printf '%s\n' "$config_dump" | grep -Fxq "name=$vm_name" ||
@@ -1244,11 +1249,12 @@ start_jails()
 	for name in $jails; do
 		jls -j "$name" jid >/dev/null 2>&1 && continue
 		touch "$active/jail-$name" || die "cannot record jail"
-		service jail onestart "$name" 8>&- 9>&- || die "cannot start jail $name"
+		service jail onestart "$name" 8>&- 9>&- 10>&- ||
+		    die "cannot start jail $name"
 		jls -j "$name" jid >/dev/null 2>&1 || die "jail $name did not start"
 		if [ -e /etc/bhyve/workloads.json ]; then
-			/usr/local/libexec/freebsd-desktop/hostbroker.py bind "$name" ||
-			    die "cannot bind jail $name"
+			/usr/local/libexec/freebsd-desktop/hostbroker.py bind \
+			    "$name" 10>&- || die "cannot bind jail $name"
 		fi
 	done
 }
@@ -1262,7 +1268,7 @@ stop_jails()
 	for name in $reverse; do
 		[ -f "$active/jail-$name" ] || continue
 		if jls -j "$name" jid >/dev/null 2>&1; then
-			if ! service jail onestop "$name" 8>&- 9>&- ||
+			if ! service jail onestop "$name" 8>&- 9>&- 10>&- ||
 			    jls -j "$name" jid >/dev/null 2>&1; then
 				failed=1
 				continue
@@ -1296,7 +1302,7 @@ recover_session()
 	    return_devices || return 1
 	if [ -f "$active/needs-restore" ]; then
 		IFS= read -r hook < "$active/restore" || return 1
-		"$hook" 8>&- 9>&- || return 1
+		"$hook" 8>&- 9>&- 10>&- || return 1
 		rm -f "$active/needs-restore" || return 1
 	fi
 	[ "$failed" -eq 0 ] || return 1
@@ -1316,13 +1322,520 @@ recover_session()
 on_exit()
 {
 	local status=$?
+
 	trap - EXIT
 	trap '' HUP INT TERM
-	if ! recover_session; then
-		say "Recovery incomplete. Run vmprofile.sh recover $vm_name"
-		exit 1
+	if [ "${journal_ready:-0}" -eq 1 ]; then
+		if ! recover_session; then
+			runner_cleanup
+			cleanup_staging
+			say "Recovery incomplete. Run vmprofile.sh recover $vm_name"
+			exit 1
+		fi
 	fi
+	runner_cleanup
+	cleanup_staging
 	exit "$status"
+}
+
+valid_runner_token()
+{
+	case "$1" in
+	runner.id|'') return 1 ;;
+	runner.*) ;;
+	*) return 1 ;;
+	esac
+	case "${1#runner.}" in
+	''|*[!a-zA-Z0-9_.-]*) return 1 ;;
+	esac
+	[ "${#1}" -gt 7 ] && [ "${#1}" -le 64 ]
+}
+
+lock_held()
+{
+	local file="$1"
+
+	if [ ! -e "$file" ] && [ ! -L "$file" ]; then
+		return 1
+	fi
+	[ -f "$file" ] && [ ! -L "$file" ] || return 2
+	(
+		exec 11>> "$file" || exit 2
+		lockf -s -t 0 11 >/dev/null 2>&1
+		exit $?
+	) 2>/dev/null
+	case $? in
+	0) return 1 ;;
+	75) return 0 ;;
+	*) return 2 ;;
+	esac
+}
+
+runner_current()
+{
+	local file="$guest_dir/runner.id" token=
+
+	[ -f "$file" ] && [ ! -L "$file" ] || return 1
+	IFS= read -r token < "$file" || [ -n "$token" ] || return 1
+	valid_runner_token "$token" || return 1
+	printf '%s\n' "$token"
+}
+
+runner_alive()
+{
+	local token="$1" file
+
+	valid_runner_token "$token" || return 1
+	file="$guest_dir/$token"
+	[ -f "$file" ] && [ ! -L "$file" ] || return 1
+	lock_held "$file" || return 1
+}
+
+cleanup_runner_files()
+{
+	local file
+
+	set +f
+	for file in "$guest_dir"/runner.* "$guest_dir"/pointer.* "$guest_dir"/stop.*; do
+		[ -e "$file" ] || [ -L "$file" ] || continue
+		[ -f "$file" ] && [ ! -L "$file" ] || continue
+		rm -f "$file"
+	done
+	set -f
+}
+
+cleanup_staging()
+{
+	local dir="$staging" file
+
+	[ -n "$dir" ] || return 0
+	staging=
+	case "${dir##*/}" in
+	session.*) ;;
+	*) return 0 ;;
+	esac
+	[ "${dir%/*}" = "$runtime" ] || return 0
+	[ -d "$dir" ] && [ ! -L "$dir" ] || return 0
+	set +f
+	for file in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
+		[ -e "$file" ] || [ -L "$file" ] || continue
+		[ -f "$file" ] && [ ! -L "$file" ] || continue
+		rm -f "$file"
+	done
+	set -f
+	rmdir "$dir" 2>/dev/null || :
+}
+
+runner_cleanup()
+{
+	if [ -n "${runner_token:-}" ]; then
+		exec 10>&-
+	fi
+	runner_token=
+	cleanup_runner_files
+}
+
+runner_reset()
+{
+	runner_token=
+	cleanup_runner_files
+}
+
+runner_begin()
+{
+	local path pointer token
+
+	runner_token=
+	cleanup_runner_files
+	path=$(mktemp "$guest_dir/runner.XXXXXX") ||
+	    die "cannot create runner token"
+	token=${path##*/}
+	valid_runner_token "$token" ||
+	    { rm -f "$path"; die "invalid runner token"; }
+	runner_token=$token
+	exec 10>> "$path" ||
+	    { runner_token=; rm -f "$path"; die "cannot open runner token"; }
+	if ! lockf -s -t 0 10 >/dev/null 2>&1; then
+		exec 10>&-
+		runner_token=
+		rm -f "$path"
+		die "VM profile $vm_name is already running"
+	fi
+	pointer=$(mktemp "$guest_dir/pointer.XXXXXX") || {
+		runner_cleanup
+		die "cannot create runner pointer"
+	}
+	if ! printf '%s\n' "$token" > "$pointer" ||
+	    ! mv -f "$pointer" "$guest_dir/runner.id"; then
+		rm -f "$pointer"
+		runner_cleanup
+		die "cannot publish runner pointer"
+	fi
+}
+
+runner_stop_requested()
+{
+	local file="$guest_dir/stop.request" line=
+
+	[ -n "${runner_token:-}" ] || return 1
+	[ -f "$file" ] && [ ! -L "$file" ] || return 1
+	IFS= read -r line < "$file" || [ -n "$line" ] || return 1
+	[ "$line" = "id=$runner_token" ]
+}
+
+clear_stop_request()
+{
+	local token="$1" file="$guest_dir/stop.request" line=
+
+	[ -n "$token" ] || return 1
+	[ -f "$file" ] && [ ! -L "$file" ] || return 0
+	IFS= read -r line < "$file" || [ -n "$line" ] || return 0
+	[ "$line" = "id=$token" ] || return 0
+	rm -f "$file"
+}
+
+write_stop_request()
+{
+	local token="$1" mode="$2" temp
+
+	valid_runner_token "$token" || return 1
+	case "$mode" in graceful|force) ;; *) return 1 ;; esac
+	temp=$(mktemp "$guest_dir/stop.XXXXXX") || return 1
+	if ! printf 'id=%s\nmode=%s\n' "$token" "$mode" > "$temp" ||
+	    ! mv -f "$temp" "$guest_dir/stop.request"; then
+		rm -f "$temp"
+		return 1
+	fi
+}
+
+stop_if_requested()
+{
+	runner_stop_requested || return 0
+	say "Stop requested for VM $vm_name"
+	exit 0
+}
+
+vmm_pid()
+{
+	local name="$1" pid
+
+	pid=$(bhyvectl --get-vm-pid --vm="$name" 2>/dev/null |
+	    awk '$1 == "vm" && $2 == "pid:" { print $3; exit }') || return 1
+	case "$pid" in
+	''|*[!0-9]*) return 1 ;;
+	esac
+	[ "$pid" -gt 1 ] || return 1
+	ps -ww -p "$pid" -o args= 2>/dev/null |
+	    awk -v want="bhyve: $name" '
+		$0 == want || index($0, want " ") == 1 { found = 1 }
+		END { exit !found }' || return 1
+	printf '%s\n' "$pid"
+}
+
+vm_has_journal()
+{
+	local name="$1" file
+
+	if [ -d "$guest_dir/active" ] && [ ! -L "$guest_dir/active" ]; then
+		return 0
+	fi
+	[ -d "$shared_active" ] && [ ! -L "$shared_active" ] || return 1
+	file="$shared_active/vm"
+	[ -f "$file" ] && [ ! -L "$file" ] || return 1
+	[ "$(cat "$file" 2>/dev/null)" = "$name" ]
+}
+
+force_vmm_off()
+{
+	local name="$1" tries=50
+
+	bhyvectl --force-poweroff --vm="$name" >/dev/null 2>&1 || :
+	while [ -e "$vmmdev/$name" ] && [ "$tries" -gt 0 ]; do
+		sleep 0.1
+		tries=$((tries - 1))
+	done
+	if [ -e "$vmmdev/$name" ]; then
+		bhyvectl --destroy --vm="$name" >/dev/null 2>&1 || :
+		tries=50
+		while [ -e "$vmmdev/$name" ] && [ "$tries" -gt 0 ]; do
+			sleep 0.1
+			tries=$((tries - 1))
+		done
+	fi
+	[ ! -e "$vmmdev/$name" ]
+}
+
+stop_outcome()
+{
+	local token="$1" current tries=50 rc
+
+	while [ "$tries" -gt 0 ]; do
+		current=$(runner_current 2>/dev/null) || current=
+		if [ -n "$current" ] && runner_alive "$current"; then
+			if [ "$current" != "$token" ]; then
+				[ -z "$token" ] ||
+				    clear_stop_request "$token" >/dev/null 2>&1 || :
+				say "VM $vm_name changed state; try again"
+				return 1
+			fi
+		else
+			if [ -e "$vmmdev/$vm_name" ]; then
+				[ -z "$token" ] ||
+				    clear_stop_request "$token" >/dev/null 2>&1 || :
+				say "VM $vm_name is still present"
+				return 1
+			fi
+			lock_held "$guest_dir/lock"
+			rc=$?
+			if [ "$rc" -eq 0 ]; then
+				sleep 0.1
+				tries=$((tries - 1))
+				continue
+			fi
+			[ -z "$token" ] ||
+			    clear_stop_request "$token" >/dev/null 2>&1 || :
+			if [ "$rc" -eq 2 ]; then
+				say "Cannot inspect VM $vm_name state; check the service manually"
+				return 1
+			fi
+			if vm_has_journal "$vm_name"; then
+				say "VM $vm_name stopped; recovery is required"
+				return 1
+			fi
+			say "VM $vm_name stopped"
+			return 0
+		fi
+		sleep 0.1
+		tries=$((tries - 1))
+	done
+	[ -z "$token" ] ||
+	    clear_stop_request "$token" >/dev/null 2>&1 || :
+	current=$(runner_current 2>/dev/null) || current=
+	if [ -n "$current" ] && runner_alive "$current" && [ "$current" = "$token" ]; then
+		say "VM $vm_name is still stopping; try again"
+	else
+		say "VM $vm_name changed state; try again"
+	fi
+	return 1
+}
+
+stop_dead_runner()
+{
+	local token="$1" mode="$2" rc
+
+	if [ -e "$vmmdev/$vm_name" ]; then
+		stop_orphan_vmm "$vm_name" "$mode"
+		rc=$?
+		clear_stop_request "$token" >/dev/null 2>&1 || :
+		return "$rc"
+	fi
+	stop_outcome "$token"
+}
+
+stop_orphan_vmm()
+{
+	local name="$1" mode="$2" pid
+
+	if [ "$mode" = graceful ]; then
+		pid=$(vmm_pid "$name") || {
+			say "Cannot locate the running bhyve process for VM $name; use Force stop"
+			return 1
+		}
+		if ! kill -TERM "$pid" 2>/dev/null; then
+			if [ ! -e "$vmmdev/$name" ]; then
+				if vm_has_journal "$name"; then
+					say "VM $name stopped; recovery is required"
+					return 1
+				fi
+				say "VM $name stopped"
+				return 0
+			fi
+			say "Cannot signal bhyve process $pid for VM $name"
+			return 1
+		fi
+		say "Shutdown requested for VM $name"
+		return 0
+	fi
+	force_vmm_off "$name" || {
+		say "VM $name did not stop"
+		return 1
+	}
+	if vm_has_journal "$name"; then
+		say "VM $name stopped; recovery is required"
+		return 1
+	fi
+	say "VM $name stopped"
+	return 0
+}
+
+stop_vm()
+{
+	local target="$1" mode="$2" token= current= tries rc accepted= pid=
+
+	case "$mode" in
+	graceful|force) ;;
+	*) die "invalid stop mode: $mode" ;;
+	esac
+	if [ -f "$target" ] && [ -r "$target" ]; then
+		vm_name=$(awk -F= '$1 == "vm" { value = $2 }
+		    END { print value }' "$target") ||
+		    die "cannot read profile $target"
+		[ -n "$vm_name" ] || vm_name=$target
+	else
+		vm_name=$target
+	fi
+	valid_name "$vm_name" || die "invalid VM name"
+	guest_dir="$runtime/guests/$vm_name"
+
+	tries=50
+	while [ "$tries" -gt 0 ]; do
+		current=$(runner_current 2>/dev/null) || current=
+		if [ -n "$current" ] && runner_alive "$current"; then
+			token=$current
+			break
+		fi
+		lock_held "$guest_dir/lock"
+		rc=$?
+		if [ "$rc" -eq 2 ]; then
+			say "Cannot inspect VM $vm_name state; check the service manually"
+			return 1
+		fi
+		if [ "$rc" -eq 1 ]; then
+			if [ -e "$vmmdev/$vm_name" ]; then
+				stop_orphan_vmm "$vm_name" "$mode"
+				return $?
+			fi
+			if vm_has_journal "$vm_name"; then
+				say "VM $vm_name requires recovery; run vmprofile.sh recover $vm_name"
+				return 1
+			fi
+			say "VM $vm_name is not running"
+			return 1
+		fi
+		if [ -e "$vmmdev/$vm_name" ]; then
+			stop_orphan_vmm "$vm_name" "$mode"
+			return $?
+		fi
+		sleep 0.1
+		tries=$((tries - 1))
+	done
+	if [ -z "$token" ]; then
+		say "VM $vm_name is busy; try again"
+		return 1
+	fi
+
+	tries=10
+	accepted=0
+	while [ "$tries" -gt 0 ]; do
+		if ! runner_alive "$token"; then
+			stop_dead_runner "$token" "$mode"
+			return $?
+		fi
+		current=$(runner_current 2>/dev/null) || current=
+		if [ "$current" != "$token" ]; then
+			say "VM $vm_name changed state; try again"
+			return 1
+		fi
+		if write_stop_request "$token" "$mode"; then
+			current=$(runner_current 2>/dev/null) || current=
+			if [ "$current" = "$token" ] && runner_alive "$token"; then
+				accepted=1
+				break
+			fi
+			clear_stop_request "$token" >/dev/null 2>&1 || :
+		fi
+		sleep 0.05
+		tries=$((tries - 1))
+	done
+	if [ "$accepted" -ne 1 ]; then
+		if ! runner_alive "$token"; then
+			stop_dead_runner "$token" "$mode"
+			return $?
+		fi
+		say "Cannot request stop for VM $vm_name; try again"
+		return 1
+	fi
+
+	if [ "$mode" = graceful ]; then
+		tries=50
+		while [ "$tries" -gt 0 ]; do
+			if ! runner_alive "$token"; then
+				stop_dead_runner "$token" "$mode"
+				return $?
+			fi
+			if [ -e "$vmmdev/$vm_name" ]; then
+				pid=$(vmm_pid "$vm_name") || pid=
+				if [ -n "$pid" ]; then
+					if kill -TERM "$pid" 2>/dev/null; then
+						say "Shutdown requested for VM $vm_name"
+						return 0
+					fi
+					if [ ! -e "$vmmdev/$vm_name" ]; then
+						say "Stop requested for VM $vm_name"
+						return 0
+					fi
+					clear_stop_request "$token" >/dev/null 2>&1 || :
+					say "Cannot signal bhyve process $pid for VM $vm_name"
+					return 1
+				fi
+			fi
+			sleep 0.1
+			tries=$((tries - 1))
+		done
+		if [ -e "$vmmdev/$vm_name" ]; then
+			clear_stop_request "$token" >/dev/null 2>&1 || :
+			say "Could not locate the running VM process for VM $vm_name; use Force stop"
+			return 1
+		fi
+		if runner_alive "$token"; then
+			say "Stop requested for VM $vm_name"
+			return 0
+		fi
+		stop_outcome "$token"
+		return $?
+	fi
+
+	tries=50
+	while [ "$tries" -gt 0 ]; do
+		if ! runner_alive "$token"; then
+			stop_dead_runner "$token" force
+			return $?
+		fi
+		if [ -e "$vmmdev/$vm_name" ]; then
+			if force_vmm_off "$vm_name"; then
+				break
+			fi
+			clear_stop_request "$token" >/dev/null 2>&1 || :
+			say "VM $vm_name did not stop"
+			return 1
+		fi
+		sleep 0.1
+		tries=$((tries - 1))
+	done
+	if [ -e "$vmmdev/$vm_name" ]; then
+		clear_stop_request "$token" >/dev/null 2>&1 || :
+		say "VM $vm_name did not stop"
+		return 1
+	fi
+	tries=50
+	while [ "$tries" -gt 0 ] && runner_alive "$token"; do
+		sleep 0.1
+		tries=$((tries - 1))
+	done
+	if ! runner_alive "$token"; then
+		if [ -e "$vmmdev/$vm_name" ]; then
+			say "VM $vm_name did not stop"
+			return 1
+		fi
+		stop_outcome "$token"
+		return $?
+	fi
+	if [ -e "$vmmdev/$vm_name" ]; then
+		say "VM $vm_name did not stop"
+		return 1
+	fi
+	say "Stop requested for VM $vm_name; cleanup is still finishing"
+	return 0
 }
 
 lock_shared()
@@ -1477,10 +1990,16 @@ status)
 	;;
 check|run) [ "$#" -eq 2 ] && [ -r "$2" ] || usage ;;
 recover) [ "$#" -le 2 ] || usage ;;
+stop) [ "$#" -ge 2 ] && [ "$#" -le 3 ] || usage ;;
 *) usage ;;
 esac
 
 mkdir -p "$runtime" || die "cannot create $runtime"
+
+if [ "$1" = stop ]; then
+	stop_vm "$2" "${3:-graceful}"
+	exit $?
+fi
 
 if [ "$1" = recover ]; then
 	if [ "$#" -eq 1 ]; then
@@ -1496,6 +2015,7 @@ if [ "$1" = recover ]; then
 		set -f
 		[ -n "$vm_name" ] || exit 0
 		lock_vm
+		runner_reset
 		exec 9>&-
 	else
 		vm_name=$2
@@ -1505,12 +2025,15 @@ if [ "$1" = recover ]; then
 		else
 			active="$guest_dir/active"
 		fi
+		runner_reset
 	fi
 	recover_session || die "recovery incomplete"
 	exit 0
 fi
-[ -c /dev/vmmctl ] || die "load the vmm kernel module first"
 action=$1
+case "$action" in
+check|run) [ -c /dev/vmmctl ] || die "load the vmm kernel module first" ;;
+esac
 read_profile "$2"
 profile_path=$(realpath "$2") || die "cannot resolve profile path"
 
@@ -1524,13 +2047,24 @@ fi
 active="$guest_dir/active"
 wire=
 [ -z "$devices" ] || wire=-S
+if [ "$action" = run ]; then
+	trap on_exit EXIT
+	trap 'exit 129' HUP
+	trap 'exit 130' INT
+	trap 'exit 143' TERM
+	runner_begin
+	stop_if_requested
+fi
 preflight
+stop_if_requested
 check_conflicts
+stop_if_requested
 if [ -e /etc/bhyve/workloads.json ]; then
 	printf '%s\n' "$config_dump" |
-	    /usr/local/libexec/freebsd-desktop/hostbroker.py guest "$vm_name" $jails ||
-	    die "workload admission failed"
+	    /usr/local/libexec/freebsd-desktop/hostbroker.py guest \
+	    "$vm_name" $jails 10>&- || die "workload admission failed"
 fi
+stop_if_requested
 say "Profile $vm_name passed preflight"
 [ "$action" = run ] || exit 0
 
@@ -1557,47 +2091,77 @@ if [ -n "$view_enabled" ]; then
 	    "$vm_name" "$profile_name" "$console" "$agent" "$shared_view" "$shared_size" "$shared_device" "$stream_host" "$stream_app" \
 	    > "$staging/view" || die "cannot record managed view settings"
 fi
+stop_if_requested
+journal_ready=1
 mv "$staging" "$active" || die "cannot publish session"
+staging=
 exec 9>&-
-trap on_exit EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
+stop_if_requested
 
 create_view
+stop_if_requested
 take_snapshots
+stop_if_requested
 if [ -n "$cache_warm" ]; then
 	if command -v vmcache >/dev/null 2>&1; then
-		vmcache warm "$active/config" --budget "$cache_warm" 8>&- 9>&- ||
-		    say "VM cache warming unavailable"
+		vmcache warm "$active/config" --budget "$cache_warm" \
+		    8>&- 9>&- 10>&- || say "VM cache warming unavailable"
 	else
 		say "Install vmcache.py to enable cache warming"
 	fi
 fi
+stop_if_requested
 if [ -n "$restore" ]; then
 	touch "$active/needs-restore" || die "cannot record restore hook"
 fi
-[ -z "$prepare" ] || "$prepare" 8>&- 9>&- || die "prepare hook failed"
+stop_if_requested
+[ -z "$prepare" ] || "$prepare" 8>&- 9>&- 10>&- ||
+    die "prepare hook failed"
+stop_if_requested
 claim_devices
+stop_if_requested
 claim_usb
+stop_if_requested
 configure_ppt_setting irq_cpu irq "$irq_cpus"
+stop_if_requested
 configure_ppt_setting wc_bars wc "$wc_bars"
+stop_if_requested
 start_jails
+stop_if_requested
 
 # Use monitor mode for automatic destruction on exit, including on crashes.
 # Handle reboots here so explicitly selected PCIe links are reset each time.
 while :; do
+	stop_if_requested
 	if [ -n "$resets" ]; then
 		reset_links ready || die "PCIe devices are unavailable for reset"
+		stop_if_requested
 		touch "$active/needs-reset" || die "cannot record reset intent"
 		reset_links reset || die "PCIe link reset failed"
+		stop_if_requested
 	fi
 	# Hooks, resets and a previous guest boot can each change readiness.
 	verify_device_claims
+	stop_if_requested
 	publish_view running || die "cannot publish managed view state"
+	stop_if_requested
 	bhyve -k "$active/config" -M $wire -o monitor.no_reboot=true \
-	    -o config.dump=false "$vm_name"
+	    -o config.dump=false "$vm_name" 10>&-
 	status=$?
+	if runner_stop_requested; then
+		if [ -e "$vmmdev/$vm_name" ]; then
+			bhyvectl --destroy --vm="$vm_name" >/dev/null 2>&1 || :
+			tries=50
+			while [ -e "$vmmdev/$vm_name" ] && [ "$tries" -gt 0 ]; do
+				sleep 0.1
+				tries=$((tries - 1))
+			done
+		fi
+		[ ! -e "$vmmdev/$vm_name" ] ||
+		    die "VM $vm_name still exists after stop request"
+		say "VM $vm_name stopped"
+		exit 0
+	fi
 	[ ! -e "$vmmdev/$vm_name" ] || die "VM context still exists"
 	case "$status" in
 	0) continue ;;

@@ -7,6 +7,10 @@ import json
 import os
 import re
 import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import zfsmgr
 
 
 PATH = "/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin"
@@ -257,15 +261,20 @@ def audio():
             "sink": values.get("Default Sink", ""), "source": values.get("Default Source", "")}
 
 
+def storage():
+    return zfsmgr.probe(timeout=3)
+
+
 def collect():
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=5) as pool:
         host = pool.submit(host_values)
         wifi = pool.submit(wireless)
         ble = pool.submit(bluetooth)
         sound = pool.submit(audio)
+        zfs = pool.submit(storage)
         result = host.result()
         result.update({"version": 1, "wifi": wifi.result(), "bluetooth": ble.result(),
-                       "audio": sound.result()})
+                       "audio": sound.result(), "zfs": zfs.result()})
     return result
 
 
