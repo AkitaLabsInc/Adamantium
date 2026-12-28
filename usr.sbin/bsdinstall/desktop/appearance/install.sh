@@ -16,7 +16,7 @@ icons="$share/icons/Adamantium"
 lock="$share/plasma/wallpapers/org.adamantium.eclipse"
 brand="$share/adamantium"
 updates="$share/plasma/shells/org.kde.plasma.desktop/contents/updates"
-install -d -m 0755 "$theme/contents/splash" "$theme/contents/previews" \
+install -d -m 0755 "$theme/contents/splash" \
     "$share/icons/hicolor/scalable/apps" "$share/color-schemes" \
     "$login" "$brand/xdg" "$xdg/plasma-workspace/env" "$base/etc/sddm.conf.d"
 
@@ -38,8 +38,9 @@ for name in Veil Tide Eclipse; do
 JSON
 done
 install -m 0644 "$src/adamantium.svg" "$share/icons/hicolor/scalable/apps/"
-install -d -m 0755 "$icons/scalable/apps" "$style/widgets" "$style/dialogs" \
-    "$style/opaque/widgets" "$style/opaque/dialogs" "$lock/contents/ui" "$theme/contents/layouts"
+install -d -m 0755 "$icons/scalable/apps" "$icons/scalable/devices" "$icons/scalable/places" \
+    "$style/widgets" "$style/dialogs" \
+    "$style/opaque/widgets" "$style/opaque/dialogs" "$lock/contents/ui"
 window="$share/kwin/decorations/org.adamantium.window"
 workspace="$share/plasma/plasmoids/org.adamantium.workspace"
 install -d -m 0755 "$window/contents/ui" "$workspace/contents/ui" "$share/applications" "$share/kglobalaccel"
@@ -64,12 +65,24 @@ install -m 0644 "$src/network.desktop" "$share/applications/org.adamantium.netwo
 install -m 0644 "$src/adamantium-search.svg" "$icons/scalable/apps/"
 install -m 0644 "$src/index.theme" "$icons/"
 for icon in adamantium-vm org.kde.dolphin utilities-terminal utilities-system-monitor \
-    plasmadiscover preferences-system system-software-update; do
+    plasmadiscover preferences-system preferences-system-network system-software-update; do
     install -m 0644 "$src/$icon.svg" "$icons/scalable/apps/"
 done
 install -m 0644 "$src/org.kde.dolphin.svg" "$icons/scalable/apps/krusader_user.svg"
 install -m 0644 "$src/adamantium-app.svg" "$icons/scalable/apps/adamantium.svg"
 install -m 0644 "$src/adamantium-vm.svg" "$share/icons/hicolor/scalable/apps/"
+for icon in camera-photo camera-web drive-removable-media-usb media-flash-sd printer; do
+    install -m 0644 "$src/$icon.svg" "$icons/scalable/devices/"
+done
+install -m 0644 "$src/user-trash.svg" "$src/user-trash-full.svg" "$icons/scalable/places/"
+# Solid and the printing tools also use these more specific device names.
+ln -sfn media-flash-sd.svg "$icons/scalable/devices/media-flash-sd-mmc.svg"
+ln -sfn drive-removable-media-usb.svg "$icons/scalable/devices/drive-removable-media-usb-pendrive.svg"
+ln -sfn printer.svg "$icons/scalable/devices/cupsprinter.svg"
+# Share the full-color artwork. Symbolic fallbacks need the matching contrast.
+install -d -m 0755 "$share/icons/AdamantiumLight"
+install -m 0644 "$src/index-light.theme" "$share/icons/AdamantiumLight/index.theme"
+ln -sfn ../Adamantium/scalable "$share/icons/AdamantiumLight/scalable"
 install -m 0644 "$src/desktoptheme.json" "$style/metadata.json"
 install -m 0644 "$src/style.conf" "$style/plasmarc"
 install -m 0644 "$src/panel.svg" "$style/widgets/panel-background.svg"
@@ -80,19 +93,27 @@ for frame in dialogs/background widgets/tooltip; do
 done
 install -m 0644 "$src/lock.json" "$lock/metadata.json"
 install -m 0644 "$src/LockWallpaper.qml" "$lock/contents/ui/main.qml"
-install -m 0644 "$src/desktop-layout.js" "$theme/contents/layouts/org.kde.plasma.desktop-layout.js"
 install -d -m 0755 "$updates"
 install -m 0444 "$src/trash-panel.js" "$updates/adamantium-trash-panel.js"
 # Plasma records completed update filenames separately for each account.
 install -m 0444 "$src/start-menu.js" "$updates/adamantium-start-menu-v2.js"
 install -m 0644 "$src/Signature.qml" "$login/"
 install -m 0644 "$src/Signature.qml" "$theme/contents/splash/"
-install -m 0644 "$src/Adamantium.colors" "$share/color-schemes/"
-install -m 0644 "$src/metadata.json" "$theme/"
-install -m 0644 "$src/defaults" "$theme/contents/"
+install -m 0644 "$src/Adamantium.colors" "$src/AdamantiumLight.colors" "$share/color-schemes/"
 install -m 0644 "$src/Splash.qml" "$theme/contents/splash/"
-ln -sfn ../../../../../wallpapers/AdamantiumVeil/contents/images/1920x1080.jpg \
-    "$theme/contents/previews/fullscreenpreview.jpg"
+# Keep the installed dark theme ID and share its splash across both palettes.
+install_look_and_feel()
+{
+    install -d -m 0755 "$1/contents/layouts" "$1/contents/previews"
+    install -m 0644 "$src/metadata$2.json" "$1/metadata.json"
+    install -m 0644 "$src/defaults$2" "$1/contents/defaults"
+    install -m 0644 "$src/desktop-layout.js" "$1/contents/layouts/org.kde.plasma.desktop-layout.js"
+    install -m 0644 "$src/preview-$3.png" "$1/contents/previews/preview.png"
+    ln -sfn ../../../../../wallpapers/AdamantiumVeil/contents/images/1920x1080.jpg \
+        "$1/contents/previews/fullscreenpreview.jpg"
+}
+install_look_and_feel "$theme" "" dark
+install_look_and_feel "$theme.light" "-light" light
 install -m 0644 "$src/Main.qml" "$src/metadata.desktop" "$src/theme.conf" "$login/"
 ln -sfn ../../../wallpapers/AdamantiumEclipse/contents/images/1920x1080.jpg "$login/preview.jpg"
 

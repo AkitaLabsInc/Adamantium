@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Printers, Cameras & Storage
+Comment=Manage print queues, webcams, USB drives and SD cards
+Icon=drive-removable-media-usb
+Exec=/usr/local/bin/desktop-settings --page devices
+X-KDE-System-Settings-Parent-Category=hardware
+X-KDE-Weight=45
+Terminal=false
+StartupNotify=true

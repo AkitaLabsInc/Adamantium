@@ -19,7 +19,8 @@ PlasmoidItem {
         onClicked: applet.expanded = !applet.expanded
         background: Rectangle {
             radius: 8
-            color: applet.expanded || toggle.down ? "#32ffffff" : toggle.hovered || toggle.visualFocus ? "#1cffffff" : "transparent"
+            color: Qt.alpha(Kirigami.Theme.textColor, applet.expanded || toggle.down ? 0.20 :
+                            toggle.hovered || toggle.visualFocus ? 0.11 : 0)
         }
         Column {
             anchors.centerIn: parent

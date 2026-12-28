@@ -1,38 +1,44 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="182" height="70" viewBox="0 0 182 70">
   <title>Adamantium menu surface</title>
+  <defs>
+    <style type="text/css" id="current-color-scheme">
+      .ColorScheme-Background { color:#181b21; }
+      .ColorScheme-Text { color:#eef2f7; }
+    </style>
+  </defs>
   <!-- Each named FrameSvg tile has its own coordinates. -->
-  <rect id="center" x="15" y="15" width="24" height="24" fill="#171e28"/>
+  <rect id="center" x="15" y="15" width="24" height="24" class="ColorScheme-Background" fill="currentColor"/>
   <g id="top">
-    <path fill="#171e28" d="M15 0h24v15h-24Z"/>
-    <path fill="#a4b5c9" fill-opacity=".34" d="M15 0h24v1h-24Z"/>
+    <path class="ColorScheme-Background" fill="currentColor" d="M15 0h24v15h-24Z"/>
+    <path class="ColorScheme-Text" fill="currentColor" fill-opacity=".2" d="M15 0h24v1h-24Z"/>
   </g>
   <g id="bottom">
-    <path fill="#171e28" d="M15 54h24v-15h-24Z"/>
-    <path fill="#a4b5c9" fill-opacity=".34" d="M15 54h24v-1h-24Z"/>
+    <path class="ColorScheme-Background" fill="currentColor" d="M15 54h24v-15h-24Z"/>
+    <path class="ColorScheme-Text" fill="currentColor" fill-opacity=".2" d="M15 54h24v-1h-24Z"/>
   </g>
   <g id="left">
-    <path fill="#171e28" d="M0 15v24h15v-24Z"/>
-    <path fill="#a4b5c9" fill-opacity=".34" d="M0 15v24h1v-24Z"/>
+    <path class="ColorScheme-Background" fill="currentColor" d="M0 15v24h15v-24Z"/>
+    <path class="ColorScheme-Text" fill="currentColor" fill-opacity=".2" d="M0 15v24h1v-24Z"/>
   </g>
   <g id="right">
-    <path fill="#171e28" d="M54 15v24h-15v-24Z"/>
-    <path fill="#a4b5c9" fill-opacity=".34" d="M54 15v24h-1v-24Z"/>
+    <path class="ColorScheme-Background" fill="currentColor" d="M54 15v24h-15v-24Z"/>
+    <path class="ColorScheme-Text" fill="currentColor" fill-opacity=".2" d="M54 15v24h-1v-24Z"/>
   </g>
   <g id="topleft">
-    <path fill="#171e28" d="M0 15A15 15 0 0 1 15 0V15Z"/>
-    <path fill="#a4b5c9" fill-opacity=".34" d="M0 15A15 15 0 0 1 15 0v1A14 14 0 0 0 1 15Z"/>
+    <path class="ColorScheme-Background" fill="currentColor" d="M0 15A15 15 0 0 1 15 0V15Z"/>
+    <path class="ColorScheme-Text" fill="currentColor" fill-opacity=".2" d="M0 15A15 15 0 0 1 15 0v1A14 14 0 0 0 1 15Z"/>
   </g>
   <g id="topright">
-    <path fill="#171e28" d="M39 0A15 15 0 0 1 54 15H39Z"/>
-    <path fill="#a4b5c9" fill-opacity=".34" d="M39 0A15 15 0 0 1 54 15h-1A14 14 0 0 0 39 1Z"/>
+    <path class="ColorScheme-Background" fill="currentColor" d="M39 0A15 15 0 0 1 54 15H39Z"/>
+    <path class="ColorScheme-Text" fill="currentColor" fill-opacity=".2" d="M39 0A15 15 0 0 1 54 15h-1A14 14 0 0 0 39 1Z"/>
   </g>
   <g id="bottomright">
-    <path fill="#171e28" d="M54 39A15 15 0 0 1 39 54V39Z"/>
-    <path fill="#a4b5c9" fill-opacity=".34" d="M54 39A15 15 0 0 1 39 54v-1A14 14 0 0 0 53 39Z"/>
+    <path class="ColorScheme-Background" fill="currentColor" d="M54 39A15 15 0 0 1 39 54V39Z"/>
+    <path class="ColorScheme-Text" fill="currentColor" fill-opacity=".2" d="M54 39A15 15 0 0 1 39 54v-1A14 14 0 0 0 53 39Z"/>
   </g>
   <g id="bottomleft">
-    <path fill="#171e28" d="M15 54A15 15 0 0 1 0 39H15Z"/>
-    <path fill="#a4b5c9" fill-opacity=".34" d="M15 54A15 15 0 0 1 0 39h1A14 14 0 0 0 15 53Z"/>
+    <path class="ColorScheme-Background" fill="currentColor" d="M15 54A15 15 0 0 1 0 39H15Z"/>
+    <path class="ColorScheme-Text" fill="currentColor" fill-opacity=".2" d="M15 54A15 15 0 0 1 0 39h1A14 14 0 0 0 15 53Z"/>
   </g>
   <rect id="hint-left-margin" x="0" y="55" width="12" height="2" fill="#f0b"/>
   <rect id="hint-top-margin" x="0" y="55" width="2" height="8" fill="#f0b"/>

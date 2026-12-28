@@ -28,7 +28,8 @@ PlasmoidItem {
         hoverEnabled: true
         background: Rectangle {
             radius: 7
-            color: overview.down ? "#35ffffff" : overview.hovered || overview.visualFocus ? "#1affffff" : "transparent"
+            color: Qt.alpha(Kirigami.Theme.textColor, overview.down ? 0.21 :
+                            overview.hovered || overview.visualFocus ? 0.10 : 0)
         }
         contentItem: RowLayout {
             Kirigami.Icon {

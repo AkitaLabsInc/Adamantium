@@ -6,6 +6,24 @@ to distinguish R11 from later source changes. A checked entry records the
 specific implementation or test described. Hardware and end-to-end results
 remain open until someone runs them on the target system.
 
+## Workstation settings after R26
+
+- [x] Register networking, device and Workstation controls in System
+  Settings. Exercise DHCP, manual IPv4, DNS and a simulated WPA2 station.
+- [x] Print a PDF to an emulated IPP Everywhere printer as a desktop user
+  and compare the received text. Mount and unmount a virtual FAT USB drive
+  through the desktop storage service.
+- [x] Add Adamantium Dark and Light to Global Theme with matching icons.
+  Adapt System Monitor pages to the sensors reported by the host.
+- [ ] Reproduce the Plasma LTS fault on direct power-off with an active
+  X11 session. Retain per-process cores, trace the first fault and compare
+  with logout to SDDM before shutdown.
+- [ ] Build and verify fresh offline media with both Plasma profiles
+  when a compatible package catalogue includes the complete package set.
+- [ ] Test USB and network printers, physical Wi-Fi, webcam capture,
+  photo import, SD readers and read/write/eject on FAT, exFAT and NTFS
+  removable media. Check recovery after reconnect and suspend.
+
 ## R26 candidate
 
 - [x] Include the USB reset and ELF core fixes in a private Workstation

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Adamantium Workstation
+Comment=System information, updates, hardware, power, virtual machines and backups
+Icon=adamantium
+Exec=/usr/local/bin/desktop-settings --page system
+X-KDE-System-Settings-Parent-Category=system-administration
+X-KDE-Weight=15
+Terminal=false
+StartupNotify=true

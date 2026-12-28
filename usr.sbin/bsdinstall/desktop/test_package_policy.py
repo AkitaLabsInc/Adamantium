@@ -380,7 +380,9 @@ class UpgradePolicy(unittest.TestCase):
                      "linux-nvidia-libs", "pkg", "PackageKit", "xdg-desktop-portal", "adamantium-cli",
                      "linux_base-rl9", "linux-rl9-xorg-libs", "linux-rl9-python39", "linux-rl9-python3",
                      "py312-pyside6", "py312-qt6-pyqt",
-                     "wifimgr", "krusader",
+                     "wifimgr", "krusader", "cups", "cups-filters", "gutenprint",
+                     "avahi-app", "bsdisks", "webcamd", "v4l-utils", "kamera", "kamoso",
+                     "fusefs-exfat", "fusefs-ntfs", "fusefs-libs",
                      "firstboot-pkg-upgrade", "firstboot-freebsd-update"):
             with self.subTest(name=name):
                 self.assertFalse(guard.allowed(name))

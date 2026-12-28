@@ -232,6 +232,9 @@ def wireless():
         if not INTERFACE.fullmatch(name):
             continue
         info = output("/sbin/ifconfig", name) or ""
+        # Match the station-only operations allowed by wifi-profiles.sh.
+        if re.search(r"(?m)^\s*media:.*[<,](?:hostap|adhoc|ibss|monitor|mesh)[,>]", info):
+            continue
         status = fields(output("/usr/sbin/wpa_cli", "-i", name, "status", timeout=2), "=")
         match = re.search(r"^\s*status:\s*(.*)$", info, re.M)
         result.append({"interface": name, "state": status.get("wpa_state", match.group(1) if match else "Unknown"),
@@ -380,14 +383,22 @@ def hardware():
                           if jail_rows is not None else None)}
 
 
-def collect():
-    with ThreadPoolExecutor(max_workers=5) as pool:
+def collect(workstation=False):
+    with ThreadPoolExecutor(max_workers=7 if workstation else 5) as pool:
+        if workstation:
+            # Keep Core and the frequently polled panel free of peripheral probes.
+            import devices
+            import networksettings
+            peripherals = pool.submit(devices.inventory)
+            connections = pool.submit(networksettings.inventory, output)
         host = pool.submit(host_values)
         wifi = pool.submit(wireless)
         ble = pool.submit(bluetooth)
         sound = pool.submit(audio)
         zfs = pool.submit(storage)
         result = host.result()
+        if workstation:
+            result.update(devices=peripherals.result(), connections=connections.result())
         result.update({"version": 1, "wifi": wifi.result(), "bluetooth": ble.result(),
                        "audio": sound.result(), "zfs": zfs.result()})
     return result
@@ -400,6 +411,13 @@ if __name__ == "__main__":
 
     if len(sys.argv) == 1:
         print(json.dumps(collect(), ensure_ascii=True))
+    elif sys.argv[1:] == ["--workstation"]:
+        try:
+            print(json.dumps(collect(workstation=True)))
+        except ModuleNotFoundError as error:
+            if error.name not in ("networksettings", "devices"):
+                raise
+            sys.exit("This inventory requires the Workstation desktop tools.")
     elif sys.argv[1:] == ["--hardware"]:
         print(json.dumps(hardware()))
     elif sys.argv[1:] == ["--vulkan"]:

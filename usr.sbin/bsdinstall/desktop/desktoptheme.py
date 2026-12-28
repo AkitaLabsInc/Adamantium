@@ -8,6 +8,8 @@ import re
 
 from PyQt6.QtGui import QColor, QIcon, QPalette
 
+PREFIX = Path("/usr/local")
+
 
 def plasma_fallback(app):
     """Pick up kdeglobals when Qt falls back to its generic Unix theme."""
@@ -18,23 +20,32 @@ def plasma_fallback(app):
     if not home.is_absolute():
         home = Path.home() / ".config"
     try:
-        config.read(["/usr/local/etc/xdg/kdeglobals", home / "kdedefaults/kdeglobals",
-                     home / "kdeglobals"], encoding="utf-8")
+        preferences = [home / "kdedefaults/kdeglobals", home / "kdeglobals"]
+        config.read(PREFIX / "etc/xdg/kdeglobals", encoding="utf-8")
+        system_scheme = config.get("General", "ColorScheme", fallback="")
+        config.read(preferences, encoding="utf-8")
         icons = config.get("Icons", "Theme", fallback="")
         if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", icons):
             QIcon.setThemeName(icons)
-        # Only replace Qt's factory palette on the stock Adamantium scheme.
+        # Only replace Qt's factory palette on a stock Adamantium scheme.
         palette = app.palette()
-        if (config.get("General", "ColorScheme", fallback="") != "Adamantium" or
+        scheme = config.get("General", "ColorScheme", fallback="")
+        if (scheme not in ("Adamantium", "AdamantiumLight") or
                 palette.window().color() != QColor("#efefef")):
             return
+        # KDE can store just the selected scheme name in kdedefaults. Use
+        # its palette before applying explicit per-user color overrides.
+        if scheme != system_scheme:
+            config.read([PREFIX / "share/color-schemes" / (scheme + ".colors"),
+                         *preferences], encoding="utf-8")
         for role, group, key in (
             ("Window", "Window", "BackgroundNormal"), ("WindowText", "Window", "ForegroundNormal"),
-            ("Base", "View", "BackgroundNormal"), ("AlternateBase", "Window", "BackgroundAlternate"),
+            ("Base", "View", "BackgroundNormal"), ("AlternateBase", "View", "BackgroundAlternate"),
             ("Text", "View", "ForegroundNormal"), ("PlaceholderText", "View", "ForegroundInactive"),
             ("Button", "Button", "BackgroundNormal"), ("ButtonText", "Button", "ForegroundNormal"),
             ("Highlight", "Selection", "BackgroundNormal"), ("HighlightedText", "Selection", "ForegroundNormal"),
-            ("Link", "Window", "ForegroundLink"), ("ToolTipBase", "Tooltip", "BackgroundNormal"),
+            ("Link", "Window", "ForegroundLink"), ("LinkVisited", "Window", "ForegroundVisited"),
+            ("ToolTipBase", "Tooltip", "BackgroundNormal"),
             ("ToolTipText", "Tooltip", "ForegroundNormal"),
         ):
             rgb = config.get("Colors:" + group, key).split(",")

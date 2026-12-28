@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Wi-Fi & Ethernet
+Comment=Join wireless networks, configure internet addresses and DNS, or manage Bluetooth
+Icon=preferences-system-network
+Exec=/usr/local/bin/desktop-settings --page network
+X-KDE-System-Settings-Parent-Category=networksettings
+X-KDE-Weight=5
+Terminal=false
+StartupNotify=true

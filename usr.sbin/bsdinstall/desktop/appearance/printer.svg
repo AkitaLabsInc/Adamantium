@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <title>Printers</title>
+  <defs>
+    <linearGradient id="face" x1=".25" y1="0" x2=".65" y2="1">
+      <stop stop-color="#26c4d8"/><stop offset="1" stop-color="#2045ab"/>
+    </linearGradient>
+    <linearGradient id="glass" x2=".25" y2="1">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#d7e5fa"/>
+    </linearGradient>
+  </defs>
+  <rect x="3" y="4" width="58" height="58" rx="15" fill="#080b10" fill-opacity=".45"/>
+  <rect x="3" y="3" width="58" height="58" rx="15" fill="url(#face)"/>
+  <rect x="3.6" y="3.6" width="56.8" height="56.8" rx="14.5" fill="none" stroke="#fff" stroke-opacity=".3"/>
+  <rect x="20" y="12" width="24" height="18" rx="3" fill="url(#glass)"/>
+  <rect x="11" y="22" width="42" height="22" rx="6" fill="#122944"/>
+  <circle cx="45" cy="28" r="2.3" fill="#70ffe9"/>
+  <path d="M17 36h30" stroke="#9fc6e7" stroke-width="3" stroke-linecap="round"/>
+  <path d="M20 36h24v13q0 3-3 3H23q-3 0-3-3Z" fill="url(#glass)"/>
+  <path d="M25 41h14M25 46h9" stroke="#4a6891" stroke-linecap="round" stroke-width="2.5"/>
+</svg>

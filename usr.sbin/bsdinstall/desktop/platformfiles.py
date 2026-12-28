@@ -21,7 +21,7 @@ _PROTECTED = {
         X11 bhyve bluetooth defaults desktop-wifi devd.conf devd fstab hostapd.conf
         jail.conf jail.conf.d login.conf motd.template os-release pam.d pkg rc rc.conf rc.conf.d
         rc.conf.local rc.d rc.subr sysctl.conf sysctl.conf.d ttys
-        wpa_supplicant.conf zfs
+        resolvconf.conf wpa_supplicant.conf zfs
     """,
     "usr/local/bin": """
         adam adamantium adamantium-discover desktop-disks desktop-leaudio desktop-meshtastic
@@ -42,6 +42,7 @@ _PROTECTED = {
     """,
     "usr/local/etc/xdg": """
         breezerc kdeglobals krunnerrc kscreenlockerrc kwinrc plasmanotifyrc plasmarc
+        autostart/adamantium-systemmonitor.desktop
         autostart/freebsd-desktop.desktop autostart/org.kde.discover.notifier.desktop
         autostart/polkit-kde-authentication-agent-1.desktop autostart/vm-bhyve-tray.desktop
         plasma-workspace/env/adamantium-env.sh plasma-workspace/shutdown/adamantium-search.sh
@@ -54,6 +55,7 @@ _PROTECTED = {
     "usr/local/share": """
         iwmbt-firmware rtlbt-firmware
         adamantium freebsd-desktop examples/vm-bhyve color-schemes/Adamantium.colors
+        color-schemes/AdamantiumLight.colors icons/AdamantiumLight
         dbus-1/services/org.kde.kglobalaccel.service dbus-1/services/org.vm_bhyve.Plasma.service
         edk2-bhyve uefi-firmware/BHYVE_UEFI.fd uefi-firmware/BHYVE_UEFI_CODE.fd
         uefi-firmware/BHYVE_UEFI_VARS.fd
@@ -74,7 +76,11 @@ _PROTECTED = {
         org.adamantium.search.desktop org.kde.discover.desktop org.kde.discover.urlhandler.desktop
         vm-bhyve.desktop
     """,
+    "usr/local/share/plasma/systemsettings/externalmodules": """
+        adamantium-devices.desktop adamantium-network.desktop adamantium-workstation.desktop
+    """,
     "usr/local/share/plasma": """
+        look-and-feel/org.adamantium.desktop.light
         desktoptheme/adamantium look-and-feel/org.adamantium.desktop plasmoids/org.adamantium.controls
         plasmoids/org.adamantium.workspace plasmoids/org.freebsd.vmbhyve
         shells/org.kde.plasma.desktop/contents/updates wallpapers/org.adamantium.eclipse

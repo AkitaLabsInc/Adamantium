@@ -1,38 +1,44 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="224" height="84" viewBox="0 0 224 84">
   <title>Adamantium panel surface</title>
+  <defs>
+    <style type="text/css" id="current-color-scheme">
+      .ColorScheme-Background { color:#181b21; }
+      .ColorScheme-Text { color:#eef2f7; }
+    </style>
+  </defs>
   <!-- Each named FrameSvg tile has its own coordinates. -->
-  <rect id="center" x="22" y="22" width="24" height="24" fill="#171e28" fill-opacity="0.81"/>
+  <rect id="center" x="22" y="22" width="24" height="24" class="ColorScheme-Background" fill="currentColor" fill-opacity="0.81"/>
   <g id="top">
-    <path fill="#171e28" fill-opacity="0.81" d="M22 0h24v22h-24Z"/>
-    <path fill="#a4b5c9" fill-opacity=".34" d="M22 0h24v1h-24Z"/>
+    <path class="ColorScheme-Background" fill="currentColor" fill-opacity="0.81" d="M22 0h24v22h-24Z"/>
+    <path class="ColorScheme-Text" fill="currentColor" fill-opacity=".2" d="M22 0h24v1h-24Z"/>
   </g>
   <g id="bottom">
-    <path fill="#171e28" fill-opacity="0.81" d="M22 68h24v-22h-24Z"/>
-    <path fill="#a4b5c9" fill-opacity=".34" d="M22 68h24v-1h-24Z"/>
+    <path class="ColorScheme-Background" fill="currentColor" fill-opacity="0.81" d="M22 68h24v-22h-24Z"/>
+    <path class="ColorScheme-Text" fill="currentColor" fill-opacity=".2" d="M22 68h24v-1h-24Z"/>
   </g>
   <g id="left">
-    <path fill="#171e28" fill-opacity="0.81" d="M0 22v24h22v-24Z"/>
-    <path fill="#a4b5c9" fill-opacity=".34" d="M0 22v24h1v-24Z"/>
+    <path class="ColorScheme-Background" fill="currentColor" fill-opacity="0.81" d="M0 22v24h22v-24Z"/>
+    <path class="ColorScheme-Text" fill="currentColor" fill-opacity=".2" d="M0 22v24h1v-24Z"/>
   </g>
   <g id="right">
-    <path fill="#171e28" fill-opacity="0.81" d="M68 22v24h-22v-24Z"/>
-    <path fill="#a4b5c9" fill-opacity=".34" d="M68 22v24h-1v-24Z"/>
+    <path class="ColorScheme-Background" fill="currentColor" fill-opacity="0.81" d="M68 22v24h-22v-24Z"/>
+    <path class="ColorScheme-Text" fill="currentColor" fill-opacity=".2" d="M68 22v24h-1v-24Z"/>
   </g>
   <g id="topleft">
-    <path fill="#171e28" fill-opacity="0.81" d="M0 22A22 22 0 0 1 22 0V22Z"/>
-    <path fill="#a4b5c9" fill-opacity=".34" d="M0 22A22 22 0 0 1 22 0v1A21 21 0 0 0 1 22Z"/>
+    <path class="ColorScheme-Background" fill="currentColor" fill-opacity="0.81" d="M0 22A22 22 0 0 1 22 0V22Z"/>
+    <path class="ColorScheme-Text" fill="currentColor" fill-opacity=".2" d="M0 22A22 22 0 0 1 22 0v1A21 21 0 0 0 1 22Z"/>
   </g>
   <g id="topright">
-    <path fill="#171e28" fill-opacity="0.81" d="M46 0A22 22 0 0 1 68 22H46Z"/>
-    <path fill="#a4b5c9" fill-opacity=".34" d="M46 0A22 22 0 0 1 68 22h-1A21 21 0 0 0 46 1Z"/>
+    <path class="ColorScheme-Background" fill="currentColor" fill-opacity="0.81" d="M46 0A22 22 0 0 1 68 22H46Z"/>
+    <path class="ColorScheme-Text" fill="currentColor" fill-opacity=".2" d="M46 0A22 22 0 0 1 68 22h-1A21 21 0 0 0 46 1Z"/>
   </g>
   <g id="bottomright">
-    <path fill="#171e28" fill-opacity="0.81" d="M68 46A22 22 0 0 1 46 68V46Z"/>
-    <path fill="#a4b5c9" fill-opacity=".34" d="M68 46A22 22 0 0 1 46 68v-1A21 21 0 0 0 67 46Z"/>
+    <path class="ColorScheme-Background" fill="currentColor" fill-opacity="0.81" d="M68 46A22 22 0 0 1 46 68V46Z"/>
+    <path class="ColorScheme-Text" fill="currentColor" fill-opacity=".2" d="M68 46A22 22 0 0 1 46 68v-1A21 21 0 0 0 67 46Z"/>
   </g>
   <g id="bottomleft">
-    <path fill="#171e28" fill-opacity="0.81" d="M22 68A22 22 0 0 1 0 46H22Z"/>
-    <path fill="#a4b5c9" fill-opacity=".34" d="M22 68A22 22 0 0 1 0 46h1A21 21 0 0 0 22 67Z"/>
+    <path class="ColorScheme-Background" fill="currentColor" fill-opacity="0.81" d="M22 68A22 22 0 0 1 0 46H22Z"/>
+    <path class="ColorScheme-Text" fill="currentColor" fill-opacity=".2" d="M22 68A22 22 0 0 1 0 46h1A21 21 0 0 0 22 67Z"/>
   </g>
   <rect id="hint-left-margin" x="0" y="69" width="14" height="2" fill="#f0b"/>
   <rect id="hint-top-margin" x="0" y="69" width="2" height="6" fill="#f0b"/>

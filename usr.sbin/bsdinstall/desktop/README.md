@@ -338,7 +338,8 @@ or narrower displays use a compact layout. The dock
 uses Krusader on Plasma LTS and Dolphin on Plasma. Click the Trash icon
 to view deleted files from the dock. Drop files onto the icon to move
 them to Trash. To recover a file, right-click it and choose **Restore
-to Former Location**. The remaining icons inherit Breeze Dark.
+to Former Location**. Other icons inherit Breeze Dark or Breeze to match
+the selected theme.
 
 Click the switches next to the clock for **Control Center**. Focus silences
 notifications for one hour and can be turned off early. The sound slider
@@ -418,8 +419,11 @@ Routine service start messages are reduced on new graphical installations.
 Boot warnings, login prompts and diagnostic output may still appear.
 
 The installer leaves existing local KDE, lock-screen and SDDM preferences
-in place. Choose **Adamantium** under **System Settings → Colors & Themes →
-Global Theme** to reapply its defaults. In **Workstation Settings → System**,
+in place. Choose **Adamantium Dark** or **Adamantium Light** under
+**System Settings → Colors & Themes → Global Theme**. Apply appearance
+only to preserve the current panels and dock. Both themes include
+Adamantium icons and use Breeze for applications without a custom icon.
+The login screen and Veil wallpaper are shared. In **Workstation Settings → System**,
 check the edition, product version, channel and build. Select
 [**About This System**](../../../docs/images/about.png) to see the Plasma
 and kernel versions. The kernel and package ABI continue to identify as
@@ -429,6 +433,64 @@ FreeBSD. Core installs no graphical theme.
 
 The Settings, About and Discover screenshots show an R23 Workstation VM
 with updated source. The original R23 ISO predates these changes.
+
+### Devices and connections in System Settings
+
+These additions target Workstation builds after R26. In **System Settings**,
+search for a name in the first column. Plasma opens the matching page of
+Workstation Settings in a separate window. Administrator actions use the
+desktop authorization prompt.
+
+| Search for | What you can do |
+| --- | --- |
+| Wi-Fi & Ethernet | Check the interface, address, default gateway and DNS. Choose automatic or manual IPv4, edit preferred DNS servers or open Plasma proxy settings. |
+| Printers, Cameras & Storage | Add printers, choose a print queue, preview a webcam, configure digital cameras and change automount preferences. |
+| Adamantium Workstation | Check the release, hardware, audio, Bluetooth, power, VM controls, updates and ZFS backups. |
+
+For Wi-Fi, choose **Enable Wi-Fi** when a detected radio has no active station.
+Then use **Join network**, **Hidden network** or **Saved networks**.
+For [enterprise Wi-Fi](#wireless-and-mesh-communications), have the server domain
+and CA information ready. In QEMU the normal network card is Ethernet.
+A wireless host connection does not expose the physical radio to the guest.
+
+**Configure IPv4** changes a single host interface. Manual setup takes an
+address with a prefix such as `192.168.1.20/24` and a gateway on the same
+subnet. Changes can interrupt traffic. Use the local console and check the
+connection after applying. VM bridge ports, multiple addresses and custom
+configurations require separate administration. **DNS settings** sets
+system-wide preferences for resolvconf. Clear the field to remove the
+Workstation preference. Existing administrator-managed resolver files
+are preserved.
+
+**Printing.** Connect the USB printer or join its network, then choose
+**Set up printers → Add Printer**. For a network printer that does not
+appear, enter the printer's IPP or IPPS address. Choose its queue and
+**Print jobs** to inspect pending work. New installations enable a local
+CUPS scheduler and use Avahi for discovery without publishing a print
+server. Existing custom service configurations take precedence.
+
+**Cameras.** Connect a compatible webcam and choose **Preview webcam**
+to open Kamoso. The camera is only opened on request. USB still cameras
+use photo transfer mode and **Digital cameras**. The desktop account needs
+the `video` group. Reconnect the camera after changing device permissions.
+
+**SD cards and USB storage.** Choose the volume in **Disks & Devices**
+on the panel, then eject it there before removal. Use **Automount settings**
+to change what happens when a drive is inserted. Workstation includes
+bsdisks and FUSE support for exFAT and NTFS alongside native FAT support.
+An SD card reader must first be recognized by the host.
+
+**System Monitor.** At sign-in, Adamantium checks which sensors KSystemStats
+provides. Overview and History use available readings. When a ZFS disk
+reports only activity, Overview shows reads and writes. **My Processes**
+shows your processes and **Processes** shows all visible processes. The
+desktop preserves edited pages and the packaged templates. After adding
+hardware, close System Monitor and sign in again, or run
+`/usr/local/libexec/freebsd-desktop/systemmonitor` as the desktop user
+and reopen it. If the warning appears only on a custom page, edit the
+chart and choose a sensor that the machine provides.
+
+[![System Monitor in the Workstation test VM with CPU, memory, disk activity, network and process readings](../../../docs/images/system-monitor.png)](../../../docs/images/system-monitor.png)
 
 ### Session selection
 

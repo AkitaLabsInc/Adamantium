@@ -1,0 +1,141 @@
+# SPDX-License-Identifier: BSD-2-Clause
+"""Install both Plasma themes in a staging tree and test palette selection."""
+
+import configparser
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+from xml.etree import ElementTree
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PyQt6.QtGui import QColor, QIcon, QPalette
+from PyQt6.QtWidgets import QApplication
+
+import desktoptheme
+
+
+def settings(path):
+    config = configparser.ConfigParser(interpolation=None)
+    config.read_string(path.read_text())
+    return config
+
+
+def luminance(rgb):
+    channels = [int(v) / 255 for v in rgb.split(",")]
+    r, g, b = (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055)**2.4 for c in channels)
+    return 0.2126*r + 0.7152*g + 0.0722*b
+
+
+class Appearance(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        target = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(target.cleanup)
+        cls.prefix = Path(target.name) / "usr/local"
+        cls.share = cls.prefix / "share"
+        installer = Path(__file__).parent / "appearance/install.sh"
+        subprocess.run(["sh", installer, target.name], check=True)
+
+    def test_global_theme_dependencies_and_contrast(self):
+        default = settings(self.prefix / "etc/xdg/kdeglobals")
+        self.assertEqual(default["KDE"]["LookAndFeelPackage"], "org.adamantium.desktop")
+        for variant, suffix in (("Dark", ""), ("Light", ".light")):
+            theme = self.share / "plasma/look-and-feel" / ("org.adamantium.desktop" + suffix)
+            metadata = json.loads((theme / "metadata.json").read_text())["KPlugin"]
+            self.assertEqual(metadata["Id"], theme.name)
+            self.assertEqual(metadata["Name"], "Adamantium " + variant)
+            contents = theme / "contents"
+            self.assertTrue((contents / "previews/preview.png").read_bytes().startswith(b"\x89PNG"))
+            options = settings(contents / "defaults")
+            splash = options["ksplashrc][KSplash"]["Theme"]
+            self.assertTrue((theme.parent / splash / "contents/splash/Splash.qml").is_file())
+            name = options["kdeglobals][General"]["ColorScheme"]
+            colors = settings(self.share / "color-schemes" / (name + ".colors"))
+            self.assertEqual(colors["General"]["Name"], metadata["Name"])
+            self.assertEqual(colors["General"]["ColorScheme"], name)
+            for section in ("Window", "View", "Button", "Selection", "Tooltip", "Header", "Complementary"):
+                group = colors["Colors:" + section]
+                for role in ("ForegroundNormal", "ForegroundInactive", "ForegroundLink"):
+                    with self.subTest(scheme=name, section=section, role=role):
+                        lo, hi = sorted(luminance(group[key]) for key in ("BackgroundNormal", role))
+                        self.assertGreaterEqual((hi + 0.05) / (lo + 0.05), 4.5)
+
+    def test_palette_aware_surfaces(self):
+        style = self.share / "plasma/desktoptheme/adamantium"
+        for frame in ("widgets/panel-background", "dialogs/background", "widgets/tooltip"):
+            for prefix in ("", "opaque/"):
+                doc = ElementTree.parse(style / (prefix + frame + ".svg"))
+                self.assertIsNotNone(doc.find(".//*[@id='current-color-scheme']"))
+                center = doc.find(".//*[@id='center']")
+                self.assertEqual(center.get("class"), "ColorScheme-Background")
+                self.assertEqual(center.get("fill"), "currentColor")
+
+    def test_icon_lookup_at_dock_and_sidebar_sizes(self):
+        self.addCleanup(QIcon.setThemeName, QIcon.themeName())
+        self.addCleanup(QIcon.setThemeSearchPaths, QIcon.themeSearchPaths())
+        QIcon.setThemeSearchPaths([str(self.share / "icons")])
+        for name, fallback in (("Adamantium", "breeze-dark"), ("AdamantiumLight", "breeze")):
+            index = settings(self.share / "icons" / name / "index.theme")
+            self.assertEqual(index["Icon Theme"]["Inherits"].split(",")[0], fallback)
+            QIcon.setThemeName(name)
+            for icon in ("adamantium", "printer", "cupsprinter", "camera-web", "camera-photo",
+                         "media-flash-sd-mmc", "drive-removable-media-usb", "user-trash",
+                         "user-trash-full", "preferences-system-network"):
+                with self.subTest(theme=name, icon=icon):
+                    for size in (16, 64):
+                        self.assertFalse(QIcon.fromTheme(icon).pixmap(size, size).isNull())
+
+    def test_generic_qt_respects_light_palette_and_user_overrides(self):
+        with tempfile.TemporaryDirectory() as home, patch.object(desktoptheme, "PREFIX", self.prefix), \
+                patch.dict(os.environ, XDG_CONFIG_HOME=home):
+            defaults = Path(home) / "kdedefaults"
+            defaults.mkdir()
+            (defaults / "kdeglobals").write_text(
+                "[General]\nColorScheme=AdamantiumLight\n[Icons]\nTheme=AdamantiumLight\n")
+            (Path(home) / "kdeglobals").write_text("[Colors:Window]\nForegroundLink=32,40,64\n")
+            self.addCleanup(QIcon.setThemeName, QIcon.themeName())
+            self.addCleanup(self.app.setPalette, self.app.palette())
+            QIcon.setThemeName("hicolor")
+            palette = self.app.palette()
+            palette.setColor(QPalette.ColorRole.Window, QColor("#efefef"))
+            self.app.setPalette(palette)
+            desktoptheme.plasma_fallback(self.app)
+            self.assertEqual(self.app.palette().window().color().name(), "#f4f6f9")
+            self.assertEqual(self.app.palette().link().color().name(), "#202840")
+            self.assertEqual(QIcon.themeName(), "AdamantiumLight")
+
+    @unittest.skipUnless(all(shutil.which(program) for program in
+                             ("dbus-run-session", "plasma-apply-lookandfeel", "kreadconfig6")),
+                         "Plasma 6 and D-Bus required")
+    def test_plasma_round_trip(self):
+        # Do not export the caller's display, configuration or session bus.
+        with tempfile.TemporaryDirectory() as temp:
+            config = Path(temp) / "config"
+            config.mkdir()
+            env = dict(PATH=os.environ["PATH"], HOME=temp, XDG_RUNTIME_DIR=temp,
+                       XDG_CONFIG_HOME=str(config), QT_QPA_PLATFORM="offscreen",
+                       XDG_DATA_DIRS=f"{self.share}:/usr/local/share:/usr/share",
+                       XDG_CONFIG_DIRS=f"{config}/kdedefaults:{self.prefix}/etc/xdg:/etc/xdg")
+            result = subprocess.run(["dbus-run-session", "--", "sh", "-ec", """
+                verify_theme() {
+                    plasma-apply-lookandfeel -a "$1"
+                    test "$(kreadconfig6 --group KDE --key LookAndFeelPackage)" = "$1"
+                    test "$(kreadconfig6 --group Icons --key Theme)" = "$2"
+                    test "$(kreadconfig6 --group General --key ColorScheme)" = "$2"
+                    test "$(kreadconfig6 --group Colors:Window --key BackgroundNormal)" = "$3"
+                }
+                verify_theme org.adamantium.desktop.light AdamantiumLight 244,246,249
+                verify_theme org.adamantium.desktop Adamantium 24,27,33
+            """], env=env, cwd=temp, timeout=45, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

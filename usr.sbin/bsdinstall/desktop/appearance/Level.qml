@@ -12,6 +12,8 @@ Rectangle {
     required property real level
     property bool mutable: false
     property bool muted: false
+    readonly property bool dark: Kirigami.Theme.textColor.hslLightness > 0.5
+    readonly property color accent: dark ? "#ffa475" : "#a53a0c"
     signal toggle()
     signal adjust(real value)
     implicitHeight: row.implicitHeight + 25
@@ -35,7 +37,7 @@ Rectangle {
                 onClicked: card.toggle()
                 background: Rectangle {
                     radius: height / 2
-                    color: button.hovered || button.visualFocus ? "#45ffffff" : "#14ffffff"
+                    color: Qt.alpha(Kirigami.Theme.textColor, button.hovered || button.visualFocus ? 0.27 : 0.08)
                 }
                 Kirigami.Icon {
                     anchors.centerIn: parent
@@ -43,7 +45,7 @@ Rectangle {
                     width: 19
                     height: width
                     isMask: true
-                    color: card.muted ? "#ffac7f" : Kirigami.Theme.textColor
+                    color: card.muted ? card.accent : Kirigami.Theme.textColor
                 }
             }
             ColumnLayout {
@@ -90,7 +92,7 @@ Rectangle {
                     width: parent.width * slider.position
                     height: parent.height
                     radius: parent.radius
-                    color: card.muted ? "#8d9cac" : "#ffa475"
+                    color: card.muted ? Kirigami.Theme.disabledTextColor : card.accent
                 }
             }
             handle: Rectangle {
@@ -100,7 +102,7 @@ Rectangle {
                 height: width
                 radius: width / 2
                 color: slider.pressed ? "#ffc2a3" : "#f8fbff"
-                border.color: slider.visualFocus ? "#ff884d" : "#2c152234"
+                border.color: slider.visualFocus ? Kirigami.Theme.focusColor : card.dark ? "#2c152234" : "#8b152234"
                 border.width: slider.visualFocus ? 3 : 1
             }
         }

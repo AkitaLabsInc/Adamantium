@@ -12,6 +12,7 @@ Item {
     signal dismiss()
     readonly property int unit: Kirigami.Units.gridUnit
     readonly property color ink: Kirigami.Theme.textColor
+    readonly property bool dark: ink.hslLightness > 0.5
     readonly property real available: Math.max(260, Screen.desktopAvailableHeight - 160)
     Layout.minimumWidth: Math.min(Math.max(370, 21 * unit), Screen.desktopAvailableWidth - 50)
     Layout.maximumWidth: Layout.minimumWidth
@@ -93,7 +94,7 @@ Item {
         background: Rectangle {
             radius: height / 2
             color: Qt.alpha(panel.ink, small.down ? 0.25 : small.hovered ? 0.15 : 0.075)
-            border.color: small.visualFocus ? "#ffab7e" : "transparent"
+            border.color: small.visualFocus ? Kirigami.Theme.focusColor : "transparent"
         }
         Kirigami.Icon {
             anchors.centerIn: parent
@@ -118,7 +119,7 @@ Item {
             radius: 16
             color: tile.checked ? Qt.alpha(tile.tint, 0.21)
                 : Qt.alpha(panel.ink, tile.down ? 0.18 : tile.hovered ? 0.115 : 0.063)
-            border.color: tile.visualFocus ? "#ffab7e" : tile.checked ? tile.tint : Qt.alpha(panel.ink, 0.055)
+            border.color: tile.visualFocus ? Kirigami.Theme.focusColor : tile.checked ? tile.tint : Qt.alpha(panel.ink, 0.055)
             Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
         }
         RowLayout {
@@ -135,7 +136,7 @@ Item {
                     height: width
                     source: Qt.resolvedUrl(tile.glyph + ".svg")
                     isMask: true
-                    color: tile.checked ? "#131626" : tile.tint
+                    color: tile.checked ? Kirigami.Theme.backgroundColor : tile.tint
                 }
             }
             ColumnLayout {
@@ -275,7 +276,7 @@ Item {
                         Tile {
                             text: i18n("Focus")
                             glyph: "focus"
-                            tint: "#c0a4ff"
+                            tint: panel.dark ? "#c0a4ff" : "#6331a3"
                             checked: panel.focused
                             caption: checked ? i18n("Until %1", Qt.formatTime(notifications.notificationsInhibitedUntil, "hh:mm")) : i18n("Quiet for 1 hr")
                             onClicked: {
@@ -290,7 +291,7 @@ Item {
                         Tile {
                             text: i18n("Screenshot")
                             glyph: "capture"
-                            tint: "#ffae79"
+                            tint: panel.dark ? "#ffae79" : "#9a390c"
                             caption: i18n("Capture screen")
                             enabled: capture.count > 0
                             onClicked: panel.launch(capture)
@@ -298,7 +299,7 @@ Item {
                         Tile {
                             text: i18n("Network")
                             glyph: "wifi"
-                            tint: "#78c8ff"
+                            tint: panel.dark ? "#78c8ff" : "#075884"
                             caption: i18n("Wi-Fi, Bluetooth")
                             enabled: network.count > 0
                             onClicked: panel.launch(network)
@@ -306,7 +307,7 @@ Item {
                         Tile {
                             text: i18n("Displays")
                             glyph: "display"
-                            tint: "#5cdebd"
+                            tint: panel.dark ? "#5cdebd" : "#046350"
                             caption: i18n("Scale and layout")
                             enabled: displays.count > 0
                             onClicked: panel.launch(displays)
@@ -315,7 +316,7 @@ Item {
                             Layout.columnSpan: 2
                             text: i18n("Notifications")
                             glyph: "notifications"
-                            tint: "#ffcf70"
+                            tint: panel.dark ? "#ffcf70" : "#805000"
                             caption: i18n("%1 · %2 s", panel.popupPositionText, Math.round(notifications.popupTimeout / 1000))
                             onClicked: pages.currentIndex = 2
                         }

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=System Monitor sensor setup
+Exec=/usr/local/libexec/freebsd-desktop/systemmonitor
+OnlyShowIn=KDE;
+NoDisplay=true
+Terminal=false
+StartupNotify=false

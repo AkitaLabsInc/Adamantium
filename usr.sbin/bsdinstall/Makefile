@@ -70,6 +70,13 @@ DESKTOP=	desktop/setup.sh \
 		desktop/plasma-panel.js \
 		desktop/consolekit-power.sh \
 		desktop/org.freebsd.desktop.policy \
+		desktop/networksettings.py \
+		desktop/devices.py \
+		desktop/systemmonitor.py \
+		desktop/systemmonitor.desktop \
+		desktop/adamantium-network.desktop \
+		desktop/adamantium-devices.desktop \
+		desktop/adamantium-workstation.desktop \
 		desktop/host-settings.desktop \
 		desktop/adamantium.desktop \
 		desktop/sudo-wheel.conf \
@@ -93,6 +100,20 @@ DESKTOP=	desktop/setup.sh \
 
 APPEARANCEDIR=	${DESKTOPDIR}/appearance
 APPEARANCE=	desktop/appearance/Adamantium.colors \
+		desktop/appearance/AdamantiumLight.colors \
+		desktop/appearance/defaults-light \
+		desktop/appearance/metadata-light.json \
+		desktop/appearance/index-light.theme \
+		desktop/appearance/preview-dark.png \
+		desktop/appearance/preview-light.png \
+		desktop/appearance/camera-web.svg \
+		desktop/appearance/camera-photo.svg \
+		desktop/appearance/drive-removable-media-usb.svg \
+		desktop/appearance/media-flash-sd.svg \
+		desktop/appearance/preferences-system-network.svg \
+		desktop/appearance/printer.svg \
+		desktop/appearance/user-trash.svg \
+		desktop/appearance/user-trash-full.svg \
 		desktop/appearance/AdamantiumEclipse-1920x1080.jpg \
 		desktop/appearance/AdamantiumEclipse-2560x1440.jpg \
 		desktop/appearance/AdamantiumEclipse-3840x2160.jpg \

@@ -411,6 +411,23 @@ if [ "$plasma" = plasma6lts ]; then
 else
 	set -- $(packages_for desktop) $(packages_for latest)
 fi
+# Earlier Workstation media has CUPS and bsdisks through Plasma but no
+# camera or FUSE stack. Never fall back to the Internet on these installs.
+devices_profile=yes
+if [ "$reuse_platform" = yes ]; then
+	devices_profile=no
+elif [ -n "$repo_work" ]; then
+	devices_profile=$(in_target /usr/local/bin/python3 -I -c '
+import json, sys
+files = json.load(sys.stdin)["files"]
+print("yes" if any(item.get("name") == "webcamd" for item in files) else "no")
+' < "$repo_source/bundle.json")
+fi
+if [ "$devices_profile" = yes ]; then
+	set -- "$@" $(packages_for devices)
+else
+	echo "Using the device support already available on this system or media."
+fi
 if ! in_target /usr/sbin/pkg info -e pipewire-spa-oss >/dev/null 2>&1; then
 	set -- "$@" $(packages_for oss)
 fi
@@ -536,13 +553,20 @@ install -m 0555 "$assets/linuxbox-create.sh" "$localbase/libexec/freebsd-desktop
 install -m 0555 "$assets/linuxbox-net.sh" "$localbase/libexec/freebsd-desktop/linuxbox-net"
 install -m 0555 "$assets/disks.py" "$localbase/bin/desktop-disks"
 install -m 0555 "$assets/vmcenter.py" "$localbase/bin/vmcenter"
-for module in desktoptheme vmworkspace vmquick; do
+for module in desktoptheme vmworkspace vmquick networksettings; do
 	install -m 0444 "$assets/$module.py" "$localbase/libexec/freebsd-desktop/$module.py"
 done
 install -m 0444 "$assets/rfbclient.py" "$localbase/libexec/freebsd-desktop/rfbclient.py"
 install -m 0444 "$assets/sharedframe.py" "$localbase/libexec/freebsd-desktop/sharedframe.py"
 install -m 0555 "$assets/desktop-admin.py" "$localbase/libexec/freebsd-desktop/desktop-admin"
+install -m 0555 "$assets/devices.py" "$localbase/libexec/freebsd-desktop/devices.py"
 install -m 0555 "$assets/hostsettings.py" "$localbase/bin/desktop-settings"
+# Plasma discovers external System Settings modules outside the application menu.
+modules="$localbase/share/plasma/systemsettings/externalmodules"
+install -d -m 0755 "$modules"
+for section in network devices workstation; do
+	install -m 0644 "$assets/adamantium-$section.desktop" "$modules/"
+done
 install -d -m 0700 "$target/etc/desktop-wifi"
 if [ ! -e "$target/etc/wpa_supplicant.conf" ] && [ ! -L "$target/etc/wpa_supplicant.conf" ]; then
 	(umask 077; set -C; printf '%s\n' 'ctrl_interface=/var/run/wpa_supplicant' \
@@ -580,6 +604,8 @@ if [ -f "$legacy_entry" ]; then
 	mv -f "$legacy_tmp" "$legacy_entry"
 fi
 install -m 0644 "$assets/session.desktop" "$localbase/etc/xdg/autostart/freebsd-desktop.desktop"
+install -m 0555 "$assets/systemmonitor.py" "$localbase/libexec/freebsd-desktop/systemmonitor"
+install -m 0644 "$assets/systemmonitor.desktop" "$localbase/etc/xdg/autostart/adamantium-systemmonitor.desktop"
 install -m 0644 "$assets/pulse.conf" "$localbase/etc/pulse/client.conf.d/90-desktop.conf"
 sh "$assets/appearance/install.sh" "${target:-/}" || fail 'unable to install Adamantium desktop artwork and defaults'
 if [ -f "$target/usr/share/misc/adamantium-release" ]; then
@@ -597,8 +623,11 @@ for mode in suspend hibernate; do
 done
 for toolkit in gtk-3.0 gtk-4.0; do
 	install -d -m 0755 "$localbase/etc/$toolkit"
-	if [ ! -e "$localbase/etc/$toolkit/settings.ini" ]; then
-		install -m 0644 "$assets/gtk-settings.ini" "$localbase/etc/$toolkit/settings.ini"
+	settings="$localbase/etc/$toolkit/settings.ini"
+	# Only migrate the exact old dark-only default. Respect local overrides.
+	if [ ! -L "$settings" ] && { [ ! -e "$settings" ] ||
+	    printf '%s\n' '[Settings]' 'gtk-application-prefer-dark-theme=1' | cmp -s - "$settings"; }; then
+		install -m 0644 "$assets/gtk-settings.ini" "$settings"
 	fi
 done
 
@@ -609,6 +638,7 @@ if [ ! -e "$target/etc/bluetooth/bthidd.conf" ] && [ ! -L "$target/etc/bluetooth
 fi
 in_target /usr/sbin/sysrc dbus_enable=YES linux_enable=YES \
     hcsecd_enable=YES sdpd_enable=YES bthidd_enable=YES desktop_sleep_enable=YES
+in_target /usr/local/bin/python3 -I /usr/local/libexec/freebsd-desktop/devices.py --configure
 if [ "$arch" = amd64 ] && [ -r "$target/boot/kernel/linux_ntsync.ko" ]; then
 	in_target /usr/sbin/sysrc 'kld_list+=linux_ntsync'
 fi

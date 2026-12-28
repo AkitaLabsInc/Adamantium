@@ -31,7 +31,8 @@ CATEGORIES = {"base", "kld", "kde-plasma", "kde-plasma6lts", "kde-frameworks",
 PLATFORM = re.compile(
     r"^(?:adamantium|adamanium|freebsd|pkg|packagekit|polkit|dbus|consolekit2|sudo|"
     r"wifimgr|linux_base|linux-rl9-(?:xorg-libs|python3\d*)|ca_root_nss|pulseaudio|"
-    r"waypipe|krusader|virglrenderer|"
+    r"waypipe|krusader|virglrenderer|cups|gutenprint|avahi-app|bsdisks|"
+    r"fusefs-(?:exfat|ntfs|libs)|webcamd|v4l-utils|kamera|kamoso|"
     r"py[0-9]+-(?:pyside6|qt6-pyqt)|firstboot-(?:freebsd-update|pkg-upgrade)|"
     r"plasma\d*(?:lts)?|kf\d+|kde\d*|qt\d+|sddm|kwin|kio|dolphin|konsole|"
     r"xdg-desktop-portal|xorg|xwayland|wayland|libinput|libdrm|mesa|pipewire|wireplumber|"

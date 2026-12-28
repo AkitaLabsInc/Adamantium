@@ -29,7 +29,7 @@ CTL = "/usr/local/sbin/desktopctl"
 ADMIN = "/usr/local/libexec/freebsd-desktop/desktop-admin"
 PORTS = "/usr/local/libexec/freebsd-desktop/portsapps.py"
 CONTROL = "/usr/local/sbin/adamantiumctl"
-PAGES = ("system", "hardware", "network", "sound", "power", "control")
+PAGES = ("system", "hardware", "network", "sound", "power", "control", "devices")
 WIFI_MODES = {"sae": "WPA3", "transition": "WPA2/WPA3", "psk": "WPA2",
               "enterprise": "WPA2/WPA3 Enterprise", "enterprise6": "6 GHz Enterprise",
               "owe": "Enhanced Open", "open": "Open"}
@@ -374,6 +374,7 @@ class Workstation(QMainWindow):
             ("Sound", "audio-volume-high", self.audio_page),
             ("Power && Storage", "preferences-system-power-management", self.power_page),
             ("Adamantium Control", "adamantium", self.control_page),
+            ("Devices", "drive-removable-media-usb", self.devices_page),
         )):
             section = title.replace("&&", "&")
             entry = QIcon.fromTheme(icon)
@@ -1049,8 +1050,147 @@ class Workstation(QMainWindow):
                          prompt=(f"Permanently destroy dataset {dataset['name']}? It must be "
                                  "unmounted, empty and have no snapshots or clones."))
 
+    def devices_page(self, body):
+        def module(title, icon, name):
+            return self.button(title, lambda: self.launch("kcmshell6", name), icon)
+
+        printers = self.group(body, "Printers")
+        self.data(printers, "Printing", "printing")
+        self.queues = QComboBox()
+        self.queues.setAccessibleName("Printer queue")
+        self.queues.setPlaceholderText("No printers configured")
+        self.queue_viewer = shutil.which("plasma-print-queue") or shutil.which("kde-print-queue")
+        self.jobs = self.button("Print jobs", self.print_jobs, "document-print")
+        self.jobs.setEnabled(False)
+        self.actions(printers, module("Set up printers", "printer", "kcm_printer_manager"),
+                     self.queues, self.jobs)
+        printers.addRow(label("Connect a USB printer or join its network. Choose Add Printer to find it or enter its IPP address."))
+
+        cameras = self.group(body, "Cameras")
+        self.data(cameras, "Camera access", "cameras")
+        preview = self.button("Preview webcam", lambda: self.launch("kamoso"), "camera-web")
+        preview.setEnabled(bool(shutil.which("kamoso")))
+        photo = module("Digital cameras", "camera-photo", "kcm_kamera")
+        photo.setEnabled(os.path.isfile("/usr/local/share/applications/kcm_kamera.desktop"))
+        self.actions(cameras, preview, photo)
+        cameras.addRow(label("Preview opens the camera in Kamoso. For a digital camera, select USB photo transfer on the camera first."))
+
+        media = self.group(body, "USB drives and SD cards")
+        self.data(media, "Removable storage", "media")
+        self.actions(media, module("Automount settings", "drive-removable-media-usb", "kcm_device_automounter"),
+                     self.button("Disks", lambda: self.launch("desktop-disks"), "media-flash-sd"))
+        media.addRow(label("Open a drive from Disks & Devices in the system tray. Eject it there before unplugging it."))
+
+    def print_jobs(self):
+        queue = self.queues.currentText()
+        if self.queue_viewer and queue in self.inventory.get("devices", {}).get("queues", []) and re.fullmatch(
+                r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,126}", queue):
+            self.launch(self.queue_viewer, queue)
+
+    def connection_details(self):
+        net = self.inventory.get("connections", {})
+        name = self.ethernet.currentText()
+        row = next((r for r in net.get("links", []) if r["interface"] == name), {})
+        gateway = net.get("gateway") if name and name == net.get("default") else ""
+        state = row.get("state")
+        link = {"active": "Connected", "associated": "Connected",
+                "no carrier": "Disconnected" if row.get("parent") else "Cable disconnected",
+                "no network": "Disconnected"}.get(state, state or "No Ethernet or Wi-Fi interface detected")
+        if row.get("dhcp"):
+            link += " · DHCP"
+        self.set_fields({"link": link,
+                         "ipv4": row.get("address") or "No address",
+                         "router": gateway or "No default route on this interface",
+                         "dns": ", ".join(net.get("dns", [])) or "No servers reported"})
+        self.ip_button.setEnabled(self.admin_ready() and bool(row) and not row.get("multiple"))
+        self.ip_button.setToolTip("Manage multiple IPv4 addresses using the host configuration."
+                                  if row.get("multiple") else "")
+
+    def enable_radio(self):
+        radios = self.inventory.get("connections", {}).get("radios", [])
+        if not radios or not self.admin_ready():
+            return
+        name, ok = QInputDialog.getItem(self, "Enable Wi-Fi", "Create or restore a station on this radio",
+                                        radios, 0, False)
+        if ok and name in radios:
+            self.privileged("network", "enable-wifi", name)
+
+    def edit_address(self):
+        from networksettings import parse_ipv4
+
+        name = self.ethernet.currentText()
+        net = self.inventory.get("connections", {})
+        row = next((r for r in net.get("links", []) if r["interface"] == name), None)
+        if not row or row.get("multiple") or not self.admin_ready():
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle(f"IPv4 on {name}")
+        form = QFormLayout(dialog)
+        mode = QComboBox()
+        mode.addItems(["Automatic (DHCP)", "Manual"])
+        form.addRow("Configuration", mode)
+        ip = QLineEdit(row.get("address", ""))
+        ip.setPlaceholderText("192.168.1.20/24")
+        router = QLineEdit(net.get("gateway", "") if net.get("default") == name else "")
+        router.setPlaceholderText("192.168.1.1")
+        form.addRow("Address and prefix", ip)
+        form.addRow("Gateway", router)
+        for field in (ip, router):
+            field.setEnabled(False)
+            mode.currentIndexChanged.connect(lambda i, field=field: field.setEnabled(bool(i)))
+        if row.get("address") and row.get("dhcp") is False:
+            mode.setCurrentIndex(1)
+        form.addRow(label("Applying settings can briefly interrupt this connection. Automatic requests a new DHCP lease."))
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Apply")
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+        while dialog.exec() == QDialog.DialogCode.Accepted:
+            values = ["manual", ip.text().strip(), router.text().strip()] if mode.currentIndex() else ["dhcp"]
+            try:
+                parse_ipv4(values)
+            except ValueError as error:
+                QMessageBox.warning(self, "Check the IPv4 settings", str(error))
+                continue
+            if name == self.ethernet.currentText() and self.ip_button.isEnabled():
+                self.privileged("network", "ipv4", name, input_data=(" ".join(values) + "\n").encode())
+            return
+
+    def edit_dns(self):
+        from networksettings import dns_values
+
+        previous = self.inventory.get("connections", {}).get("preferred", "")
+        text, ok = QInputDialog.getText(self, "Preferred DNS servers",
+            "Enter up to three IP addresses, separated by spaces.\nThis affects all connections. Leave empty to restore automatic DNS.",
+            text=previous)
+        if ok and self.admin_ready():
+            try:
+                servers = dns_values(text.replace(",", " ").split())
+            except ValueError as error:
+                QMessageBox.warning(self, "Check the DNS settings", str(error))
+                return
+            self.privileged("network", "dns", input_data=(" ".join(servers) + "\n").encode())
+
     def network_page(self, body):
+        form = self.group(body, "Internet")
+        self.ethernet = QComboBox()
+        self.ethernet.setAccessibleName("Internet interface")
+        self.ethernet.setPlaceholderText("No network interfaces")
+        form.addRow("Interface", self.ethernet)
+        self.data(form, "Link", "link")
+        self.data(form, "IPv4", "ipv4")
+        self.data(form, "Gateway", "router")
+        self.data(form, "DNS servers", "dns")
+        self.ip_button = self.button("Configure IPv4…", self.edit_address, "preferences-system-network", True)
+        self.actions(form, self.ip_button, self.button("DNS settings…", self.edit_dns, admin=True),
+                     self.button("Proxy settings", lambda: self.launch("kcmshell6", "kcm_proxy")))
+        self.ethernet.currentIndexChanged.connect(self.connection_details)
+        for term in ("Ethernet", "DHCP", "IP address", "Wired network"):
+            self.destinations[term] = (PAGES.index("network"), form.parentWidget())
         self.wifi_form = wifi = self.group(body, "Wi-Fi")
+        self.radio_button = self.button("Enable Wi-Fi…", self.enable_radio, "network-wireless", True)
+        wifi.addRow(self.radio_button)
         self.wifi = QComboBox()
         self.wifi.currentIndexChanged.connect(self.wifi_details)
         wifi.addRow("Interface", self.wifi)
@@ -1187,6 +1327,11 @@ class Workstation(QMainWindow):
                          "writer": (f"Available ({power.get('storage_transport', 'PCI')})"
                                     if power.get("polled_writer") else
                                     f"Unavailable ({power.get('storage_transport', 'none')})")})
+        self.choices(self.ethernet, [row["interface"] for row in data.get("connections", {}).get("links", [])])
+        self.ethernet.setEnabled(self.ethernet.count() > 0)
+        self.choices(self.queues, data.get("devices", {}).get("queues", []))
+        self.jobs.setEnabled(bool(self.queues.currentText()) and bool(self.queue_viewer))
+        self.set_fields({key: data.get("devices", {}).get(key) for key in ("printing", "cameras", "media")})
         self.choices(self.wifi, [row["interface"] for row in data.get("wifi", [])])
         self.choices(self.ble, [row["node"] for row in data.get("bluetooth", [])])
         self.wifi_details()
@@ -1243,7 +1388,16 @@ class Workstation(QMainWindow):
 
     def wifi_details(self):
         current = next((row for row in self.inventory.get("wifi", []) if row["interface"] == self.wifi.currentText()), {})
-        self.set_fields({"wifi": " · ".join(current.get(key, "") for key in ("state", "ssid", "frequency", "security") if current.get(key)) or "No WLAN interface"})
+        state = current.get("state", "")
+        status = {"COMPLETED": "Connected", "associated": "Connected", "DISCONNECTED": "Disconnected",
+                  "SCANNING": "Searching", "ASSOCIATING": "Connecting",
+                  "4WAY_HANDSHAKE": "Authenticating"}.get(state, state)
+        frequency = current.get("frequency")
+        summary = " · ".join(filter(None, (status, current.get("ssid"),
+                                           f"{frequency} MHz" if frequency else "", current.get("security"))))
+        radios = self.inventory.get("connections", {}).get("radios")
+        self.set_fields({"wifi": summary or ("Enable a radio to join a network" if radios else
+                                              "No Wi-Fi interface detected")})
         pmf = {"1": "PMF enabled", "2": "PMF required"}.get(current.get("pmf"), "")
         self.set_fields({"bssid": " · ".join(filter(None, (current.get("bssid"), pmf)))})
         portal = current.get("portal")
@@ -1324,6 +1478,8 @@ class Workstation(QMainWindow):
         self.portal_button.setEnabled(bool(self.portal_host()) and self.job.state() == QProcess.ProcessState.NotRunning)
         for control in self.admin_controls:
             control.setEnabled(admin)
+        self.radio_button.setVisible(bool(self.inventory.get("connections", {}).get("radios")))
+        self.connection_details()
         for control in self.wifi_controls:
             control.setEnabled(admin and bool(self.wifi.currentText()))
         for control in self.ble_controls:
@@ -1509,7 +1665,7 @@ class Workstation(QMainWindow):
     def refresh(self):
         self.refresh_hardware()
         if self.status_process.state() == QProcess.ProcessState.NotRunning:
-            self.status_process.start(CTL, ["status-json"])
+            self.status_process.start(CTL, ["workstation-json"])
 
     def status_ready(self, code, status):
         try:
@@ -1531,6 +1687,9 @@ class Workstation(QMainWindow):
         self.radio_summary()
         self.memory_bar.setRange(0, 0)
         self.set_fields(dict.fromkeys(self.fields))
+        self.choices(self.queues, [])
+        self.jobs.setEnabled(False)
+        self.choices(self.ethernet, [])
         self.choices(self.wifi, [])
         self.choices(self.ble, [])
         self.choices(self.zfs_pool, [])

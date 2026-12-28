@@ -6,10 +6,10 @@ Exec=/usr/local/bin/desktop-settings
 Icon=preferences-system
 StartupWMClass=freebsd-host-settings
 Categories=Settings;HardwareSettings;
-Keywords=Adamantium;Wi-Fi;Bluetooth;Audio;Power;Hibernate;Virtual Machines;USB;Vulkan;GPU;Firmware;Passthrough;Linux;Jails;
+Keywords=Adamantium;Wi-Fi;Ethernet;Internet;DNS;Bluetooth;Printers;Printing;Webcam;Cameras;SD cards;Audio;Power;Hibernate;Virtual Machines;USB;Vulkan;GPU;Firmware;Passthrough;Linux;Jails;
 Terminal=false
 StartupNotify=true
-Actions=Hardware;Network;Sound;Power;
+Actions=Hardware;Network;Devices;Sound;Power;
 
 [Desktop Action Hardware]
 Name=Hardware and compatibility
@@ -20,6 +20,11 @@ Icon=computer
 Name=Network and Bluetooth
 Exec=/usr/local/bin/desktop-settings --page network
 Icon=network-wireless
+
+[Desktop Action Devices]
+Name=Printers, cameras and storage
+Exec=/usr/local/bin/desktop-settings --page devices
+Icon=drive-removable-media-usb
 
 [Desktop Action Sound]
 Name=Sound and latency

@@ -91,6 +91,30 @@ if [ -d /usr/share/bsdinstall/desktop/appearance ]; then
         done
     done
 fi
+# Older qualification ISOs predate the Workstation settings modules.
+if [ -f /usr/share/bsdinstall/desktop/adamantium-network.desktop ]; then
+    test -s /usr/local/share/plasma/look-and-feel/org.adamantium.desktop.light/metadata.json
+    test -s /usr/local/share/icons/AdamantiumLight/index.theme
+    test -s /usr/local/share/color-schemes/AdamantiumLight.colors
+    test -x /usr/local/libexec/freebsd-desktop/systemmonitor
+    timeout 25 /usr/local/libexec/freebsd-desktop/systemmonitor
+    for page in overview history applications processes; do
+        grep -q '^# Adamantium sensor defaults ' \
+            "${XDG_DATA_HOME:-$HOME/.local/share}/plasma-systemmonitor/$page.page"
+    done
+    timeout 25 systemsettings --list >"$HOME/settings-modules.log" 2>&1
+    for module in adamantium-network adamantium-devices adamantium-workstation \
+        kcm_printer_manager kcm_device_automounter kcm_kamera kcm_proxy; do
+        grep -E "^$module[[:space:]]" "$HOME/settings-modules.log"
+    done
+    /usr/local/sbin/desktopctl workstation-json | python3 -I -c '
+import json, sys
+data = json.load(sys.stdin)
+assert isinstance(data["connections"]["links"], list)
+assert isinstance(data["devices"]["queues"], list)
+assert "Local printing available" in data["devices"]["printing"]
+'
+fi
 kreadconfig6 --group General --key ColorScheme | grep -Fx "$scheme"
 expected=$(kreadconfig6 --file /usr/local/share/color-schemes/$scheme.colors \
     --group Colors:Window --key BackgroundNormal)
@@ -662,6 +686,9 @@ def check_login(args, disk, password):
         c.expect(rb"[Pp]assword:")
         c.send(password)
         c.expect(rb"# ")
+        # In the disposable guest, keep the first fault if KDE restarts a
+        # process that crashes again after the display has disconnected.
+        c.command("sysctl 'kern.corefile=%N.%P.core'")
         if args.test_kernel:
             c.command("echo TEST_KERNEL $(sha256 -q /boot/kernel/kernel) && "
                       "test \"$(sysctl -n debug.witness.watch)\" -ge 1")

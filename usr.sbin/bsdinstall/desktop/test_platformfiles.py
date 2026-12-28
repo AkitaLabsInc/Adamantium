@@ -67,6 +67,11 @@ class PlatformFiles(unittest.TestCase):
                      "usr/local/sbin/vm", "usr/local/lib/vm-bhyve/vm-native", "usr/local/etc/rc.d/vm",
                      "usr/local/share/edk2-bhyve/BHYVE_UEFI.fd", "usr/local/bin/sddm-greeter-qt6",
                      "usr/local/libexec/freebsd-desktop/wifi-profiles", "usr/local/bin/desktop-settings",
+                     "usr/local/share/plasma/systemsettings/externalmodules/adamantium-network.desktop",
+                     "usr/local/etc/xdg/autostart/adamantium-systemmonitor.desktop",
+                     "usr/local/share/icons/AdamantiumLight/index.theme",
+                     "usr/local/share/color-schemes/AdamantiumLight.colors",
+                     "usr/local/share/plasma/look-and-feel/org.adamantium.desktop.light/metadata.json",
                      "usr/local/etc/xdg/kdeglobals", "usr/local/bin/kwin_x11"):
             with self.subTest(path=path):
                 file = self.put(path)

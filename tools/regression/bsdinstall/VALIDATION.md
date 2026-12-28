@@ -15,6 +15,35 @@ See the [R26 candidate](#r26-private-workstation-candidate),
 [R19 results](#r19-private-workstation-preview) and
 [R18 Debian test instructions](#r18-private-workstation-preview).
 
+## Workstation settings after R26
+
+These tests used disposable QEMU guests with the new desktop files
+installed over R26. The device tests also added packages from the signed
+ports catalogue. The R26 ISO and its offline package set are unchanged.
+The desktop, installer and release tooling suites passed 552 tests.
+
+| Check | Observed result |
+| --- | --- |
+| Plasma System Settings | Listed the three Adamantium entries and the printer, camera, automount and proxy modules. |
+| Network | Switched VirtIO Ethernet from DHCP to a manual IPv4 address and back. Reached the gateway and restored DHCP DNS after removing the manual preference. A simulated wtap station scanned, joined, saved and forgot a WPA2 network. |
+| Printing | A desktop user submitted a PDF through CUPS to an IPP Everywhere simulator. Text extracted from the received PDF matched the source. The scheduler listened on loopback and its local socket. |
+| Storage and cameras | Mounted and unmounted a virtual FAT USB drive through the UDisks2 interface. Read a known file from the drive. Verified CUSE, FUSE and the desktop account's video group. No camera was attached. |
+| System Monitor | Inspected [Overview](../../../docs/images/system-monitor.png), History, My Processes and Processes in Plasma. The ZFS guest used disk activity in place of an unavailable capacity sensor. |
+
+One of three direct `shutdown -p now` tests with Plasma LTS still
+signed in recorded a `plasmashell` segmentation fault. System Monitor
+had already closed. The session log recorded X11 disconnecting and
+KCrash trying to restart Plasma. The remaining core showed a Qt abort
+during display initialization in that second process. It had replaced
+the first core. The desktop regression guest now uses a PID in each
+core filename for the test boot. A separate test using Plasma logout
+returned to SDDM and powered off cleanly. The first crash remains open.
+
+Physical printer output, webcam video, photo import, SD readers and real
+wireless hardware remain untested. The latest catalogue checked for a
+fresh offline build lacked `waypipe`. Verify both complete package
+profiles and a fresh installation before promoting new media.
+
 ## R26 private Workstation candidate
 
 The December 28 build is a private amd64 test image with the NVIDIA

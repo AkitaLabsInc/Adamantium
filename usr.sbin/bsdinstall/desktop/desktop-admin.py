@@ -94,6 +94,11 @@ def operation(args):
             args[4] == "--memory-mib" and re.fullmatch(r"[1-9][0-9]{0,3}", args[3]) and
             re.fullmatch(r"[1-9][0-9]{0,9}", args[5])):
         return args
+    if args == ["network", "dns"]:
+        return args
+    if (len(args) == 3 and args[0] == "network" and args[1] in ("enable-wifi", "ipv4")
+            and re.fullmatch(r"[a-z][a-z0-9]{0,13}[0-9]", args[2])):
+        return args
     if args in (["sleep"], ["hibernate"]):
         return [args[0], "--guests"]
     if args in (["sleep-status"], ["sleep-recover"], ["wake-report"], ["wake-recover"], ["updates"]):
@@ -154,6 +159,9 @@ def main():
     if args[0] == "control":
         program = CONTROL
         args = args[1:]
+    elif args[0] == "network":
+        program = "/usr/local/bin/python3"
+        args = ["-I", "/usr/local/libexec/freebsd-desktop/networksettings.py", *args[1:]]
     environment = {"PATH": "/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin",
                    "HOME": "/root", "USER": "root", "LOGNAME": "root", "LC_ALL": "C"}
     os.execve(program, [program, *args], environment)

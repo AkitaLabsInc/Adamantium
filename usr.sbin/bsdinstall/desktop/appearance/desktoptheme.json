@@ -2,8 +2,8 @@
     "KPlugin": {
         "Id": "adamantium",
         "Name": "Adamantium",
-        "Description": "Floating graphite panels with softly lit edges",
-        "Version": "1.0",
+        "Description": "Floating panels that follow your color scheme",
+        "Version": "1.1",
         "Authors": [{"Name": "Adamantium"}],
         "License": "BSD-2-Clause"
     },

@@ -107,6 +107,8 @@ returns to the previous default.
   supply a separate kernel or GPU driver when needed.
 - **A modern desktop with a fallback.** Plasma 6 uses Wayland on qualified
   graphics hardware, with Plasma LTS on X11 for generic framebuffers.
+  New Workstation builds offer Adamantium Dark and Light, plus
+  [System Settings for networking, printing, cameras and removable storage](usr.sbin/bsdinstall/desktop/README.md#devices-and-connections-in-system-settings).
 - **Updated radios and hardware passthrough.** Modern Wi-Fi modes, enterprise
   authentication, Bluetooth/BLE firmware discovery and audio support are
   integrated. Qualified PCI GPUs and dedicated USB controllers can pass
