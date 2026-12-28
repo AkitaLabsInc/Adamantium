@@ -8,8 +8,8 @@ source evidence.
 
 | Surface | Treatment | Verification or migration |
 | --- | --- | --- |
-| Installer and Plasma | Adamantium Core, Adamantium Workstation and Adamantium Control. The profile values `core`, `desktop` and `desktop-lts` continue to work. | Existing profile installation paths and GUI tests. |
-| Command line | `adamantium` and `adamantiumctl` share `adamantium.py`. | The installer preserves the older `adamaniumctl` alias and refuses to overwrite an unrelated `/usr/local/bin/adamantium`. |
+| Installer and Plasma | Adamantium Workstation, Adamantium Control and Adamantium Core. The profile values `desktop`, `desktop-lts` and `core` continue to work. | Existing profile installation paths and GUI tests. |
+| Command line | Use `adam` in user guides. The longer `adamantium` command remains supported with the same behavior. | Keep `adamantiumctl` for administration and the earlier `adamaniumctl` alias for existing scripts. |
 | Plasma launcher | `freebsd-adamantium.desktop`. | If the previous desktop file exists, update it with the new label and hide its duplicate menu entry while retaining the original pinned ID. |
 | ZFS recovery | New stages write the same dataset-bound receipt to `org.adamantium:update` and `org.adamanium:update`, plus a digest in `org.adamantium:platform`. | Retain `/var/run/adamanium-update.lock` for existing tools. A legacy local receipt supports rollback. A new trial requires a matching platform digest. |
 | Loader | `adamantium.lua` and the `adamantium_theme`, `adamantium_palette` and `adamantium_frame` keys. | The reader falls back to old settings if the new keys are absent. The helper migrates an exact old hook and preserves custom hooks. The native drawer remains accessible. |
@@ -26,12 +26,19 @@ them.
 
 ## Installed identity and update commands
 
-These names apply to installations built from this source. Older images
-can lack the `adamantium` command or an edition marker. Check the installed
-build before following the [release workflow](RELEASING.md).
+On Workstation, open **Workstation Settings → System** for the edition,
+version, channel and build. Choose **Adamantium Updates** for release
+notices or **Discover** for applications. Workstation and Core share
+the `adam` commands below. Older images can lack `adam` or an edition
+marker. Check the installed build before following the
+[release workflow](RELEASING.md).
 
-The installer writes `core` or `workstation` to
-`/usr/local/etc/adamantium/edition`. The desktop and desktop-lts profiles
+Both `/usr/local/bin/adam` and `/usr/local/bin/adamantium` point to
+`adamantium.py`. The installer stops if another command or link occupies
+either path, preserving the existing file for review.
+
+The installer writes `workstation` or `core` to
+`/usr/local/etc/adamantium/edition`. The `desktop` and `desktop-lts` profiles
 both select Workstation. The startup script uses this marker for
 `VARIANT_ID` and the release stamp for the product version, channel and
 build. Keep `VERSION_ID` available for FreeBSD compatibility. Workstation
@@ -40,11 +47,11 @@ if the stamp fails validation.
 
 | Command | Purpose |
 | --- | --- |
-| `adamantium version` | Show the edition, version, channel and build. |
+| `adam version` | Show the edition, version, channel and build. |
 | `adamantiumctl version` | Inspect the upstream userland, running kernel, Ports branch and ABI. |
-| `adamantium update`, `adamantium upgrade` | Check the official system channel or show manual upgrade instructions. Both leave the installation unchanged. |
-| `adamantium apps list` | List the explicitly registered app names and Ports origins. |
-| `sudo adamantium apps update`, `sudo adamantium apps upgrade` | Preview eligible app updates or stage them on ZFS. |
+| `adam update`, `adam upgrade` | Check the official system channel or show manual upgrade instructions. Both leave the installation unchanged. |
+| `adam apps list` | List the explicitly registered app names and Ports origins. |
+| `sudo adam apps update`, `sudo adam apps upgrade` | Preview eligible app updates or stage them on ZFS. |
 | `sudo adamantiumctl update status` | Inspect boot environments. Keep `adamantiumctl update` with the `stage`, `trial`, `confirm` and `rollback` operations for [boot environment management](../../usr.sbin/bsdinstall/desktop/README.md#transactional-ports-updates). |
 
 ## Public name after an upstream merge

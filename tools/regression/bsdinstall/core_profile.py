@@ -25,7 +25,8 @@ set -eu
 sysrc hostname=core-profile-test
 sysrc dumpdev=NO
 test -x /usr/local/sbin/adamantiumctl
-test -x /usr/local/bin/adamantium
+test -x /usr/local/bin/adam
+test /usr/local/bin/adam -ef /usr/local/bin/adamantium
 test "$(cat /usr/local/etc/adamantium/edition)" = core
 test /usr/local/sbin/adamaniumctl -ef /usr/local/sbin/adamantiumctl
 test -x /usr/local/sbin/desktopctl
@@ -201,8 +202,9 @@ def check_core(args, c, password):
     c.command("mount -t cd9660 /dev/iso9660/CORE_TEST /mnt && test -f /root/core-iso-test && "
               'test "$(sysrc -n vm_dir)" = zfs:zroot/vm-bhyve && test "$(sysrc -n vm_enable)" = YES && '
               'test -z "$(find /var/tmp -name desktop-ports.\\*)" && visudo -c && kldstat -q -n vmm.ko')
-    c.command("grep -x 'VARIANT_ID=core' /etc/os-release && adamantium version | grep '^Adamantium Core ' && "
-              "test -z \"$(adamantium apps list)\" && adamantium apps update")
+    c.command("grep -x 'VARIANT_ID=core' /etc/os-release && adam version | grep '^Adamantium Core ' && "
+              'test "$(adam version)" = "$(adamantium version)" && '
+              'test -z "$(adam apps list)" && adam apps update')
     c.command("pkg query '%n' >/tmp/packages && cat /tmp/packages && "
               "! grep -E '^(qt6-|plasma|sddm|xorg)' /tmp/packages && vm init && adamantiumctl --json vm list")
     c.command("test /usr/local/sbin/adamaniumctl -ef /usr/local/sbin/adamantiumctl && "

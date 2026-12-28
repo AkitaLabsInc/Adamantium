@@ -476,7 +476,7 @@ class LinuxBoxTests(unittest.TestCase):
 
     def test_native_install_uses_managed_host_packages(self):
         packages = ["linux-rl9-curl", "linux-rl9-alsa-lib"]
-        command = ["/usr/local/bin/adamantium", "apps", "install", *packages]
+        command = ["/usr/local/bin/adam", "apps", "install", *packages]
         with patch.object(os, "geteuid", return_value=1001), patch.object(os, "isatty", return_value=True), \
                 patch.object(subprocess, "run") as run:
             linuxbox.install("native", packages)

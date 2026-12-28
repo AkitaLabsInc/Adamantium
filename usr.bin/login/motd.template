@@ -1,10 +1,12 @@
 
 Welcome to Adamantium!
 
-Core and Workstation
-    adamantium version      Show your edition, version and build
-    adamantium update       Check for an official system release
-    adamantium apps list    List managed applications
+On Workstation, open Discover to check for releases and install apps.
+
+Workstation and Core
+    adam version      Show your edition, version and build
+    adam update       Check for an official system release
+    adam apps list    List managed applications
 
 System releases and upgrade instructions
     https://github.com/AkitaLabsInc/Adamantium/releases

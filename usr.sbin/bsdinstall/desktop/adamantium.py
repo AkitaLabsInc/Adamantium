@@ -1,6 +1,6 @@
 #!/usr/local/bin/python3 -I
 # SPDX-License-Identifier: BSD-2-Clause
-"""Local Adamantium Control interface for Core and Workstation."""
+"""Manage Adamantium Workstation and Core."""
 
 import argparse
 from collections import defaultdict
@@ -387,10 +387,12 @@ def apps(operation, names):
 
 
 def main():
+    public = Path(sys.argv[0]).name in ("adam", "adamantium")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", action="store_true", help="emit the versioned local report")
     commands = parser.add_subparsers(dest="action", required=True)
-    commands.add_parser("version", help="show product, upstream, kernel and Ports identity")
+    commands.add_parser("version", help="show edition, version, channel and build" if public else
+                        "show product, upstream, kernel and Ports identity")
     commands.add_parser("inventory", help="show hardware and available host tools")
     vm = commands.add_parser("vm", help="delegate to the installed vm-bhyve manager")
     vm.add_argument("operation", choices=("list", "plan", "start", "stop"))
@@ -406,11 +408,13 @@ def main():
     system.add_argument("operation", choices=("update", "upgrade"))
     update = commands.add_parser("update", help="check for an official Adamantium release")
     # Preserve existing adamantiumctl update stage/trial/... automation. The
-    # public adamantium command reserves update for the OS channel alone.
-    if Path(sys.argv[0]).name != "adamantium":
+    # public commands reserve update for the OS channel alone.
+    if not public:
         update.add_argument("operation", nargs="?", choices=("status", "stage", "trial", "confirm", "rollback"))
         update.add_argument("name", nargs="?")
-    application = commands.add_parser("apps", help="manage applications separately from system releases")
+    application = commands.add_parser("apps", help="manage applications separately from system releases",
+                                      description="List managed apps, refresh the catalog or install an app. "
+                                      "Use update to review changes and upgrade to stage them on ZFS.")
     application.add_argument("operation", choices=("list", "install", "refresh", "update", "upgrade"))
     application.add_argument("names", nargs="*", metavar="APP")
     zfs = commands.add_parser("zfs", help="inspect and manage ZFS pools, datasets and snapshots")
@@ -425,12 +429,14 @@ def main():
         if args.action in ("system", "upgrade") or (args.action == "update" and not getattr(args, "operation", None)):
             return system_release(args.operation if args.action == "system" else args.action, args.json)
         if args.action == "apps":
-            if args.json or (args.operation == "install") != bool(args.names):
-                parser.error("usage: adamantium apps list | install APP ... | refresh | update | upgrade")
+            if args.json:
+                application.error("--json is unavailable for app commands")
+            if (args.operation == "install") != bool(args.names):
+                application.error("install requires one or more app names. Other actions take no names.")
             return apps(args.operation, args.names)
         if args.action == "version":
             result = product_version()
-            if not args.json and Path(sys.argv[0]).name == "adamantium":
+            if public and not args.json:
                 edition = releasecheck.installed()[3]
                 print(f'Adamantium {edition.title()} {result["product"]}  ·  '
                       f'{result["channel"].title()} channel  ·  Build {result["build"]}')
@@ -448,9 +454,17 @@ def main():
         else:
             if args.operation == "status" and args.name:
                 parser.error("status takes no name")
-            if args.operation == "stage" and not args.name:
+            automatic = args.operation == "stage" and not args.name
+            if automatic:
                 args.name = datetime.now(timezone.utc).strftime("adamantium-%Y%m%d-%H%M%S")
-            result = beupdate.update(args.operation, args.name)
+            try:
+                result = beupdate.update(args.operation, args.name)
+            except beupdate.NoAppUpdates:
+                # apps upgrade requests an automatically named clone only
+                # if needed. Named or JSON requests require a staged result.
+                if not automatic or args.json:
+                    raise
+                return 0
         if args.json:
             print(json.dumps(dict(version=1, kind=args.action, **result)))
         else:

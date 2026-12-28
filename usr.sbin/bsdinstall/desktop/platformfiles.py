@@ -24,7 +24,7 @@ _PROTECTED = {
         wpa_supplicant.conf zfs
     """,
     "usr/local/bin": """
-        adamantium adamantium-discover desktop-disks desktop-leaudio desktop-meshtastic
+        adam adamantium adamantium-discover desktop-disks desktop-leaudio desktop-meshtastic
         desktop-settings linuxbox meshtastic vmaccept vmbench vmcenter vm-bhyve-plasma
         krunner ksmserver ksplashqml kwin kwin_wayland kwin_wayland_wrapper kwin_x11
         plasma-discover plasma_session plasmashell sddm sddm-greeter-qt6

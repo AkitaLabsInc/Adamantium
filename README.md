@@ -4,19 +4,18 @@
 
 # Adamantium
 
-Adamantium is the operating system on the metal. Plasma, ZFS, jails and
-the network stay on the host. Guests run under bhyve. When a workload
-needs its own kernel, a vendor GPU driver, or Steam, it gets a virtual
-machine, and it can take a GPU and a USB controller the host is not
-using. The host keeps a display, a keyboard and a network path through
-a guest crash.
+Adamantium Workstation runs KDE Plasma directly on your hardware. Open
+VM Center to start a guest in a desktop window. For Steam and Proton,
+you can give a CachyOS guest a dedicated NVIDIA GPU and USB controller
+while keeping your display and keyboard on the host.
 
-Run CachyOS in the guest for the NVIDIA driver, Steam and Proton. The
-desk you are sitting at stays on the host.
+[Adamantium Core](usr.sbin/bsdinstall/desktop/README.md#headless-core)
+is the server edition for headless systems. Both editions run guests
+under bhyve and keep ZFS, jails and networking on the host.
 
 The kernel reports FreeBSD. Adamantium uses the FreeBSD package ABI and
-provides its own loader, installer, login screen and host tools. Workstation
-keeps application installs separate from system updates. The project page is
+provides its own loader, installer, login screen and host tools. Both
+editions keep application installs separate from system updates. The project page is
 [akitalabsinc.github.io/Adamantium](https://akitalabsinc.github.io/Adamantium/).
 Source is at [AkitaLabsInc/Adamantium](https://github.com/AkitaLabsInc/Adamantium).
 
@@ -59,9 +58,11 @@ locally as the desktop user. Tide keeps its Flatpak sandbox inside Debian.
 **System releases.** Open [Workstation Settings](docs/images/workstation-settings.png)
 and choose **System → Adamantium Updates**. The [About this System](docs/images/about.png)
 page shows your edition, version, build and [release channel](tools/adamantium/RELEASING.md#system-release-notices).
-On Workstation and Core, `adamantium update` checks for official releases
-matching your edition, architecture and channel (Preview, Candidate or
-Stable). `adamantium upgrade` shows the upgrade instructions.
+
+At a terminal, both Workstation and Core accept `adam` and its long form
+`adamantium`. Run `adam update` to check for official releases matching
+your edition, architecture and channel (Preview, Candidate or Stable).
+Run `adam upgrade` to see the upgrade instructions.
 Both commands leave the system unchanged. Follow the release instructions
 and use verified Adamantium media to upgrade.
 
@@ -70,21 +71,22 @@ and use verified Adamantium media to upgrade.
 These views come from an R23 Workstation VM running updated source.
 The original R23 image predates these changes.
 
-**App installs.** Installed hosts disable the general FreeBSD package
-repositories by default. [Discover](usr.sbin/bsdinstall/desktop/README.md#discover-and-adamantium-updates)
-uses an isolated, signed FreeBSD Ports catalog. Install a new app in Discover
-or run `sudo adamantium apps install APP` with its package name. The installer
-checks the files and dependencies, then registers only the app you selected.
-Run `adamantium apps list` to see registered apps.
+**App installs.** Open [Discover](usr.sbin/bsdinstall/desktop/README.md#discover-and-adamantium-updates)
+and choose **Install…** for the app you want. On either edition, you can
+also run `sudo adam apps install APP` with its package name. The installer
+checks files and dependencies, then registers only the app you selected.
+Run `adam apps list` to see registered apps. Both editions disable the
+general FreeBSD package repositories by default. Apps come from an
+isolated, signed Ports catalog. Core also supports a signed local catalog.
 
 **App updates.** Choose **Review app updates** in Workstation Settings
-or run `sudo adamantium apps update`. Only newly registered, independent
+or run `sudo adam apps update`. Only newly registered, independent
 apps qualify. Bundled software, dependencies and older unregistered apps
 wait for [reviewed Adamantium releases](tools/adamantium/RELEASING.md#bring-in-upstream-changes)
 alongside Plasma, KDE Frameworks, Wi-Fi drivers, bhyve and ZFS.
 
 On supported ZFS installations, choose **Update apps…** or run
-`sudo adamantium apps upgrade` to [stage eligible updates](usr.sbin/bsdinstall/desktop/README.md#transactional-ports-updates)
+`sudo adam apps upgrade` to [stage eligible updates](usr.sbin/bsdinstall/desktop/README.md#transactional-ports-updates)
 in a separate boot environment. Try it for one boot and check the desktop,
 network and guests before confirming. Restarting an unconfirmed trial
 returns to the previous default.
@@ -114,16 +116,14 @@ returns to the previous default.
 
 ## Workstation and Core
 
-Workstation is the machine you live on: ZFS, bhyve, jails, Plasma 6,
-and [Adamantium Control](usr.sbin/bsdinstall/desktop/README.md#adamantium-control)
-for inventory, placement and guest launch. Use Wayland on graphics
-hardware that has earned it. Use Plasma LTS on X11 for a generic
-framebuffer.
+**Workstation** includes Plasma 6 and
+[Adamantium Control](usr.sbin/bsdinstall/desktop/README.md#adamantium-control)
+for hardware inventory, placement and guest launch. Use Wayland on
+supported graphics hardware or Plasma LTS on X11 for a generic framebuffer.
 
-Core is that host with the display manager left out. Same guest
-definitions, same `adamantiumctl` commands. Boot it with no monitor,
-start a guest from the console, and boot the previous ZFS environment
-when an update is wrong.
+**Core** runs without a display manager. Manage a headless server from
+the console using the same guest definitions and `adamantiumctl` commands
+as Workstation. Both editions support ZFS boot environments for recovery.
 
 Both install from the same media. An Edge profile for a named board
 waits on a reference device.

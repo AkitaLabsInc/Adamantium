@@ -729,11 +729,11 @@ class CleanCopy(QDialog):
 
     def install_tools(self):
         # Keep the password prompt and any update policy messages visible.
-        command = ["/usr/local/bin/adamantium", "apps", "install", "qemu-tools"]
+        command = ["/usr/local/bin/adam", "apps", "install", "qemu-tools"]
         started, _ = QProcess.startDetached("/usr/local/bin/konsole", [
             "--hold", "-e", "/usr/local/bin/sudo", *command])
         if not started:
-            self.status.setText(f"Could not open Konsole. Run sudo {' '.join(command)} "
+            self.status.setText(f"Could not open Konsole. Run sudo adam {' '.join(command[1:])} "
                                 "in a terminal, then return here.")
 
     def browse_key(self):

@@ -39,8 +39,10 @@ python3 -B tools/adamantium/product_release.py lookup FreeBSD:15:amd64
 python3 -B tools/adamantium/product_release.py lookup 1600033
 ```
 
-On a host installed from this source, `adamantium version` shows the edition,
-version, channel and build. Use `adamantiumctl version` or `adamantium --json version`
+On Workstation, open **Workstation Settings → System** to see the edition,
+version, channel and build. On Workstation and Core, `adam version` shows
+the same information. The longer `adamantium` command remains supported
+with the same behavior. Use `adamantiumctl version` or `adam --json version`
 for upstream, kernel, Ports and ABI details. Compare `freebsd-version -kru`,
 `uname -KU` and `pkg -vv` before choosing a package set. The release stamp
 records the intended branch. Local overrides can change what pkg uses.
@@ -48,7 +50,7 @@ records the intended branch. Local overrides can change what pkg uses.
 The [generated stamp](../../share/misc/adamantium-release) supplies the product
 version, channel, build, upstream release, OSVERSION, architecture, Ports
 branch, package branch and integrated upstream commit, in that order.
-The installer records `core` or `workstation` in
+The installer records `workstation` or `core` in
 `/usr/local/etc/adamantium/edition`. At boot, `os-release` checks the userland,
 OSVERSION, architecture and channel against the stamp before advertising
 the product version. It keeps `ID=freebsd`, upstream `VERSION_ID`, CPE and
@@ -57,12 +59,13 @@ stamp or edition before proceeding.
 
 ## System release notices
 
-These commands describe the current source. Previously built ISOs keep
-their original tools and policies. On Core and Workstation, `adamantium update`
-checks for a release and `adamantium upgrade` shows the manual upgrade
-instructions. The explicit forms are `adamantium system update` and
-`adamantium system upgrade`. All four are read-only. Discover checks the
-same channel when opened on Workstation.
+On Workstation, open **Discover** or choose **Adamantium Updates** in
+Workstation Settings to check the installed release channel. On either
+edition, `adam update` checks for a release and `adam upgrade` shows the
+manual upgrade instructions. The explicit forms are `adam system update`
+and `adam system upgrade`. All four commands are read-only. These examples
+describe the current source. Earlier ISOs retain their original tools
+and policies.
 
 | System channel | Version suffix | Base | App catalog |
 | --- | --- | --- | --- |
@@ -74,7 +77,7 @@ The [checker](../../usr.sbin/bsdinstall/desktop/releasecheck.py) requests
 up to 100 public GitHub releases from `AkitaLabsInc/Adamantium` over HTTPS.
 It selects the highest newer numeric version on the installed channel for
 the same edition and architecture. It skips drafts, and Stable also skips
-prereleases. A successful `adamantium --json update` reports the matching
+prereleases. A successful `adam --json update` reports the matching
 version and project URL in `update`, or `null` if none qualified. Treat a
 failed check as an unknown result.
 
@@ -222,21 +225,23 @@ selected kernel and retest load, unload and graphics recovery.
 
 New base builds omit `freebsd-update` and disable the upstream base repository.
 The installer can still use dedicated installation repositories. After
-provisioning a stamped Core or Workstation profile, it disables the general
+provisioning a stamped Workstation or Core profile, it disables the general
 `FreeBSD-ports`, `FreeBSD-base` and `FreeBSD-ports-kmods` repositories through
 `/usr/local/etc/pkg/repos/zz-Adamantium.conf`. See [UPDATING](../../UPDATING)
 for older installations. Review local changes before migrating a profile.
 
 [Discover](../../usr.sbin/bsdinstall/desktop/README.md#discover-and-adamantium-updates)
-and `sudo adamantium apps install APP` use an isolated signed catalog. Only
+and `sudo adam apps install APP` use an isolated signed catalog. Only
 the requested package and its origin enter the registry after a successful
 install. Dependencies, bundled software and older unregistered packages
 stay outside the managed update set. A registered app must be manually
 installed, unlocked, unused by other packages and still eligible at the
 same origin. Reject any plan that also needs a dependency change.
 
-`sudo adamantium apps update` previews eligible app changes.
-`sudo adamantium apps upgrade` stages them in an
+In Workstation Settings, choose **Review app updates** to preview eligible
+changes and **Update apps…** to stage them. On either edition,
+`sudo adam apps update` previews the changes and
+`sudo adam apps upgrade` stages them in an
 [inactive ZFS boot environment](../../usr.sbin/bsdinstall/desktop/README.md#transactional-ports-updates).
 Keep the previous environment until a one-boot trial passes. An empty
 preview says nothing about outstanding platform fixes. Check advisories

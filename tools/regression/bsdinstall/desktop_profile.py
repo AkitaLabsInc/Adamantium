@@ -62,6 +62,11 @@ if [ -r /usr/share/misc/adamantium-release ]; then
     test "$(freebsd-version -u)" = "$base"
     test "$(uname -s)" = FreeBSD
     test "$(uname -U)" = "$osreldate"
+    if [ -f /usr/local/etc/adamantium/edition ]; then
+        test /usr/local/bin/adam -ef /usr/local/bin/adamantium
+        adam version | grep -F "Adamantium Workstation $product"
+        test "$(adam version)" = "$(adamantium version)"
+    fi
     /usr/local/sbin/adamantiumctl version | grep -F "Adamantium $product ($build, $channel)"
     /usr/local/sbin/adamantiumctl --json version | python3 -c '
 import json, sys

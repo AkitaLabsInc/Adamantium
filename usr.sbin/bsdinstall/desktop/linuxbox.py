@@ -388,7 +388,7 @@ def package_command(manager, items, local=False):
     if not items or any(not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9+_.-]{0,254}", item)
                         for item in items):
         raise ValueError("Specify exact package names for native installation")
-    return ["/usr/local/bin/adamantium", "apps", "install", *items]
+    return ["/usr/local/bin/adam", "apps", "install", *items]
 
 
 def local_type(path):

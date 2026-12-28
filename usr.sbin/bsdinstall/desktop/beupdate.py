@@ -163,6 +163,10 @@ def installed_packages():
     return sorted(run("/usr/local/sbin/pkg-static", "query", "-a", "%n\t%v\t%o").splitlines())
 
 
+class NoAppUpdates(ValueError):
+    """The app preview completed successfully and needs no clone."""
+
+
 def stage(name, state, root):
     old = state["active"]
     require(old == state["default"] and not state["trial"], "resolve the current boot change first")
@@ -175,7 +179,8 @@ def stage(name, state, root):
     # Check before creating an empty clone. The jail independently checks
     # its own catalog, installed inventory and final solver prompt again.
     with redirect_stdout(sys.stderr):
-        require(packageguard.updates(False), "no eligible applications to stage")
+        if not packageguard.updates(False):
+            raise NoAppUpdates("no eligible applications to stage")
     dataset = root.rsplit("/", 1)[0] + "/" + name
     source = guid(root)
     run(BECTL, "create", name)

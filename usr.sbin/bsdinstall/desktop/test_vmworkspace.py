@@ -230,7 +230,7 @@ esac
                 patch.object(dialog.process, "start") as deploy:
             dialog.start()
             launch.assert_called_once_with("/usr/local/bin/konsole", [
-                "--hold", "-e", "/usr/local/bin/sudo", "/usr/local/bin/adamantium",
+                "--hold", "-e", "/usr/local/bin/sudo", "/usr/local/bin/adam",
                 "apps", "install", "qemu-tools"])
             with patch("vmquick.os.access", return_value=True):
                 dialog.event(QEvent(QEvent.Type.WindowActivate))
@@ -244,7 +244,7 @@ esac
         with patch.object(QProcess, "startDetached", return_value=(False, 0)) as launch:
             dialog.start()
             launch.assert_called_once()
-        self.assertIn("sudo /usr/local/bin/adamantium apps install qemu-tools", dialog.status.text())
+        self.assertIn("sudo adam apps install qemu-tools", dialog.status.text())
         self.assertTrue(dialog.setup_needed)
 
     @patch("vmquick.os.access", return_value=True)

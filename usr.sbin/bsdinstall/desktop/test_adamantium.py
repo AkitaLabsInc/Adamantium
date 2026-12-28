@@ -258,7 +258,7 @@ class BootEnvironment(unittest.TestCase):
     def test_empty_app_selection_creates_no_clone(self, run, preview):
         root = "zroot/ROOT/default"
         run.side_effect = [root, "pkg\npython3\n"]
-        with self.assertRaisesRegex(ValueError, "no eligible"):
+        with self.assertRaisesRegex(be.NoAppUpdates, "no eligible"):
             be.stage("new", self.state(), root)
         preview.assert_called_once_with(False)
         self.assertEqual(run.call_count, 2)

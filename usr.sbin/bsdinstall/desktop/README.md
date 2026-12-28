@@ -1,10 +1,14 @@
 # Adamantium desktop host
 
-Use Plasma on Adamantium for daily work. Run services in jails, try LinuxBox
-for compatible userland applications, and install a full guest for a Linux
-kernel, GPU driver or gaming runtime. Reserve a separate host display and
-input path before assigning hardware to a guest. The kernel and package ABI
-remain FreeBSD.
+Adamantium Workstation brings Plasma, Discover and Virtual Machines
+together on the desktop. Open **Workstation Settings** to manage the host.
+For a headless system, choose [Adamantium Core](#headless-core). Both
+editions support the same `adam` commands.
+
+Run services in jails, try LinuxBox for compatible userland applications,
+and install a full guest for a Linux kernel, GPU driver or gaming runtime.
+Reserve a separate host display and input path before assigning hardware
+to a guest. The kernel and package ABI remain FreeBSD.
 
 **R11 is for isolated tests. Do not install R9 or R10.** Read the
 [validation record](../../../tools/regression/bsdinstall/VALIDATION.md)
@@ -15,7 +19,7 @@ source distribution for links to the build and test tools.
 
 | Goal | Guide |
 | --- | --- |
-| Manage Workstation and Core | [Headless installation](#headless-core) · [Adamantium Control](#adamantium-control) · [System releases](#system-releases) · [Install apps](#discover-and-adamantium-updates) · [ZFS app updates](#transactional-ports-updates) |
+| Manage Workstation and Core | [Install apps](#discover-and-adamantium-updates) · [System releases](#system-releases) · [ZFS app updates](#transactional-ports-updates) · [Adamantium Control](#adamantium-control) · [Headless installation](#headless-core) |
 | Install and verify the machine | [Media](#workstation-test-installation-media) · [First boot](#first-boot) · [Audio and updates](#audio-graphics-and-updates) |
 | Run a guest | [Profiles](#native-and-virtual-desktops) · [VM Center](#vm-center-and-guest-display) · [Monitor switching](#switching-a-physical-monitor) |
 | Plan capacity | [Admission](#shared-workload-admission) · [Memory management](#automatic-guest-memory-management) · [Performance](PERFORMANCE.md) |
@@ -28,10 +32,11 @@ source distribution for links to the build and test tools.
    disks will be erased. Check the model, capacity and device name before
    confirming a layout. Use a blank virtual disk for the first test.
 2. Boot the medium and choose **Install**. On amd64 and aarch64, the
-   interactive installer offers **Desktop**, **Plasma LTS** and **Base**.
-   New builds with the manager sources also offer **Adamantium Core**.
-   The full amd64 image includes both desktop package sets. Other images
-   may require network access. Choose LTS for X11 on a generic framebuffer.
+   profile menu defaults to **Adamantium Workstation** with Plasma. Choose
+   **Plasma LTS** for X11 on a generic framebuffer. The full amd64 image
+   includes both desktop package sets. Other images may require network access. The installer
+   also offers **Base system** and, on builds with the manager sources,
+   **Adamantium Core** for headless hosts.
 3. Choose a disk layout. For ZFS, use a pool name distinct from existing
    pools. On R11 allow about 3.2 GiB of additional working space under
    `/var/tmp` for the temporary package repository.
@@ -81,10 +86,11 @@ and ZFS storage use a fixed list of PolicyKit operations through the typed
 desktop helper. Boot environment changes open a terminal for sudo. No
 browser listener or remote administration service is enabled.
 
-The `adamantium` and `adamantiumctl` commands share the same executable.
-The earlier `adamaniumctl` spelling remains available for existing scripts.
-Use `adamantium update` for [system releases](#system-releases) and
-`adamantiumctl update status` for ZFS boot environments. See the
+Use `adam` on Workstation and Core. The longer `adamantium` command
+remains supported with the same behavior. Use `adam update` for
+[system releases](#system-releases) and `adamantiumctl update status`
+for ZFS boot environments. Existing administration scripts can keep
+using `adamantiumctl` or the earlier `adamaniumctl` spelling. See the
 [identity and migration record](../../../tools/adamantium/NAMING.md).
 
 ```sh
@@ -584,13 +590,13 @@ Core, run these read-only commands without administrator privileges.
 
 | Command | What it shows |
 | --- | --- |
-| `adamantium version` | Installed edition, version, channel and build |
+| `adam version` | Installed edition, version, channel and build |
 | `adamantiumctl version` | Upstream userland, running kernel, Ports branch and package ABI |
-| `adamantium update` | A newer official release for this edition, architecture and channel, if available |
-| `adamantium upgrade` | The release page and instructions for a manual upgrade when available |
+| `adam update` | A newer official release for this edition, architecture and channel, if available |
+| `adam upgrade` | The release page and instructions for a manual upgrade when available |
 
-`adamantium system update` and `adamantium system upgrade` are the explicit
-forms. Use `adamantium --json update` for automation. A failed check leaves
+`adam system update` and `adam system upgrade` are the explicit
+forms. Use `adam --json update` for automation. A failed check leaves
 release availability unknown. If the installed edition or version cannot be
 identified, check the [release stamp and edition](../../../tools/adamantium/NAMING.md#installed-identity-and-update-commands).
 
@@ -622,9 +628,9 @@ On either edition, use the package name shown in the catalog. For example,
 to install the cloud image tools and list your registered apps, run
 
 ```sh
-sudo adamantium apps refresh
-sudo adamantium apps install qemu-tools
-adamantium apps list
+sudo adam apps refresh
+sudo adam apps install qemu-tools
+adam apps list
 ```
 
 **New installs change the running system.** The helper checks the download
@@ -640,7 +646,7 @@ After each successful install, Adamantium registers the requested app's
 name and origin in `/usr/local/etc/adamantium/applications.json`. Only that
 app enters the registry. Dependencies, bundled packages and applications
 from older installations receive no automatic registration.
-`adamantium apps list` reports registry entries. Discover's **Installed**
+`adam apps list` reports registry entries. Discover's **Installed**
 label also covers unregistered packages.
 
 On stamped Workstation and Core installs, the default pkg override disables
@@ -655,10 +661,11 @@ builds bypass the managed app checks.
 
 ### Transactional Ports updates
 
-Run `sudo adamantium apps update` to preview eligible updates. A registered
-app must still be marked as explicitly installed, unlocked and unused
-by other installed packages. Its installed and catalog origins must match
-the registry. The [policy](packageguard.py) rejects plans requiring a new
+In **Workstation Settings → System**, choose **Review app updates**.
+On either edition, `sudo adam apps update` shows the same preview.
+A registered app must still be marked as explicitly installed, unlocked
+and unused by other installed packages. The installed and catalog origins
+must match the registry. The [policy](packageguard.py) rejects plans requiring a new
 dependency, changes to an unregistered package, removals or reinstalls.
 An empty preview covers eligible apps only.
 
@@ -669,9 +676,13 @@ a [reviewed release](../../../tools/adamantium/RELEASING.md#bring-in-upstream-ch
 
 UFS supports new installs and previews. Staging requires a source-built
 system with a shallow ZFS boot environment. Verify backups and arrange
-independent console access first. Select **Update apps…** or run
-`sudo adamantium apps upgrade` to stage in a new clone with a generated
-name. Use the name printed by the command for the trial. The older
+independent console access first. In Workstation Settings, select
+**Update apps…** to stage in a new clone, then **Try once…** under
+**Adamantium Control → ZFS boot environments**. On either edition,
+`sudo adam apps upgrade` stages the updates with a generated name.
+If no apps need updates, the command reports that result and exits
+successfully without creating a boot environment. When it stages updates,
+use the name printed by the command for the trial. The older
 `sudo desktopctl updates` and `sudo desktopctl upgrade` commands still
 preview and stage app updates.
 
@@ -697,14 +708,16 @@ stage a fresh clone. Existing rollback records still work. Resolve a pending
 or active trial before installing more applications in Discover.
 
 Restart manually after stopping guests. **Trial lasts one boot.** Check
-login, networking, drivers, `sudo vm list` and guest access. From that
-trial run `sudo adamantiumctl update confirm candidate` only after those
-checks pass. Restarting an unconfirmed trial returns to the old default.
+login, networking, drivers, `sudo vm list` and guest access. Once those
+checks pass, choose **Confirm…** in Adamantium Control or run
+`sudo adamantiumctl update confirm candidate` from the trial.
+Restarting an unconfirmed trial returns to the old default.
 If the loader cannot reach the trial, use the boot environment menu to
 select the original root.
 
-`sudo adamantiumctl update rollback candidate` cancels a pending trial or
-selects the recorded original default when running the updated system.
+Choose **Roll back…** or run `sudo adamantiumctl update rollback candidate`
+to cancel a pending trial or select the recorded original default when
+running the updated system.
 Restart manually to return. Rollback requires both original dataset GUIDs.
 No command destroys either environment. A failed staging operation can
 leave a diagnostic clone. An update jail can take time to release a mount
@@ -1084,7 +1097,7 @@ assigned hardware or jails open for review.
   Neither restore path starts guests, assigns devices or closes other windows.
 * **Open a Clean Copy** or `vmcenter --clean` deploys a new Debian, Ubuntu
   or FreeBSD cloud guest. If `qemu-img` is missing, choose **Install cloud
-  tools**. Review `sudo adamantium apps install qemu-tools` in Konsole and return to
+  tools**. Review `sudo adam apps install qemu-tools` in Konsole and return to
   the dialog after the install. Choose an unused name and a public SSH key.
   Authorize the deployment and allow time for the first download. The
   manager verifies the image and requests a linked ZFS base with

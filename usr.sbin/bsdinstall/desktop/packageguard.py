@@ -238,7 +238,7 @@ def updates(stage):
         raise ValueError("Stage updates only in the boot environment jail.")
     records = registered()
     if not records:
-        print("No managed apps installed. Use adamantium update to check for system releases.")
+        print("No managed apps installed. Use adam update to check for system releases.")
         return False
     command, repository = app_source()
     repo = ("-r", repository)

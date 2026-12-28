@@ -76,7 +76,7 @@
       <div class="wrap hero-grid">
         <div class="hero-copy">
           <h1 id="headline"><span>The desktop is the hypervisor.</span> <em>Pass the GPU. Keep the machine.</em></h1>
-          <p class="intro">Adamantium boots straight onto a Plasma desk, with ZFS under it and bhyve waiting. Give a CachyOS guest its own NVIDIA card and USB controller. Steam and Proton run there. Your screen stays on the host.</p>
+          <p class="intro">Adamantium Workstation opens on a KDE Plasma desktop. Use VM Center to start a guest in a window. For passthrough, give the guest a dedicated GPU and USB controller. Adamantium Core runs the same guests on a headless server.</p>
           <ul class="hero-points">
             <li>GPU passthrough</li>
             <li>USB controller</li>
@@ -132,15 +132,15 @@
         </div>
         <div>
           <dt>Official system releases</dt>
-          <dd>Discover and <code>adamantium update</code> check for official releases matching your edition, architecture and channel. Run <code>adamantium upgrade</code> for instructions. Both commands leave the system unchanged.</dd>
+          <dd>Open Discover or choose Adamantium Updates in Workstation Settings. On either edition, <code>adam update</code> checks for official releases matching your edition, architecture and channel. Run <code>adam upgrade</code> for instructions. Both commands leave the system unchanged.</dd>
         </div>
         <div>
           <dt>Separate app updates</dt>
-          <dd>Discover and <code>sudo adamantium apps install APP</code> use an isolated, signed catalog. Installed hosts disable the general FreeBSD repositories by default. Only newly registered, independent apps qualify for separate updates. Bundled software, dependencies and older unregistered apps wait for reviewed Adamantium releases.</dd>
+          <dd>Use Discover or <code>sudo adam apps install APP</code> to install an app from an isolated, signed catalog. Installed hosts disable the general FreeBSD repositories by default. Only newly registered, independent apps qualify for separate updates. Bundled software, dependencies and older unregistered apps wait for reviewed Adamantium releases.</dd>
         </div>
         <div>
-          <dt>The same host with no screen</dt>
-          <dd>Core is headless Adamantium. Same guests, same <code>adamantiumctl</code> commands, no display manager. VM Center on Plasma and the console run the same local actions.</dd>
+          <dt>Core for headless servers</dt>
+          <dd>Manage guests from the console using the same guest definitions and <code>adamantiumctl</code> commands as Workstation. Both editions accept <code>adam</code> and its long form <code>adamantium</code> for apps and release checks.</dd>
         </div>
       </dl>
     </section>
@@ -155,15 +155,15 @@
           <div>
             <dt>Workstation</dt>
             <dd>
-              <strong>The desk you actually use</strong>
+              <strong>KDE Plasma desktop</strong>
               <p>From the <a href="./images/login.png">sign-in screen</a>, enter a Plasma desktop with audio, networking, VM Center and a gaming workspace. Start a guest from the desktop and keep its display in a window.</p>
             </dd>
           </div>
           <div>
             <dt>Core</dt>
             <dd>
-              <strong>The rack, fully armed</strong>
-              <p>No monitor required. Import a guest, start it from the console, and boot the previous ZFS environment when an update is wrong. Same definitions as Workstation.</p>
+              <strong>Headless server</strong>
+              <p>Run bhyve guests and jails without a display manager. Start guests from the console and use ZFS boot environments for recovery.</p>
             </dd>
           </div>
           <div>

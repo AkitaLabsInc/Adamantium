@@ -236,9 +236,7 @@ install_host_tools()
 		install -m 0555 "$assets/$module.py" "$localbase/libexec/freebsd-desktop/$module.py"
 	done
 	ln -sf ../libexec/freebsd-desktop/adamantium.py "$localbase/sbin/adamantiumctl"
-	if [ ! -L "$localbase/bin/adamantium" ]; then
-		ln -s ../libexec/freebsd-desktop/adamantium.py "$localbase/bin/adamantium"
-	fi
+	public_commands install
 	# Preserve scripts using the previous command name with one backend.
 	ln -sf adamantiumctl "$localbase/sbin/adamaniumctl"
 	install -m 0555 "$assets/vmsleep.py" "$localbase/libexec/freebsd-desktop/vmsleep.py"
@@ -287,11 +285,26 @@ EOF
 	    fail "offline $name repository signature or catalogue verification failed"
 }
 
-command_path="$target/usr/local/bin/adamantium"
-if [ -e "$command_path" ] || [ -L "$command_path" ]; then
-	[ -L "$command_path" ] && [ "$(readlink "$command_path")" = ../libexec/freebsd-desktop/adamantium.py ] ||
-	    fail "preserved existing command at $command_path"
-fi
+# Check both public names before provisioning and again after installing
+# packages. Never replace a local executable or redirect an existing link.
+public_commands()
+{
+	local command_path name link=../libexec/freebsd-desktop/adamantium.py
+	for name in adam adamantium; do
+		command_path="$target/usr/local/bin/$name"
+		if [ -e "$command_path" ] || [ -L "$command_path" ]; then
+			[ -L "$command_path" ] && [ "$(readlink "$command_path")" = "$link" ] ||
+			    fail "preserved existing command at $command_path"
+		fi
+	done
+	[ "$1" = install ] || return 0
+	for name in adam adamantium; do
+		command_path="$target/usr/local/bin/$name"
+		[ -L "$command_path" ] || ln -s "$link" "$command_path"
+	done
+}
+
+public_commands check
 reuse_platform=no
 repo_source=${BSDINSTALL_DESKTOP_REPOSITORY:-/usr/freebsd-desktop}
 if [ "$repo_source" != online ] && { [ -e "$repo_source" ] ||
