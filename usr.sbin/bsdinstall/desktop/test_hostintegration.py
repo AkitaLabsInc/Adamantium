@@ -2432,10 +2432,11 @@ class DesktopPackaging(unittest.TestCase):
         setup = (ROOT / "setup.sh").read_text()
         verify = (ROOT.parents[2] / "release/tools/verify-desktop-iso.py").read_text()
         for entry in ("desktop/torsettings.py", "desktop/mullvadsettings.py",
-                      "desktop/gnupgsettings.py", "desktop/adamantium-tor.sh"):
+                      "desktop/tailscalesettings.py", "desktop/gnupgsettings.py",
+                      "desktop/adamantium-tor.sh"):
             with self.subTest(entry=entry):
                 self.assertIn(entry, makefile)
-        for module in ("torsettings", "mullvadsettings", "gnupgsettings"):
+        for module in ("torsettings", "mullvadsettings", "tailscalesettings", "gnupgsettings"):
             self.assertIn(module, setup)
             self.assertIn(module + ".py", verify)
         self.assertIn('install -m 0555 "$assets/adamantium-tor.sh" '

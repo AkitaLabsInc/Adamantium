@@ -17,6 +17,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mullvadsettings
 import securedns
+import tailscalesettings
 import torsettings
 import vpnsettings
 
@@ -44,6 +45,12 @@ def run(*args, timeout=10, optional=False, input_data=None):
     if result.returncode:
         raise ValueError(f"{Path(args[0]).name} could not complete the requested change.")
     return result.stdout.strip()
+
+
+def capture(*args, timeout=10):
+    result = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True,
+                            text=True, errors="replace", timeout=timeout)
+    return result.returncode, result.stdout or "", result.stderr or ""
 
 
 def links(text):
@@ -140,7 +147,8 @@ def inventory(read):
             "default": interface, "gateway": gateway, "preferred": preferred,
             "dns": re.findall(r"(?m)^\s*nameserver[ \t]+([0-9a-fA-F.:]+)", text)[:3],
             "radios": sorted(set(parents(read)) - attached(adapters)),
-            "tor": torsettings.inventory(read), "mullvad": mullvadsettings.inventory(read)}
+            "tor": torsettings.inventory(read), "mullvad": mullvadsettings.inventory(read),
+            "tailscale": tailscalesettings.inventory(read)}
 
 
 def address(value):
@@ -417,12 +425,16 @@ def main(args, values=None):
         elif args[:1] == ["mullvad"] and len(args) > 1:
             mullvadsettings.main(args[1:], values=values, net=sys.modules[__name__], acquire=False)
             print("Mullvad VPN updated.")
+        elif args[:1] == ["tailscale"] and len(args) > 1:
+            tailscalesettings.main(args[1:], values=values, net=sys.modules[__name__], acquire=False)
+            print("Tailscale VPN updated.")
         else:
             raise ValueError("Invalid network request.")
 
 
 def cli(args, as_json):
-    if args in ([], ["status"], ["vpn", "list"], ["tor", "status"], ["mullvad", "status"]):
+    if args in ([], ["status"], ["vpn", "list"], ["tor", "status"], ["mullvad", "status"],
+                ["tailscale", "status"]):
         def read(*command, **options):
             try:
                 return run(*command, **options)
@@ -437,6 +449,8 @@ def cli(args, as_json):
                 print(json.dumps(info["tor"]))
             elif args == ["mullvad", "status"]:
                 print(json.dumps(info["mullvad"]))
+            elif args == ["tailscale", "status"]:
+                print(json.dumps(info["tailscale"]))
             else:
                 print(json.dumps(info))
             return 0
@@ -449,6 +463,12 @@ def cli(args, as_json):
         if args == ["mullvad", "status"]:
             mullvad = info["mullvad"]
             print("Mullvad", mullvad["state"], *filter(None, (mullvad["location"], mullvad["endpoint"])))
+            return 0
+        if args == ["tailscale", "status"]:
+            tailscale = info["tailscale"]
+            print("Tailscale", tailscale["state"],
+                  *filter(None, (tailscale["hostname"], f"{tailscale['peers_online']} of "
+                                 f"{tailscale['peers']} peers online" if tailscale["peers"] else "")))
             return 0
         if args != ["vpn", "list"]:
             for row in info["links"]:
@@ -471,14 +491,21 @@ def cli(args, as_json):
         if isinstance(mullvad, dict):
             print("Mullvad", mullvad.get("state", "Unknown"),
                   *filter(None, (mullvad.get("location"), mullvad.get("endpoint"))))
+        tailscale = info.get("tailscale", {})
+        if isinstance(tailscale, dict):
+            print("Tailscale", tailscale.get("state", "Unknown"),
+                  *filter(None, (tailscale.get("hostname"),
+                                 f"{tailscale.get('peers_online', 0)} of {tailscale.get('peers', 0)} peers online"
+                                 if tailscale.get("peers") else "")))
         return 0
     if as_json:
-        raise ValueError("Use --json with network status, vpn list, tor status or mullvad status.")
+        raise ValueError("Use --json with network status, vpn list, tor status, mullvad status "
+                         "or tailscale status.")
     if args[0] in ("ipv4", "mtu") and len(args) >= 3:
         main(args[:2], args[2:])
     elif args[0] == "dns" and len(args) >= 2:
         main(["dns"], args[1:])
-    elif args[0] in ("vpn", "enable-wifi", "tor", "mullvad"):
+    elif args[0] in ("vpn", "enable-wifi", "tor", "mullvad", "tailscale"):
         main(args)
     else:
         raise ValueError("See adam network --help for available operations.")

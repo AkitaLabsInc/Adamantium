@@ -156,6 +156,10 @@ def operation(args):
              or (len(args) == 4 and args[2] in ("lockdown", "auto-connect", "daemon") and
                  args[3] in ("on", "off")))):
         return args
+    if (len(args) in (3, 4) and args[:2] == ["network", "tailscale"] and
+            ((len(args) == 3 and args[2] in ("install", "login", "logout", "connect", "disconnect"))
+             or (len(args) == 4 and args[2] == "daemon" and args[3] in ("on", "off")))):
+        return args
     if (len(args) == 3 and args[0] == "network" and args[1] in ("enable-wifi", "ipv4", "mtu")
             and re.fullmatch(r"[a-z][a-z0-9]{0,13}[0-9]", args[2])):
         return args

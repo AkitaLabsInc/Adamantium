@@ -330,6 +330,16 @@ def mullvad_conflict(net):
                          "auto-connect options before enabling transparent Tor.")
 
 
+def tailscale_conflict(net):
+    try:
+        import tailscalesettings
+    except ModuleNotFoundError:
+        return
+    blocking = getattr(tailscalesettings, "blocking", None)
+    if blocking is not None and blocking(net.run):
+        raise ValueError("Disconnect Tailscale VPN before enabling transparent Tor.")
+
+
 def check_files(net):
     if file_text(LOCAL_SERVICE) is not None:
         raise ValueError("An administrator manages the Tor service configuration.")
@@ -355,6 +365,7 @@ def check_enabling(net, system, managed):
         raise ValueError("Stop the existing Tor service before enabling transparent Tor.")
     dns_conflict(net)
     mullvad_conflict(net)
+    tailscale_conflict(net)
     if system:
         try:
             text = net.run(IFCONFIG, "-a", timeout=10) or ""
@@ -914,6 +925,7 @@ def reapply(net=None):
     if not installed() or not user_exists():
         raise ValueError("The Tor package or its _tor service user is unavailable.")
     mullvad_conflict(net)
+    tailscale_conflict(net)
     if state["system"]:
         dns_conflict(net)
         try:

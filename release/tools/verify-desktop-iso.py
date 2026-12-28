@@ -39,7 +39,7 @@ DESKTOP_FILES = ("setup.sh", "desktop-packages", "plasma-select.sh", "plasma-log
                  "discover.py", "portsapps.py", "releasecheck.py", "org.adamantium.software.policy",
                  "networkpanel.py", "adamantium-vpn.desktop",
                  "networksettings.py", "securedns.py", "vpnsettings.py",
-                 "torsettings.py", "mullvadsettings.py", "gnupgsettings.py",
+                 "torsettings.py", "mullvadsettings.py", "tailscalesettings.py", "gnupgsettings.py",
                  "devices.py", "systemmonitor.py",
                  "ApplicationGroups.js", "Applications.qml",
                  "monitor-applications.faceproperties", "monitor-applications.json",

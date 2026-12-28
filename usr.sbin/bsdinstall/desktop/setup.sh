@@ -258,7 +258,7 @@ install_host_tools()
 	install -m 0555 "$assets/desktop-sleep.sh" "$localbase/etc/rc.d/desktop_sleep"
 	install -m 0555 "$assets/desktop-pressure.sh" "$localbase/etc/rc.d/desktop_pressure"
 	install -m 0555 "$assets/adamantium-tor.sh" "$localbase/etc/rc.d/adamantium_tor"
-	for module in adamantium networksettings securedns vpnsettings beupdate packageguard platformfiles portsapps releasecheck zfsmgr torsettings mullvadsettings gnupgsettings akitalabs; do
+	for module in adamantium networksettings securedns vpnsettings beupdate packageguard platformfiles portsapps releasecheck zfsmgr torsettings mullvadsettings tailscalesettings gnupgsettings akitalabs; do
 		install -m 0555 "$assets/$module.py" "$localbase/libexec/freebsd-desktop/$module.py"
 	done
 	ln -sf ../libexec/freebsd-desktop/adamantium.py "$localbase/sbin/adamantiumctl"

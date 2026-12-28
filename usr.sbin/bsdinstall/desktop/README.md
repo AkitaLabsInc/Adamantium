@@ -585,6 +585,18 @@ provides a `mullvad-vpn` or `mullvad` package, whether a newer version is
 available. Update it with the system package manager. The daemon controls do
 not change whether Mullvad starts at boot.
 
+**Tailscale VPN** is optional and is installed from the signed Ports source with
+**Install Tailscale**. Start the daemon, choose **Log in…** and complete sign-in
+in the browser window or link opened by Adamantium. After the device is
+approved, choose **Connect**. Starting the daemon enables `tailscaled` at boot;
+stopping it disables boot startup. Tailscale state and logs stay on this
+computer. **Software** shows the installed version and, when the configured
+repository provides a newer `tailscale` package, the available update. The
+**Device** and **Address** fields show the MagicDNS name and assigned Tailscale
+addresses when the client is running. Tailscale conflicts with transparent Tor
+routing; disconnect it before enabling Tor, and disable Tor before signing in or
+connecting.
+
 The same controls are available from a terminal. These examples are
 independent operations. Replace the sample device names and file paths.
 `mullvad login` reads the account number from standard input, never as an
@@ -624,6 +636,15 @@ sudo adam network mullvad lockdown on
 sudo adam network mullvad lockdown off
 sudo adam network mullvad auto-connect on
 sudo adam network mullvad auto-connect off
+adam network tailscale status
+adam --json network tailscale status
+sudo adam network tailscale install
+sudo adam network tailscale daemon on
+sudo adam network tailscale daemon off
+sudo adam network tailscale login
+sudo adam network tailscale logout
+sudo adam network tailscale connect
+sudo adam network tailscale disconnect
 ```
 
 ### Transparent Tor routing
@@ -634,8 +655,8 @@ to the whole computer: outbound IPv4 TCP traffic is redirected through the local
 Tor service and DNS queries use Tor's DNSPort. Tor listens on loopback ports
 9040 and 9053, and Adamantium owns a reserved range of `ipfw` rules while
 routing is active. Enabling requires the IPv4 `ipfw` firewall, no global IPv6
-addresses, no encrypted DNS or running Blocky, and no Mullvad connection or
-blocking options. It refuses an existing Tor configuration and shows
+addresses, no encrypted DNS or running Blocky, and no Mullvad or Tailscale
+connection or blocking state. It refuses an existing Tor configuration and shows
 **Administrator-managed configuration** instead of taking it over. Disabling
 removes Adamantium's rules and managed files and stops Tor when no routed VMs
 remain.
@@ -659,12 +680,15 @@ routing is also enabled. The JSON status includes the recorded address and
 gateway for each routed VM; because there is no DHCP, configure the guest
 manually.
 
-System and per-VM routing conflict with encrypted DNS and Mullvad VPN. Tor
-cannot be enabled while Mullvad is connected or has lockdown mode or
-auto-connect enabled; an unreadable Mullvad state is treated as blocking.
-While Tor is active, Mullvad cannot connect or reconnect or turn on lockdown
-mode or auto-connect. Existing options can be turned off and disconnect remains
-available. `adam network tor status` is read-only; changes require root.
+System and per-VM routing conflict with encrypted DNS, Mullvad VPN and
+Tailscale VPN. Tor cannot be enabled while Mullvad is connected or has lockdown
+mode or auto-connect enabled; an unreadable Mullvad state is treated as
+blocking. Tor also cannot be enabled while Tailscale is connected, starting or
+connecting, or when its running state cannot be read. While Tor is active,
+Mullvad cannot connect or reconnect or turn on lockdown mode or auto-connect,
+and Tailscale cannot sign in or connect. Existing options can be turned off and
+disconnect remains available. `adam network tor status` is read-only; changes
+require root.
 
 ### GnuPG keys
 

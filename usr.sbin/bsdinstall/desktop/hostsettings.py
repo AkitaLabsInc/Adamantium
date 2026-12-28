@@ -82,6 +82,40 @@ WIFI_MODES = {"sae": "WPA3", "transition": "WPA2/WPA3", "psk": "WPA2",
 ZFS_NEW = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]{0,62}")
 
 
+def tailscale_sign_in_url(text, final=False):
+    for line in (text or "").splitlines(keepends=True):
+        if not final and not line.endswith(("\n", "\r")):
+            continue
+        candidate = line.strip()
+        if (not candidate.startswith("https://") or len(candidate) > 2048
+                or not candidate.isascii()):
+            continue
+        if any(character.isspace() or ord(character) < 32 or ord(character) == 127
+               or character in "\"\\<>'" for character in candidate):
+            continue
+        try:
+            url = QUrl(candidate, QUrl.ParsingMode.StrictMode)
+        except (TypeError, ValueError):
+            continue
+        if (not url.isValid() or url.scheme() != "https" or not url.host()
+                or url.userInfo() or url.port() not in (-1, 443)):
+            continue
+        return candidate
+    return ""
+
+
+def tailscale_login_message(text):
+    lines = []
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("{") or line.startswith("https://"):
+            continue
+        if any(ord(character) < 32 and character != "\t" for character in line):
+            continue
+        lines.append(line[:500])
+    return "\n".join(lines[-8:])
+
+
 def inside_boot_environment(name, root, datasets):
     # Match zfsmgr.inside_boot_environment. The settings program is installed
     # on its own, so it cannot import that module.
@@ -423,6 +457,9 @@ class Workstation(QMainWindow, NetworkPanel):
         self.wifi_controls = []
         self.wifi_query = None
         self.wifi_results = ""
+        self.tailscale_login_pending = False
+        self.tailscale_login_opened = False
+        self.tailscale_login_output = ""
         self.ble_controls = []
         self.zfs_controls = []
         self.fields = {}
@@ -2436,11 +2473,30 @@ class Workstation(QMainWindow, NetworkPanel):
             self.vpn_output += data
         elif self.wifi_query:
             self.wifi_results += data
+        elif self.tailscale_login_pending:
+            self.tailscale_login_output += data
+            if not self.tailscale_login_opened:
+                url = tailscale_sign_in_url(self.tailscale_login_output)
+                if url:
+                    self.tailscale_login_opened = True
+                    QDesktopServices.openUrl(QUrl(url, QUrl.ParsingMode.StrictMode))
+                    self.statusBar().showMessage("Complete Tailscale sign-in in your browser")
         elif data:
             self.details.appendPlainText(data.rstrip())
 
     def job_finished(self, code, status):
         self.job_output()
+        tailscale_pending = self.tailscale_login_pending
+        tailscale_opened = self.tailscale_login_opened
+        tailscale_output = self.tailscale_login_output
+        if tailscale_pending and not tailscale_opened:
+            url = tailscale_sign_in_url(tailscale_output, final=True)
+            if url:
+                tailscale_opened = True
+                QDesktopServices.openUrl(QUrl(url, QUrl.ParsingMode.StrictMode))
+        self.tailscale_login_pending = False
+        self.tailscale_login_opened = False
+        self.tailscale_login_output = ""
         success = code == 0 and status == QProcess.ExitStatus.NormalExit
         if self.akita_t150_pending:
             self.akita_t150_pending = False
@@ -2451,6 +2507,18 @@ class Workstation(QMainWindow, NetworkPanel):
         self.wifi_query, self.wifi_results = None, ""
         self.update_controls()
         self.refresh()
+        if tailscale_pending:
+            if tailscale_opened:
+                self.statusBar().showMessage("Complete Tailscale sign-in in your browser")
+                self.details.appendPlainText(
+                    "Complete Tailscale sign-in in your browser. The panel refreshes automatically.")
+            else:
+                message = tailscale_login_message(tailscale_output)
+                if not message:
+                    message = ("Tailscale sign-in request completed." if success else
+                               "Could not start Tailscale sign-in. Ensure the daemon is running and try again.")
+                self.details.appendPlainText(message)
+            return
         if self.vpn_query:
             name, output = self.vpn_query, self.vpn_output
             self.vpn_query, self.vpn_output = None, ""
@@ -2475,6 +2543,9 @@ class Workstation(QMainWindow, NetworkPanel):
             self.wifi_query, self.wifi_results = None, ""
             self.vpn_query, self.vpn_output = None, ""
             self.akita_t150_pending = False
+            self.tailscale_login_pending = False
+            self.tailscale_login_opened = False
+            self.tailscale_login_output = ""
             self.details.appendPlainText(self.job.errorString())
             self.update_controls()
 

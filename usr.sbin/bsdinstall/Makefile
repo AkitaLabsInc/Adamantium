@@ -78,6 +78,7 @@ DESKTOP=	desktop/setup.sh \
 		desktop/vpnsettings.py \
 		desktop/torsettings.py \
 		desktop/mullvadsettings.py \
+		desktop/tailscalesettings.py \
 		desktop/gnupgsettings.py \
 		desktop/akitalabs.py \
 		desktop/devices.py \

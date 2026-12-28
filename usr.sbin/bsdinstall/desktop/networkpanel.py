@@ -76,8 +76,8 @@ class NetworkPanel:
         self.tor_toggle = self.button("Enable Tor routing", self.toggle_tor, "network-vpn", admin=True)
         self.actions(tor, self.tor_toggle)
         tor.addRow(note("Transparent Tor routes IPv4 traffic through the local Tor service. "
-                        "It conflicts with encrypted DNS and Mullvad VPN. Per-VM Tor routing "
-                        "is configured in VM Manager while the VM is stopped."))
+                        "It conflicts with encrypted DNS, Mullvad VPN and Tailscale VPN. Per-VM "
+                        "Tor routing is configured in VM Manager while the VM is stopped."))
         mullvad = self.group(body, "Mullvad VPN")
         self.data(mullvad, "Connection", "mullvad_status")
         self.data(mullvad, "Account", "mullvad_account")
@@ -93,6 +93,24 @@ class NetworkPanel:
         self.actions(mullvad, self.mullvad_lockdown, self.mullvad_auto)
         mullvad.addRow(note("Mullvad VPN is optional. The account number is requested in a hidden field "
                             "and passed only over standard input. Install updates with the system package manager."))
+        tailscale = self.group(body, "Tailscale VPN")
+        self.data(tailscale, "Connection", "tailscale_status")
+        self.data(tailscale, "Device", "tailscale_device")
+        self.data(tailscale, "Address", "tailscale_address")
+        self.data(tailscale, "Software", "tailscale_version")
+        self.tailscale_install = self.button("Install Tailscale", self.install_tailscale, admin=True)
+        self.tailscale_daemon = self.button("Start daemon", self.toggle_tailscale_daemon, admin=True)
+        self.tailscale_connect = self.button("Connect", self.toggle_tailscale, "network-vpn", admin=True)
+        self.tailscale_login = self.button("Log in…", self.tailscale_login, admin=True)
+        self.tailscale_logout = self.button("Log out", self.tailscale_logout, admin=True)
+        self.actions(tailscale, self.tailscale_install, self.tailscale_daemon, self.tailscale_connect,
+                     self.tailscale_login, self.tailscale_logout)
+        tailscale.addRow(note("Tailscale is optional and installed from the signed Ports source. "
+                              "Sign in through your browser, then connect. Starting the daemon "
+                              "enables it at boot; stopping it disables boot startup. State and "
+                              "logs stay on this computer. It conflicts with transparent Tor routing."))
+        for title in ("Tailscale", "Tailscale VPN"):
+            self.destinations[title] = (self.tabs.count(), tailscale.parentWidget())
         for title in ("WireGuard", "OpenVPN", "VPN", "Tunnel"):
             self.destinations[title] = (self.tabs.count(), group.parentWidget())
         for title in ("DoH", "DoT", "Encrypted DNS", "DNS over TLS", "DNS over HTTPS"):
@@ -122,6 +140,7 @@ class NetworkPanel:
                          "provider": SERVERS.get(net.get("provider"), "—")})
         self.tor_controls()
         self.mullvad_controls()
+        self.tailscale_controls()
 
     def tor_controls(self):
         tor = self.inventory.get("connections", {}).get("tor", {})
@@ -228,6 +247,98 @@ class NetworkPanel:
         self.mullvad_auto.setToolTip("Disable Tor routing before enabling Mullvad auto-connect."
                                      if auto_block else "")
 
+    def tailscale_controls(self):
+        tailscale = self.inventory.get("connections", {}).get("tailscale", {})
+        if not isinstance(tailscale, dict):
+            tailscale = {}
+        tor = self.inventory.get("connections", {}).get("tor", {})
+        tor_active = isinstance(tor, dict) and bool(tor.get("managed") or tor.get("enabled"))
+        installed = bool(tailscale.get("installed"))
+        daemon = bool(tailscale.get("daemon"))
+        service = bool(tailscale.get("service", daemon))
+        running = bool(tailscale.get("running"))
+        signed_in = tailscale.get("logged_in")
+        logged_in = bool(signed_in)
+        state = str(tailscale.get("state") or "Unknown")
+        connected = bool(tailscale.get("connected")) or state == "Connected"
+        active = connected or state in ("Connected", "Connecting", "Starting")
+        hostname = tailscale.get("hostname") or ""
+        dns_name = tailscale.get("dns_name") or ""
+        tailnet = tailscale.get("tailnet") or ""
+        addresses = tailscale.get("ips") if isinstance(tailscale.get("ips"), list) else []
+        addresses = [str(address) for address in addresses if isinstance(address, str)]
+        error = tailscale.get("error") or ""
+        if not installed:
+            status = "Tailscale is not installed"
+        elif not daemon or not service:
+            status = "Tailscale daemon is unavailable"
+        elif not running:
+            status = "Daemon stopped"
+        else:
+            status = " · ".join(part for part in (state, tailnet) if part)
+            if error:
+                status += f" · {error}"
+        device = " · ".join(part for part in (hostname, dns_name) if part) or "—"
+        address = " · ".join(addresses) or "—"
+        version = tailscale.get("version") or ""
+        repository = tailscale.get("repository") or ""
+        software = version or "Unknown"
+        if tailscale.get("update_available") and repository:
+            software = f"{software} · Update available ({repository})"
+        elif repository:
+            software += f" · Repository {repository}"
+        self.set_fields({"tailscale_status": status, "tailscale_device": device,
+                         "tailscale_address": address, "tailscale_version": software})
+        admin = self.admin_ready()
+        self.tailscale_install.setText("Installed" if installed else "Install Tailscale")
+        self.tailscale_install.setEnabled(admin and not installed)
+        self.tailscale_install.setToolTip("" if not installed else "Tailscale is already installed.")
+        self.tailscale_daemon.setText("Stop daemon" if running else "Start daemon")
+        self.tailscale_daemon.setEnabled(admin and installed and daemon and service)
+        if not installed or not daemon or not service:
+            daemon_tip = "Install the Tailscale package to manage its daemon."
+        elif running:
+            daemon_tip = "Stop the daemon and disable it at boot."
+        else:
+            daemon_tip = "Start the daemon and enable it at boot."
+        self.tailscale_daemon.setToolTip(daemon_tip)
+        self.tailscale_connect.setText("Disconnect" if active else "Connect")
+        if active:
+            can_connect = admin and installed and daemon and service and running
+        else:
+            can_connect = admin and installed and daemon and service and running and logged_in
+            if state == "Machine approval required" or tor_active:
+                can_connect = False
+        self.tailscale_connect.setEnabled(can_connect)
+        if tor_active and not active:
+            self.tailscale_connect.setToolTip("Disable Tor routing before connecting Tailscale VPN.")
+        elif state == "Machine approval required" and not active:
+            self.tailscale_connect.setToolTip(
+                "Approve this device in the Tailscale admin console first.")
+        elif not active and (not installed or not daemon or not service or not running):
+            self.tailscale_connect.setToolTip("Start the Tailscale daemon first.")
+        elif not active and signed_in is None:
+            self.tailscale_connect.setToolTip("Refresh the Tailscale status and try again.")
+        elif not active and not logged_in:
+            self.tailscale_connect.setToolTip("Log in to Tailscale first.")
+        else:
+            self.tailscale_connect.setToolTip("")
+        can_login = (admin and installed and daemon and service and running
+                     and signed_in is False and not tor_active)
+        self.tailscale_login.setEnabled(can_login)
+        if tor_active and signed_in is False:
+            self.tailscale_login.setToolTip("Disable Tor routing before signing in to Tailscale.")
+        elif installed and logged_in:
+            self.tailscale_login.setToolTip("Already signed in to Tailscale.")
+        elif not installed or not daemon or not service or not running:
+            self.tailscale_login.setToolTip("Start the Tailscale daemon first.")
+        elif signed_in is None:
+            self.tailscale_login.setToolTip("Refresh the Tailscale status and try again.")
+        else:
+            self.tailscale_login.setToolTip("")
+        self.tailscale_logout.setEnabled(admin and installed and daemon and service
+                                         and running and logged_in)
+
     def toggle_tor(self):
         tor = self.inventory.get("connections", {}).get("tor", {})
         if not isinstance(tor, dict):
@@ -251,6 +362,43 @@ class NetworkPanel:
         if not isinstance(mullvad, dict):
             return
         self.privileged("network", "mullvad", "daemon", "off" if mullvad.get("running") else "on")
+
+    def install_tailscale(self):
+        self.privileged("network", "tailscale", "install")
+
+    def toggle_tailscale_daemon(self):
+        tailscale = self.inventory.get("connections", {}).get("tailscale", {})
+        if not isinstance(tailscale, dict):
+            return
+        self.privileged("network", "tailscale", "daemon",
+                        "off" if tailscale.get("running") else "on")
+
+    def toggle_tailscale(self):
+        tailscale = self.inventory.get("connections", {}).get("tailscale", {})
+        if not isinstance(tailscale, dict):
+            return
+        state = tailscale.get("state")
+        if tailscale.get("connected") or state in ("Connected", "Connecting", "Starting"):
+            self.privileged("network", "tailscale", "disconnect")
+        else:
+            self.privileged("network", "tailscale", "connect")
+
+    def tailscale_login(self):
+        if not self.admin_ready():
+            return
+        self.tailscale_login_pending = True
+        self.tailscale_login_opened = False
+        self.tailscale_login_output = ""
+        self.privileged("network", "tailscale", "login")
+
+    def tailscale_logout(self):
+        if QMessageBox.question(
+                self, "Log out of Tailscale",
+                "Disconnect and sign out of Tailscale on this computer?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        self.privileged("network", "tailscale", "logout")
 
     def mullvad_login(self):
         account, ok = QInputDialog.getText(
