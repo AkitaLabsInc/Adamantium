@@ -508,6 +508,54 @@ An independent repeat with the [reusable test](../../../tools/regression/bsdinst
 recorded 133.1 ms on first launch and medians of 100.0 ms from the CLI
 and 9.62 ms for the loaded picker with other VMs active.
 
+### R25 paired guest input
+
+The [R25 tests](../../../tools/regression/bsdinstall/VALIDATION.md#r25-private-workstation-preview)
+measured elapsed milliseconds from an injected key to the matching
+pixels in the Qt canvas. Each guest supplied 320 samples per host
+resolution. Each guest used a 1280 × 720 scanout. Atlas enabled damage
+tracking and Boreal used full frames. The measurements include both
+virtualization layers and exclude physical input and monitor latency.
+
+| Host desktop | VM | Median | p95 | p99 | Maximum |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1080p | Atlas | 32.2 | 39.7 | 127.4 | 163.8 |
+| 1080p | Boreal | 28.2 | 46.2 | 124.7 | 160.4 |
+| 4K | Atlas | 65.0 | 101.3 | 133.5 | 240.3 |
+| 4K | Boreal | 68.0 | 110.3 | 143.3 | 165.7 |
+
+For the slowest 4K Atlas response, input dispatch took 0.508 ms. Another
+237.705 ms elapsed before scanout, followed by 1.065 ms to the reader
+and 1.063 ms to the canvas. The guest measured 212.035 ms in the
+matching paint call, which allocates and fills a new Wayland buffer.
+The guest clock is independent. Its measurement overlaps host time
+and must not be added to it. Repeat with host scheduling traces and
+compare a reusable-buffer client separately before attributing the delay.
+
+### Compressed console updates in R24
+
+The RFB worker checks for input and cancellation between 512 KiB
+chunks of a large compressed rectangle. Full-width updates expand
+directly into the framebuffer. The worker keeps the connection's
+compression dictionary and one deadline for the entire payload.
+
+The December 27 synthetic test expanded a 3840 × 2160 image filled
+with a repeating 256-byte pattern using a level 1, sync-flushed zlib
+stream. A key press and release were queued as the last compressed bytes
+arrived. Each version ran twice to warm up, then 12 times in alternating
+order on the same logical CPU. Peak Python allocations were measured in
+a separate run after allocating the framebuffer.
+
+| Reader | Median decode | Median wait to send input | Peak additional allocation |
+| --- | ---: | ---: | ---: |
+| Before R24 | 20.65 ms | 20.37 ms | 63.69 MiB |
+| R24 | 5.67 ms | 0.35 ms | 2.29 MiB |
+
+This isolates a highly compressible full-screen update in memory. It
+excludes transport, guest scheduling, rendering and display latency.
+The [two-guest checks](../../../tools/regression/bsdinstall/VALIDATION.md#r24-private-workstation-preview)
+use the separate VirtIO GPU shared display path.
+
 ### Sparse console updates after R19
 
 The Qt viewer retains up to 24 disjoint changes while it is busy. A later

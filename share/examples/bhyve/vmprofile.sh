@@ -7,6 +7,8 @@ export PATH
 umask 077
 set -f
 
+# FreeBSD sh accepts only single-digit redirection descriptors. Reserve 6
+# for lock probes, 7 for the runner, 8 for the guest and 9 for the registry.
 runtime=/var/run/bhyve-profile
 shared_active=$runtime/active
 active=$shared_active
@@ -1076,7 +1078,7 @@ preflight()
 	[ ! -e "$vmmdev/$vm_name" ] || die "VM $vm_name already exists"
 	# Use the same expanded config for validation and every guest boot.
 	config_dump=$(bhyve -k "$config" -M $wire -o monitor.no_reboot=true \
-	    -o config.dump=true -o config.validate=true "$vm_name" 10>&-)
+	    -o config.dump=true -o config.validate=true "$vm_name" 7>&-)
 	[ "$?" -eq 1 ] && [ -n "$config_dump" ] ||
 	    die "could not dump bhyve configuration"
 	printf '%s\n' "$config_dump" | grep -Fxq "name=$vm_name" ||
@@ -1255,12 +1257,12 @@ start_jails()
 	for name in $jails; do
 		jls -j "$name" jid >/dev/null 2>&1 && continue
 		touch "$active/jail-$name" || die "cannot record jail"
-		service jail onestart "$name" 8>&- 9>&- 10>&- ||
+		service jail onestart "$name" 8>&- 9>&- 7>&- ||
 		    die "cannot start jail $name"
 		jls -j "$name" jid >/dev/null 2>&1 || die "jail $name did not start"
 		if [ -e /etc/bhyve/workloads.json ]; then
 			/usr/local/libexec/freebsd-desktop/hostbroker.py bind \
-			    "$name" 10>&- || die "cannot bind jail $name"
+			    "$name" 7>&- || die "cannot bind jail $name"
 		fi
 	done
 }
@@ -1274,7 +1276,7 @@ stop_jails()
 	for name in $reverse; do
 		[ -f "$active/jail-$name" ] || continue
 		if jls -j "$name" jid >/dev/null 2>&1; then
-			if ! service jail onestop "$name" 8>&- 9>&- 10>&- ||
+			if ! service jail onestop "$name" 8>&- 9>&- 7>&- ||
 			    jls -j "$name" jid >/dev/null 2>&1; then
 				failed=1
 				continue
@@ -1308,7 +1310,7 @@ recover_session()
 	    return_devices || return 1
 	if [ -f "$active/needs-restore" ]; then
 		IFS= read -r hook < "$active/restore" || return 1
-		"$hook" 8>&- 9>&- 10>&- || return 1
+		"$hook" 8>&- 9>&- 7>&- || return 1
 		rm -f "$active/needs-restore" || return 1
 	fi
 	[ "$failed" -eq 0 ] || return 1
@@ -1366,8 +1368,8 @@ lock_held()
 	fi
 	[ -f "$file" ] && [ ! -L "$file" ] || return 2
 	(
-		exec 11>> "$file" || exit 2
-		lockf -s -t 0 11 >/dev/null 2>&1
+		exec 6>> "$file" || exit 2
+		lockf -s -t 0 6 >/dev/null 2>&1
 		exit $?
 	) 2>/dev/null
 	case $? in
@@ -1435,7 +1437,7 @@ cleanup_staging()
 runner_cleanup()
 {
 	if [ -n "${runner_token:-}" ]; then
-		exec 10>&-
+		exec 7>&-
 	fi
 	runner_token=
 	cleanup_runner_files
@@ -1459,10 +1461,10 @@ runner_begin()
 	valid_runner_token "$token" ||
 	    { rm -f "$path"; die "invalid runner token"; }
 	runner_token=$token
-	exec 10>> "$path" ||
+	exec 7>> "$path" ||
 	    { runner_token=; rm -f "$path"; die "cannot open runner token"; }
-	if ! lockf -s -t 0 10 >/dev/null 2>&1; then
-		exec 10>&-
+	if ! lockf -s -t 0 7 >/dev/null 2>&1; then
+		exec 7>&-
 		runner_token=
 		rm -f "$path"
 		die "VM profile $vm_name is already running"
@@ -2068,7 +2070,7 @@ stop_if_requested
 if [ -e /etc/bhyve/workloads.json ]; then
 	printf '%s\n' "$config_dump" |
 	    /usr/local/libexec/freebsd-desktop/hostbroker.py guest \
-	    "$vm_name" $jails 10>&- || die "workload admission failed"
+	    "$vm_name" $jails 7>&- || die "workload admission failed"
 fi
 stop_if_requested
 say "Profile $vm_name passed preflight"
@@ -2111,7 +2113,7 @@ stop_if_requested
 if [ -n "$cache_warm" ]; then
 	if command -v vmcache >/dev/null 2>&1; then
 		vmcache warm "$active/config" --budget "$cache_warm" \
-		    8>&- 9>&- 10>&- || say "VM cache warming unavailable"
+		    8>&- 9>&- 7>&- || say "VM cache warming unavailable"
 	else
 		say "Install vmcache.py to enable cache warming"
 	fi
@@ -2124,7 +2126,7 @@ if [ -n "$restore" ]; then
 	touch "$active/needs-restore" || die "cannot record restore hook"
 fi
 stop_if_requested
-[ -z "$prepare" ] || "$prepare" 8>&- 9>&- 10>&- ||
+[ -z "$prepare" ] || "$prepare" 8>&- 9>&- 7>&- ||
     die "prepare hook failed"
 stop_if_requested
 claim_devices
@@ -2155,7 +2157,7 @@ while :; do
 	publish_view running || die "cannot publish managed view state"
 	stop_if_requested
 	bhyve -k "$active/config" -M $wire -o monitor.no_reboot=true \
-	    -o config.dump=false "$vm_name" 10>&-
+	    -o config.dump=false "$vm_name" 7>&-
 	status=$?
 	if runner_stop_requested; then
 		if [ -e "$vmmdev/$vm_name" ]; then

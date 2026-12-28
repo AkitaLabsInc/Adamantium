@@ -1,10 +1,38 @@
 # Workstation engineering checklist
 
-**Isolated testing only.** R9 and R10 are withdrawn. Use the
+**Isolated testing only.** R9, R10 and R24 are withdrawn. Use the
 [validation record](../../../tools/regression/bsdinstall/VALIDATION.md)
 to distinguish R11 from later source changes. A checked entry records the
 specific implementation or test described. Hardware and end-to-end results
 remain open until someone runs them on the target system.
+
+## R25 test priorities
+
+- [x] Fix the R24 VM profile launch failure under FreeBSD sh. Exercise
+  preflight with and without the runner lock and verify that bhyve
+  receives the expected VM name without inheriting that lock.
+- [x] Install R25 Core and Workstation on fresh virtual disks. Exercise
+  the installed profile launcher, Linux block and network I/O, signed
+  application trials, automatic fallback and explicit rollback on Core.
+- [x] Run two CachyOS windows together on the R25 desktop at 1080p and
+  4K. Verify independent input, both guest exits and logout to SDDM.
+- [x] Service input during large RFB updates and bound temporary storage
+  for full-width frames. Record the [decoder measurements](PERFORMANCE.md#compressed-console-updates-in-r24).
+- [x] Report agent and bhyve shutdown results independently for both
+  windows. Retain early Debian warnings across serial reconnects.
+- [x] Require matching VM and PCI identities across all three recovery
+  modes. Check ownership during assignment and reset state on return.
+- [x] Check the Wi-Fi handoff at the deadline and avoid forcing a stale
+  access point after another roam. Exercise both cases with a test double.
+- [ ] Repeat paired shutdown under storage pressure. Investigate the
+  R24 watchdog timeout and ZFS to devfs lock-order reversal with WITNESS.
+- [ ] Repeat the Debian one- and two-controller xHCI comparison on fixed
+  storage. Check for USB enumeration faults separately from the earlier
+  udev stalls and allocator panics before changing defaults.
+- [ ] Resolve the [remaining release risks](../../../tools/regression/bsdinstall/VALIDATION.md#r25-private-workstation-preview).
+  Repeat Debian startup and paired input trials on a physical host,
+  complete the NVIDIA and USB recovery matrix and check Wi-Fi under
+  load across roaming, sleep and resume.
 
 ## Workstation integration after R19
 
@@ -151,9 +179,10 @@ These items track the shared platform work.
 - [x] Separate [Adamantium system notices and managed app updates](../../../tools/regression/bsdinstall/VALIDATION.md#adamantium-release-channels).
   Check the installed edition, channel and architecture, retire the stock
   upstream updater and require explicit app registration.
-- [ ] Verify the next image with the upstream updater exclusion check.
-  Install both profiles from unmodified media and repeat the release and
-  application checks before publication.
+- [x] Verify the upstream updater exclusion check on the R24 live image
+  and base distribution.
+- [ ] Repeat the release service and managed application checks on both
+  installed profiles before publication.
 - [ ] Qualify reviewed kernel and matching module updates on hardware.
   Add a separately verified base system upgrade path.
 - [x] Require secure Wi-Fi delivery, matching FreeBSD host evidence, an

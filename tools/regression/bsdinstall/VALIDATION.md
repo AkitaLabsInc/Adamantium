@@ -5,11 +5,158 @@ or spare hardware. Disconnect unrelated storage. Keep a tested backup
 before installing. The [checklist](../../../usr.sbin/bsdinstall/desktop/TODO.md)
 records the remaining release work.
 
-See the [release channel checks](#adamantium-release-channels),
+See the [R25 preview](#r25-private-workstation-preview),
+[withdrawn R24](#r24-private-workstation-preview),
+[release channel checks](#adamantium-release-channels),
 [earlier R23 update checks](#r23-workstation-update-checks),
 [R20 results](#r20-private-workstation-preview),
 [R19 results](#r19-private-workstation-preview) and
 [R18 Debian test instructions](#r18-private-workstation-preview).
+
+## R25 private Workstation preview
+
+Use R25 for isolated testing. This amd64 build comes from
+`b0ff9a6d70dc` on the private preview branch. It retains the R24 kernel
+and package inputs, including the private NVIDIA package. It incorporates
+the VM launcher correction, stricter PCI recovery checks, Debian timing
+diagnostics and the [compressed console change](../../../usr.sbin/bsdinstall/desktop/PERFORMANCE.md#compressed-console-updates-in-r24).
+The snapshot passed 427 automated tests and the release and loader checks.
+
+The verifier rejected the first assembly because `src.txz` failed its
+digest check. Regenerating that archive from the same commit reproduced
+the original manifest digest and byte count. After replacing the damaged
+archive, full qualification passed for the live installer, boot entries,
+five distribution sets, 1,089 desktop archives and 53 firmware archives.
+Both SHA-256 and SHA-512 of the saved ISO matched the verified copy.
+
+The following checks used fresh 48 GiB ZFS test disks under QEMU/KVM
+with no source overlays. The 4K run used a disposable child of the
+installed Workstation disk. The Linux test in Core used the installed
+profile launcher. The paired CachyOS tests started bhyve directly.
+
+| Check | Observed result |
+| --- | --- |
+| Core | Both preflights passed. Linux verified VirtIO block reads, writes and flushes and exchanged ICMP packets with the host using one and two queue pairs. |
+| Core app recovery | The signed test application booted at version 2, fell back to 1 without confirmation, booted and confirmed 2, then rolled back to 1. The VM inventory was checked across those boots. |
+| Workstation installer | Rejected a missing distribution, a repeated disk and an imported pool before partitioning. Preserved the unrelated pool, GELI volume and EFI partition. |
+| 1080p and 4K Plasma | Sign-in, audio, portals, sudo, VM D-Bus, Quick Launch, desktop search and logout to SDDM passed. Two CachyOS guests switched from 800 × 600 to 1280 × 720, received isolated input and returned the expected bhyve power-off status. The viewer exited successfully in each run. |
+
+The [timing breakdown](../../../usr.sbin/bsdinstall/desktop/PERFORMANCE.md#r25-paired-guest-input)
+records 320 samples per guest at each resolution. A later test-runner
+check rejects a guest watchdog failure even if the subsequent exit status
+is correct. Both desktop runs used that check.
+
+Three nested Debian 13 trials used the same image contents, 2 GiB of
+guest memory, two vCPUs and two VirtIO block queues. Times below are
+Linux uptime when the agent was ready. Each complete pair included
+a verified reboot and shutdown.
+
+| Image storage | Virtual xHCI controllers | First boot | Second boot |
+| --- | ---: | --- | --- |
+| RAM-backed copy | 2 | 30.34 s | 25.16 s |
+| Original disk | 2 | Invalid opcode in `usb_acpi_bus_match` at 5.607 s | Stopped on first fault |
+| Original disk | 1 | 24.00 s | 21.82 s |
+
+The fault occurred as Linux enumerated the second controller. One pair
+per configuration cannot distinguish a USB issue from a timing or nested
+virtualization problem. Leave the production defaults unchanged. Repeat
+the controller comparison with fixed storage and host load on bare metal.
+
+The release gate still requires the [physical matrix](../../../share/examples/bhyve/acceptance.json),
+including Wi-Fi, NVIDIA and xHCI recovery. Keep intermittent Debian boot
+failures and long input delays on the checklist. The [upstream review](#upstream-review)
+applies to both builds.
+
+## R24 private Workstation preview
+
+**Withdrawn from testing.** The Core run found a shared VM launcher
+failure after the media checks passed. FreeBSD sh parses only a single
+digit as a redirection descriptor. It passed `10` to bhyve as another
+argument, so even `vmprofile check` failed before the guest could run.
+The fix uses descriptors 6 and 7 for the lock probe and runner while
+preserving the guest and registry locks on 8 and 9. Exercise the installed
+launcher with the Core runner's `--linux-image` option on replacement
+media. Direct bhyve tests alone do not cover this path.
+
+On a disposable copy of the failed Core installation, the corrected
+launcher passed preflight and booted Linux. Block reads, writes, flushes
+and ICMP with one and two queue pairs passed. The signed test application
+passed trial, fallback, confirmation and manual rollback.
+
+During the R25 build two R24 CachyOS VMs each completed 320 key responses
+at 1080p. The viewer exited normally. Both agents accepted the power-off
+request but both bhyve exits were missing after 90 seconds. A guest
+watchdog fired and WITNESS reported a ZFS to devfs lock-order reversal
+while the host unmounted the test CD during cleanup. At 4K the session
+reached Quick Launch but timed out waiting for both guest scanouts.
+Both runs failed qualification. Storage contention was present.
+
+In the Debian repeat on the R24 installation the first cloud-init probe
+started at 155.93 seconds of Linux uptime. Device setup finished at
+156.88 seconds and the agent was ready at 160.98 seconds. The reboot
+succeeded. The second start timed out waiting for udev, reported that
+`run-init` could not open the console and dropped to initramfs. The
+runner stopped on that failure. No production queue count was changed.
+
+The December 27 amd64 test build uses source snapshot `8810b18af337`.
+It reuses the staged R23 kernel, libraries and package payload, rebuilds
+the partition editor and refreshes the installer, base and source sets.
+This incremental image includes a private NVIDIA package. Keep it local.
+A clean release build with the reviewed package set is still required.
+
+The 4,990,187,520-byte copy matched the build's SHA-256. Media
+qualification verified the BIOS and UEFI boot entries, hybrid GPT, live
+installer, all five distribution sets, 1,089 desktop archives and 53
+firmware archives. Neither the live media nor the base set provided
+`freebsd-update`, `phttpget` or the two upstream first-boot upgrade
+scripts. Package verification covers the inputs to each profile.
+
+### Upstream review
+
+The comparison from `271753df62c4` through
+[FreeBSD main at d61163828ccb](https://github.com/freebsd/freebsd-src/commit/d61163828ccb2e46625205499ef0447094ca9bd1)
+covered 201 commits and 249 paths. Of these, 232 are protected and
+39 overlap local work. The ABI marker remained 1600033. The last three
+changes concern VLAN link events, NFS path configuration and arm64 SMMU.
+The three new stable/15 changes through `989f6022bc3c` concern ENA.
+The releng/15.2 reference stayed at `188a89823921`.
+
+The local tree already contains the interrupted scan notification and
+scan cache teardown fixes, the narrow bhyve snapshot display fix and the
+lib9p minor device number correction. No upstream branch was merged.
+Review DHCP lease expiry and resume together. Test protected management
+frames with the matching supplicant, kernel and wireless drivers before
+shipping them.
+
+### VM and wireless checks
+
+- The R24 snapshot passed 425 automated tests, release identity checks
+  and the Lua loader tests. Wi-Fi regressions simulate a handoff at the
+  deadline and a competing roam. The helper leaves recovery to the
+  supplicant when it cannot confirm the requested access point.
+- On a disposable R20 host disk with the same bhyve baseline, all 11
+  native device test programs and the software Vulkan readback passed.
+  The emulated VT-d test returned the xHCI controller ten times with
+  caching off. With caching enabled, the unsupported case was rejected
+  and the host recovered the controller.
+- The R24 ISO supplied the private NVIDIA 620.85.02.1600033_1 package.
+  The package and module hashes matched. The module stack passed startup,
+  50 reloads, final unload and WITNESS checks under KVM without a card.
+- Debian 13 on the earlier host completed three pairs of boots with two
+  vCPUs, two active block queues and two xHCI controllers. Both tablets
+  retained distinct serials through three controller rebinds on every
+  boot. During concurrent media assembly one run was still waiting at
+  poll 120. It reached the agent and rebooted. The wait includes device
+  probes. No kernel fault was captured and the cause remains open.
+- Two changes to the test tools postdate this image. The Debian runner
+  now records guest uptime at cloud-init, device setup and readiness and
+  reports failed services. Strict Workstation qualification also requires
+  explicit PCI paths and PPT ownership, availability and reset fields.
+  Use the updated source tools for hardware sign-off.
+- The hardware matrix remains incomplete. Recovery reports must describe
+  the same VM and devices across shutdown, forced power-off and VMM
+  failure. Physical GPU and USB return, Wi-Fi roaming and resume, and
+  input-to-display measurements still require a dedicated machine.
 
 ## Adamantium release channels
 
@@ -205,10 +352,12 @@ These are nested Intel KVM results. The loader test checks the active
 EPT flags because a late `kenv` change could leave the old settings in
 effect. The new VPID switch is for diagnosis. None of the memory changes
 or the VPID override resolved the failures.
-For another nested trial, use `--vcpus 2 --disk-queues 1`. Together
-with the previous 12 boots, this configuration has completed 20 boots
-across two runs. Keep testing under load and on physical hardware before
-changing production profiles.
+The two-vCPU, one-queue configuration completed 20 boots across two
+earlier runs. A later R24 repeat with `--vcpus 2 --disk-queues 1`
+booted once, then reproduced the kernfs warning at `fs/kernfs/dir.c:526`
+and a fatal allocator assertion at `mm/slub.c:550` on the second
+start. Keep this configuration as a comparison only. Reducing the
+queue count did not resolve the failure.
 
 ### Two guest windows
 

@@ -141,6 +141,28 @@ class GuestConsoleTest(unittest.TestCase):
                 result = subprocess.check_output(["bash", "-eu", "-c", probe], cwd=tmp, text=True)
                 self.assertEqual(result, f"GUEST_BLOCK_QUEUES vda {count}\n" if count else "")
 
+    def test_startup_report_retains_milestones_on_success_and_timeout(self):
+        guest = guest_console.GUEST
+        milestones = guest[guest.index("milestone()"):guest.index("# Linux can use")]
+        units = guest[guest.index("systemctl --no-legend"):guest.index("echo AGENT_READY")]
+        probe = ("systemctl() { echo 'slow.service loaded failed failed Sample'; }\n"
+                 + milestones + "milestone devices\n" + units)
+        host = guest_console.HOST
+        report = host[host.index("startup_report()"):host.index("diagnose()")]
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "uptime").write_text("74.12 60.00\n")
+            output = subprocess.check_output(
+                ["bash", "-eu", "-c", probe.replace("/proc/uptime", "./uptime")],
+                cwd=tmp, text=True)
+            lines = ["GUEST_UPTIME_SECONDS cloud-init 74.12", "GUEST_UPTIME_SECONDS devices 74.12",
+                     "GUEST_FAILED_UNIT slow.service", "GUEST_UPTIME_SECONDS ready 74.12"]
+            self.assertEqual(output.splitlines(), lines)
+            for count in (0, 1, 4):
+                Path(tmp, "reboot.log").write_text("\n".join(lines[:count]) + "\n" + "noise\n" * 2000)
+                result = subprocess.check_output(
+                    ["sh", "-eu", "-c", report + "mode=reboot\nstartup_report"], cwd=tmp, text=True)
+                self.assertEqual(result.splitlines(), lines[:count])
+
     def test_first_fault(self):
         # Run the same shell functions used by the disposable FreeBSD host.
         host = guest_console.HOST
@@ -174,10 +196,53 @@ class GuestConsoleTest(unittest.TestCase):
             result = subprocess.run(["sh", "-c", script], cwd=tmp, text=True, capture_output=True)
             self.assertEqual(result.returncode, 1)
             self.assertIn("First guest warning during reboot", result.stdout)
+            self.assertNotIn("First guest kernfs or memory warning", result.stdout)
             self.assertIn(warning, result.stdout)
             self.assertIn("First guest fault during reboot", result.stdout)
             log.write_text("Loading initial ramdisk ...\nUnpacking initramfs...\nAGENT_READY\n")
             subprocess.run(["sh", "-c", script], cwd=tmp, check=True)
+
+    def test_earlier_driver_warning_does_not_hide_memory_failure(self):
+        host = guest_console.HOST
+        functions = host[host.index("fault="):host.index("for mode in reboot shutdown")]
+        script = ("set -eu\nmode=shutdown\ndisk_queues=1\n" + functions +
+                  "\nif guest_fault || guest_memory_warning; then diagnose; exit 1; fi")
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "shutdown.bhyve").touch()
+            Path(tmp, "shutdown.exit").write_text("1\n")
+            log = Path(tmp, "shutdown.log")
+            driver = "WARNING: CPU: 0 PID: 25 at drivers/test.c:123\n"
+            tail = "AGENT_READY\nPower down\n"
+            log.write_text(driver + tail)
+            subprocess.run(["sh", "-c", script], cwd=tmp, check=True)
+            filler = "unrelated output\n" * 1200
+            for location in ("fs/kernfs/dir.c:526", "mm/slub.c:550"):
+                warning = f"WARNING: CPU: 1 UID: 0 PID: 1 at {location}"
+                log.write_text(driver + filler + "early context\n" + warning +
+                               "\ncall trace\n" + filler + tail)
+                result = subprocess.run(["sh", "-c", script], cwd=tmp, text=True, capture_output=True)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(driver, result.stdout)
+                self.assertIn("First guest kernfs or memory warning during shutdown", result.stdout)
+                self.assertIn("early context\n" + warning + "\ncall trace", result.stdout)
+
+    def test_serial_retry_preserves_first_connection_output(self):
+        host = guest_console.HOST
+        reader = host[host.index(': >"$mode.log"'):host.index("trap diagnose EXIT")]
+        script = """set -eu
+mode=reboot
+jot() { echo 1 2; }
+sleep() { :; }
+nc() {
+    if [ "$n" = 1 ]; then echo "first warning"; return 1; fi
+    echo "later fault"
+}
+""" + reader + '\nwait "$serial_pid"'
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp, "reboot.log")
+            log.write_text("stale output")
+            subprocess.run(["sh", "-c", script], cwd=tmp, check=True)
+            self.assertEqual(log.read_text(), "first warning\nlater fault\n")
 
     def test_cycles_stop_on_failure(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(nested_guest, "make_iso") as make_iso, \

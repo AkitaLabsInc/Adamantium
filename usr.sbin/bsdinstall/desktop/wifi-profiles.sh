@@ -148,19 +148,16 @@ roam()
 	    fail 'The scan or connection changed. Refresh the access point list.'
 	[ "$(cli roam "from=$origin" "$target")" = OK ] ||
 	    fail 'The supplicant could not confirm the access point in the latest scan.'
-	for attempt in $(jot 20); do
+	# Check immediately and again after each wait, including the last one.
+	for attempt in 0 $(jot 20); do
+		[ "$attempt" -eq 0 ] || sleep 1
 		if on_ap "$target"; then
 			echo "Connected to $target on $iface."
 			return 0
 		fi
-		sleep 1
 	done
-	# A new connection may have superseded this request. Never force a
-	# different profile to roam or persist a BSSID constraint.
-	if ! on_ap "$origin" && cmp -s "$saved" "$live" &&
-	    cli status | grep -Fxq "id_str=desktop_$ssid"; then
-		cli roam "$origin" >/dev/null || :
-	fi
+	# The supplicant may already have selected another AP on this profile.
+	# Leave recovery to it instead of forcing a return to a stale BSSID.
 	fail 'Could not verify the requested handoff. Check the current connection.'
 }
 

@@ -27,6 +27,20 @@ vmaccept = load_example("vmaccept")
 vmbench = load_example("vmbench")
 
 
+def gaming_pci(vm=""):
+    # Capture the same fields the real host records, including a controller
+    # whose native driver is restored and has no PPT sysctls.
+    usb = "ppt1" if vm else "xhci0"
+    replies = [f"ppt0@pci0:1:0:0: class=0x030000\n{usb}@pci0:2:0:0: class=0x0c0330"]
+    for bus, unit, identity in ((1, "ppt0", "248810de"), (2, usb, "00ff1234")):
+        replies.extend((identity, f"{unit} pci{bus} pcib{bus} pci0 pcib0"))
+        if unit.startswith("ppt"):
+            replies.extend((vm, "0" if vm else "1", "0", "1", "0"))
+        replies.append("")  # Optional bridge sysctls
+    with patch.object(vmaccept, "run", side_effect=[{"output": line} for line in replies]):
+        return vmaccept.pci_state(["pci0:1:0:0", "pci0:2:0:0"])
+
+
 class AcceptanceTests(unittest.TestCase):
     def test_fixed_rate_wakeups(self):
         raw = {"version": 1, "kind": "vmwake", "scheduled": 4, "period_us": 1000,
@@ -239,11 +253,8 @@ class AcceptanceTests(unittest.TestCase):
                                 "pci_10de:2488", "usb_054c:0ce6"), True)
         guest = dict(kind="guest", os="cachyos", environment="bhyve", passed=True, checks=checks,
                      requirements={"gpu_frames": 120})
-        baseline = {"pci0:1:0:0": {"class": "030000", "driver": "ppt", "id": "248810de"},
-                    "pci0:2:0:0": {"class": "0c0330", "driver": "xhci", "id": "00ff1234"}}
-        cycles = [dict(number=n, guest=guest, passed=True,
-                       assigned={k: dict(v, driver="ppt", vm="vm1") for k, v in baseline.items()},
-                       restored={k: dict(v, available="1", vm="") for k, v in baseline.items()})
+        baseline = gaming_pci()
+        cycles = [dict(number=n, guest=guest, passed=True, assigned=gaming_pci("vm1"), restored=gaming_pci())
                   for n in range(1, 34)]
         report = dict(kind="host", host_environment="bare-metal", host_id="same", expected_os="cachyos",
                       profile="gaming", mode="vmm-crash", vm="vm1", baseline=baseline, passed=True,
@@ -254,6 +265,33 @@ class AcceptanceTests(unittest.TestCase):
             vmaccept.recovery_evidence(dict(report, host_id="other"), *args)
         with self.assertRaises(vmaccept.EvidencePending):
             vmaccept.recovery_evidence(dict(report, cycles=cycles[:1], requested_cycles=1), *args)
+        gpu = "pci0:1:0:0"
+        last = cycles[-1]
+        for stage, snapshot in (("baseline", baseline), ("assigned", last["assigned"]),
+                                ("restored", last["restored"])):
+            for field in ("path", "vm", "available", "reset_error", "needs_bus_reset"):
+                with self.subTest(stage=stage, missing=field), patch.dict(snapshot[gpu]):
+                    del snapshot[gpu][field]
+                    with self.assertRaisesRegex(vmaccept.EvidencePending, gpu):
+                        vmaccept.recovery_evidence(report, *args)
+        for path in ([], ["ppt0"], ["ppt0", "pci1", ""]):
+            with self.subTest(path=path), patch.dict(baseline[gpu], path=path):
+                with self.assertRaisesRegex(vmaccept.EvidencePending, gpu):
+                    vmaccept.recovery_evidence(report, *args)
+        for change in ({"vm": "other"}, {"available": "0"}, {"reset_error": "5"}):
+            with self.subTest(baseline=change), patch.dict(baseline[gpu], change):
+                with self.assertRaisesRegex(vmaccept.AcceptanceError, gpu):
+                    vmaccept.recovery_evidence(report, *args)
+        for change in ({"class": "040300"}, {"available": "1"}, {"reset_error": "5"}, {"vm": "other"}):
+            with self.subTest(change=change), patch.dict(last["assigned"][gpu], change):
+                with self.assertRaisesRegex(vmaccept.AcceptanceError, gpu):
+                    vmaccept.recovery_evidence(report, *args)
+        with patch.dict(last["assigned"], {"pci0:1:0:1": dict(last["assigned"][gpu])}):
+            with self.assertRaisesRegex(vmaccept.AcceptanceError, "PCI"):
+                vmaccept.recovery_evidence(report, *args)
+        with patch.dict(last["restored"][gpu], needs_bus_reset="1"):
+            with self.assertRaisesRegex(vmaccept.AcceptanceError, gpu):
+                vmaccept.recovery_evidence(report, *args)
         baseline["pci0:2:0:0"]["class"] = "020000"
         with self.assertRaisesRegex(vmaccept.EvidencePending, "xHCI"):
             vmaccept.recovery_evidence(report, *args)
@@ -343,15 +381,13 @@ class AcceptanceTests(unittest.TestCase):
                 if name == "cachyos":
                     checks.update(nvidia_driver=True, nvidia_vulkan=True, gpu_workload=True,
                                   **{"pci_10de:2488": True, "usb_054c:0ce6": True})
-                    baseline = {"pci0:1:0:0": dict(id="248810de", driver="ppt", **{"class": "030000"}),
-                                "pci0:2:0:0": dict(id="00ff1234", driver="xhci", **{"class": "0c0330"})}
+                    baseline = gaming_pci()
                 guest = dict(kind="guest", os=name, environment="bhyve", passed=True, checks=checks,
                              requirements={"gpu_frames": 120})
                 save(config["report"], **guest)
+                assigned = gaming_pci(name) if baseline else {}
                 for mode, case in config["cycles"].items():
-                    cycles = [dict(number=n, guest=guest, passed=True,
-                                   assigned={k: dict(v, driver="ppt", vm=name) for k, v in baseline.items()},
-                                   restored={k: dict(v, available="1", vm="") for k, v in baseline.items()})
+                    cycles = [dict(number=n, guest=guest, passed=True, assigned=assigned, restored=baseline)
                               for n in range(1, case["minimum"] + 1)]
                     save(case["report"], kind="host", expected_os=name, profile=config["profile"], vm=name,
                          mode=mode, requested_cycles=len(cycles), baseline=baseline, cycles=cycles, **host)
@@ -370,6 +406,22 @@ class AcceptanceTests(unittest.TestCase):
                                         gpu=dict(output="GPU 0 (UUID: GPU-a-b)")),
                          measurements={key: metrics[key] for key in item["required"]})
             self.assertTrue(vmaccept.matrix(args), args.output.read_text())
+            # Same host, profile name and GPU model, but a different slot or
+            # USB controller for one run cannot qualify the whole system.
+            modes = manifest["guests"]["cachyos"]["cycles"]
+            capture = root / modes["poweroff"]["report"]
+            original = capture.read_text()
+            for old, new in (("pci0:1:0:0", "pci0:3:0:0"), ("00ff1234", "00ef1234"),
+                             ('"vm": "cachyos"', '"vm": "other"')):
+                with self.subTest(change=old):
+                    capture.write_text(original.replace(old, new))
+                    self.assertFalse(vmaccept.matrix(args))
+                    result = json.loads(args.output.read_text())["guests"]["cachyos"]["recovery"]
+                    self.assertEqual(result["poweroff"]["status"], "failed")
+                    self.assertIn("configuration", result["poweroff"]["reason"])
+                    self.assertEqual(result["shutdown"]["status"], "passed")
+                    self.assertEqual(result["vmm-crash"]["status"], "passed")
+            capture.write_text(original)
             # A local relaxation of the manifest cannot lower the Workstation gate.
             wake = next(p for p in manifest["performance"] if p["name"] == "wakeup")
             wake["limits"]["wakeup_us.p9999"] = {"max": 1000}
@@ -391,13 +443,15 @@ class AcceptanceTests(unittest.TestCase):
             self.assertIsNone(vmaccept.worker_pid(10, "another-guest"))
 
     def test_device_restoration_requires_identity_and_ready_ppt(self):
-        baseline = {"pci0:2:0:0": {"id": "248810de", "driver": "ppt"}}
+        baseline = {"pci0:2:0:0": {"id": "248810de", "driver": "ppt", "path": ["ppt0", "pci2", "pcib1"]}}
         restored = {"pci0:2:0:0": {"id": "248810de", "driver": "ppt",
-                                      "available": "1", "vm": ""}}
+                                      "path": ["ppt3", "pci2", "pcib1"], "available": "1", "vm": ""}}
         vmaccept.confirm_restored(baseline, restored)
-        for setting, value in (("id", "ffffffff"), ("available", "0"), ("vm", "other")):
+        for setting, value in (("id", "ffffffff"), ("available", "0"), ("vm", "other"),
+                               ("reset_error", "5"), ("needs_bus_reset", "1"),
+                               ("path", ["ppt3", "pci2", "pcib9"])):
             failed = {key: dict(state, **{setting: value}) for key, state in restored.items()}
-            with self.assertRaises(vmaccept.AcceptanceError):
+            with self.subTest(setting=setting), self.assertRaises(vmaccept.AcceptanceError):
                 vmaccept.confirm_restored(baseline, failed)
 
     def test_guest_check_records_errors(self):

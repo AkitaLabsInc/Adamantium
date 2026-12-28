@@ -79,7 +79,7 @@ sleep() {
 release_runner() {
     [ -n "${runner_token:-}" ] || return 0
     released=$runner_token
-    exec 10>&-
+    exec 7>&-
     runner_token=
     rm -f "$guest_dir/runner.id" "$guest_dir/$released"
 }
@@ -216,10 +216,10 @@ class VMProfileStop(unittest.TestCase):
             lock_held "$guest_dir/directory"; echo "directory=$?"
             lock_held "$guest_dir/link"; echo "symlink=$?"
             lock_held "$guest_dir/lock"; echo "unlocked=$?"
-            exec 10>> "$guest_dir/held"
-            lockf -s -t 0 10
+            exec 7>> "$guest_dir/held"
+            lockf -s -t 0 7
             lock_held "$guest_dir/held"; echo "held=$?"
-            exec 10>&-
+            exec 7>&-
             lock_held "$guest_dir/held"; echo "released=$?"
         ''')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -227,6 +227,46 @@ class VMProfileStop(unittest.TestCase):
             "missing": "1", "directory": "2", "symlink": "2",
             "unlocked": "1", "held": "0", "released": "1",
         })
+
+    def test_preflight_does_not_pass_the_runner_lock_to_bhyve(self):
+        source = PROFILE.read_text()
+        # Bash accepts 10>&- but FreeBSD sh passes "10" as an argument.
+        self.assertNotRegex(source, r"\s\d{2,}[<>]")
+        bhyve = self.root / "bin/bhyve"
+        bhyve.write_text(f"""#!{sys.executable}
+import os
+import sys
+
+if sys.argv[-1] != 'web' or 'config.dump=true' not in sys.argv:
+    sys.exit(2)
+try:
+    os.fstat(7)
+except OSError:
+    pass
+else:
+    sys.exit(2)
+print("name=web")
+print("bootrom=" + sys.argv[0])
+sys.exit(1)
+""")
+        bhyve.chmod(0o755)
+        result = self.run_script(function(source, "preflight") + '''
+            configure_view() { :; }
+            plan_cpus() { :; }
+            prepare_usb() { :; }
+            prepare_resources() { :; }
+            auto_nvidia_links() { :; }
+            reset_links() { :; }
+            config="$root/web.conf"
+            devices= snapshots= wire=
+            mkdir -p "$guest_dir"
+            preflight
+            runner_begin
+            preflight
+            runner_alive "$runner_token" || exit 1
+            runner_cleanup
+        ''')
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_runner_lifecycle(self):
         result = self.run_script('''
@@ -417,8 +457,8 @@ class VMProfileStop(unittest.TestCase):
 
         result = self.run_script('''
             mkdir -p "$guest_dir"
-            exec 10>> "$guest_dir/runner.bbbbbb"
-            lockf -s -t 0 10
+            exec 7>> "$guest_dir/runner.bbbbbb"
+            lockf -s -t 0 7
             printf 'runner.bbbbbb\\n' > "$guest_dir/runner.id"
             printf 'id=runner.aaaaaa\\nmode=graceful\\n' > "$guest_dir/stop.request"
             stop_outcome runner.aaaaaa

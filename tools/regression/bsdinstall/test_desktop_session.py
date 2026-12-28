@@ -80,6 +80,51 @@ class SessionHooks(unittest.TestCase):
             self.assertEqual((out / "payload/display-pin-vcpus").exists(), pinned)
             subprocess.run(["sh", "-n", out / "payload/display_pair.sh"], check=True)
 
+    def test_pair_shutdown_records_both_guests_and_preserves_failures(self):
+        source = Path(desktop_profile.__file__).with_name("cachyos") / "display_pair.sh"
+        # Keep all device operations in shell fixtures, even on a FreeBSD host.
+        stop = source.read_text().split("\nstop)\n", 1)[1].split("\n    ;;", 1)[0]
+        stop = stop.replace("/usr/local/libexec/freebsd-desktop/vmagent.py", "agent")
+        fixtures = """
+            set -eu
+            root=$PWD
+            jot() { echo 1; }
+            sleep() { :; }
+            bhyvectl() { echo "DESTROY $1"; }
+            ifconfig() { :; }
+            retire_guest() { :; }
+            agent() {
+                if [ "$1" = Atlas ]; then
+                    if [ "$WATCHDOG" = yes ]; then
+                        echo "CACHY_FAILURE line=124" >> "$root/Atlas/serial.log"
+                    fi
+                    if [ "$RESULT" != missing ]; then echo "$RESULT" > "$root/Atlas/exit"; fi
+                    return "$AGENT"
+                fi
+                echo 1 > "$root/Boreal/exit"
+            }
+        """
+        for guest in ("Atlas", "Boreal"):
+            (self.home / guest).mkdir()
+        cases = [("1", "1", "no"), ("0", "missing", "no"), ("0", "3", "no"),
+                 ("0", "1", "yes"), ("0", "1", "no")]
+        for agent, result, watchdog in cases:
+            with self.subTest(agent=agent, result=result, watchdog=watchdog):
+                for guest in ("Atlas", "Boreal"):
+                    (self.home / guest / "serial.log").write_text("CACHY_COMPLETE\n")
+                    (self.home / guest / "exit").unlink(missing_ok=True)
+                child = subprocess.run(["sh", "-c", fixtures + stop], cwd=self.home,
+                                       env=dict(self.env, AGENT=agent, RESULT=result, WATCHDOG=watchdog),
+                                       text=True, capture_output=True)
+                self.assertIn(f"GUEST_SHUTDOWN_AGENT_RC Atlas {agent}", child.stdout)
+                self.assertIn("GUEST_SHUTDOWN_AGENT_RC Boreal 0", child.stdout)
+                self.assertIn(f"GUEST_SHUTDOWN_EXIT Atlas {result}", child.stdout)
+                self.assertIn("GUEST_SHUTDOWN_EXIT Boreal 1", child.stdout)
+                self.assertEqual("GUEST_SHUTDOWN_FAILURE Atlas" in child.stdout, watchdog == "yes")
+                success = agent == "0" and result == "1" and watchdog == "no"
+                self.assertEqual(child.returncode == 0, success, child.stderr)
+                self.assertEqual(child.stdout.count("DESTROY "), 2 if success else 0)
+
     def test_x11_activation(self):
         system = self.home / "xdg"
         private = self.home / "private/xdg"

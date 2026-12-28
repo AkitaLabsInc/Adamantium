@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Protocol and desktop regression tests using local synthetic peers."""
 
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -14,7 +15,7 @@ import time
 import unittest
 import zlib
 
-from rfbclient import ConsoleSession, INPUT_ONLY
+from rfbclient import ConsoleSession, Disconnected, INFLATE_STEP, INPUT_ONLY, ProtocolError, ZLIB
 from vmagent import GuestAgent, AgentError
 
 
@@ -310,6 +311,103 @@ class ConsoleTests(PeerTest):
             self.assertFalse(client.is_alive())
             self.assertIn("compressed rectangle", client.snapshot().message)
             self.finish_peer(peer)
+
+    def compressed_client(self):
+        client = ConsoleSession("fixture", compressed=True)
+        self.addCleanup(client._wake_read.close)
+        self.addCleanup(client._wake_write.close)
+        client._resize(1024, 384)
+        client._connected = client._sent_display = True
+        return client
+
+    def test_input_and_stop_during_single_compressed_read(self):
+        pixels = b"\x45" * (1024 * 384 * 4)
+        encoder = zlib.compressobj(1)
+        data = encoder.compress(pixels) + encoder.flush(zlib.Z_SYNC_FLUSH)
+        self.assertLess(len(data), INFLATE_STEP)
+        for stop in (False, True):
+            with self.subTest(stop=stop):
+                client = self.compressed_client()
+                wire = BytesIO(struct.pack(">I", len(data)) + data)
+                sent = []
+
+                def read(size, timeout=None):
+                    block = wire.read(size)
+                    if size == len(data):
+                        # The entire wire message is already available. The
+                        # worker must service input during expansion itself.
+                        if stop:
+                            client.stop()
+                        else:
+                            client.key(97, True)
+                            client.key(97, False)
+                    return block
+
+                def send(message):
+                    self.assertEqual(client._pixels[-4:], bytes(4))
+                    sent.append(message)
+
+                client._receive, client._send = read, send
+                if stop:
+                    with self.assertRaises(Disconnected):
+                        client._rectangle(0, 0, 1024, 384, ZLIB)
+                    self.assertEqual(client._pixels[-4:], bytes(4))
+                else:
+                    client._rectangle(0, 0, 1024, 384, ZLIB)
+                    self.assertEqual(sent, [struct.pack(">BB2xIBB2xI", 4, 1, 97, 4, 0, 97)])
+                    self.assertEqual(client._pixels, pixels)
+
+    def test_large_compressed_rectangles_keep_deadline_and_dictionary(self):
+        import random
+        from unittest.mock import patch
+
+        client = self.compressed_client()
+        encoder = zlib.compressobj(1)
+        # Incompressible pixels force multiple wire reads. The second
+        # rectangle uses the end of the first as its initial dictionary.
+        background = random.Random(42).randbytes(1024 * 384 * 4)
+        patch_pixels = background[-16384:] * 48
+        deadlines = []
+
+        def receive(size, timeout=None):
+            if timeout is not None:
+                self.assertLessEqual(size, INFLATE_STEP)
+                deadlines.append(timeout)
+            return wire.read(size)
+
+        client._receive = receive
+        for x, width, pixels in ((0, 1024, background), (256, 512, patch_pixels)):
+            compressed = encoder.compress(pixels) + encoder.flush(zlib.Z_SYNC_FLUSH)
+            wire = BytesIO(struct.pack(">I", len(compressed)) + compressed)
+            deadlines.clear()
+            with patch("rfbclient.time.monotonic", side_effect=range(10)):
+                client._rectangle(x, 0, width, 384, ZLIB)
+            if x == 0:
+                self.assertGreater(len(deadlines), 1)
+                self.assertGreater(deadlines[0], deadlines[-1])
+                self.assertEqual(client._pixels, background)
+            else:
+                self.assertLess(len(compressed), INFLATE_STEP)
+        for row in range(384):
+            start = row * 4096
+            self.assertEqual(client._pixels[start:start + 4096],
+                             background[start:start + 1024] + patch_pixels[row * 2048:(row + 1) * 2048] +
+                             background[start + 3072:start + 4096])
+
+    def test_large_compressed_rectangle_rejects_short_long_and_finished_streams(self):
+        size = 1024 * 384 * 4
+        for length, flush in ((size - 1, zlib.Z_SYNC_FLUSH), (size + 1, zlib.Z_SYNC_FLUSH),
+                              (size, zlib.Z_FINISH)):
+            with self.subTest(length=length, flush=flush):
+                client = self.compressed_client()
+                encoder = zlib.compressobj(1)
+                compressed = encoder.compress(bytes(length)) + encoder.flush(flush)
+                wire = BytesIO(struct.pack(">BHHHHHiI", 0, 1, 0, 0, 1024, 384, ZLIB,
+                                           len(compressed)) + compressed)
+                client._receive = lambda n, timeout=None: wire.read(n)
+                with self.assertRaisesRegex(ProtocolError, "compressed rectangle"):
+                    client._update()
+                self.assertIsNone(client.snapshot().frame)
 
 
 class AgentTests(PeerTest):

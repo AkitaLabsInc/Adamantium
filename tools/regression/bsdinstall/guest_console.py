@@ -16,6 +16,15 @@ set -eu
 trap 'echo "AGENT_FAILURE line=$LINENO"' ERR
 test "$(systemd-detect-virt)" = bhyve
 grep ^PRETTY_NAME /etc/os-release
+# The READY marker also waits for the agent, udev and optional devices.
+# Record Linux uptime at each boundary so a late boot can be distinguished
+# from a slow probe even when the guest eventually passes.
+milestone()
+{
+    read -r uptime idle </proc/uptime
+    echo "GUEST_UPTIME_SECONDS $1 $uptime"
+}
+milestone cloud-init
 # Linux can use fewer hardware queues than the device offers.
 queues=(/sys/block/vda/mq/[0-9]*)
 if test -d "${queues[0]}"; then
@@ -40,6 +49,7 @@ else
 fi
 udevadm settle
 test -c /dev/virtio-ports/org.qemu.guest_agent.0
+milestone devices
 if test -f /mnt/seed/dual-xhci; then
     serials=no
     if test -f /mnt/seed/tablet-serials; then serials=yes; fi
@@ -60,6 +70,9 @@ fi
 if test -f /mnt/seed/tap_latency.py; then
     python3 -IB /mnt/seed/tap_latency.py client
 fi
+systemctl --no-legend --no-pager --plain --failed --type=service |
+    awk '$1 ~ /\.service$/ { print "GUEST_FAILED_UNIT", $1 }'
+milestone ready
 echo AGENT_READY "$unit"
 """
 
@@ -196,6 +209,7 @@ fault="$fault|BUG: (kernel|unable to handle|Bad page|KASAN)|Out of memory: Kille
 # A kernfs warning during PID 1 startup preceded allocator faults.
 # Preserve the first warning separately from the resulting kernel oops.
 warning='WARNING: CPU: [0-9]+ (UID: [0-9]+ )?PID: [0-9]+ at '
+memory_warning="${warning}(fs/kernfs/|mm/)"
 queue_report()
 {
     echo "Block queues offered by bhyve: $disk_queues"
@@ -206,15 +220,32 @@ guest_fault()
 {
     grep -aEq "$fault" "$mode.log"
 }
+guest_memory_warning()
+{
+    grep -aEq "$memory_warning" "$mode.log"
+}
+startup_report()
+{
+    # Keep the report short and retain early markers on timeout too.
+    grep -aE -m 16 '^(GUEST_UPTIME_SECONDS |GUEST_FAILED_UNIT )' "$mode.log" | head -c 1024
+}
 diagnose()
 {
     # Preserve serial evidence first. Read-only probes run only after a
     # failure, so they neither delay nor wake up a healthy boot.
     tail -c 620 "$mode.bhyve"
     queue_report
+    startup_report
     if grep -aEq "$warning" "$mode.log"; then
         echo "First guest warning during $mode"
         grep -aE -m 1 -B 10 -A 50 "$warning" "$mode.log" | head -c 10000
+        # A driver warning can precede the actual kernfs or allocator
+        # trace by thousands of lines. Keep both when they differ.
+        if guest_memory_warning &&
+            ! grep -aE -m 1 "$warning" "$mode.log" | grep -aEq "$memory_warning"; then
+            echo "First guest kernfs or memory warning during $mode"
+            grep -aE -m 1 -B 10 -A 50 "$memory_warning" "$mode.log" | head -c 10000
+        fi
     fi
     if guest_fault; then
         echo "First guest fault during $mode"
@@ -275,7 +306,8 @@ for mode in reboot shutdown; do
     ) &
     : >"$mode.log"
     (for n in $(jot 100); do
-        nc -d 127.0.0.1 3031 >$mode.log && exit 0
+        # A reset can leave useful output even if nc reports failure.
+        nc -d 127.0.0.1 3031 >>"$mode.log" && exit 0
         sleep 0.2
     done) &
     serial_pid=$!
@@ -291,6 +323,7 @@ for mode in reboot shutdown; do
         sleep 1
     done
     grep -a "^${marker}_READY" "$mode.log"
+    startup_report
     queue_report
     if [ -f /mnt/tap_latency.py ]; then
         wait "$echo_pid"
@@ -366,8 +399,7 @@ for mode in reboot shutdown; do
     case "$mode" in reboot) rc=0 ;; shutdown) rc=1 ;; esac
     test "$(cat "$mode.exit")" = "$rc"
     wait "$serial_pid"
-    if guest_fault; then exit 1; fi
-    if grep -aEq "${warning}(fs/kernfs/|mm/)" "$mode.log"; then exit 1; fi
+    if guest_fault || guest_memory_warning; then exit 1; fi
     bhyvectl --vm="$name" --destroy
     rm -f agent.sock console.sock
     echo "Guest $mode verified"

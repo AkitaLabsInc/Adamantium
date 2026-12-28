@@ -921,6 +921,50 @@ class WiFiScripts(unittest.TestCase):
             raise AssertionError(f"{name} missing from shell script")
         return match.group(0)
 
+    def test_roam_checks_deadline_without_undoing_automatic_roaming(self):
+        source = (ROOT / "wifi-profiles.sh").read_text()
+        functions = "\n".join(self.function(source, name)
+                              for name in ("fail", "on_ap", "roam"))
+        helper = ROOT.parent / "scripts" / "wlanconfig.subr"
+        script = r'''
+            set -efu
+            . "$1"
+            saved=$2 live=$2 iface=wlan0 ssid=4142 mode=psk
+            origin=02:00:00:00:00:01 target=02:00:00:00:00:02
+            candidates="$ssid $origin $target 5180 -40"
+            elapsed=0 handoff=$3 destination=$4
+            jot() { awk -v n="$1" 'BEGIN { for (i = 1; i <= n; i++) print i }'; }
+            sleep() { elapsed=$((elapsed + $1)); }
+            cli() {
+                case "$1" in
+                status)
+                    ap=$origin
+                    if [ "$elapsed" -ge "$handoff" ]; then ap=$destination; fi
+                    printf 'bssid=%s\nssid=AB\nid_str=desktop_4142\nfreq=5180\n' "$ap"
+                    printf 'wpa_state=COMPLETED\nkey_mgmt=WPA2-PSK\n'
+                    ;;
+                roam) printf '%s\n' "$*" >&2; printf 'OK\n' ;;
+                *) return 1 ;;
+                esac
+            }
+        ''' + functions + "\nroam\n"
+        target = "02:00:00:00:00:02"
+        for handoff, destination, expected in (
+                (1, target, 0), (20, target, 0), (21, target, 1),
+                (2, "02:00:00:00:00:03", 1)):
+            with self.subTest(handoff=handoff, destination=destination), \
+                    tempfile.NamedTemporaryFile() as profile:
+                result = subprocess.run(
+                    ["sh", "-c", script, "sh", str(helper), profile.name, str(handoff), destination],
+                    capture_output=True, text=True)
+                requests = [line for line in result.stderr.splitlines() if line.startswith("roam ")]
+                self.assertEqual(requests, [f"roam from=02:00:00:00:00:01 {target}"])
+                self.assertEqual(result.returncode, expected, result.stderr)
+                if expected == 0:
+                    self.assertIn(f"Connected to {target} on wlan0.", result.stdout)
+                else:
+                    self.assertIn("Could not verify", result.stderr)
+
     def test_profile_reload_retries_and_forgets_last_network(self):
         source = (ROOT / "wifi-profiles.sh").read_text()
         reload = self.function(source, "reload")

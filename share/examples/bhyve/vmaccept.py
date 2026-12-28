@@ -310,12 +310,57 @@ def pci_state(devices):
     return result
 
 
+def pci_identity(device):
+    # devinfo -p starts with the driver unit, which changes when binding
+    # ppt. The upstream bus and bridge path must stay the same.
+    return device["id"], device.get("class"), device.get("path", [])[1:]
+
+
+def check_ppt_reset(bdf, device):
+    if device.get("reset_error", "0") != "0" or device.get("needs_bus_reset", "0") != "0":
+        raise AcceptanceError(f"PCI reset error or pending bus reset: {bdf}")
+
+
+def require_pci_capture(devices, *, baseline=False):
+    # Older reports can still be inspected outside Workstation qualification.
+    # For qualification, missing observations cannot stand in for a clean reset.
+    for bdf, device in devices.items():
+        path = device.get("path")
+        if (not isinstance(path, list) or len(path) < 3 or
+                not all(isinstance(unit, str) and unit.strip() for unit in path)):
+            raise EvidencePending(f"Missing PCI device, bus or bridge path: {bdf}")
+        if device.get("driver") == "ppt":
+            for field in ("vm", "available", "reset_error", "needs_bus_reset"):
+                if not isinstance(device.get(field), str):
+                    raise EvidencePending(f"Missing PPT {field}: {bdf}")
+            if baseline:
+                check_ppt_reset(bdf, device)
+                if device["available"] != "1" or device["vm"]:
+                    raise AcceptanceError(f"PCI function unavailable before recovery test: {bdf}")
+
+
+def confirm_assigned(before, assigned, vm):
+    if assigned.keys() != before.keys() or (before and not vm):
+        raise AcceptanceError("Incomplete VM or PCI assignment")
+    for bdf, state in before.items():
+        actual = assigned[bdf]
+        if (pci_identity(state) != pci_identity(actual) or actual.get("driver") != "ppt" or
+                actual.get("vm") != vm or actual.get("available", "0") != "0"):
+            raise AcceptanceError(f"Missing exclusive PCI device assignment: {bdf}")
+        check_ppt_reset(bdf, actual)
+
+
 def confirm_restored(before, after):
+    if after.keys() != before.keys():
+        raise AcceptanceError("Restored PCI functions differ from the baseline")
     for bdf, state in before.items():
         actual = after[bdf]
-        if (state["id"], state["driver"]) != (actual["id"], actual["driver"]) or (
-                actual["driver"] == "ppt" and (actual.get("available") != "1" or actual.get("vm"))):
+        if pci_identity(state) != pci_identity(actual) or state["driver"] != actual["driver"]:
             raise AcceptanceError(f"Device ownership or identity was not restored: {bdf}")
+        if actual["driver"] == "ppt":
+            check_ppt_reset(bdf, actual)
+            if actual.get("available") != "1" or actual.get("vm") != "":
+                raise AcceptanceError(f"PCI function unavailable after recovery: {bdf}")
 
 
 def worker_pid(runner, vm):
@@ -529,9 +574,7 @@ def run_cycles(args):
                 cycle["guest"] = wait_ready(proc, vm, args)
                 cycle["ready_seconds"] = time.monotonic() - start
                 cycle["assigned"] = pci_state(devices)
-                for bdf, device in cycle["assigned"].items():
-                    if device.get("driver") != "ppt" or device.get("vm") != vm:
-                        raise AcceptanceError(f"Expected ownership of {bdf} by {vm}")
+                confirm_assigned(baseline, cycle["assigned"], vm)
                 stop = time.monotonic()
                 stop_guest(proc, vm, args)
                 cycle["runner_status"] = proc.wait(timeout=args.timeout)
@@ -617,6 +660,7 @@ def recovery_evidence(report, expected_os, profile, mode, minimum, requirement=N
             raise EvidencePending("Matching Workstation host evidence is required")
         if report["host_id"] != workstation["host_id"]:
             raise AcceptanceError("Different FreeBSD installation or kernel build")
+        require_pci_capture(baseline, baseline=True)
         if expected_os == "cachyos":
             gpu_ids = {d["id"][4:] + ":" + d["id"][:4] for d in baseline.values()
                        if d.get("class", "").startswith("03") and d["id"].endswith("10de")}
@@ -632,18 +676,17 @@ def recovery_evidence(report, expected_os, profile, mode, minimum, requirement=N
             device["id"].lower().endswith("10de") for device in baseline.values()):
         raise EvidencePending("No NVIDIA PCI function in the recovery profile")
     for index, cycle in enumerate(cycles, 1):
-        if cycle.get("number") != index or not cycle.get("guest") or set(cycle["restored"]) != set(baseline):
+        if cycle.get("number") != index or not cycle.get("guest"):
             raise AcceptanceError("Incomplete recovery cycle evidence")
         if verify_devices or cycle["guest"].get("kind") == "guest":
             if cycle["guest"].get("kind") != "guest":
                 raise EvidencePending("Full guest device checks are required after every reset")
             guest_evidence(cycle["guest"], expected_os, requirement)
+        if workstation is not None:
+            require_pci_capture(cycle["assigned"])
+            require_pci_capture(cycle["restored"])
+        confirm_assigned(baseline, cycle["assigned"], report.get("vm"))
         confirm_restored(baseline, cycle["restored"])
-        for bdf, device in baseline.items():
-            assigned = cycle["assigned"].get(bdf, {})
-            if (assigned.get("id") != device["id"] or assigned.get("driver") != "ppt" or
-                    assigned.get("vm") != report.get("vm")):
-                raise AcceptanceError("Missing exclusive PCI device assignment")
     return {"cycles": len(cycles), "mode": mode, "host_environment": report["host_environment"]}
 
 
@@ -775,11 +818,26 @@ def matrix(args):
         recovery = {}
         modes = tuple(dict.fromkeys((RECOVERY_MODES if expected_os == "cachyos" else ("shutdown",)) +
                                     tuple(config.get("cycles", {}))))
-        for mode in modes:
+        configuration = None
+
+        def check_mode(mode):
+            nonlocal configuration
             cycle = config.get("cycles", {}).get(mode, {})
-            recovery[mode] = evaluate(lambda: recovery_evidence(
-                load_evidence(base, cycle.get("report")), expected_os, config.get("profile"), mode,
-                cycle.get("minimum", 1), config, report.get("workstation")))
+            evidence = load_evidence(base, cycle.get("report"))
+            result = recovery_evidence(evidence, expected_os, config.get("profile"), mode,
+                                       cycle.get("minimum", 1), config, report.get("workstation"))
+            if strict and expected_os == "cachyos":
+                # The host ID covers the installation and kernel, but a
+                # profile can be edited between the three recovery runs.
+                current = (evidence["vm"], {bdf: (pci_identity(dev), dev["driver"])
+                                           for bdf, dev in evidence["baseline"].items()})
+                if configuration is not None and current != configuration:
+                    raise AcceptanceError("Different VM or PCI configuration across recovery modes")
+                configuration = current
+            return result
+
+        for mode in modes:
+            recovery[mode] = evaluate(lambda: check_mode(mode))
         report["guests"][expected_os] = {"guest": guest, "recovery": recovery}
 
     covered = set()

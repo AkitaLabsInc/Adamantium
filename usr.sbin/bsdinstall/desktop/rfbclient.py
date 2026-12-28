@@ -18,6 +18,9 @@ MAX_RECTS = ((MAX_WIDTH + 31) // 32) * ((MAX_HEIGHT + 31) // 32) + 2
 MAX_TEXT = 1024 * 1024
 MAX_INPUT = 512
 MAX_PATCHES = 24
+# A full 4K rectangle expands to ~32 MiB. Keep both compressed reads and
+# inflate output bounded between input checks. A 32-row tile still fits.
+INFLATE_STEP = 512 * 1024
 IO_TIMEOUT = 5
 RAW = 0
 ZLIB = 6
@@ -316,6 +319,32 @@ class ConsoleSession(threading.Thread):
         self._send(struct.pack(">BBHHHH", 3, int(incremental), 0, 0,
                                self._width, self._height))
 
+    def _inflate_into(self, length, target):
+        # Keep one wire deadline across reads. Bounding the input also
+        # prevents zlib copying a frame-sized unconsumed_tail at each step.
+        deadline = time.monotonic() + IO_TIMEOUT
+        while length:
+            count = min(length, INFLATE_STEP)
+            payload = self._receive(count, deadline - time.monotonic())
+            length -= count
+            while payload:
+                # Reserve one byte past the last expected pixel to detect
+                # excess output. bhyve uses one persistent Z_SYNC_FLUSH stream.
+                limit = len(target) + 1 if len(target) <= INFLATE_STEP else INFLATE_STEP
+                part = self._inflater.decompress(payload, limit)
+                if (len(part) > len(target) or self._inflater.eof or self._inflater.unused_data
+                        or not part and len(self._inflater.unconsumed_tail) == len(payload)):
+                    raise ProtocolError("Invalid compressed rectangle")
+                target[:len(part)] = part
+                target = target[len(part):]
+                payload = self._inflater.unconsumed_tail
+                # One tiny wire payload can produce an entire screen.
+                if self._stopping.is_set():
+                    raise Disconnected()
+                self._send_input()
+        if target:
+            raise ProtocolError("Invalid compressed rectangle")
+
     def _rectangle(self, x, y, width, height, encoding):
         if (width == 0 or height == 0 or x + width > self._width
                 or y + height > self._height):
@@ -331,11 +360,17 @@ class ConsoleSession(threading.Thread):
             length = struct.unpack(">I", self._receive(4))[0]
             if not 0 < length <= min(size + size // 8 + 65536, MAX_FRAME + MAX_FRAME // 8):
                 raise ProtocolError("Invalid compressed rectangle length")
-            payload = self._receive(length)
-            pixels = self._inflater.decompress(payload, size + 1)
-            if (len(pixels) != size or self._inflater.unconsumed_tail
-                    or self._inflater.unused_data or self._inflater.eof):
-                raise ProtocolError("Invalid compressed rectangle")
+            if size > INFLATE_STEP or length > INFLATE_STEP:
+                if width == self._width:
+                    self._inflate_into(length, memoryview(self._pixels)[offset:offset + size])
+                    return
+                pixels = bytearray(size)
+                self._inflate_into(length, memoryview(pixels))
+            else:
+                pixels = self._inflater.decompress(self._receive(length), size + 1)
+                if (len(pixels) != size or self._inflater.unconsumed_tail
+                        or self._inflater.unused_data or self._inflater.eof):
+                    raise ProtocolError("Invalid compressed rectangle")
         else:
             raise ProtocolError(f"Unsupported console encoding {encoding}")
 
@@ -364,7 +399,7 @@ class ConsoleSession(threading.Thread):
                 and sum(w * h for _, _, w, h in changes) < limit):
             parts = []
             for rect, pixels in changes.items():
-                if pixels is None:  # Full-width RAW bands arrive in place.
+                if pixels is None:  # Full-width bands can arrive in place.
                     _, y, w, h = rect
                     pixels = bytes(memoryview(self._pixels)[y * w * 4:(y + h) * w * 4])
                 parts.append((rect, pixels))

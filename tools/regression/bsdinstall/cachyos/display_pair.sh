@@ -19,6 +19,7 @@ retire_guest()
     test "$(cat "$previous/exit")" = 1
     grep -qx "vm=$1" "$previous/state"
     grep -aq '^CACHY_COMPLETE' "$previous/serial.log"
+    if grep -aq '^CACHY_FAILURE' "$previous/serial.log"; then return 1; fi
     archive=$(mktemp -d /var/run/bhyve-pair.XXXXXX)
     mv "$previous" "$archive/$1"
 }
@@ -94,23 +95,54 @@ status)
     done
     ;;
 stop)
-    for guest in Atlas Boreal; do
-        cd "$root/$guest"
-        for tick in $(jot 30); do
-            if grep -aq '^CACHY_COMPLETE' serial.log; then break; fi
-            sleep 1
-        done
-        grep -a '^CACHY_' serial.log | sed "s/^CACHY_PAINT_US /PAIR_PAINT_US $guest /"
-        grep -aq '^CACHY_COMPLETE' serial.log
-        /usr/local/libexec/freebsd-desktop/vmagent.py "$guest" shutdown
+    # Finish input on both displays before asking either guest to stop.
+    # The host runner has one deadline for the pair.
+    for tick in $(jot 30); do
+        if grep -aq '^CACHY_COMPLETE' "$root/Atlas/serial.log" &&
+            grep -aq '^CACHY_COMPLETE' "$root/Boreal/serial.log"; then break; fi
+        sleep 1
     done
     for guest in Atlas Boreal; do
         cd "$root/$guest"
-        for tick in $(jot 90); do
-            if [ -s exit ]; then break; fi
-            sleep 1
-        done
-        test "$(cat exit)" = 1
+        grep -a '^CACHY_' serial.log | sed "s/^CACHY_PAINT_US /PAIR_PAINT_US $guest /"
+        grep -aq '^CACHY_COMPLETE' serial.log
+        test ! -e exit
+    done
+    # An agent can disconnect during poweroff. Preserve both results and
+    # ask the other guest to shut down even if the first request failed.
+    failed=0
+    for guest in Atlas Boreal; do
+        agent_rc=0
+        /usr/local/libexec/freebsd-desktop/vmagent.py "$guest" shutdown || agent_rc=$?
+        echo "GUEST_SHUTDOWN_AGENT_RC $guest $agent_rc"
+        if [ "$agent_rc" -ne 0 ]; then failed=1; fi
+    done
+    for tick in $(jot 90); do
+        if [ -s "$root/Atlas/exit" ] && [ -s "$root/Boreal/exit" ]; then break; fi
+        if [ "$tick" -eq 15 ] || [ "$tick" -eq 60 ]; then
+            for guest in Atlas Boreal; do
+                if [ ! -s "$root/$guest/exit" ]; then
+                    echo "GUEST_SHUTDOWN_WAIT $guest $tick"
+                fi
+            done
+        fi
+        sleep 1
+    done
+    for guest in Atlas Boreal; do
+        cd "$root/$guest"
+        result=missing
+        if [ -s exit ]; then result=$(cat exit); fi
+        echo "GUEST_SHUTDOWN_EXIT $guest $result"
+        if [ "$result" != 1 ]; then failed=1; fi
+        # The guest watchdog can fire after CACHY_COMPLETE, including
+        # just before a late poweroff with the expected bhyve exit code.
+        if grep -aq '^CACHY_FAILURE' serial.log; then
+            echo "GUEST_SHUTDOWN_FAILURE $guest"
+            failed=1
+        fi
+    done
+    test "$failed" = 0
+    for guest in Atlas Boreal; do
         bhyvectl --vm="$guest" --destroy
         test ! -e "/dev/vmm/$guest"
         cd /
