@@ -344,6 +344,29 @@ and add `--balloon` to the installer command. This runs the parser and VMM
 reclamation tests, then requires live guest statistics, a conditional
 32 MiB target change, rejection of the reused sample and a return to zero.
 
+### ZFS mirror and ELF core checks
+
+Use a disposable amd64 ZFS Workstation installation with the regression
+marker, Python, a C compiler, 32-bit libraries and WITNESS. The common
+runner requires the firmware file even for these host-only checks.
+Use new output directories and a kernel that matches the installed modules.
+
+```sh
+python3 -B tools/regression/bsdinstall/zfs_recovery.py "$INSTALLED" "$RUN/zfs" \
+    --bhyve-uefi "$BHYVE_UEFI" --cpu "$CPU" --check-manager
+python3 -B tools/regression/bsdinstall/core_notes.py "$INSTALLED" "$RUN/cores" \
+    --bhyve-uefi "$BHYVE_UEFI" --cpu "$CPU" --kernel "$TEST_KERNEL"
+```
+
+Both runners open the disk with QEMU snapshots. The ZFS probe creates
+two private files in guest tmpfs. It checks rollback, cloning and sparse
+file deallocation, exports the mirror, alters one replica, scrubs and
+verifies both exported copies. `--check-manager` includes this checkout's
+ZFS manager. The core probe optionally boots the replacement kernel in
+the overlay. Omit `--kernel` to check the installed build. Only the two
+test helpers should exit on signal 6. Check for `CORE_NOTES_PASS` after
+both 40-thread records and WITNESS checks.
+
 ## Concurrent guest memory pressure
 
 Use the installed `disk.qcow2` from the offline regression, a Debian 13
@@ -461,7 +484,8 @@ On Intel, `--ept-4k` disables EPT superpages before the disposable host
 loads VMM. Verify the page-size counters with `--performance`. For a
 separate run, `--no-vpid` asks the inner hypervisor to flush translations
 across VM transitions. Keep VPID and INVVPID exposed by the outer CPU.
-Both Intel tests verify the active settings. These options apply only to
+Use `--ept-emulate-ad` separately to test software tracking of accessed
+and dirty bits. The Intel tests verify active settings. These options apply only to
 the test VM. Use `--vmm /path/to/vmm.ko` for a module built against the
 same kernel sources and configuration as the disposable installation.
 The test checks the module's mutex calls before replacing the preloaded
@@ -472,6 +496,10 @@ The USB checks run on both cloud-init guests and the CachyOS desktop.
 - The guest gets 2048 MiB by default. Use `--memory-mib 1536` to repeat
   the original constrained cloud image run. The performance probe checks
   the sum of all page-size counters against the selected allocation.
+- By default cloud images have no xHCI controller and the desktop image
+  has one. Use `--single-xhci` for a one-controller cloud test. Check
+  `GUEST_XHCI_CONTROLLERS` on both boots for the count bound by Linux.
+  Use `--bhyve "$TEST_BHYVE"` to run a candidate binary in the overlay.
 - `--dual-xhci` cycles the second virtual xHCI controller three times per
   boot. The test verifies both PCI and USB device IDs before unbinding the
   spare. The first controller's tablet event path must stay present.
@@ -591,6 +619,17 @@ It verifies nonoverlapping window frames, minimize and restore,
 independent keys and scaled tablet clicks, and the surviving display
 after closing its peer. It also requests both shutdowns through the
 guest agents, destroys both VM contexts and returns Plasma to SDDM.
+
+Use `--display-bhyve "$TEST_BHYVE"` to stage a candidate for both
+guests. With `--installed-disk` add `--test-kernel "$TEST_KERNEL"` to
+boot a matching WITNESS kernel in the temporary child disk. Verify the
+`GUEST_HYPERVISOR` and `TEST_KERNEL` digests in the private log.
+Rebuild the CachyOS image after changing the guest scripts or surface
+client. The idle watchdog relies on progress from the matching client.
+The default client allocates a new buffer per paint. For a separate
+comparison build with `CACHYOS_REUSE_BUFFERS=1` in the environment of
+`make-image.sh`. Look for `CACHY_BUFFER_REUSE enabled=1` with nonzero
+hits. Keep these results separate from the allocation stress test.
 
 `displays.png` captures two deliberately different test colors.
 `installed.log` records `ISOLATED_INPUT` at both resolutions, 64 ordered

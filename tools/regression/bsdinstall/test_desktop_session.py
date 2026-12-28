@@ -2,6 +2,7 @@
 """Check the Plasma X11 hooks without touching the real session or bus."""
 
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 from types import SimpleNamespace
@@ -33,8 +34,28 @@ class SessionHooks(unittest.TestCase):
                 desktop_profile.make_payload(args, "fixture")
             entry = (out / "payload/probe.desktop").read_text()
             self.assertIn(f"Exec=/usr/local/libexec/desktop-profile-test {timing}\n", entry)
+            self.assertFalse((out / "payload/kernel").exists())
+            self.assertNotIn("/boot/kernel/", (out / "payload/account.sh").read_text())
             for script in ("profile-session", "account.sh"):
                 subprocess.run(["sh", "-n", out / "payload" / script], check=True)
+
+    def test_kernel_override_requires_installed_overlay(self):
+        kernel = self.home / "candidate"
+        kernel.write_bytes(b"test kernel")
+        with (patch("sys.argv", ["desktop_profile.py", "iso", str(self.home / "out"),
+                                 "--test-kernel", str(kernel)]),
+              patch("sys.stderr") as stderr, self.assertRaises(SystemExit) as error):
+            desktop_profile.main()
+        self.assertEqual(error.exception.code, 2)
+        self.assertIn("--test-kernel needs a disposable", str(stderr.write.call_args))
+        args = SimpleNamespace(output=self.home, filesystem="zfs", early_logout=False,
+                               test_kernel=kernel)
+        with patch.object(subprocess, "run"):
+            desktop_profile.make_payload(args, "fixture")
+        self.assertEqual((self.home / "payload/kernel").read_bytes(), kernel.read_bytes())
+        script = self.home / "payload/account.sh"
+        subprocess.run(["sh", "-n", script], check=True)
+        self.assertLess(script.read_text().index("kern.vm_guest"), script.read_text().index("/boot/kernel/"))
 
     def test_paired_key_timing_uses_one_complete_set(self):
         log = "PAIR_KEY_FRAME_US Atlas 3\n"
@@ -68,17 +89,85 @@ class SessionHooks(unittest.TestCase):
                 desktop_profile.display_latencies(log.replace("-1/18", invalid), 3)
 
     def test_optional_pair_affinity(self):
-        for pinned in (False, True):
+        kit = self.home / "kit"
+        for pinned in (True, False):
             out = self.home / str(pinned)
             out.mkdir()
             firmware = out / "firmware"
             firmware.touch()
             args = SimpleNamespace(output=out, filesystem="zfs", early_logout=False, display_samples=32,
-                                   display_pair=(None, firmware), display_pin_vcpus=pinned)
+                                   display_pair=(None, firmware), display_pin_vcpus=pinned,
+                                   display_bhyve=firmware if pinned else None)
             with patch.object(subprocess, "run"):
                 desktop_profile.make_payload(args, "fixture")
             self.assertEqual((out / "payload/display-pin-vcpus").exists(), pinned)
             subprocess.run(["sh", "-n", out / "payload/display_pair.sh"], check=True)
+            # Exercise only the test-kit installation, including reusing a
+            # snapshot whose previous run enabled different flags.
+            account = (out / "payload/account.sh").read_text()
+            setup = account[account.index("kit="):].replace(desktop_profile.DISPLAY_KIT, str(kit))
+            self.assertNotIn("/usr/local", setup)
+            subprocess.run(["sh", "-ec", setup.replace("/mnt/", str(out / "payload") + "/")],
+                           check=True)
+            self.assertEqual((kit / "display-pin-vcpus").exists(), pinned)
+            self.assertEqual((kit / "bhyve").exists(), pinned)
+            if pinned:
+                self.assertEqual((kit / "bhyve").stat().st_mode & 0o777, 0o500)
+            self.assertEqual((kit / "display-samples").read_text(), "32\n")
+            self.assertFalse((kit / "account.sh").exists())
+            for script, mode in (("display_pair.sh", 0o400), ("display_pair.py", 0o444)):
+                self.assertEqual((kit / script).stat().st_mode & 0o777, mode)
+                self.assertNotIn("/mnt/", (kit / script).read_text())
+
+    def test_display_failure_does_not_leave_a_payload_cd_mounted(self):
+        commands = []
+
+        def run(command, timeout=None):
+            commands.append(command)
+            if command.endswith("display_pair.sh stop"):
+                raise desktop_profile.GuestCommandError("shutdown failed")
+
+        with patch.object(desktop_profile, "snapshot"), self.assertRaisesRegex(
+                desktop_profile.GuestCommandError, "shutdown failed"):
+            desktop_profile.check_displays(SimpleNamespace(command=run), None, self.home)
+        self.assertIn("display_pair.sh status", commands[-1])
+        self.assertNotIn("/mnt", "\n".join(commands))
+        self.assertNotIn("mount ", "\n".join(commands))
+
+    def test_failed_shutdown_retains_the_console_diagnostic(self):
+        args = SimpleNamespace(output=self.home, cpu="host", vars=self.home / "vars",
+                               code=self.home / "code")
+        args.vars.touch()
+        with (patch.object(subprocess, "Popen") as qemu,
+              patch.object(desktop_profile, "Console") as console):
+            qemu.return_value.__enter__.return_value.poll.return_value = None
+
+            def halt(timeout):
+                (self.home / "installed.log").write_text("lock order reversal:\n")
+
+            console.return_value.wait_for_exit.side_effect = halt
+            with self.assertRaisesRegex(desktop_profile.GuestCommandError, "missing exit") as error:
+                with desktop_profile.machine(args, self.home / "disk"):
+                    raise desktop_profile.GuestCommandError("missing exit")
+            self.assertIn("lock order reversal", str(error.exception.__cause__))
+
+    @unittest.skipUnless(shutil.which("bash"), "CachyOS uses bash")
+    def test_guest_watchdog_renews_only_on_progress(self):
+        source = Path(desktop_profile.__file__).with_name("cachyos") / "accept.sh"
+        script = source.read_text()
+        setup = script[script.index("mkfifo -m"):script.index("for mode in")]
+        wait = script[script.index("while IFS= read"):]
+        # Queue several completed paints. Each one must restart the same
+        # idle timeout and the test must still fail when progress stops.
+        probe = ("set -eu\n" + setup + "idle=0.05\nprintf '%s' \"$1\" >&4\n" +
+                 "test() { echo heard; builtin test \"$@\"; }\n" + wait)
+        for events in ("", "...", ".x."):
+            with self.subTest(events=events):
+                result = subprocess.run(["bash", "-c", probe, "probe", events],
+                                        cwd=self.home, text=True, capture_output=True, timeout=3)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout.count("heard"), 2 if "x" in events else len(events))
+                self.assertEqual("CACHY_WATCHDOG" in result.stdout, "x" not in events)
 
     def test_pair_shutdown_records_both_guests_and_preserves_failures(self):
         source = Path(desktop_profile.__file__).with_name("cachyos") / "display_pair.sh"
@@ -88,31 +177,50 @@ class SessionHooks(unittest.TestCase):
         fixtures = """
             set -eu
             root=$PWD
-            jot() { echo 1; }
-            sleep() { :; }
+            jot() { echo 1 2; }
+            sleep() {
+                if [ "$1" = .1 ] && [ "$WATCHDOG" = late ]; then
+                    echo "CACHY_WATCHDOG idle=90" >> "$root/Atlas/serial.log"
+                    echo 0 > "$root/Atlas/serial.done"
+                fi
+            }
             bhyvectl() { echo "DESTROY $1"; }
             ifconfig() { :; }
             retire_guest() { :; }
             agent() {
                 if [ "$1" = Atlas ]; then
+                    # The second request must start before the first has
+                    # completed, even if the first agent is unresponsive.
+                    for i in 1 2 3 4 5 6 7 8 9 10; do
+                        if [ -s "$root/Boreal/exit" ]; then break; fi
+                        command sleep .05
+                    done
+                    if [ ! -s "$root/Boreal/exit" ]; then return 2; fi
                     if [ "$WATCHDOG" = yes ]; then
                         echo "CACHY_FAILURE line=124" >> "$root/Atlas/serial.log"
                     fi
+                    case "$WATCHDOG" in
+                        late|incomplete) ;;
+                        *) echo 0 > "$root/Atlas/serial.done" ;;
+                    esac
                     if [ "$RESULT" != missing ]; then echo "$RESULT" > "$root/Atlas/exit"; fi
                     return "$AGENT"
                 fi
+                echo 0 > "$root/Boreal/serial.done"
                 echo 1 > "$root/Boreal/exit"
             }
         """
         for guest in ("Atlas", "Boreal"):
             (self.home / guest).mkdir()
         cases = [("1", "1", "no"), ("0", "missing", "no"), ("0", "3", "no"),
-                 ("0", "1", "yes"), ("0", "1", "no")]
+                 ("0", "1", "yes"), ("0", "1", "late"), ("0", "1", "incomplete"),
+                 ("0", "1", "no")]
         for agent, result, watchdog in cases:
             with self.subTest(agent=agent, result=result, watchdog=watchdog):
                 for guest in ("Atlas", "Boreal"):
                     (self.home / guest / "serial.log").write_text("CACHY_COMPLETE\n")
                     (self.home / guest / "exit").unlink(missing_ok=True)
+                    (self.home / guest / "serial.done").unlink(missing_ok=True)
                 child = subprocess.run(["sh", "-c", fixtures + stop], cwd=self.home,
                                        env=dict(self.env, AGENT=agent, RESULT=result, WATCHDOG=watchdog),
                                        text=True, capture_output=True)
@@ -120,7 +228,10 @@ class SessionHooks(unittest.TestCase):
                 self.assertIn("GUEST_SHUTDOWN_AGENT_RC Boreal 0", child.stdout)
                 self.assertIn(f"GUEST_SHUTDOWN_EXIT Atlas {result}", child.stdout)
                 self.assertIn("GUEST_SHUTDOWN_EXIT Boreal 1", child.stdout)
-                self.assertEqual("GUEST_SHUTDOWN_FAILURE Atlas" in child.stdout, watchdog == "yes")
+                self.assertEqual("GUEST_SHUTDOWN_FAILURE Atlas" in child.stdout,
+                                 watchdog in ("yes", "late"))
+                self.assertEqual("GUEST_SHUTDOWN_SERIAL_INCOMPLETE Atlas" in child.stdout,
+                                 watchdog == "incomplete")
                 success = agent == "0" and result == "1" and watchdog == "no"
                 self.assertEqual(child.returncode == 0, success, child.stderr)
                 self.assertEqual(child.stdout.count("DESTROY "), 2 if success else 0)

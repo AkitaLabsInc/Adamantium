@@ -28,10 +28,30 @@ static int width, height, x, y;
 static unsigned int phase;
 static bool key_down, button_down;
 
+#ifndef CACHYOS_REUSE_BUFFERS
+#define CACHYOS_REUSE_BUFFERS 0
+#endif
+
+/* Optional comparison with the original allocate-per-paint workload.
+ * Keep at most two mappings, and never write to a compositor-owned one. */
+struct frame {
+	struct wl_buffer *buffer;
+	uint32_t *pixel;
+	int width, height;
+	bool busy;
+};
+static struct frame frames[2];
+static unsigned int reused;
+
 static void
 release(void *data, struct wl_buffer *buffer)
 {
-	wl_buffer_destroy(buffer);
+	struct frame *frame = data;
+
+	if (frame != NULL)
+		frame->busy = false;
+	else
+		wl_buffer_destroy(buffer);
 }
 
 static const struct wl_buffer_listener buffer_events = { .release = release };
@@ -41,27 +61,52 @@ paint(struct wl_surface *target, int w, int h, uint32_t color)
 {
 	struct wl_shm_pool *pool;
 	struct wl_buffer *buffer;
+	struct frame *frame = NULL;
 	uint32_t *pixel;
 	int fd, size;
 
 	if (w < 1 || w > 3840 || h < 1 || h > 2160)
 		errx(1, "Unexpected surface size %dx%d", w, h);
 	size = w * h * 4;
+	if (CACHYOS_REUSE_BUFFERS && target == surface) {
+		for (size_t i = 0; i < sizeof(frames) / sizeof(frames[0]); i++) {
+			if (!frames[i].busy) {
+				frame = &frames[i];
+				break;
+			}
+		}
+	}
+	if (frame != NULL && frame->buffer != NULL) {
+		if (frame->width == w && frame->height == h) {
+			buffer = frame->buffer;
+			pixel = frame->pixel;
+			reused++;
+			goto fill;
+		}
+		wl_buffer_destroy(frame->buffer);
+		munmap(frame->pixel, frame->width * frame->height * 4);
+	}
 	fd = memfd_create("desktop-test", MFD_CLOEXEC);
 	if (fd < 0 || ftruncate(fd, size) == -1)
 		err(1, "memfd");
 	pixel = mmap(NULL, size, PROT_WRITE, MAP_SHARED, fd, 0);
 	if (pixel == MAP_FAILED)
 		err(1, "mmap");
-	for (int i = 0; i < w * h; i++)
-		pixel[i] = color;
-	munmap(pixel, size);
 	pool = wl_shm_create_pool(shm, fd, size);
 	close(fd);
 	buffer = wl_shm_pool_create_buffer(pool, 0, w, h, w * 4,
 	    WL_SHM_FORMAT_XRGB8888);
 	wl_shm_pool_destroy(pool);
-	wl_buffer_add_listener(buffer, &buffer_events, NULL);
+	wl_buffer_add_listener(buffer, &buffer_events, frame);
+	if (frame != NULL)
+		*frame = (struct frame){ buffer, pixel, w, h, false };
+fill:
+	for (int i = 0; i < w * h; i++)
+		pixel[i] = color;
+	if (frame == NULL)
+		munmap(pixel, size);
+	else
+		frame->busy = true;
 	wl_surface_attach(target, buffer, 0, 0);
 	wl_surface_damage(target, 0, 0, w, h);
 	wl_surface_commit(target);
@@ -139,6 +184,11 @@ key(void *d, struct wl_keyboard *kbd, uint32_t serial, uint32_t time,
 		paint(surface, width, height, 0x34ac00 | (sample & 0xff));
 		if (sample <= sizeof(paint_us) / sizeof(paint_us[0]))
 			paint_us[sample - 1] = (monotonic_ns() - start) / 1000;
+		/* The host limits each key to five seconds. Report progress
+		 * to the local watchdog at most once every eight paints. */
+		if ((sample % 8) == 1 && getenv("CACHY_TIMING") != NULL &&
+		    write(4, ".", 1) != 1)
+			err(1, "progress pipe");
 		return;
 	}
 	if (phase == 2 && code == KEY_C && state == WL_KEYBOARD_KEY_STATE_RELEASED &&
@@ -148,12 +198,16 @@ key(void *d, struct wl_keyboard *kbd, uint32_t serial, uint32_t time,
 		out = fdopen(3, "w");
 		if (out == NULL)
 			err(1, "timing stream");
-		fprintf(out, "\nCACHY_PAINT_US");
+		fprintf(out, "\nCACHY_BUFFER_REUSE enabled=%d hits=%u\n",
+		    CACHYOS_REUSE_BUFFERS, reused);
+		fprintf(out, "CACHY_PAINT_US");
 		for (unsigned int i = 0; i < sample; i++)
 			fprintf(out, " %u", paint_us[i]);
 		fprintf(out, "\n");
 		if (fclose(out) != 0)
 			err(1, "timing report");
+		if (write(4, ".", 1) != 1)
+			err(1, "progress pipe");
 		unsetenv("CACHY_TIMING");
 		return;
 	}

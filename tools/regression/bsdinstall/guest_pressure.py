@@ -9,7 +9,7 @@ import selectors
 import shutil
 import subprocess
 
-from workstation_iso import Console, numa_topology
+from workstation_iso import Console, check_console, numa_topology
 
 
 # The guest stays below its floor for several controller intervals. Use a
@@ -273,12 +273,14 @@ def main():
             mode = "local" if args.domain_pressure else "numa" if args.numa else "default"
             console.command(f"mount -uw / && mount -t cd9660 /dev/cd0 /mnt && sh /mnt/test.sh {mode}", 720)
             console.send("sync; halt -p")
-            if process.wait(timeout=60):
+            if console.wait_for_exit(60):
                 raise RuntimeError("QEMU exited abnormally")
         finally:
             if process.poll() is None:
                 process.kill()
-    check_reports((args.output / "pressure.log").read_text(errors="replace"))
+    report = args.output / "pressure.log"
+    check_console(report)
+    check_reports(report.read_text(errors="replace"))
     print("Concurrent guest memory return and disk integrity passed")
 
 

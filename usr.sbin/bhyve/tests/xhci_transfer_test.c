@@ -13,6 +13,46 @@ static bool iso_pending[USB_ISO_BATCH_LANES];
 static bool iso_ready[USB_ISO_BATCH_LANES];
 int raw_stdio;
 
+static void
+reset_after_handoff(void)
+{
+	struct pci_devinst pi = {0};
+	struct pci_xhci_softc sc = { .xsc_pi = &pi };
+	struct pci_xhci_dev_emu dev = { .xsc = &sc };
+	struct pci_xhci_dev_emu *slots[XHCI_MAX_SLOTS] = { &dev };
+	struct usb_devemu emu = {0};
+	struct xhci_dev_ctx *ctx = (void *)(ram + 0x1000);
+	struct xhci_dev_ctx saved;
+	struct xhci_trb event = {0};
+
+	sc.slots = slots;
+	sc.opregs.dcbaa_p = (void *)ram;
+	sc.opregs.cr_p = (void *)(ram + 0x2000);
+	sc.rtsregs.erst_p = (void *)(ram + 0x4000);
+	sc.rtsregs.er_size = 64;
+	sc.rtsregs.intrreg.iman = XHCI_IMAN_INTR_ENA;
+	dev.dev_ue = &emu;
+	dev.dev_ctx = ctx;
+	dev.hci.hci_address = 1;
+	dev.dev_slotstate = XHCI_ST_CONFIGURED;
+	pci_xhci_init_ep(&dev, 1);
+	assert(dev.eps[1].ep_xfer != NULL);
+
+	/* The OS can reuse the firmware's DMA pages before resetting xHCI. */
+	memset(ctx, 0xf3, sizeof(*ctx));
+	memcpy(&saved, ctx, sizeof(saved));
+	assert(pci_xhci_usbcmd_write(&sc, XHCI_CMD_HCRST) == 0);
+	assert(memcmp(ctx, &saved, sizeof(saved)) == 0);
+	assert(dev.dev_ctx == NULL && dev.eps[1].ep_xfer == NULL);
+	assert(dev.hci.hci_address == 0 && dev.dev_slotstate == XHCI_ST_DISABLED);
+	assert(sc.opregs.dcbaa_p == NULL && sc.opregs.cr_p == NULL);
+	assert(sc.rtsregs.erst_p == NULL && sc.rtsregs.er_size == 0);
+	assert(sc.rtsregs.intrreg.iman == 0 && XHCI_HALTED(&sc));
+	assert(pci_xhci_insert_event(&sc, &event, 0) != XHCI_TRB_ERROR_SUCCESS);
+	assert(pci_xhci_usbcmd_write(&sc, XHCI_CMD_HCRST | XHCI_CMD_RS) == 0);
+	memset(ram, 0, sizeof(ram));
+}
+
 void *
 paddr_guest2host(struct vmctx *ctx __unused, uintptr_t addr, size_t len)
 {
@@ -102,6 +142,7 @@ main(void)
 	unsigned int i, packets = USB_ISO_BATCH_PACKETS + 1;
 	uint32_t frame, before;
 
+	reset_after_handoff();
 	USB_DATA_XFER_INIT(&xfer);
 	sc.slots = slots;
 	slots[0] = &dev;

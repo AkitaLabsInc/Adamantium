@@ -177,15 +177,18 @@ def parse_snapshots(text):
 
 
 def _root_dataset(timeout=5):
-    try:
-        text = command(MOUNT, "-p", timeout=timeout)
-    except ValueError:
+    # mount -p prints six fstab fields. A ZFS dataset can contain spaces.
+    roots = []
+    for row in command(MOUNT, "-p", timeout=timeout).splitlines():
+        fields = row.rsplit(None, 5)
+        if len(fields) == 6 and fields[1] == "/":
+            roots.append((fields[0], fields[2]))
+    require(len(roots) == 1, "Cannot identify the running root filesystem.")
+    device, kind = roots[0]
+    if kind != "zfs":
         return ""
-    for row in text.splitlines():
-        fields = row.split()
-        if len(fields) >= 3 and fields[1] == "/" and fields[2] == "zfs":
-            return fields[0] if _valid_dataset(fields[0]) else ""
-    return ""
+    require(_valid_dataset(device), "Cannot identify the root ZFS dataset.")
+    return device
 
 
 def _boot_environments(timeout=5):
@@ -260,7 +263,16 @@ def probe(timeout=5):
         snapshots = parse_snapshots(command(
             ZFS, "list", "-Hp", "-t", "snapshot", "-o", "name,used,refer,creation",
             "-s", "name", timeout=timeout))
-        root = _root_dataset(timeout)
+        # Keep inventory and scrubs available if the mount table cannot be
+        # verified. An unknown root must never look like a confirmed UFS root.
+        try:
+            root = _root_dataset(timeout)
+            require(not root or any(row["name"] == root and row["type"] == "filesystem"
+                                    for row in datasets), "Root dataset missing from inventory.")
+        except ValueError:
+            root = ""
+            report["root_error"] = ("Cannot verify the root filesystem. "
+                                    "Dataset changes and snapshot rollback are disabled.")
         report.update(available=True, root=root, boot_environments=_boot_environments(timeout),
                       protected=_protected(root, datasets), pools=pools,
                       datasets=datasets, snapshots=snapshots)
@@ -306,15 +318,20 @@ def _new_component(value, label):
 
 
 def _plan(report, operation, args):
+    if operation in ("dataset-create", "dataset-destroy", "snapshot-rollback"):
+        require(not report.get("root_error"), report.get("root_error"))
     if operation == "snapshot-create":
         dataset = _dataset(report, args[0])
         name = _new_component(args[1], "snapshot")
         snapshot = f"{dataset['name']}@{name}"
+        require(_valid_snapshot(snapshot), "snapshot name is too long")
         require(not any(row["name"] == snapshot for row in report["snapshots"]),
                 f"snapshot '{snapshot}' already exists")
         return (ZFS, "snapshot", snapshot), f"Created snapshot '{snapshot}'."
     if operation == "snapshot-destroy":
         snapshot = _snapshot(report, args[0])
+        # zfs destroy interprets '%' in the suffix as a snapshot range.
+        require("%" not in snapshot["snapshot"], "cannot destroy a snapshot range")
         clones = [row["name"] for row in report["datasets"]
                   if (row.get("origin") or "") == snapshot["name"]]
         require(not clones,
@@ -322,6 +339,7 @@ def _plan(report, operation, args):
         return (ZFS, "destroy", snapshot["name"]), f"Destroyed snapshot '{snapshot['name']}'."
     if operation == "snapshot-rollback":
         snapshot = _snapshot(report, args[0])
+        _dataset(report, snapshot["dataset"])
         require(snapshot["dataset"] not in report.get("protected", []),
                 f"refusing to roll back protected dataset '{snapshot['dataset']}'")
         return ((ZFS, "rollback", snapshot["name"]),
@@ -421,6 +439,8 @@ def display(data):
         return
     if data.get("message"):
         print(data["message"])
+    if data.get("root_error"):
+        print(data["root_error"])
     for pool in data.get("pools", []):
         text = (f"{pool['name']}  {pool['health']}  {pool['cap'] if pool['cap'] is not None else '—'}%  "
                 f"{_size(pool['alloc'])} / {_size(pool['size'])} used  "

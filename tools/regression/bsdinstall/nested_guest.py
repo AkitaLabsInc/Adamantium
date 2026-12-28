@@ -117,4 +117,4 @@ def _boot(args, out, iso):
             if process.poll() is None:
                 process.kill()
                 process.wait()
-    check_console(out / "serial.log")
+    check_console(out / "serial.log", expected_exits=getattr(args, "expected_exits", ()))

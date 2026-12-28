@@ -1557,6 +1557,14 @@ kern_proc_out(struct proc *p, struct sbuf *sb, int flags)
 
 	error = 0;
 	fill_kinfo_proc(p, &ki);
+	/*
+	 * Only the process snapshot needs the tree lock.  The ELF core
+	 * writer can drain the sbuf to a vnode while emitting thread
+	 * records.  Do not nest filesystem locks under proctree_lock.
+	 * Sysctl iterators retain their lock across processes.
+	 */
+	if ((flags & KERN_PROC_UNLOCK_TREE) != 0)
+		sx_sunlock(&proctree_lock);
 	if ((flags & KERN_PROC_NOTHREADS) != 0) {
 #ifdef COMPAT_FREEBSD32
 		if ((flags & KERN_PROC_MASK32) != 0) {

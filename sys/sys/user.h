@@ -731,6 +731,7 @@ struct kinfo_knote {
 /* Flags for kern_proc_out function. */
 #define KERN_PROC_NOTHREADS	0x1
 #define KERN_PROC_MASK32	0x2
+#define KERN_PROC_UNLOCK_TREE	0x4	/* Consume caller's shared proctree_lock. */
 
 /* Flags for kern_proc_filedesc_out. */
 #define	KERN_FILEDESC_PACK_KINFO	0x00000001U

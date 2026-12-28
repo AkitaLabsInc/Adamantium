@@ -5,13 +5,94 @@ or spare hardware. Disconnect unrelated storage. Keep a tested backup
 before installing. The [checklist](../../../usr.sbin/bsdinstall/desktop/TODO.md)
 records the remaining release work.
 
-See the [R25 preview](#r25-private-workstation-preview),
+See the [post-R25 stability checks](#post-r25-stability-checks),
+[R25 preview](#r25-private-workstation-preview),
 [withdrawn R24](#r24-private-workstation-preview),
 [release channel checks](#adamantium-release-channels),
 [earlier R23 update checks](#r23-workstation-update-checks),
 [R20 results](#r20-private-workstation-preview),
 [R19 results](#r19-private-workstation-preview) and
 [R18 Debian test instructions](#r18-private-workstation-preview).
+
+## Post-R25 stability checks
+
+**The R25 ISO lacks these fixes.** Keep valuable guest disks away from
+the original xHCI emulation. These tests used disposable overlays of an
+R25 installation under QEMU/KVM. Kernel and bhyve replacements were
+limited to the tests identified below. No physical devices were assigned.
+
+### Debian USB fault
+
+Controller reset could disable endpoints by writing to an old firmware
+DMA context after Linux reused the memory. The original Debian 13
+`usbcore.ko` for 6.12.122+deb13-amd64 contained bytes `f6` and `f3`
+at text offsets `0x21a20` and `0x21a40`. The fault dump showed `f0` at
+both locations. The spacing and cleared low three bits match the writes
+to 32-byte endpoint contexts. This is strong evidence for the invalid
+opcode. It does not establish the cause of every earlier startup stall.
+
+The new bhyve reset discards old mappings and releases host state without
+writing to the previous owner's memory. A [handoff regression](../../../usr.sbin/bhyve/tests/xhci_transfer_test.c)
+detected a changed guest page on the original code and passed with the fix.
+Normal guest endpoint disable commands still update live contexts.
+
+| Debian configuration | Verified boots | Guest agent ready, Linux uptime |
+| --- | ---: | ---: |
+| Original bhyve, one controller | 2/2 | 28.94–29.23 s |
+| Original bhyve, two controllers | 2/2 | 38.15–42.44 s |
+| Original bhyve, two controllers, software EPT accessed and dirty bits | 4/4 | 28.26–52.09 s |
+| Patched bhyve, two controllers, default EPT | 8/8 | 30.42–51.05 s |
+
+All used the original image path, two vCPUs, two block queues and 2 GiB.
+Linux verified the controller count. Each patched boot checked both
+tablet serial numbers before and after three rebinds of the second
+controller. All four reboot and shutdown pairs passed. Host load varied.
+The short control runs also passed, so use the deterministic handoff
+test to distinguish the builds. Retain the normal CPU and queue defaults.
+
+### Watchdog and lock ordering
+
+The CachyOS test previously started a fixed 90-second countdown after
+its initial checks while the viewer could still be timing up to 1,024
+responses. The idle timer now observes completed paints and the timing
+report. The 540-second service limit remains. The runner unmounts its
+test CD before launching the guests, requests both shutdowns before
+printing large reports and checks both serial streams through exit.
+
+The R24 WITNESS trace included a path from devfs through the process
+tree lock to ZFS during ELF core output, and a reverse order during
+CD unmount at shutdown. The kernel now releases the tree lock after
+collecting process details, before thread records can flush to disk.
+The [core test](core_notes.py) reproduced the process tree to ZFS edge
+on the original kernel. With the patched GENERIC kernel, WITNESS showed
+no such edge and ELF64 and ELF32 cores each contained all 40 thread
+records. One earlier outer VM boot timed out in firmware before the
+kernel test. The trace alone cannot establish a deadlock or explain
+the watchdog failure.
+
+At 1080p under concurrent VM load, the patched bhyve and original kernel
+completed 512 timed keys per window. At 4K both patches ran together
+for 320 keys per window. Both guests powered off and Plasma returned
+to SDDM without a watchdog or lock warning in each run. A 4K repeat
+and a separate reusable-buffer workload also passed. Peak latency
+reached 398.7 ms in the repeat and 138.4 ms in the buffer comparison.
+Host load differed between runs. See the
+[latency measurements](../../../usr.sbin/bsdinstall/desktop/PERFORMANCE.md#post-r25-input-under-load).
+
+### Storage, memory and device recovery
+
+| Isolated test | Result |
+| --- | --- |
+| [ZFS snapshots and clones](zfs_recovery.py) | A clone of a dataset with a 4 MiB payload initially used zero exclusive bytes. Independent writes and rollback preserved the expected contents. Pool-wide deduplication remains off by default. |
+| Sparse virtual disk | Deallocating 4 MiB returned allocated space from 4,465,152 to 270,848 bytes while retaining the 32 MiB logical size and both boundary records. This tests the backing file, independent of automatic guest discard and physical SSD TRIM. |
+| Mirror repair | A scrub repaired one damaged 128 KiB record and reported zero remaining errors. Both exported file-backed members contained the correct bytes. A good replica was available. Snapshots on the same pool cannot protect against losing that pool. |
+| [Memory pressure](guest_pressure.py) | In two runs, concurrent Debian and Fedora guests each inflated to 128 MiB, returned to zero under guest pressure and verified 25 write, flush and readback cycles per run. Wired PCI guests are excluded from ballooning. |
+| [Emulated VT-d](guest_ppt.py) | Unsupported caching mode refused assignment and recovered the tablet. With caching disabled, all 20 assignment, release and immediate controller return cycles passed. |
+
+The new desktop ZFS checks keep inventory and scrubs available if the
+running root cannot be verified. They block dataset creation, destruction
+and snapshot rollback in that state. Physical GPU, USB controller and
+Wi-Fi coverage, long Debian runs and latency under load remain open.
 
 ## R25 private Workstation preview
 
@@ -55,12 +136,11 @@ a verified reboot and shutdown.
 | --- | ---: | --- | --- |
 | RAM-backed copy | 2 | 30.34 s | 25.16 s |
 | Original disk | 2 | Invalid opcode in `usb_acpi_bus_match` at 5.607 s | Stopped on first fault |
-| Original disk | 1 | 24.00 s | 21.82 s |
+| Original disk | 0 | 24.00 s | 21.82 s |
 
-The fault occurred as Linux enumerated the second controller. One pair
-per configuration cannot distinguish a USB issue from a timing or nested
-virtualization problem. Leave the production defaults unchanged. Repeat
-the controller comparison with fixed storage and host load on bare metal.
+The last row was originally labeled as one controller. The saved cloud
+test configuration attached none. The [follow-up](#debian-usb-fault)
+verified a real one-controller configuration and isolated a reset defect.
 
 The release gate still requires the [physical matrix](../../../share/examples/bhyve/acceptance.json),
 including Wi-Fi, NVIDIA and xHCI recovery. Keep intermittent Debian boot

@@ -95,7 +95,7 @@ AUTOBOOT_PROMPT = rb"Autoboot in (?:\x1b\[[0-9;]*m)*[0-9]+(?:\x1b\[[0-9;]*m)* se
 INSTALLER_WELCOME = rb"Welcome to (?:Adamantium|FreeBSD)! Would you like"
 
 
-def check_console(path):
+def check_console(path, *, expected_exits=()):
     """A successful shell command or QEMU exit can hide a kernel diagnostic."""
     failure = re.compile(
         rb"panic: |Fatal trap \d+|lock order reversal:|acquiring duplicate lock of same type:"
@@ -103,12 +103,20 @@ def check_console(path):
         rb"|Warning: memory type \S+ leaked memory on destroy"
         rb"|pid \d+ \([^)]+\).*exited on signal \d+"
         rb"|GEOM: .*secondary GPT header is not in the last LBA")
+    exits = list(expected_exits)
     with path.open("rb") as log:
         for number, line in enumerate(log, 1):
             match = failure.search(line)
             if match:
+                # Only the core-note fixture expects signal exits. Require
+                # each exact child diagnostic once, in launch order.
+                if exits and line.startswith(b"pid ") and line.rstrip(b"\r\n") == exits[0]:
+                    exits.pop(0)
+                    continue
                 detail = line[match.start():].strip().decode(errors="replace")
                 raise RuntimeError(f"{path}:{number}: {detail}")
+    if exits:
+        raise RuntimeError(f"{path}: missing expected process exit")
 
 
 class Console:

@@ -530,7 +530,54 @@ and 1.063 ms to the canvas. The guest measured 212.035 ms in the
 matching paint call, which allocates and fills a new Wayland buffer.
 The guest clock is independent. Its measurement overlaps host time
 and must not be added to it. Repeat with host scheduling traces and
-compare a reusable-buffer client separately before attributing the delay.
+see the separate buffer comparison below.
+
+### Post-R25 input under load
+
+Each row measures a 1280 × 720 CachyOS guest on an R25 Plasma desktop
+under nested virtualization. Times are in milliseconds from the injected
+key to matching pixels in the Qt canvas. The last column is the guest's
+own duration for the paint call matching the slowest key. The clocks are
+independent and the durations overlap. Each guest fills a new Wayland
+buffer on every timed key. Atlas uses damage tracking.
+
+| Host and workload | VM | Keys | Median | p95 | p99 | Maximum | Matching paint |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1080p, installed R25 | Atlas | 320 | 34.9 | 63.7 | 112.8 | 208.7 | 192.0 |
+| 1080p, installed R25 | Boreal | 320 | 36.0 | 63.5 | 110.4 | 182.2 | 164.2 |
+| 1080p, patched bhyve, concurrent VMs | Atlas | 512 | 79.1 | 133.7 | 279.8 | 383.8 | 332.9 |
+| 1080p, patched bhyve, concurrent VMs | Boreal | 512 | 78.8 | 125.6 | 174.5 | 253.4 | 201.0 |
+| 4K, both patches, first run | Atlas | 320 | 58.0 | 97.4 | 153.6 | 194.3 | 167.0 |
+| 4K, both patches, first run | Boreal | 320 | 54.7 | 105.3 | 170.3 | 201.0 | 175.9 |
+| 4K, both patches, repeat | Atlas | 320 | 99.6 | 169.5 | 215.9 | 275.8 | 54.7 |
+| 4K, both patches, repeat | Boreal | 320 | 97.1 | 174.3 | 215.3 | 398.7 | 321.0 |
+
+The [kernel and bhyve patches](../../../tools/regression/bsdinstall/VALIDATION.md#post-r25-stability-checks)
+address reset and lock ordering. Background tests and host load varied,
+so these runs cannot establish a speedup. At the slowest 4K response,
+395.659 ms elapsed before scanout, 2.426 ms to read the image and
+0.622 ms to reach the canvas. The guest paint duration includes any time
+its vCPU was descheduled. The repeat Atlas sample also shows that paint
+alone cannot explain all stalls. Collect host scheduling traces and
+physical input-to-display measurements before changing CPU policy.
+
+#### Reusing guest drawing buffers
+
+For a separate 4K run, the test application kept up to two Wayland
+buffers and waited for the compositor to release a buffer before reusing
+it. It still filled and damaged the entire surface on each key. Both VMs
+reported more than 320 reuses including the untimed setup paints.
+
+| VM | Keys | Median | p95 | p99 | Maximum | Matching paint |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Atlas | 320 | 43.8 | 73.7 | 86.3 | 104.6 | 10.1 |
+| Boreal | 320 | 44.7 | 68.4 | 82.8 | 138.4 | 9.1 |
+
+Median paint time was 4.0 ms in both guests, compared with 14.2–19.8 ms
+in the two 4K allocation trials. The worst input still took 138.4 ms.
+The guest workload changed and other host activity varied. This result
+helps separate drawing from other delays. It cannot predict a speedup
+for arbitrary VM applications. Keep both workloads in the test plan.
 
 ### Compressed console updates in R24
 

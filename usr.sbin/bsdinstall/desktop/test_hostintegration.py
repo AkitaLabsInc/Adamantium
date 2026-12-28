@@ -1446,6 +1446,27 @@ class ZfsDesktop(unittest.TestCase):
                 self.assertFalse(window.zfs_scrub_start.isEnabled())
                 self.assertFalse(window.zfs_scrub_stop.isEnabled())
 
+                uncertain = dict(data["zfs"], root="", protected=[],
+                                 root_error="Cannot verify the root filesystem.")
+                window.show_inventory(dict(data, zfs=uncertain))
+                window.zfs_dataset.setCurrentText("zroot/scratch")
+                window.zfs_snapshot.setCurrentText("zroot/ROOT/default@boot")
+                self.assertIn("Cannot verify", window.fields["zfs_root"].text())
+                self.assertFalse(window.zfs_dataset_create.isEnabled())
+                self.assertFalse(window.zfs_dataset_destroy.isEnabled())
+                self.assertFalse(window.zfs_snapshot_rollback.isEnabled())
+                self.assertTrue(window.zfs_snapshot_create.isEnabled())
+                self.assertTrue(window.zfs_scrub_start.isEnabled())
+
+                transient = dict(data["zfs"], snapshots=[
+                    {"name": "zroot/ROOT/new@boot", "dataset": "zroot/ROOT/new", "snapshot": "boot"},
+                    {"name": "zroot/home@a%b", "dataset": "zroot/home", "snapshot": "a%b"}])
+                window.show_inventory(dict(data, zfs=transient))
+                window.zfs_snapshot.setCurrentText("zroot/ROOT/new@boot")
+                self.assertFalse(window.zfs_snapshot_rollback.isEnabled())
+                window.zfs_snapshot.setCurrentText("zroot/home@a%b")
+                self.assertFalse(window.zfs_snapshot_destroy.isEnabled())
+
                 window.clear_inventory("Disconnected")
                 self.assertEqual(window.zfs_pool.count(), 0)
                 self.assertEqual(window.zfs_dataset.count(), 0)

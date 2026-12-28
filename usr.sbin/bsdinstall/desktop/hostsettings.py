@@ -706,6 +706,9 @@ class Workstation(QMainWindow):
                                 "begin with a letter, digit or _.")
             return
         snapshot = f"{dataset['name']}@{name}"
+        if len(snapshot) >= 256:
+            QMessageBox.warning(self, "ZFS snapshot", "The full snapshot name is too long.")
+            return
         if any(row.get("name") == snapshot for row in report.get("snapshots", [])):
             QMessageBox.warning(self, "ZFS snapshot", f"Snapshot {snapshot} already exists.")
             return
@@ -928,7 +931,7 @@ class Workstation(QMainWindow):
             self.fields["zfs_pools"].setText("\n".join(lines) if lines else "No ZFS pools imported")
             root = zfs.get("root") or ""
             environments = zfs.get("boot_environments") or []
-            root_text = root or "Unavailable"
+            root_text = zfs.get("root_error") or root or "Unavailable"
             if root and environments:
                 count = len(environments)
                 root_text += f" · {count} boot environment{'s' if count != 1 else ''}"
@@ -1065,27 +1068,26 @@ class Workstation(QMainWindow):
         self.zfs_snapshot_create.setEnabled(admin and available and bool(dataset))
         be_parent = inside_boot_environment(
             dataset.get("name", ""), zfs.get("root") or "", datasets)
-        self.zfs_new_dataset.setEnabled(
-            admin and available and bool(dataset) and dataset.get("type") == "filesystem"
-            and not be_parent)
+        root_verified = available and not zfs.get("root_error")
+        can_create = admin and root_verified and dataset.get("type") == "filesystem" and not be_parent
+        self.zfs_new_dataset.setEnabled(can_create)
+        self.zfs_dataset_create.setEnabled(can_create)
         self.zfs_snapshot_destroy.setEnabled(
             admin and available and bool(snapshot) and
+            "%" not in snapshot.get("snapshot", "") and
             not any((row.get("origin") or "") == snapshot.get("name") for row in datasets))
-        self.zfs_snapshot_rollback.setEnabled(
-            admin and available and bool(snapshot) and
-            snapshot.get("dataset") not in protected)
-        self.zfs_dataset_create.setEnabled(
-            admin and available and bool(dataset) and dataset.get("type") == "filesystem"
-            and not be_parent)
-        name = dataset.get("name", "")
         names = {row.get("name", "") for row in datasets if isinstance(row, dict)}
+        self.zfs_snapshot_rollback.setEnabled(
+            admin and root_verified and snapshot.get("dataset") in names and
+            snapshot.get("dataset") not in protected)
+        name = dataset.get("name", "")
         destroyable = (
             bool(dataset) and "/" in name and name not in protected and
             not dataset.get("mounted") and
             not any(item.startswith(name + "/") for item in names if item) and
             not any(row.get("dataset") == name for row in snapshots) and
             not any((row.get("origin") or "").startswith(name + "@") for row in datasets))
-        self.zfs_dataset_destroy.setEnabled(admin and available and destroyable)
+        self.zfs_dataset_destroy.setEnabled(admin and root_verified and destroyable)
 
     def refresh(self):
         if self.status_process.state() == QProcess.ProcessState.NotRunning:

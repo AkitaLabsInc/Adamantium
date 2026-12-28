@@ -50,6 +50,19 @@ fi
 udevadm settle
 test -c /dev/virtio-ports/org.qemu.guest_agent.0
 milestone devices
+# Report what Linux bound, even for the no-USB control. An absent driver
+# or the wrong controller count must not silently pass as a control run.
+shopt -s nullglob
+controllers=(/sys/bus/pci/drivers/xhci_hcd/????:??:??.?)
+shopt -u nullglob
+echo "GUEST_XHCI_CONTROLLERS ${#controllers[@]}"
+test "${#controllers[@]}" = "$(cat /mnt/seed/xhci-count)"
+if test "${#controllers[@]}" = 1; then
+    slot=${controllers[0]}
+    test "${slot##*/}" = 0000:00:04.0
+    test "$(cat "$slot"/usb*/[0-9]*-*/idVendor)" = fb5d
+    test "$(cat "$slot"/usb*/[0-9]*-*/idProduct)" = 0001
+fi
 if test -f /mnt/seed/dual-xhci; then
     serials=no
     if test -f /mnt/seed/tablet-serials; then serials=yes; fi
@@ -93,13 +106,17 @@ if [ -f /mnt/no-vpid ]; then
     echo "VMX VPID enabled $active"
     test "$active" = 0
 fi
-if [ -f /mnt/ept-4k ]; then
+if [ -f /mnt/ept-4k ] || [ -f /mnt/ept-emulate-ad ]; then
     # A preloaded vmm.ko has already sampled its tunables. Verify the
     # active pmap flags, not just the value in the loader environment.
     flags=$(sysctl -n hw.vmm.ept.pmap_flags)
     echo "EPT pmap flags $flags"
-    if [ "$flags" -eq 0 ] || [ $((flags & 256)) -ne 0 ]; then
+    if [ -f /mnt/ept-4k ] && { [ "$flags" -eq 0 ] || [ $((flags & 256)) -ne 0 ]; }; then
         echo "Expected Intel EPT without PMAP_PDE_SUPERPAGE" >&2
+        exit 1
+    fi
+    if [ -f /mnt/ept-emulate-ad ] && [ $((flags & 512)) -eq 0 ]; then
+        echo "Expected Intel EPT with PMAP_EMULATE_AD_BITS" >&2
         exit 1
     fi
 fi
@@ -139,13 +156,19 @@ else
     ifconfig tap0 up
     set -- -m "${memory}M" -s 7,ahci-cd,/tmp/seed.iso
 fi
-if [ -f /mnt/tablet-serials ]; then
-    set -- "$@" -s 4,xhci,tablet=serial=desktop-primary -s 9,xhci,tablet=serial=desktop-spare
-elif [ -f /mnt/dual-xhci ]; then
-    set -- "$@" -s 4,xhci,tablet -s 9,xhci,tablet
-elif [ "$marker" = CACHY ]; then
-    set -- "$@" -s 4,xhci,tablet
-fi
+controllers=$(cat /mnt/xhci-count)
+echo "Guest xHCI controllers requested: $controllers"
+case "$controllers" in
+    0) ;;
+    1) set -- "$@" -s 4,xhci,tablet ;;
+    2)
+        if [ -f /mnt/tablet-serials ]; then
+            set -- "$@" -s 4,xhci,tablet=serial=desktop-primary -s 9,xhci,tablet=serial=desktop-spare
+        else
+            set -- "$@" -s 4,xhci,tablet -s 9,xhci,tablet
+        fi ;;
+    *) exit 1 ;;
+esac
 if [ -f /mnt/evdev_source ]; then
     kldload -n uinput
     install -m 0555 /mnt/evdev_source /tmp/evdev_source
@@ -227,7 +250,7 @@ guest_memory_warning()
 startup_report()
 {
     # Keep the report short and retain early markers on timeout too.
-    grep -aE -m 16 '^(GUEST_UPTIME_SECONDS |GUEST_FAILED_UNIT )' "$mode.log" | head -c 1024
+    grep -aE -m 16 '^(GUEST_UPTIME_SECONDS |GUEST_FAILED_UNIT |GUEST_XHCI_CONTROLLERS )' "$mode.log" | head -c 1024
 }
 diagnose()
 {
@@ -325,6 +348,9 @@ for mode in reboot shutdown; do
     grep -a "^${marker}_READY" "$mode.log"
     startup_report
     queue_report
+    if [ "$marker" = AGENT ]; then
+        grep -aq "^GUEST_XHCI_CONTROLLERS ${controllers}[[:space:]]*$" "$mode.log"
+    fi
     if [ -f /mnt/tap_latency.py ]; then
         wait "$echo_pid"
         grep -a '^TAP_RTT_NS continuous 512 ' "$mode.log"
@@ -433,8 +459,11 @@ def main():
                         help="Linux vulkan_frames binary for the disposable CachyOS Wayland test")
     parser.add_argument("--linuxbox", action="store_true",
                         help="test private application state and networking in a disposable systemd VM")
-    parser.add_argument("--dual-xhci", action="store_true",
-                        help="cycle a second tablet controller in the disposable Linux guest")
+    usb = parser.add_mutually_exclusive_group()
+    usb.add_argument("--single-xhci", action="store_true",
+                     help="attach one tablet controller (cloud default: none, desktop default: one)")
+    usb.add_argument("--dual-xhci", action="store_true",
+                     help="cycle a second tablet controller in the disposable Linux guest")
     parser.add_argument("--tablet-serials", action="store_true",
                         help="assign and verify distinct serials on both --dual-xhci tablets")
     parser.add_argument("--tap-latency", action="store_true",
@@ -445,6 +474,8 @@ def main():
                         help="wire guest RAM with bhyve -S in the disposable host")
     parser.add_argument("--ept-4k", action="store_true",
                         help="disable Intel EPT superpages before the disposable host loads vmm")
+    parser.add_argument("--ept-emulate-ad", action="store_true",
+                        help="compare software tracking of Intel EPT accessed and dirty bits")
     parser.add_argument("--pin-vcpus", action="store_true",
                         help="pin bhyve vCPUs starting at FreeBSD CPU 2")
     parser.add_argument("--vcpus", type=int, choices=(1, 2), default=2,
@@ -526,6 +557,9 @@ def main():
     if args.ept_4k:
         args.loader_settings.append("set hw.vmm.ept.use_superpages=0")
         (payload / "ept-4k").touch()
+    if args.ept_emulate_ad:
+        args.loader_settings.append("set hw.vmm.ept.use_hw_ad_bits=0")
+        (payload / "ept-emulate-ad").touch()
     if args.pin_vcpus:
         (payload / "pin-vcpus").touch()
     if args.fixed_two:
@@ -536,6 +570,9 @@ def main():
     if args.tablet_serials:
         (seed / "tablet-serials").touch()
         (payload / "tablet-serials").touch()
+    controllers = 2 if args.dual_xhci else int(args.single_xhci or args.cachyos_desktop)
+    for directory in (payload, seed):
+        (directory / "xhci-count").write_text(f"{controllers}\n")
     if args.dual_xhci:
         target = payload if args.cachyos_desktop else seed
         shutil.copyfile(Path(__file__).with_name("xhci.sh"), target / "xhci.sh")

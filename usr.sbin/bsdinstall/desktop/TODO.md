@@ -24,12 +24,23 @@ remain open until someone runs them on the target system.
   modes. Check ownership during assignment and reset state on return.
 - [x] Check the Wi-Fi handoff at the deadline and avoid forcing a stale
   access point after another roam. Exercise both cases with a test double.
-- [ ] Repeat paired shutdown under storage pressure. Investigate the
-  R24 watchdog timeout and ZFS to devfs lock-order reversal with WITNESS.
-- [ ] Repeat the Debian one- and two-controller xHCI comparison on fixed
-  storage. Check for USB enumeration faults separately from the earlier
-  udev stalls and allocator panics before changing defaults.
-- [ ] Resolve the [remaining release risks](../../../tools/regression/bsdinstall/VALIDATION.md#r25-private-workstation-preview).
+- [x] Reproduce writes through stale firmware endpoint mappings during
+  xHCI reset. Fix reset, verify the actual controller count and run
+  eight patched Debian boots with two controllers and serial checks.
+- [x] Reproduce the WITNESS process-tree to ZFS lock ordering in ELF
+  core output. Verify both ABIs with 40 threads after releasing the lock.
+- [x] Track guest paint progress in the idle watchdog, start both
+  shutdown requests together and check serial output through exit.
+  Exercise paired shutdown under concurrent VM load and at 4K.
+- [x] Exercise snapshot rollback, clone isolation, sparse file reclaim
+  and repair on a disposable ZFS mirror. Require verified root identity
+  for destructive dataset changes and rollback.
+- [x] Recheck concurrent Debian and Fedora balloon recovery and 20
+  emulated VT-d controller returns on R25.
+- [ ] Repeat with sustained physical storage pressure on a healthy host.
+  Track power-off and lock warnings independently. Verify guest-issued
+  discard through the full storage stack and compare input latency.
+- [ ] Resolve the [remaining release risks](../../../tools/regression/bsdinstall/VALIDATION.md#post-r25-stability-checks).
   Repeat Debian startup and paired input trials on a physical host,
   complete the NVIDIA and USB recovery matrix and check Wi-Fi under
   load across roaming, sleep and resume.

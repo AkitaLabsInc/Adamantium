@@ -50,6 +50,7 @@ else
     echo CACHY_STORAGE_REBOOT
     modes=(1280x720)
 fi
+echo CACHY_VULKAN_START
 vulkaninfo --summary >vulkan.log
 grep -E 'deviceName|apiVersion' vulkan.log
 ls -l /sys/class/drm
@@ -74,6 +75,11 @@ cat "$connector/modes"
 seatd >seat.log 2>&1 &
 seat_pid=$!
 trap 'kill "$seat_pid" 2>/dev/null || :' EXIT
+# A local pipe carries progress without adding serial traffic to timed
+# input. Hold both ends open across the two Wayland sessions.
+mkfifo -m 600 progress
+exec 4<>progress
+rm progress
 for mode in "${modes[@]}"; do
     grep -qx "$mode" "$connector/modes"
     cat >weston.ini <<INI
@@ -118,7 +124,14 @@ INI
     fi
 done
 echo CACHY_COMPLETE
-# The optional read-only runtime disk is used to initialize a fresh
-# Proton prefix and run the PE workload before the agent requests reboot.
-if [[ -b /dev/vdb ]]; then sleep 240; else sleep 90; fi
+# CACHY_COMPLETE covers the interaction checks. The host can still be
+# timing up to 1024 keys. Completed paints and the final timing report
+# renew the idle watchdog.
+# The systemd service independently limits the whole run to 540 seconds.
+idle=90
+if [[ -b /dev/vdb ]]; then idle=240; fi  # Proton prefix and PE workload
+while IFS= read -r -t "$idle" -u 4 -n 1 event; do
+    test "$event" = .
+done
+echo "CACHY_WATCHDOG idle=$idle"
 false

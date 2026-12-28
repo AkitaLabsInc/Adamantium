@@ -10,12 +10,27 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+import core_notes
 import guest_console
+import guest_pressure
 import nested_guest
 from workstation_iso import AUTOBOOT_PROMPT, Console, INSTALLER_WELCOME, SINGLE_USER_PROMPT, check_console
 
 
 class GuestConsoleTest(unittest.TestCase):
+    def test_balloon_requires_concurrent_inflation_and_memory_return(self):
+        records = []
+        for name in ("debian", "fedora"):
+            records.extend([f"1 {name} 900000000 134217728 134217728 4096",
+                            f"2 {name} 450000000 67108864 67108864 4096",
+                            f"3 {name} 450000000 0 0 4096"])
+        guest_pressure.check_reports("\n".join(records))
+        for reject in (records[:-1], records[1:], [r.replace("134217728", "134217729") for r in records],
+                       [r.replace(" 450000000 ", " 900000000 ") for r in records],
+                       ["1" + r if "fedora" in r else r for r in records]):
+            with self.subTest(rows=reject), self.assertRaises(RuntimeError):
+                guest_pressure.check_reports("\n".join(reject))
+
     def test_module_check_rejects_mixed_lock_instrumentation(self):
         script = Path(__file__).with_name("check-module.sh")
         with tempfile.TemporaryDirectory() as tmp:
@@ -79,7 +94,7 @@ class GuestConsoleTest(unittest.TestCase):
                 argv = ["guest_console", "host", "guest", str(output), "--bhyve-uefi",
                         str(firmware), "--dual-xhci", "--tablet-serials", "--linuxbox"]
                 if desktop:
-                    argv.extend(["--cachyos-desktop", "--wired", "--ept-4k", "--no-vpid",
+                    argv.extend(["--cachyos-desktop", "--wired", "--ept-4k", "--no-vpid", "--ept-emulate-ad",
                                  "--vmm", str(firmware)])
                 else:
                     argv.extend(["--memory-mib", "1536", "--vcpus", "1", "--disk-queues", "1",
@@ -91,12 +106,14 @@ class GuestConsoleTest(unittest.TestCase):
                 payload, seed = output / "payload", output / "seed"
                 self.assertEqual((payload / "wired").is_file(), desktop)
                 self.assertEqual((payload / "ept-4k").is_file(), desktop)
+                self.assertEqual((payload / "ept-emulate-ad").is_file(), desktop)
                 self.assertEqual((payload / "no-vpid").is_file(), desktop)
                 self.assertEqual((payload / "check-module.sh").is_file(), desktop)
                 self.assertEqual((payload / "vmm.ko").is_file(), desktop)
                 self.assertEqual(run.call_args.args[0].loader_settings,
                                  ["set hw.vmm.vmx.use_vpid=0",
-                                  "set hw.vmm.ept.use_superpages=0"] if desktop else [])
+                                  "set hw.vmm.ept.use_superpages=0",
+                                  "set hw.vmm.ept.use_hw_ad_bits=0"] if desktop else [])
                 for module in ("linuxbox.py", "linuxbox_apps.py", "linuxbox_probe.py"):
                     self.assertTrue(((payload if desktop else seed) / module).is_file())
                 self.assertEqual((payload / "guest-memory").read_text().strip(),
@@ -119,6 +136,63 @@ class GuestConsoleTest(unittest.TestCase):
                 self.assertEqual((payload / "guest_workload.py").is_file(), desktop)
                 if not desktop:
                     self.assertIn("/mnt/seed/xhci.sh", (seed / "user-data").read_text())
+
+    def test_only_the_two_core_note_children_may_abort(self):
+        markers = b"CORE_EXPECT_ABORT 42\r\nCORE_EXPECT_ABORT 56\r\n"
+        exits = core_notes.expected_exits(markers)
+        with self.assertRaises(RuntimeError):
+            core_notes.expected_exits(markers.replace(b"56", b"42"))
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "serial.log"
+            log.write_bytes(b"\r\n".join(exits))
+            check_console(log, expected_exits=exits)
+            with self.assertRaises(RuntimeError):
+                check_console(log)
+            for lines in (exits[:1], exits[::-1], exits + exits, exits + [b"lock order reversal:"],
+                          [exits[0].replace(b"threads", b"plasmashell"), exits[1]]):
+                log.write_bytes(b"\n".join(lines))
+                with self.assertRaises(RuntimeError):
+                    check_console(log, expected_exits=exits)
+
+    def test_tablet_controller_counts(self):
+        host = guest_console.HOST
+        spec = host[host.index("controllers=$(cat"):host.index("if [ -f /mnt/evdev_source")]
+        spec = spec.replace("/mnt/", "./") + 'printf "%s\\n" "$@"\n'
+        cases = [([], 0), (["--single-xhci"], 1), (["--cachyos-desktop"], 1),
+                 (["--dual-xhci"], 2), (["--dual-xhci", "--tablet-serials"], 2)]
+        for options, expected in cases:
+            with self.subTest(options=options), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                firmware = root / "uefi"
+                firmware.touch()
+                out = root / "result"
+                argv = ["probe", "host", "guest", str(out), "--bhyve-uefi", str(firmware), *options]
+                with patch("sys.argv", argv), patch.object(nested_guest, "run"), \
+                        patch.object(nested_guest, "make_iso"), patch("builtins.print"):
+                    guest_console.main()
+                cmd = subprocess.check_output(["sh", "-eu", "-c", spec], text=True, cwd=out / "payload")
+                self.assertEqual(cmd.count(",xhci,tablet"), expected)
+                self.assertEqual((out / "seed/xhci-count").read_text().strip(), str(expected))
+                self.assertIn(f"requested: {expected}", cmd)
+
+    def test_cloud_probe_checks_linux_bindings(self):
+        guest = guest_console.GUEST
+        script = guest[guest.index("shopt -s nullglob"):guest.index("if test -f /mnt/seed/dual-xhci")]
+        script = script.replace("/sys/bus/pci/drivers/xhci_hcd/", "./").replace("/mnt/seed/", "./")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for count, slot in enumerate((None, "0000:00:04.0", "0000:00:09.0")):
+                if slot:
+                    tablet = root / slot / "usb1/1-1"
+                    tablet.mkdir(parents=True)
+                    (tablet / "idVendor").write_text("fb5d\n")
+                    (tablet / "idProduct").write_text("0001\n")
+                for requested in range(3):
+                    (root / "xhci-count").write_text(f"{requested}\n")
+                    result = subprocess.run(["bash", "-eu", "-c", script], cwd=root,
+                                            text=True, capture_output=True)
+                    self.assertEqual(result.returncode == 0, requested == count)
+                    self.assertEqual(result.stdout, f"GUEST_XHCI_CONTROLLERS {count}\n")
 
     def test_invalid_disk_options(self):
         for option in (["--disk-workers", "0"], ["--disk-workers", "33"],

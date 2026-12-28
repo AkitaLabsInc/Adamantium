@@ -642,6 +642,65 @@ class ZfsManagement(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "dependent clones"):
             zfs._plan(copy, "dataset-destroy", ["zroot/source"])
 
+    def test_unverified_root_preserves_inventory_but_blocks_dataset_changes(self):
+        datasets = (self.dataset("zroot/ROOT/current version", mounted="yes") +
+                    self.dataset("zroot/ROOT/old"))
+        snapshots = "zroot/ROOT/current version@boot\t0\t100\t1700000000\n"
+        mounted = "zroot/ROOT/current version /\t\t\tzfs\trw\t0 0\n"
+
+        def probe(mount):
+            results = [self.POOL_LIST, self.POOL_STATUS, datasets, snapshots, mount, ""]
+            with patch.object(zfs, "command", side_effect=results):
+                report = zfs.probe()
+            self.assertTrue(report["available"], report["error"])
+            return report
+
+        report = probe(mounted)
+        self.assertEqual(report["root"], "zroot/ROOT/current version")
+        self.assertIn("zroot/ROOT/old", report["protected"])
+        ufs = probe("/dev/ada0p2 / ufs rw 1 1\n")
+        self.assertFalse(ufs.get("root_error"))
+        self.assertEqual(zfs._plan(ufs, "dataset-create", ["zroot/ROOT/old", "child"])[0],
+                         (zfs.ZFS, "create", "zroot/ROOT/old/child"))
+        for mount in (ValueError("mount timed out"), "", "devfs /dev devfs rw 0 0\n",
+                      mounted + mounted, "-invalid / zfs rw 0 0\n",
+                      "zroot/ROOT/missing / zfs rw 0 0\n"):
+            with self.subTest(mount=mount):
+                report = probe(mount)
+                self.assertIn("Cannot verify", report["root_error"])
+                self.assertEqual(len(report["snapshots"]), 1)
+                self.assertEqual(zfs._plan(report, "scrub-start", ["zroot"])[0],
+                                 (zfs.ZPOOL, "scrub", "zroot"))
+                self.assertEqual(zfs._plan(report, "snapshot-create", ["zroot/ROOT/old", "safe"])[0],
+                                 (zfs.ZFS, "snapshot", "zroot/ROOT/old@safe"))
+                with patch.object(zfs, "require_host_root"), \
+                        patch.object(zfs, "locked", return_value=nullcontext()), \
+                        patch.object(zfs, "status", return_value=report), \
+                        patch.object(zfs, "command") as command:
+                    for operation, args in (("dataset-create", ["zroot/ROOT/old", "child"]),
+                                            ("dataset-destroy", ["zroot/ROOT/old"]),
+                                            ("snapshot-rollback", ["zroot/ROOT/current version@boot"])):
+                        with self.assertRaisesRegex(ValueError, "Cannot verify"):
+                            zfs.manage(operation, args)
+                    command.assert_not_called()
+
+    def test_snapshot_commands_require_one_known_target(self):
+        report = self.report()
+        long_dataset = "zroot/" + "x" * 247
+        report["datasets"].append(self.row(long_dataset))
+        self.assertEqual(zfs._plan(report, "snapshot-create", [long_dataset, "x"])[0],
+                         (zfs.ZFS, "snapshot", long_dataset + "@x"))
+        with self.assertRaisesRegex(ValueError, "too long"):
+            zfs._plan(report, "snapshot-create", [long_dataset, "xx"])
+        for suffix in ("%", "last%", "%first", "first%last"):
+            target = "zroot/home@" + suffix
+            report["snapshots"].append(self.snapshot(target))
+            with self.assertRaisesRegex(ValueError, "range"):
+                zfs._plan(report, "snapshot-destroy", [target])
+        report["snapshots"].append(self.snapshot("zroot/ROOT/new@boot"))
+        with self.assertRaisesRegex(ValueError, "unknown dataset"):
+            zfs._plan(report, "snapshot-rollback", ["zroot/ROOT/new@boot"])
+
     def test_plan_scrub_and_clear(self):
         report = self.report()
         self.assertEqual(zfs._plan(report, "scrub-start", ["zroot"])[0],

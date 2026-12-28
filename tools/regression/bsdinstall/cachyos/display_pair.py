@@ -157,7 +157,7 @@ def exercise(workspace):
     times = {w: [] for w in pair}
     stages = {w: [] for w in pair}
     dispatch = {w: [] for w in pair}
-    samples = int(Path("/mnt/display-samples").read_text())
+    samples = int(Path(__file__).with_name("display-samples").read_text())
     for i in range(1, samples + 1):
         start = time.monotonic_ns()
         for window in pair:

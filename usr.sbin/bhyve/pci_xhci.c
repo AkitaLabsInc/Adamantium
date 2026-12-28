@@ -357,7 +357,7 @@ static int pci_xhci_insert_event(struct pci_xhci_softc *sc,
     struct xhci_trb *evtrb, int do_intr);
 static void pci_xhci_dump_trb(struct xhci_trb *trb);
 static void pci_xhci_assert_interrupt(struct pci_xhci_softc *sc);
-static void pci_xhci_reset_slot(struct pci_xhci_softc *sc, int slot);
+static void pci_xhci_reset_slot(struct pci_xhci_softc *sc, int slot, bool hcrst);
 static void pci_xhci_reset_port(struct pci_xhci_softc *sc, int portn, int warm);
 static void pci_xhci_update_ep_ring(struct pci_xhci_softc *sc,
     struct pci_xhci_dev_emu *dev, struct pci_xhci_dev_ep *devep,
@@ -421,15 +421,20 @@ pci_xhci_reset(struct pci_xhci_softc *sc)
 {
 	int i;
 
-	sc->rtsregs.er_enq_idx = 0;
-	sc->rtsregs.er_events_cnt = 0;
+	/*
+	 * Firmware may have stopped the controller and handed its DMA pages
+	 * back to the OS. Drop all guest mappings without writing the old
+	 * contexts or publishing events to the previous owner's ring.
+	 */
+	memset(&sc->opregs, 0, sizeof(sc->opregs));
+	sc->opregs.usbsts = XHCI_STS_HCH;
+	sc->opregs.pgsz = XHCI_PAGESIZE_4K;
+	memset(&sc->rtsregs, 0, sizeof(sc->rtsregs));
 	sc->rtsregs.event_pcs = 1;
-	sc->rtsregs.mfindex = 0;
 	sc->rtsregs.mfindex_start = pci_xhci_now_ns();
 
-	for (i = 1; i <= XHCI_MAX_SLOTS; i++) {
-		pci_xhci_reset_slot(sc, i);
-	}
+	for (i = 1; i <= XHCI_MAX_SLOTS; i++)
+		pci_xhci_reset_slot(sc, i, true);
 }
 
 static uint32_t
@@ -437,6 +442,11 @@ pci_xhci_usbcmd_write(struct pci_xhci_softc *sc, uint32_t cmd)
 {
 	int do_intr = 0;
 	int i;
+
+	if (cmd & XHCI_CMD_HCRST) {
+		pci_xhci_reset(sc);
+		return (0);
+	}
 
 	if (cmd & XHCI_CMD_RS) {
 		do_intr = (sc->opregs.usbcmd & XHCI_CMD_RS) == 0;
@@ -490,12 +500,6 @@ pci_xhci_usbcmd_write(struct pci_xhci_softc *sc, uint32_t cmd)
 
 	/* start execution of schedule; stop when set to 0 */
 	cmd |= sc->opregs.usbcmd & XHCI_CMD_RS;
-
-	if (cmd & XHCI_CMD_HCRST) {
-		/* reset controller */
-		pci_xhci_reset(sc);
-		cmd &= ~XHCI_CMD_HCRST;
-	}
 
 	cmd &= ~(XHCI_CMD_CSS | XHCI_CMD_CRS);
 
@@ -752,17 +756,9 @@ pci_xhci_init_ep(struct pci_xhci_dev_emu *dev, int epid)
 }
 
 static void
-pci_xhci_disable_ep(struct pci_xhci_dev_emu *dev, int epid)
+pci_xhci_release_ep(struct pci_xhci_dev_emu *dev, int epid)
 {
-	struct xhci_dev_ctx    *dev_ctx;
 	struct pci_xhci_dev_ep *devep;
-	struct xhci_endp_ctx   *ep_ctx;
-
-	DPRINTF(("pci_xhci disable_ep %d", epid));
-
-	dev_ctx = dev->dev_ctx;
-	ep_ctx = &dev_ctx->ctx_ep[epid];
-	ep_ctx->dwEpCtx0 = (ep_ctx->dwEpCtx0 & ~0x7) | XHCI_ST_EPCTX_DISABLED;
 
 	devep = &dev->eps[epid];
 	pci_xhci_cancel_ep(dev, epid);
@@ -780,10 +776,20 @@ pci_xhci_disable_ep(struct pci_xhci_dev_emu *dev, int epid)
 	memset(devep, 0, sizeof(struct pci_xhci_dev_ep));
 }
 
+static void
+pci_xhci_disable_ep(struct pci_xhci_dev_emu *dev, int epid)
+{
+	struct xhci_endp_ctx *ep_ctx;
+
+	DPRINTF(("pci_xhci disable_ep %d", epid));
+	ep_ctx = &dev->dev_ctx->ctx_ep[epid];
+	ep_ctx->dwEpCtx0 = (ep_ctx->dwEpCtx0 & ~0x7) | XHCI_ST_EPCTX_DISABLED;
+	pci_xhci_release_ep(dev, epid);
+}
 
 /* reset device at slot and data structures related to it */
 static void
-pci_xhci_reset_slot(struct pci_xhci_softc *sc, int slot)
+pci_xhci_reset_slot(struct pci_xhci_softc *sc, int slot, bool hcrst)
 {
 	struct pci_xhci_dev_emu *dev;
 	int i;
@@ -794,15 +800,17 @@ pci_xhci_reset_slot(struct pci_xhci_softc *sc, int slot)
 		DPRINTF(("xhci reset unassigned slot (%d)?", slot));
 	} else {
 		if (dev->dev_ctx != NULL) {
-			for (i = 1; i < XHCI_MAX_ENDPOINTS; i++)
-				pci_xhci_disable_ep(dev, i);
+			for (i = 1; i < XHCI_MAX_ENDPOINTS; i++) {
+				if (hcrst)
+					pci_xhci_release_ep(dev, i);
+				else
+					pci_xhci_disable_ep(dev, i);
+			}
 		}
 		dev->dev_ctx = NULL;
 		dev->hci.hci_address = 0;
 		dev->dev_slotstate = XHCI_ST_DISABLED;
 	}
-
-	/* TODO: reset ring buffer pointers */
 }
 
 static int
@@ -880,7 +888,7 @@ pci_xhci_cmd_disable_slot(struct pci_xhci_softc *sc, uint32_t slot)
 		if (dev->dev_slotstate == XHCI_ST_DISABLED) {
 			cmderr = XHCI_TRB_ERROR_SLOT_NOT_ON;
 		} else {
-			pci_xhci_reset_slot(sc, slot);
+			pci_xhci_reset_slot(sc, slot, false);
 		}
 	} else
 		cmderr = XHCI_TRB_ERROR_SLOT_NOT_ON;
@@ -3303,9 +3311,6 @@ pci_xhci_init(struct pci_devinst *pi, nvlist_t *nvl)
 
 	DPRINTF(("pci_xhci dboff: 0x%x, rtsoff: 0x%x", sc->dboff,
 	        sc->rtsoff));
-
-	sc->opregs.usbsts = XHCI_STS_HCH;
-	sc->opregs.pgsz = XHCI_PAGESIZE_4K;
 
 	pci_xhci_reset(sc);
 

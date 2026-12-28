@@ -75,7 +75,9 @@ cp "$here"/accept.{service,sh} stage/
 xml=$(pkg-config --variable=pkgdatadir wayland-protocols)/stable/xdg-shell/xdg-shell.xml
 wayland-scanner client-header "$xml" xdg-shell.h
 wayland-scanner private-code "$xml" xdg-shell.c
+[[ ${CACHYOS_REUSE_BUFFERS:-0} =~ ^[01]$ ]]
 cc -I. -O2 -Wall -Wextra -Wno-unused-parameter -o stage/surface \
+    -DCACHYOS_REUSE_BUFFERS="${CACHYOS_REUSE_BUFFERS:-0}" \
     "$here/surface.c" xdg-shell.c $(pkg-config --cflags --libs wayland-client)
 kernel=(stage/usr/lib/modules/*/vmlinuz)
 [[ ${#kernel[@]} == 1 && -s ${kernel[0]} ]]

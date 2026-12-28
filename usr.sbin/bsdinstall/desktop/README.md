@@ -1759,6 +1759,24 @@ before booting or mounting the moved partition.
 the host reports available pools and datasets. The page shows pool health,
 capacity, allocation, fragmentation, deduplication, scrub and resilver state,
 the root dataset, and details for the selected pool, dataset and snapshot.
+If the running root cannot be verified, the page keeps inventory and
+scrubs available and disables dataset creation, destruction and snapshot
+rollback. Refresh the inventory after resolving the mount or dataset error.
+
+**Open a Clean Copy** can share a verified base image using a ZFS clone.
+Each guest stores its own changes. This works with pool-wide deduplication
+off. Sparse file disks allocate space as data is written. Discard can
+release unused blocks while retaining the virtual disk capacity. Snapshots
+and clones can keep old blocks allocated. Monitor free space in the host
+pool as well as inside each guest.
+
+A scrub verifies checksums and can repair damaged data when a valid
+replica is available. Keep a separate backup in case the pool is lost.
+For a consistent VM snapshot, shut the guest down cleanly before taking
+the snapshot and keep it stopped during rollback. Rolling back discards
+later changes on that dataset. Check which other guests store data there.
+
+The ZFS storage page manages the selected pool and datasets.
 It creates and destroys snapshots and datasets, rolls snapshots back, starts
 and stops scrubs, and clears pool errors. Host inventory refreshes need no
 privilege; each action is sent through the typed PolicyKit helper with

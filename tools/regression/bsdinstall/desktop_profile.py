@@ -20,6 +20,7 @@ from rfbclient import ConsoleSession
 
 USER = "desktoptest"
 HOME_DIR = "/home/" + USER
+DISPLAY_KIT = "/usr/local/libexec/desktop-profile-pair"
 
 SESSION_PROBE = """#!/bin/sh
 set -eu
@@ -222,6 +223,13 @@ echo NVIDIA_PACKAGE_VERIFIED
 """)
     (stage / "profile-session").write_text(SESSION_PROBE)
     (stage / "account.sh").chmod(0o600)
+    if getattr(args, "test_kernel", None):
+        shutil.copyfile(args.test_kernel, stage / "kernel")
+        with (stage / "account.sh").open("a") as account:
+            account.write("""test "$(sysctl -n kern.vm_guest)" = kvm
+install -m 0555 /mnt/kernel /boot/kernel/kernel.qa
+mv /boot/kernel/kernel.qa /boot/kernel/kernel
+""")
     if getattr(args, "display_pair", None):
         (stage / "display-samples").write_text(f"{args.display_samples}\n")
         (stage / "display-samples").chmod(0o444)
@@ -230,12 +238,31 @@ echo NVIDIA_PACKAGE_VERIFIED
         if getattr(args, "display_pin_vcpus", False):
             (stage / "display-pin-vcpus").touch()
         shutil.copyfile(args.display_pair[1], stage / "BHYVE_UEFI.fd")
+        if getattr(args, "display_bhyve", None):
+            shutil.copyfile(args.display_bhyve, stage / "bhyve")
         for name in ("display_pair.py", "display_pair.sh"):
             shutil.copyfile(Path(__file__).with_name("cachyos") / name, stage / name)
-        # Rock Ridge preserves the build host's umask. The unprivileged
-        # Plasma session needs just this script on the mounted payload.
-        stage.chmod(0o711)
-        (stage / "display_pair.py").chmod(0o444)
+        # Stage only the display files during single-user setup. Keeping
+        # the payload CD mounted through VM startup left it to the kernel
+        # to unmount during emergency shutdown after a failed probe.
+        with (stage / "account.sh").open("a") as account:
+            account.write(f"""kit={DISPLAY_KIT}
+install -d -m 0711 "$kit"
+install -m 0400 /mnt/BHYVE_UEFI.fd /mnt/display_pair.sh "$kit/"
+install -m 0444 /mnt/display_pair.py /mnt/display-samples "$kit/"
+if [ -f /mnt/bhyve ]; then
+    install -m 0500 /mnt/bhyve "$kit/"
+else
+    rm -f "$kit/bhyve"
+fi
+for option in display-damage display-pin-vcpus; do
+    if [ -f "/mnt/$option" ]; then
+        install -m 0400 "/mnt/$option" "$kit/$option"
+    else
+        rm -f "$kit/$option"
+    fi
+done
+""")
     timing = "early" if args.early_logout else "settled"
     (stage / "probe.desktop").write_text(f"""[Desktop Entry]
 Type=Application
@@ -296,7 +323,7 @@ def machine(args, disk, install=False, boot_handler=None, *, headless=False):
             if console.wait_for_exit(90):
                 raise RuntimeError("QEMU did not shut down cleanly")
             check_console(out / (stage + ".log"))
-        except Exception:
+        except Exception as failure:
             # Preserve diagnostic logs and the package database when the
             # test shell is still responsive after an assertion failure.
             if process.poll() is None:
@@ -305,6 +332,12 @@ def machine(args, disk, install=False, boot_handler=None, *, headless=False):
                     console.wait_for_exit(20)
                 except (OSError, subprocess.TimeoutExpired):
                     pass
+                # The original command failed before the normal post-halt
+                # check. Surface any additional kernel diagnostic alongside it.
+                try:
+                    check_console(out / (stage + ".log"))
+                except RuntimeError as diagnostic:
+                    raise failure from diagnostic
             raise
         finally:
             if process.poll() is None:
@@ -404,14 +437,13 @@ def check_logout(c, marker):
 
 
 def check_displays(c, reader, screens, launcher=False):
-    c.command("mount -t cd9660 /dev/iso9660/DESKTOP_PROFILE_TEST /mnt && "
-              "sh /mnt/display_pair.sh start")
+    c.command(f"sh {DISPLAY_KIT}/display_pair.sh start")
     flag = " --launcher" if launcher else ""
     command = ('export DISPLAY=$(cat "$HOME/desktop-test-display") '
                'XAUTHORITY=$(cat "$HOME/desktop-test-xauth") '
                'XDG_RUNTIME_DIR=$(cat "$HOME/desktop-test-runtime") '
                'DBUS_SESSION_BUS_ADDRESS=$(cat "$HOME/desktop-test-bus"); '
-               f'(/usr/local/bin/python3 -IB /mnt/display_pair.py{flag}; echo VIEWER_EXIT=$?) '
+               f'(/usr/local/bin/python3 -IB {DISPLAY_KIT}/display_pair.py{flag}; echo VIEWER_EXIT=$?) '
                '>display-pair.log 2>&1 </dev/null &')
     c.command(f"su - {USER} -c {shlex.quote(command)}")
     log = f"{HOME_DIR}/display-pair.log"
@@ -429,12 +461,12 @@ def check_displays(c, reader, screens, launcher=False):
         # The last window can close successfully and still trigger an
         # exception during Qt teardown. Wait for the interpreter itself.
         c.command(f"for i in $(jot 15); do grep -qs '^VIEWER_EXIT=' {log} && break; "
-                  f"sleep 1; done; tail -6 {log} && grep -qx VIEWER_EXIT=0 {log} && "
+                  f"sleep 1; done; grep -x VIEWER_EXIT=0 {log} && "
                   f"! grep -q '^Traceback' {log}", 30)
-        c.command("sh /mnt/display_pair.sh stop && umount /mnt", 210)
+        c.command(f"sh {DISPLAY_KIT}/display_pair.sh stop", 210)
     except (GuestCommandError, TimeoutError):
         snapshot(reader, screens / "displays-failed.png")
-        c.command("sh /mnt/display_pair.sh status")
+        c.command(f"sh {DISPLAY_KIT}/display_pair.sh status")
         raise
 
 
@@ -564,6 +596,9 @@ def check_login(args, disk, password):
         c.expect(rb"[Pp]assword:")
         c.send(password)
         c.expect(rb"# ")
+        if args.test_kernel:
+            c.command("echo TEST_KERNEL $(sha256 -q /boot/kernel/kernel) && "
+                      "test \"$(sysctl -n debug.witness.watch)\" -ge 1")
         for cycle in range(1, args.login_cycles + 1):
             screens = args.output
             if cycle > 1:
@@ -636,6 +671,8 @@ def main():
     parser.add_argument("--filesystem", default="zfs", choices=("zfs", "ufs"))
     parser.add_argument("--installed-disk", type=Path,
                         help="test login on a temporary overlay of an existing regression disk")
+    parser.add_argument("--test-kernel", type=Path,
+                        help="boot a matching WITNESS kernel in a temporary --installed-disk overlay")
     parser.add_argument("--login-cycles", type=int, default=1,
                         help="repeat complete SDDM login and logout on the same boot")
     parser.add_argument("--exercise-search", action="store_true",
@@ -646,6 +683,8 @@ def main():
                         help="boot two isolated copies of the CachyOS test guest in Plasma")
     parser.add_argument("--display-damage", action="store_true",
                         help="exercise 2D damage tracking on Atlas during --display-pair")
+    parser.add_argument("--display-bhyve", type=Path,
+                        help="run both desktop guests with a test bhyve in the disposable test kit")
     parser.add_argument("--display-pin-vcpus", action="store_true",
                         help="pin Atlas to CPUs 2-3 and Boreal to CPUs 4-5 in the test host")
     parser.add_argument("--display-samples", type=int, metavar="N",
@@ -660,7 +699,9 @@ def main():
     args = parser.parse_args()
     if args.private_nvidia and args.installed_disk:
         parser.error("--private-nvidia needs a fresh installation")
-    if (args.display_damage or args.display_launcher or args.display_pin_vcpus or
+    if args.test_kernel and not args.installed_disk:
+        parser.error("--test-kernel needs a disposable --installed-disk overlay")
+    if (args.display_bhyve or args.display_damage or args.display_launcher or args.display_pin_vcpus or
             args.display_samples is not None) and not args.display_pair:
         parser.error("display options require --display-pair")
     if args.display_samples is None:
