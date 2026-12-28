@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: BSD-2-Clause
-// Add Start defaults without moving launchers or rewriting per-activity favorites.
+// Retire the original top-bar label without changing custom icons or labels.
 (function () {
     const unset = "__adamantium_unset__";
     for (const panel of panels()) {
+        if (panel.location !== "top")
+            continue;
         for (const launcher of panel.widgets("org.kde.plasma.kickoff")) {
             launcher.currentConfigGroup = ["General"];
             if (launcher.readConfig("icon", "") !== "adamantium")
                 continue;
 
-            if (launcher.readConfig("menuLabel", unset) === unset)
-                launcher.writeConfig("menuLabel", "Start");
+            const label = launcher.readConfig("menuLabel", unset);
+            if (label === unset || label === "Start")
+                launcher.writeConfig("menuLabel", "");
             if (launcher.readConfig("primaryActions", unset) === unset &&
                 launcher.readConfig("systemFavorites", unset) === unset) {
                 launcher.writeConfig("primaryActions", 1);

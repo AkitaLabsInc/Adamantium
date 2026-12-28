@@ -317,10 +317,11 @@ Apps that draw their own title bars may use different controls.
 ### Workstation controls
 
 Fresh desktops have a top menu bar and a floating app dock.
-Click the Adamantium **Start** button to browse or search applications,
+Click the Adamantium logo at the top left to browse or search applications,
 open Workstation Settings, lock the screen, or find restart and shutdown
-under **Power**. Click the active app name for the window overview.
-Applications that export their menus show them next to the name. Shorter
+under **Power**. Click the screen icon beside the logo for **Window Overview**.
+When an app is active, its name replaces the icon and opens the same overview.
+Applications that export their menus show them next to their name. Shorter
 or narrower displays use a compact layout. The dock
 uses Krusader on Plasma LTS and Dolphin on Plasma. Click the Trash icon
 to view deleted files from the dock. Drop files onto the icon to move

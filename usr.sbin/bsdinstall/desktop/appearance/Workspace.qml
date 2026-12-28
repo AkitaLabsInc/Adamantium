@@ -18,10 +18,9 @@ PlasmoidItem {
     }
     fullRepresentation: Controls.AbstractButton {
         id: overview
-        readonly property string appName: tasks.activeTask.valid
+        text: tasks.activeTask.valid
             ? tasks.data(tasks.activeTask, TaskManager.AbstractTasksModel.AppName) || "" : ""
-        text: appName || i18n("Desktop")
-        Accessible.name: i18n("%1 — Window Overview", text)
+        Accessible.name: text ? i18n("%1 — Window Overview", text) : root.toolTipMainText
         Layout.minimumWidth: Math.min(implicitWidth, 13 * Kirigami.Units.gridUnit)
         Layout.maximumWidth: Layout.minimumWidth
         leftPadding: 7
@@ -31,13 +30,26 @@ PlasmoidItem {
             radius: 7
             color: overview.down ? "#35ffffff" : overview.hovered || overview.visualFocus ? "#1affffff" : "transparent"
         }
-        contentItem: Text {
-            color: Kirigami.Theme.textColor
-            font.weight: Font.DemiBold
-            text: overview.text
-            textFormat: Text.PlainText
-            elide: Text.ElideRight
-            verticalAlignment: Text.AlignVCenter
+        contentItem: RowLayout {
+            Kirigami.Icon {
+                visible: !overview.text
+                Layout.preferredWidth: Kirigami.Units.iconSizes.smallMedium
+                Layout.preferredHeight: Layout.preferredWidth
+                source: Qt.resolvedUrl("display.svg")
+                isMask: true
+                color: Kirigami.Theme.textColor
+            }
+            Text {
+                visible: overview.text.length > 0
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                color: Kirigami.Theme.textColor
+                font.weight: Font.DemiBold
+                text: overview.text
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                verticalAlignment: Text.AlignVCenter
+            }
         }
         onClicked: DBus.SessionBus.asyncCall({
             service: "org.kde.kglobalaccel", path: "/component/kwin",

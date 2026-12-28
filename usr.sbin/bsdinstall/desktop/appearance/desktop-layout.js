@@ -19,7 +19,7 @@ for (const desktop of desktopsForActivity(currentActivity()))
     for (const widget of bar.widgets("org.kde.plasma.kickoff")) {
         widget.currentConfigGroup = ["General"];
         widget.writeConfig("icon", "adamantium");
-        widget.writeConfig("menuLabel", "Start");
+        widget.writeConfig("menuLabel", "");
         // Kickoff's Session preset keeps the Power menu beside the session actions.
         widget.writeConfig("primaryActions", 1);
         widget.writeConfig("systemFavorites", "lock-screen,logout,save-session,switch-user");

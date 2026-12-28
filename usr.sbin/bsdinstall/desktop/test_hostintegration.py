@@ -354,8 +354,9 @@ class DesktopAuthorization(unittest.TestCase):
             self.assertIn("org.adamantium.controls", bar)
             self.assertIn("org.freebsd.vmbhyve", bar)
             self.assertEqual("org.kde.plasma.appmenu" in bar, width >= 1120)
+            self.assertEqual("org.adamantium.workspace" in bar, width >= 1120)
             start = engine.evaluate("list[0].entries['org.kde.plasma.kickoff']").toVariant()
-            self.assertEqual(start["menuLabel"], "Start")
+            self.assertEqual(start["menuLabel"], "")
             self.assertEqual(start["icon"], "adamantium")
             self.assertEqual(start["primaryActions"], 1)
             self.assertIn("lock-screen", start["systemFavorites"])
@@ -388,14 +389,21 @@ class DesktopAuthorization(unittest.TestCase):
                 {icon: 'adamantium', menuLabel: 'Apps', systemFavorites: 'shutdown',
                  systemApplications: 'custom-settings.desktop'},
                 {icon: 'adamantium', menuLabel: '', primaryActions: 2},
-                {icon: 'my-icon'}
+                {icon: 'my-icon', menuLabel: 'Start'},
+                {icon: 'adamantium', menuLabel: 'Start', favorites: 'saved.desktop',
+                 systemFavorites: 'lock-screen', primaryActions: 2},
+                {icon: 'adamantium', menuLabel: 'Start'}
             ].map(config => ({
                 config,
                 readConfig: (k, fallback) => k in config ? config[k] : fallback,
                 writeConfig: (k, value) => { config[k] = value; }
             }));
             function panels() {
-                return [{widgets: plugin => plugin === 'org.kde.plasma.kickoff' ? launchers : []}];
+                return ['top', 'bottom'].map(location => ({
+                    location,
+                    widgets: plugin => plugin !== 'org.kde.plasma.kickoff' ? []
+                        : location === 'top' ? launchers.slice(0, -1) : launchers.slice(-1)
+                }));
             }
         """
         self.assertFalse(engine.evaluate(fixture).isError())
@@ -403,8 +411,9 @@ class DesktopAuthorization(unittest.TestCase):
         for _ in range(2):
             result = engine.evaluate(script)
             self.assertFalse(result.isError(), result.toString())
-        normal, custom, unlabeled, unrelated = engine.evaluate("launchers.map(w => w.config)").toVariant()
-        self.assertEqual(normal["menuLabel"], "Start")
+        normal, custom, unlabeled, unrelated, previous, bottom = engine.evaluate(
+            "launchers.map(w => w.config)").toVariant()
+        self.assertEqual(normal["menuLabel"], "")
         self.assertEqual(normal["favorites"], "personal.desktop")
         self.assertEqual(normal["primaryActions"], 1)
         self.assertIn("logout", normal["systemFavorites"])
@@ -414,7 +423,12 @@ class DesktopAuthorization(unittest.TestCase):
         self.assertEqual(custom["systemApplications"], "custom-settings.desktop")
         self.assertEqual(unlabeled["menuLabel"], "")
         self.assertEqual(unlabeled["primaryActions"], 2)
-        self.assertEqual(unrelated, {"icon": "my-icon"})
+        self.assertEqual(unrelated, {"icon": "my-icon", "menuLabel": "Start"})
+        self.assertEqual(previous["menuLabel"], "")
+        self.assertEqual(previous["favorites"], "saved.desktop")
+        self.assertEqual(previous["systemFavorites"], "lock-screen")
+        self.assertEqual(previous["primaryActions"], 2)
+        self.assertEqual(bottom, {"icon": "adamantium", "menuLabel": "Start"})
 
     def test_trash_update_keeps_the_existing_dock(self):
         try:

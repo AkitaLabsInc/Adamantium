@@ -102,7 +102,8 @@ class DesktopAppearance(unittest.TestCase):
         theme = share / "plasma/look-and-feel/org.adamantium.desktop/contents"
         login = share / "sddm/themes/adamantium"
         self.assertEqual((theme / "splash/Signature.qml").read_bytes(), (login / "Signature.qml").read_bytes())
-        self.assertTrue((theme / "layouts/org.kde.plasma.desktop-layout.js").is_file())
+        layout = theme / "layouts/org.kde.plasma.desktop-layout.js"
+        self.assertEqual(layout.read_bytes(), (self.desktop / "appearance/desktop-layout.js").read_bytes())
         wallpaper = share / "plasma/wallpapers/org.adamantium.eclipse"
         plugin = json.loads((wallpaper / "metadata.json").read_text())["KPlugin"]["Id"]
         self.assertIn("WallpaperPlugin=" + plugin, (self.xdg / "kscreenlockerrc").read_text())
@@ -114,8 +115,9 @@ class DesktopAppearance(unittest.TestCase):
         share = self.local / "share"
         update = share / "plasma/shells/org.kde.plasma.desktop/contents/updates/adamantium-trash-panel.js"
         self.assertEqual(update.read_bytes(), (self.desktop / "appearance/trash-panel.js").read_bytes())
-        start = update.with_name("adamantium-start-menu.js")
+        start = update.with_name("adamantium-start-menu-v2.js")
         self.assertEqual(start.read_bytes(), (self.desktop / "appearance/start-menu.js").read_bytes())
+        self.assertFalse(update.with_name("adamantium-start-menu.js").exists())
         for name in ("controls", "workspace", "window"):
             folder = "kwin/decorations" if name == "window" else "plasma/plasmoids"
             plugin = share / folder / ("org.adamantium." + name)
@@ -123,6 +125,9 @@ class DesktopAppearance(unittest.TestCase):
             self.assertEqual(metadata["KPlugin"]["Id"], plugin.name)
             source = self.desktop / "appearance" / (name.capitalize() + ".qml")
             self.assertEqual((plugin / "contents/ui/main.qml").read_bytes(), source.read_bytes())
+        workspace = share / "plasma/plasmoids/org.adamantium.workspace/contents/ui"
+        self.assertEqual((workspace / "display.svg").read_bytes(),
+                         (self.desktop / "appearance/display.svg").read_bytes())
         controls = share / "plasma/plasmoids/org.adamantium.controls/contents/ui"
         for file in ("Level", "Brightness", "Sound", "ControlPanel"):
             self.assertTrue((controls / (file + ".qml")).is_file())

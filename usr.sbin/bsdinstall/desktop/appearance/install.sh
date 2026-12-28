@@ -47,6 +47,7 @@ install -m 0644 "$src/window.json" "$window/metadata.json"
 install -m 0644 "$src/Window.qml" "$window/contents/ui/main.qml"
 install -m 0644 "$src/workspace.json" "$workspace/metadata.json"
 install -m 0644 "$src/Workspace.qml" "$workspace/contents/ui/main.qml"
+install -m 0644 "$src/display.svg" "$workspace/contents/ui/"
 for directory in applications kglobalaccel; do
     install -m 0644 "$src/search.desktop" "$share/$directory/org.adamantium.search.desktop"
 done
@@ -82,7 +83,8 @@ install -m 0644 "$src/LockWallpaper.qml" "$lock/contents/ui/main.qml"
 install -m 0644 "$src/desktop-layout.js" "$theme/contents/layouts/org.kde.plasma.desktop-layout.js"
 install -d -m 0755 "$updates"
 install -m 0444 "$src/trash-panel.js" "$updates/adamantium-trash-panel.js"
-install -m 0444 "$src/start-menu.js" "$updates/adamantium-start-menu.js"
+# Plasma records completed update filenames separately for each account.
+install -m 0444 "$src/start-menu.js" "$updates/adamantium-start-menu-v2.js"
 install -m 0644 "$src/Signature.qml" "$login/"
 install -m 0644 "$src/Signature.qml" "$theme/contents/splash/"
 install -m 0644 "$src/Adamantium.colors" "$share/color-schemes/"
