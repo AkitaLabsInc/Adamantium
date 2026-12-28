@@ -12,8 +12,8 @@ linux linux_base-rl9
 # LinuxBox runs its diagnostics with the Linux interpreter.
 linux-x11 linux-rl9-xorg-libs linux-rl9-python39
 python qt6-pyqt pyside6
-python-extra pyserial meshcore_cli pipx
-extra e2fsprogs-core wl-clipboard xclip wireshark reticulum socat
+python-extra pip pyserial meshcore_cli pipx tkinter pillow cryptography sqlite3 flask waitress
+extra e2fsprogs-core wl-clipboard xclip wireshark reticulum socat dejavu gstreamer1 gstreamer1-plugins-core gstreamer1-plugins-good gstreamer1-plugins-bad gstreamer1-plugins-ugly gstreamer1-plugins-x264 gstreamer1-plugins-x265 gstreamer1-plugins-pulse gstreamer1-plugins-opus libva
 # A separate signed waypipe catalogue must only supply the Waypipe executable.
 waypipe-libs liblz4 mesa-libs zstd
 waypipe waypipe

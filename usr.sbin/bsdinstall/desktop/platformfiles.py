@@ -64,6 +64,11 @@ _PROTECTED = {
         uefi-firmware/BHYVE_UEFI_VARS.fd
         icons/Adamantium icons/hicolor/scalable/apps/adamantium.svg
         icons/hicolor/scalable/apps/adamantium-vm.svg icons/hicolor/scalable/apps/vm-bhyve.svg
+        icons/hicolor/scalable/apps/akita-labs.svg
+        icons/hicolor/scalable/apps/akita-decepticon.svg icons/hicolor/scalable/apps/akita-ospreyvr.svg
+        icons/hicolor/scalable/apps/akita-wais.svg
+        icons/hicolor/24x24/apps/akita-t150.png icons/hicolor/48x48/apps/akita-t150.png
+        icons/hicolor/128x128/apps/akita-t150.png icons/hicolor/256x256/apps/akita-supermodem.png
         kglobalaccel/org.adamantium.search.desktop kwin/decorations/org.adamantium.window
         polkit-1/actions/org.adamantium.software.policy polkit-1/actions/org.freebsd.desktop.policy
         polkit-1/actions/org.vm-bhyve.plasma.policy polkit-1/rules.d/50-vm-bhyve-plasma.rules

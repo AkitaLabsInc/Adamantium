@@ -72,8 +72,8 @@ APP_NOTES = {
                  "Requires the native ospreyvr host binary, not a Linux build."),
     "supermodem": ("Install natively with the Akita-Supermodem FreeBSD installer "
                    "into a dedicated Python virtual environment."),
-    "decepticon": ("Extract the native FreeBSD AreiosDecepticon bundle, keeping "
-                   "the executable and _internal directory together."),
+    "decepticon": ("Native FreeBSD AreiosDecepticon executable bundle. "
+                   "Licensing state is kept separately and preserved on uninstall."),
     "t150": ("Install the native T150 FreeBSD driver with freebsd/install.sh. "
              "It provides ht150ctl, the kernel module and devd configuration."),
 }
@@ -99,6 +99,34 @@ def _xdg_config_home():
     if value and Path(value).is_absolute():
         return Path(value)
     return _home() / ".config"
+
+
+def _xdg_state_home():
+    value = os.environ.get("XDG_STATE_HOME")
+    if value and Path(value).is_absolute():
+        return Path(value)
+    return _home() / ".local" / "state"
+
+
+def _decepticon_user_dirs():
+    return (
+        _home() / "Applications" / "AreiosDecepticon",
+        _home() / ".local" / "share" / "AreiosDecepticon",
+    )
+
+
+def _decepticon_user_executables():
+    return (
+        _home() / ".local" / "bin" / "AreiosDecepticon",
+    )
+
+
+def _decepticon_system_executables():
+    return tuple(directory / "AreiosDecepticon" for directory in SYSTEM_BIN_DIRS)
+
+
+def _same_path(first, second):
+    return os.path.normpath(str(first)) == os.path.normpath(str(second))
 
 
 def _is_compat_path(path):
@@ -307,15 +335,9 @@ def _find_native(directories, names):
 
 
 def _discover_ospreyvr():
-    directories = _path_dirs()
-    for name in ("ospreyvr-desktop", "ospreyvr"):
-        path = _find_native(directories, (name,))
-        if path is None:
-            continue
-        if name == "ospreyvr":
-            return path
-        if _ospreyvr_host(path):
-            return path
+    launcher = _find_native(_path_dirs(), ("ospreyvr-desktop",))
+    if launcher is not None and _ospreyvr_host(launcher):
+        return launcher
     return None
 
 
@@ -348,14 +370,20 @@ def _supermodem_candidates():
     found = _find_native(_path_dirs(), ("akita-supermodem",))
     if found is not None:
         candidates.append(found)
+    for venv in SUPERMODEM_SYSTEM_VENVS:
+        candidates.append(Path(venv) / "bin" / "akita-supermodem")
     seen = set()
     for candidate in candidates:
-        text = str(candidate)
-        if text in seen:
+        if not native_executable(candidate):
             continue
-        seen.add(text)
-        if native_executable(candidate):
-            yield candidate
+        try:
+            key = str(candidate.resolve())
+        except OSError:
+            key = str(candidate)
+        if key in seen:
+            continue
+        seen.add(key)
+        yield candidate
 
 
 def _discover_supermodem():
@@ -410,6 +438,10 @@ def _discover_launchable(app_id):
 
 def _supermodem_prefix(path):
     candidate = Path(path)
+    try:
+        candidate = candidate.resolve(strict=True)
+    except OSError:
+        return None
     if candidate.name != "akita-supermodem" or candidate.parent.name != "bin":
         return None
     prefix = candidate.parent.parent
@@ -425,7 +457,8 @@ def _uninstall_plan(app_id, path):
     if app_id == "wais":
         return (path == WAIS_SETUP and native_executable(WAIS_SETUP), True)
     if app_id == "t150":
-        return True, True
+        return (path == HT150CTL and T150_MODULE.is_file() and
+                native_executable(HT150CTL), True)
     if app_id == "ospreyvr":
         prefix = Path(path).parent.parent
         if Path(path).parent.name != "bin":
@@ -446,12 +479,17 @@ def _uninstall_plan(app_id, path):
             return True, True
         return False, False
     if app_id == "decepticon":
-        directory = Path(path).parent
-        if directory.name != "AreiosDecepticon":
-            return False, False
-        if _is_under(directory, _home()):
+        if any(_same_path(path.parent, directory)
+               for directory in _decepticon_user_dirs()):
+            if not _is_under(path.parent, _home()):
+                return False, False
             return True, False
-        if Path(os.path.normpath(str(directory))) == DECEPTICON_SYSTEM_DIR:
+        if any(_same_path(path, executable)
+               for executable in _decepticon_user_executables()):
+            return True, False
+        if (Path(os.path.normpath(str(path.parent))) == DECEPTICON_SYSTEM_DIR or
+                any(_same_path(path, executable)
+                    for executable in _decepticon_system_executables())):
             return True, True
         return False, False
     return False, False
@@ -778,15 +816,44 @@ def _uninstall_supermodem_local(path):
     return "Removed Supermodem virtual environment " + str(prefix)
 
 
+def _decepticon_state_note():
+    state = _xdg_state_home() / "AreiosDecepticon"
+    if state.is_dir():
+        return " Licensing state in " + str(state) + " is preserved."
+    return " Licensing state is preserved."
+
+
 def _uninstall_decepticon_local(path):
-    directory = Path(path).parent
-    if directory.name != "AreiosDecepticon" or directory.is_symlink():
-        raise ValueError("Decepticon is not in a dedicated application directory")
-    if not _is_under(directory, _home()) or not directory.is_dir():
-        raise ValueError("Decepticon is outside the user installation prefix")
-    directory = directory.resolve()
-    shutil.rmtree(directory)
-    return "Removed Decepticon from " + str(directory)
+    target = Path(path)
+    if not native_executable(target):
+        raise ValueError("Decepticon executable is not a native FreeBSD program")
+    directory = target.parent
+    dedicated = next((candidate for candidate in _decepticon_user_dirs()
+                      if _same_path(directory, candidate)), None)
+    if dedicated is not None:
+        if (dedicated.is_symlink() or not dedicated.is_dir() or
+                not _is_under(dedicated, _home())):
+            raise ValueError("Decepticon installation is not a safe user directory")
+        removed_path = dedicated.resolve()
+        shutil.rmtree(removed_path)
+        return "Removed Decepticon from " + str(removed_path) + "." + _decepticon_state_note()
+    if any(_same_path(target, candidate)
+           for candidate in _decepticon_user_executables()):
+        if directory.is_symlink() or not _is_under(directory, _home()):
+            raise ValueError("Decepticon executable is outside the user installation prefix")
+        resolved = target.resolve(strict=True)
+        linked = next((candidate for candidate in _decepticon_user_dirs()
+                       if (not candidate.is_symlink() and candidate.is_dir() and
+                           _is_under(candidate, _home()) and
+                           _same_path(resolved.parent, candidate.resolve()))), None)
+        _remove_file(target, directory)
+        if linked is not None:
+            removed_path = linked.resolve()
+            shutil.rmtree(removed_path)
+            return ("Removed Decepticon from " + str(removed_path) + "." +
+                    _decepticon_state_note())
+        return "Removed Decepticon executable " + str(target) + "." + _decepticon_state_note()
+    raise ValueError("Decepticon is not installed in a known user location")
 
 
 def _require_root_freebsd():
@@ -808,14 +875,19 @@ def _uninstall_t150_system():
     _require_root_freebsd()
     run_command(["/sbin/kldunload", "ht150"], timeout=10, env=ROOT_ENV)
     removed = 0
+    devd_removed = False
     for item in (T150_MODULE, HT150CTL, T150_DEVD):
-        removed += int(_remove_file(item))
-    for args in (["/usr/sbin/sysrc", "kld_list-= ht150"],
-                 ["/usr/sbin/sysrc", "kld_list-=ht150"]):
-        run_command(args, timeout=10, env=ROOT_ENV)
+        if _remove_file(item):
+            removed += 1
+            if item == T150_DEVD:
+                devd_removed = True
     if not removed:
         raise ValueError("No T150 installation files were found to remove")
-    return "Removed T150 driver files and loader entry"
+    run_command(["/usr/sbin/sysrc", "kld_list-=ht150"], timeout=10, env=ROOT_ENV)
+    if devd_removed:
+        run_command(["/usr/sbin/service", "devd", "restart"], timeout=10, env=ROOT_ENV)
+        return "Removed T150 driver files, reloaded devd and updated loader entry"
+    return "Removed T150 driver files and updated loader entry"
 
 
 def _uninstall_ospreyvr_system():
@@ -854,12 +926,19 @@ def _uninstall_supermodem_system():
 
 def _uninstall_decepticon_system():
     _require_root_freebsd()
+    removed = []
+    for item in _decepticon_system_executables():
+        if native_executable(item):
+            _remove_file(item, item.parent)
+            removed.append(str(item))
     directory = DECEPTICON_SYSTEM_DIR
-    if (not directory.is_dir() or directory.is_symlink() or
-            not native_executable(directory / "AreiosDecepticon")):
+    if (directory.is_dir() and not directory.is_symlink() and
+            native_executable(directory / "AreiosDecepticon")):
+        shutil.rmtree(directory)
+        removed.append(str(directory))
+    if not removed:
         raise ValueError("No system-wide Decepticon installation was found")
-    shutil.rmtree(directory)
-    return "Removed system-wide Decepticon from " + str(directory)
+    return "Removed Decepticon from " + ", ".join(removed) + "." + _decepticon_state_note()
 
 
 def uninstall_app(app_id, system=False):

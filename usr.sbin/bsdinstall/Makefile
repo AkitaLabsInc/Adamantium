@@ -123,6 +123,14 @@ DESKTOP=	desktop/setup.sh \
 APPEARANCEDIR=	${DESKTOPDIR}/appearance
 APPEARANCE=	desktop/appearance/Adamantium.colors \
 		desktop/appearance/AdamantiumLight.colors \
+		desktop/appearance/akita-labs.svg \
+		desktop/appearance/akita-decepticon.svg \
+		desktop/appearance/akita-ospreyvr.svg \
+		desktop/appearance/akita-supermodem.png \
+		desktop/appearance/akita-t150-24.png \
+		desktop/appearance/akita-t150-48.png \
+		desktop/appearance/akita-t150-128.png \
+		desktop/appearance/akita-wais.svg \
 		desktop/appearance/defaults-light \
 		desktop/appearance/metadata-light.json \
 		desktop/appearance/index-light.theme \

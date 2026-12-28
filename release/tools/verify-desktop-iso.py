@@ -65,7 +65,9 @@ DESKTOP_FILES = ("setup.sh", "desktop-packages", "plasma-select.sh", "plasma-log
                  "linuxbox_exchange.py", "linuxbox-create.sh", "linuxbox-net.sh",
                  "rfbclient.py", "sharedframe.py",
                  *("appearance/" + file for file in (
-                     "AdamantiumLight.colors", "defaults-light", "metadata-light.json",
+                     "AdamantiumLight.colors", "akita-labs.svg", "akita-decepticon.svg", "akita-ospreyvr.svg",
+                     "akita-supermodem.png", "akita-t150-24.png", "akita-t150-48.png",
+                     "akita-t150-128.png", "akita-wais.svg", "defaults-light", "metadata-light.json",
                      "index-light.theme", "preview-dark.png", "preview-light.png",
                      "camera-web.svg", "camera-photo.svg", "drive-removable-media-usb.svg",
                      "media-flash-sd.svg", "preferences-system-network.svg", "printer.svg",

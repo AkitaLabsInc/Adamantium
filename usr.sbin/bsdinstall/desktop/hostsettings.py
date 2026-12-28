@@ -51,8 +51,8 @@ AKITA_NOTES = {
                  "installed files and preserves your ~/.config/ospreyvr settings."),
     "supermodem": ("Runs from a dedicated Python virtual environment. Uninstalling "
                    "removes the environment and preserves user data and keys."),
-    "decepticon": ("Extract the native FreeBSD AreiosDecepticon bundle, keeping the "
-                   "executable and its _internal directory together."),
+    "decepticon": ("Native FreeBSD AreiosDecepticon executable bundle. Uninstalling "
+                   "removes the application files and preserves licensing and usage state."),
     "t150": ("Native FreeBSD kernel module, devd configuration and ht150ctl helper. "
              "Wheel changes are written only for the selected unit."),
 }
@@ -60,7 +60,8 @@ AKITA_UNINSTALL_NOTES = {
     "wais": "The catalog service is removed. Catalog data in /var/db/akita-wais is preserved.",
     "ospreyvr": "Application files are removed. Your ~/.config/ospreyvr settings are preserved.",
     "supermodem": "The dedicated virtual environment is removed. User data and keys are preserved.",
-    "decepticon": "The AreiosDecepticon application directory is removed.",
+    "decepticon": ("Application files are removed. Licensing and usage state under "
+                   "~/.local/state/AreiosDecepticon is preserved."),
     "t150": ("The kernel module is unloaded and ht150 is removed from kld_list. "
              "The ht150 module, ht150ctl and devd configuration are removed."),
 }
@@ -315,6 +316,35 @@ def system_identity():
     return name, "  ·  ".join(details)
 
 
+def akita_icon():
+    for icon in (QIcon("/usr/local/share/icons/hicolor/scalable/apps/akita-labs.svg"),
+                 QIcon.fromTheme("akita-labs"),
+                 QIcon.fromTheme("applications-utilities")):
+        if not icon.isNull():
+            return icon
+    return QIcon()
+
+
+def akita_brand_row(size=32):
+    row = QHBoxLayout()
+    row.setSpacing(8)
+    icon = akita_icon()
+    if not icon.isNull():
+        mark = QLabel()
+        mark.setPixmap(icon.pixmap(size, size))
+        row.addWidget(mark)
+    text = QVBoxLayout()
+    text.setSpacing(2)
+    title = label("Akita Labs")
+    font = title.font()
+    font.setBold(True)
+    title.setFont(font)
+    text.addWidget(title)
+    text.addWidget(label("Native FreeBSD applications integrated into Adamantium"))
+    row.addLayout(text, 1)
+    return row
+
+
 def read_wifi_ca(path):
     # Only the desktop user handles this path. Pass one public certificate
     # to the helper without forwarding any trailing private key material.
@@ -404,6 +434,7 @@ class Workstation(QMainWindow, NetworkPanel):
         self.akita_launch_controls = {}
         self.akita_uninstall_controls = {}
         self.akita_wais_controls = []
+        self.akita_wais_open_controls = []
         self.akita_t150_controls = []
         self.akita_t150_setting_boxes = {}
         self.akita_t150_unit = None
@@ -491,10 +522,10 @@ class Workstation(QMainWindow, NetworkPanel):
             ("Devices", "drive-removable-media-usb", self.devices_page),
             ("VPN && DNS", "network-vpn", self.vpn_page),
             ("Encryption && Keys", "dialog-password", self.keys_page),
-            ("Akita Labs", "applications-utilities", self.akita_page),
+            ("Akita Labs", "akita-labs", self.akita_page),
         )):
             section = title.replace("&&", "&")
-            entry = QIcon.fromTheme(icon)
+            entry = akita_icon() if icon == "akita-labs" else QIcon.fromTheme(icon)
             self.navigation.addItem(QListWidgetItem(entry, section))
             self.sections.addItem(entry, section)
             scroll = QScrollArea()
@@ -665,6 +696,7 @@ class Workstation(QMainWindow, NetworkPanel):
             releases.setToolTip("Check for official Adamantium releases on this channel")
             identity.addWidget(releases)
         form.addRow(identity)
+        form.addRow(akita_brand_row())
         self.data(form, "Kernel release", "release")
         self.data(form, "Processor", "cpu")
         self.data(form, "Logical CPUs", "cpus")
@@ -1390,6 +1422,7 @@ class Workstation(QMainWindow, NetworkPanel):
         hub_group = hub.parentWidget()
         for term in ("Akita", "Akita Labs"):
             self.destinations[term] = (PAGES.index("akita"), hub_group)
+        hub.addRow(akita_brand_row(46))
         hub.addRow(note("Native FreeBSD Akita Labs applications. Discovered installations "
                         "run natively without Linux compatibility or a virtual machine. "
                         "MeshToShape is not included because its upstream build requires "
@@ -1414,6 +1447,9 @@ class Workstation(QMainWindow, NetworkPanel):
             if app_id == "wais":
                 self.akita_wais_service = self.data(
                     form, "Service", "akita_wais_service")
+                open_console = self.button(
+                    "Open web console", self.open_akita_wais, "internet-web-browser")
+                self.akita_wais_open_controls = [open_console]
                 controls = []
                 for text, action, icon in (
                         ("Enable service", "enable", "media-playback-start"),
@@ -1426,7 +1462,7 @@ class Workstation(QMainWindow, NetworkPanel):
                 uninstall = self.button(
                     "Uninstall…", lambda: self.uninstall_akita("wais"), "user-trash")
                 self.akita_uninstall_controls["wais"] = uninstall
-                self.actions(form, *controls, uninstall)
+                self.actions(form, open_console, *controls, uninstall)
             elif app_id == "t150":
                 self.akita_t150_unit = QComboBox()
                 self.akita_t150_unit.setAccessibleName("T150 wheel unit")
@@ -1490,6 +1526,18 @@ class Workstation(QMainWindow, NetworkPanel):
             return
         if self.admin_ready():
             self.privileged("akita", "wais", action)
+
+    def open_akita_wais(self):
+        url_text = self.akita_wais.get("url")
+        if not isinstance(url_text, str):
+            return
+        url = QUrl(url_text, QUrl.ParsingMode.StrictMode)
+        if (not url.isValid() or url.scheme() != "http" or
+                url.host() != "127.0.0.1" or url.port() != 5000 or
+                url.userInfo() or url.path() not in ("", "/") or
+                url.query() or url.fragment()):
+            return
+        QDesktopServices.openUrl(url)
 
     def launch_akita(self, app_id):
         if app_id not in ("ospreyvr", "supermodem", "decepticon"):
@@ -1706,6 +1754,8 @@ class Workstation(QMainWindow, NetworkPanel):
         wais_installed = isinstance(wais, dict) and bool(wais.get("installed"))
         for control in self.akita_wais_controls:
             control.setEnabled(wais_installed and admin)
+        for control in self.akita_wais_open_controls:
+            control.setEnabled(wais_installed and idle)
         t150 = self.akita_apps.get("t150")
         t150_installed = isinstance(t150, dict) and bool(t150.get("installed"))
         unit_ok = re.fullmatch(r"[0-9]", self.akita_t150_unit.currentText()) is not None

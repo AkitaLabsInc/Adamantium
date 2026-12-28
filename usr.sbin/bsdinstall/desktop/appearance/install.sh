@@ -17,7 +17,9 @@ lock="$share/plasma/wallpapers/org.adamantium.eclipse"
 brand="$share/adamantium"
 updates="$share/plasma/shells/org.kde.plasma.desktop/contents/updates"
 install -d -m 0755 "$theme/contents/splash" \
-    "$share/icons/hicolor/scalable/apps" "$share/color-schemes" \
+    "$share/icons/hicolor/scalable/apps" "$share/icons/hicolor/24x24/apps" \
+    "$share/icons/hicolor/48x48/apps" "$share/icons/hicolor/128x128/apps" \
+    "$share/icons/hicolor/256x256/apps" "$share/color-schemes" \
     "$login" "$brand/xdg" "$xdg/plasma-workspace/env" "$base/etc/sddm.conf.d"
 
 # Plasma selects a resolution using the package's display geometry.
@@ -38,6 +40,13 @@ for name in Veil Tide Eclipse; do
 JSON
 done
 install -m 0644 "$src/adamantium.svg" "$share/icons/hicolor/scalable/apps/"
+for icon in akita-labs akita-decepticon akita-ospreyvr akita-wais; do
+    install -m 0644 "$src/$icon.svg" "$share/icons/hicolor/scalable/apps/"
+done
+for size in 24 48 128; do
+    install -m 0644 "$src/akita-t150-$size.png" "$share/icons/hicolor/${size}x${size}/apps/akita-t150.png"
+done
+install -m 0644 "$src/akita-supermodem.png" "$share/icons/hicolor/256x256/apps/"
 install -d -m 0755 "$icons/scalable/apps" "$icons/scalable/devices" "$icons/scalable/places" \
     "$style/widgets" "$style/dialogs" \
     "$style/opaque/widgets" "$style/opaque/dialogs" "$lock/contents/ui"

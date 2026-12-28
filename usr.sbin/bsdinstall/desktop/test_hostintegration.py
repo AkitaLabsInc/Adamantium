@@ -178,12 +178,15 @@ hw.hibernate.polled_writer: 0
                  "keys": [], "secret_keys": 0, "error": ""}
         devices = {"version": 1, "queues": []}
         connections = {"version": 1, "links": []}
+        akita = {"version": 1, "apps": {}, "wais": {}, "t150": {}}
         gnupg_module = types.ModuleType("gnupgsettings_probe")
         gnupg_module.inventory = lambda read: gnupg
         networks_module = types.ModuleType("networksettings_probe")
         networks_module.inventory = lambda read: connections
         devices_module = types.ModuleType("devices_probe")
         devices_module.inventory = lambda: devices
+        akitalabs_module = types.ModuleType("akitalabs_probe")
+        akitalabs_module.inventory = lambda: akita
         with patch.object(state, "host_values", return_value=dict(host)), \
                 patch.object(state, "wireless", return_value=[]), \
                 patch.object(state, "bluetooth", return_value=[]), \
@@ -191,14 +194,16 @@ hw.hibernate.polled_writer: 0
                 patch.object(state.zfsmgr, "probe", return_value={"available": False}), \
                 patch.dict(sys.modules, {"gnupgsettings": gnupg_module,
                                          "networksettings": networks_module,
-                                         "devices": devices_module}):
+                                         "devices": devices_module,
+                                         "akitalabs": akitalabs_module}):
             result = state.collect(workstation=True)
         self.assertEqual(result["gnupg"], gnupg)
         self.assertEqual(result["connections"], connections)
         self.assertEqual(result["devices"], devices)
+        self.assertEqual(result["akita"], akita)
         self.assertEqual(result["version"], 1)
         source = (ROOT / "hoststate.py").read_text()
-        self.assertIn('("networksettings", "devices", "gnupgsettings")', source)
+        self.assertIn('("networksettings", "devices", "gnupgsettings", "akitalabs")', source)
 
 
 
