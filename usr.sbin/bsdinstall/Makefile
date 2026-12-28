@@ -50,6 +50,7 @@ DESKTOP=	desktop/setup.sh \
 		desktop/zfsmgr.py \
 		desktop/vmsleep.py \
 		desktop/hoststate.py \
+		desktop/desktoptheme.py \
 		desktop/hostsettings.py \
 		desktop/wifi-profiles.sh \
 		desktop/leaudio.py \

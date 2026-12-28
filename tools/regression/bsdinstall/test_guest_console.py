@@ -373,15 +373,16 @@ nc() {
     def test_loader_retries_lost_boot_character(self):
         for install in (False, True):
             with self.subTest(install=install):
-                start = (b"Autoboot in 10 seconds\r\nOK set console=comconsole\r\nOK "
-                         b"set bsdinstall.multicons_disable=YES\r\nOK ")
+                start = b"Autoboot in 10 seconds\r\nOK set bsdinstall.multicons_disable=YES\r\nOK "
                 single = b"set boot_single=YES\r\nOK show boot_single\r\nYES\r\nOK "
                 if install:
                     target = (b"Console type [vt100]:Welcome to Adamantium! Would you like"
                               b"Live SystemWhen finished, type 'exit' to return to the installer.\r\n")
                 else:
                     target = b"Enter full pathname of shell or RETURN for /bin/sh:\r\n"
-                output = start + (b"" if install else single) + b"\x00oot\r\nOK boot\r\n" + target + b"# "
+                switch = b"set console=comconsole" if install else b"set boot_serial=YES"
+                output = (start + (b"" if install else single) + switch + b"\r\nOK "
+                          b"\x00oot\r\nOK boot\r\n" + target + b"# ")
                 process = SimpleNamespace(stdout=io.BytesIO(output), stdin=io.BytesIO())
                 selector = Mock()
                 selector.select.return_value = True
@@ -389,6 +390,10 @@ nc() {
                 with patch("workstation_iso.time.sleep"):
                     console.boot(install)
                 self.assertEqual(process.stdin.getvalue().count(b"boot\r"), 2)
+                self.assertTrue(process.stdin.getvalue().startswith(
+                    b"3set bsdinstall.multicons_disable=YES\r" +
+                    (b"" if install else b"set boot_single=YES\rshow boot_single\r") +
+                    switch + b"\r"))
 
     def test_received_prompt_at_deadline(self):
         process = SimpleNamespace(stdout=io.BytesIO(b"OK "))

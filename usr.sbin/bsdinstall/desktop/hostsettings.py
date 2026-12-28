@@ -18,18 +18,18 @@ from PyQt6.QtCore import (QEasingCurve, QPropertyAnimation, QProcess, QSettings,
                           QStorageInfo, Qt, QTimer, QUrl)
 from PyQt6.QtGui import QDesktopServices, QIcon, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (QApplication, QComboBox, QCompleter, QDialog, QDialogButtonBox,
-                             QFileDialog, QFormLayout, QGroupBox,
+                             QFileDialog, QFormLayout, QFrame, QGridLayout, QGroupBox,
                              QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
                              QListWidgetItem, QMainWindow,
                              QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
-                             QScrollArea, QSpinBox, QStyle, QTabWidget, QVBoxLayout, QWidget)
+                             QScrollArea, QSizePolicy, QSpinBox, QStyle, QTabWidget, QVBoxLayout, QWidget)
 
 
 CTL = "/usr/local/sbin/desktopctl"
 ADMIN = "/usr/local/libexec/freebsd-desktop/desktop-admin"
 PORTS = "/usr/local/libexec/freebsd-desktop/portsapps.py"
 CONTROL = "/usr/local/sbin/adamantiumctl"
-PAGES = ("system", "network", "sound", "power", "control")
+PAGES = ("system", "hardware", "network", "sound", "power", "control")
 WIFI_MODES = {"sae": "WPA3", "transition": "WPA2/WPA3", "psk": "WPA2",
               "enterprise": "WPA2/WPA3 Enterprise", "enterprise6": "6 GHz Enterprise",
               "owe": "Enhanced Open", "open": "Open"}
@@ -105,6 +105,96 @@ def label(text=""):
     result.setWordWrap(True)
     result.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
     return result
+
+
+def vulkan_label(devices):
+    if devices is None:
+        return "Vulkan check failed. Check the graphics driver and vulkaninfo installation."
+    if not devices:
+        return "No Vulkan adapter reported."
+    kinds = {"DISCRETE_GPU": "Discrete GPU", "INTEGRATED_GPU": "Integrated GPU",
+             "VIRTUAL_GPU": "Virtual GPU", "CPU": "Software rendering"}
+    lines = []
+    for device in devices:
+        kind = kinds.get(device["type"].removeprefix("VK_").removeprefix("PHYSICAL_DEVICE_TYPE_"), "Other device")
+        version = device.get("api", "").split(" ")[0]
+        lines.append(" · ".join(filter(None, (kind, device["name"], "Vulkan " + version if version else ""))))
+    return "\n".join(lines)
+
+
+def linux_label(report):
+    if report.get("backend") != "native" or not isinstance(report.get("checks"), dict):
+        raise ValueError("Invalid native Linux report")
+    checks = report["checks"]
+    core = ("epoll_eventfd", "pty_ioctl", "shm_fd_transfer", "memfd_seals", "memfd_pread")
+    passed = sum(checks.get(key) == "ok" for key in core)
+    gpu = "Vulkan GPU detected" if checks.get("vulkan_gpu") == "ok" else "No Vulkan GPU detected"
+    lines = [f"{passed} of {len(core)} core checks passed · {gpu}"]
+    if any(checks.get(key) != "ok" for key in ("user_namespace", "sandbox_namespaces", "seccomp_query")):
+        lines.append("Use a Linux VM for Flatpak.")
+    return "\n".join(lines)
+
+
+def hardware_text(report):
+    pci = report.get("pci")
+
+    def names(kind):
+        return [row for row in pci or [] if row["kind"] == kind]
+
+    def adapter(row):
+        return row.get("device") or " · ".join(filter(None, (row.get("vendor"), row["id"])))
+
+    bridges = names("bridge")
+    firmware = {"BIOS": "Legacy BIOS"}.get(report.get("boot"), report.get("boot") or "Boot mode unknown")
+    guest = report.get("guest")
+    if guest and guest != "none":
+        firmware += "  ·  " + guest.upper() + " virtual machine"
+    if report.get("firmware", "").lower() not in ("", "unknown", "not specified", "default string"):
+        firmware += "  ·  " + report["firmware"]
+    missing = "PCI information unavailable" if pci is None else "No display adapter listed"
+    graphics = []
+    for row in names("graphics"):
+        driver = row["unit"]
+        if driver.startswith("none"):
+            driver = "No PCI driver"
+        elif driver.startswith("ppt"):
+            driver = "PCI passthrough"
+        name = adapter(row) if row.get("device") or row.get("vendor") else "Display adapter " + row["id"]
+        graphics.append(f"{name} · {driver}")
+    usb = report.get("usb")
+    # Some USB descriptions repeat the manufacturer at the start of the product name.
+    peripherals = [" · ".join(filter(None, (re.sub(r"^(\S+) \1 ", r"\1 ", dev["name"]), dev.get("speed"))))
+                   for dev in usb or []]
+    controllers = ", ".join(row["unit"] for row in names("usb") if not row["unit"].startswith("ppt"))
+    ports = "\n".join(peripherals) or ("USB list unavailable" if usb is None else "No USB peripherals listed")
+    if controllers:
+        ports = "USB  ·  " + controllers + "\n" + ports
+    devices = {d["unit"]: d for d in pci or [] if d["unit"].startswith("ppt")}
+    owners = report.get("ppt", {})
+    ownership = []
+    for unit in sorted(set(devices) | set(owners)):
+        row = owners.get(unit, {})
+        state = {"assigned": "In use by " + row.get("owner", ""), "recovery": "Recovery required",
+                 "idle": "Available", "busy": "Unavailable"}.get(row.get("state"), "Ownership unknown")
+        device = devices.get(unit, {})
+        ownership.append(" · ".join(filter(None, (device.get("device"), device.get("address", unit), state))))
+    if not ownership:
+        ownership.append("No devices reserved for passthrough" if report.get("ppt_count") == 0 else
+                         "PCI passthrough status unavailable")
+    vm = ("bhyve · Virtualization module loaded" if report.get("vmm") else "bhyve · Module not loaded")
+    if not report.get("bhyve"):
+        vm = "bhyve unavailable"
+    linux = ("Linux compatibility enabled" if report.get("linux64") else "Linux compatibility inactive")
+    if not report.get("userland"):
+        linux += " · Linux runtime missing"
+    elif not report.get("linux_python"):
+        linux += " · Linux Python missing"
+    count = report.get("jails")
+    jails = ("Jail count unavailable" if count is None else
+             f"{count} running jail{'s' if count != 1 else ''}" if count else "No jails running")
+    return {"platform": firmware, "chipset": adapter(bridges[0]) if bridges else "Host bridge unavailable",
+            "adapters": "\n".join(graphics) or missing, "ports": ports,
+            "virtualization": vm, "ownership": "\n".join(ownership), "linux": linux, "jails": jails}
 
 
 def system_identity():
@@ -210,6 +300,18 @@ class Workstation(QMainWindow):
         self.status_process = QProcess(self)
         self.status_process.finished.connect(self.status_ready)
         self.status_process.errorOccurred.connect(self.status_error)
+        self.hardware_process = QProcess(self)
+        self.hardware_process.finished.connect(self.hardware_ready)
+        self.hardware_process.errorOccurred.connect(self.hardware_error)
+        self.hardware = {}
+        self.graphics_process = QProcess(self)
+        self.graphics_process.finished.connect(self.graphics_ready)
+        self.graphics_process.errorOccurred.connect(self.graphics_error)
+        self.linux_process = QProcess(self)
+        self.linux_current = False
+        self.linux_process.finished.connect(self.linux_ready)
+        self.linux_process.errorOccurred.connect(self.linux_error)
+        self.graphics_identity = None
         self.job = QProcess(self)
         self.job.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         self.job.readyReadStandardOutput.connect(self.job_output)
@@ -267,6 +369,7 @@ class Workstation(QMainWindow):
         self.destinations = {}
         for index, (title, icon, builder) in enumerate((
             ("System", "computer", self.system_page),
+            ("Hardware", "preferences-desktop-peripherals", self.hardware_page),
             ("Network && Bluetooth", "network-wireless", self.network_page),
             ("Sound", "audio-volume-high", self.audio_page),
             ("Power && Storage", "preferences-system-power-management", self.power_page),
@@ -297,6 +400,7 @@ class Workstation(QMainWindow):
                 for button in block.findChildren(QPushButton):
                     if button.text():
                         self.destinations.setdefault(button.text().rstrip("…"), (index, button))
+        self.destinations["Bluetooth Low Energy (BLE)"] = self.destinations["Bluetooth"]
         self.navigation.setFixedWidth(max(212, self.navigation.sizeHintForColumn(0) + 12))
         self.sections.currentIndexChanged.connect(self.tabs.setCurrentIndex)
         self.navigation.currentRowChanged.connect(self.tabs.setCurrentIndex)
@@ -327,6 +431,7 @@ class Workstation(QMainWindow):
         self.timer.setInterval(15000)
         self.timer.timeout.connect(self.refresh)
         self.timer.start()
+        self.tabs.currentChanged.connect(self.refresh_hardware)
         self.update_controls()
         if initial_refresh:
             self.refresh()
@@ -337,6 +442,7 @@ class Workstation(QMainWindow):
         self.navigation.setVisible(wide)
         self.brand.setVisible(wide)
         self.sections.setVisible(not wide)
+        self.layout_hardware()
 
     def focus_search(self):
         self.search.setFocus()
@@ -346,7 +452,9 @@ class Workstation(QMainWindow):
         query = self.search.text().strip().casefold()
         if not query:
             return
-        match = next((name for name in self.destinations if query in name.casefold()), None)
+        match = next((name for name in self.destinations if query == name.casefold()), None)
+        if not match:
+            match = next((name for name in self.destinations if query in name.casefold()), None)
         if match:
             self.show_setting(match)
         else:
@@ -467,6 +575,111 @@ class Workstation(QMainWindow):
         self.actions(vm,
                      self.button("Virtual Machines", lambda: self.launch("vmcenter", "--manager"), "computer"),
                      self.button("Gaming workspace", lambda: self.launch("vmcenter", "--gaming"), "applications-games"))
+
+    def hardware_page(self, body):
+        self.hardware_fields = {}
+        self.hardware_cards = []
+        self.hardware_columns = 0
+
+        def line(layout, key, prominent=False):
+            text = label("Reading…" if prominent else "")
+            text.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            if prominent:
+                font = text.font()
+                font.setBold(True)
+                text.setFont(font)
+            layout.addWidget(text)
+            self.hardware_fields[key] = text
+
+        def panel(title, icon, tint, aliases, *, banner=False):
+            box = QFrame()
+            box.setObjectName("hardwarePanel")
+            box.setStyleSheet("""
+                QFrame#hardwarePanel {
+                    background: palette(alternate-base); border-radius: 16px;
+                    border: 1px solid rgba(132,146,164,46);
+                }
+                QFrame#hardwarePanel QPushButton {
+                    padding: 6px 11px; border-radius: 8px;
+                    background: rgba(118,152,196,28); border: 1px solid rgba(132,146,164,55);
+                }
+                QFrame#hardwarePanel QPushButton:hover { background: rgba(118,152,196,54); }
+                QFrame#hardwarePanel QPushButton:focus { border-color: palette(highlight); }
+                QFrame#hardwarePanel QPushButton:pressed { background: rgba(118,152,196,82); }
+                QFrame#hardwarePanel QPushButton:disabled { color: palette(mid); }
+            """)
+            section = QVBoxLayout(box)
+            section.setContentsMargins(18, 14, 18, 14)
+            section.setSpacing(7)
+            row = QHBoxLayout()
+            badge = QLabel()
+            badge.setFixedSize(36, 36)
+            badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            badge.setStyleSheet(f"background: rgba({tint}, 42); border-radius: 10px;")
+            badge.setPixmap(QIcon.fromTheme(icon, self.windowIcon()).pixmap(QSize(24, 24), self.devicePixelRatioF()))
+            row.addWidget(badge)
+            heading = label(title)
+            font = heading.font()
+            font.setPointSizeF(max(11, font.pointSizeF() + 1))
+            font.setBold(True)
+            heading.setFont(font)
+            row.addWidget(heading, 1)
+            section.addLayout(row)
+            for keyword in (title, *aliases):
+                self.destinations[keyword] = (PAGES.index("hardware"), box)
+            if banner:
+                body.addWidget(box)
+            else:
+                self.hardware_cards.append(box)
+            return section
+
+        def link(layout, title, action, icon):
+            layout.addStretch(1)
+            button = self.button(title, action, icon)
+            layout.addWidget(button, 0, Qt.AlignmentFlag.AlignLeft)
+            self.destinations[title] = (PAGES.index("hardware"), button)
+            return button
+
+        platform_card = panel("Firmware and chipset", "computer", "117,156,240",
+                              ("BIOS", "UEFI", "Host bridge"), banner=True)
+        line(platform_card, "platform", True)
+        line(platform_card, "chipset")
+        self.hardware_grid = QGridLayout()
+        self.hardware_grid.setSpacing(12)
+        body.addLayout(self.hardware_grid)
+        gpu = panel("Graphics", "video-display", "157,130,240", ("GPU", "Graphics drivers", "Vulkan"))
+        line(gpu, "adapters", True)
+        line(gpu, "vulkan")
+        self.test_vulkan = link(gpu, "Check Vulkan", self.check_vulkan, "media-playback-start")
+        self.test_vulkan.setEnabled(False)
+        ports = panel("USB and radios", "drive-removable-media", "65,196,178", ("Peripherals", "USB controllers"))
+        line(ports, "radios", True)
+        line(ports, "ports")
+        link(ports, "Wireless settings", lambda: self.show_setting("Wi-Fi"), "network-wireless")
+        vm = panel("Virtualization", "adamantium-vm", "87,168,235",
+                   ("bhyve", "PCI passthrough", "GPU passthrough"))
+        line(vm, "virtualization", True)
+        line(vm, "ownership")
+        link(vm, "Manage VMs", lambda: self.launch("vmcenter", "--manager"), "computer")
+        linux = panel("Linux and containers", "utilities-terminal", "225,163,85", ("Jails", "LinuxBox", "AppImages"))
+        line(linux, "linux", True)
+        line(linux, "jails")
+        line(linux, "compatibility")
+        self.linux_check = link(linux, "Check Linux runtime", self.check_linux, "utilities-terminal")
+        self.linux_check.setToolTip("Run linuxbox doctor native in a terminal for the full report.")
+        self.linux_check.setEnabled(False)
+        self.layout_hardware()
+
+    def layout_hardware(self):
+        columns = 2 if self.width() - (self.navigation.width() if not self.navigation.isHidden() else 0) >= 680 else 1
+        if columns == self.hardware_columns:
+            return
+        self.hardware_columns = columns
+        for i, card in enumerate(self.hardware_cards):
+            self.hardware_grid.removeWidget(card)
+            self.hardware_grid.addWidget(card, i // columns, i % columns)
+        self.hardware_grid.setColumnStretch(0, 1)
+        self.hardware_grid.setColumnStretch(1, int(columns == 2))
 
     def control_page(self, body):
         vm = self.group(body, "Host and guest placement")
@@ -978,6 +1191,7 @@ class Workstation(QMainWindow):
         self.choices(self.ble, [row["node"] for row in data.get("bluetooth", [])])
         self.wifi_details()
         self.ble_details()
+        self.radio_summary()
         zfs = data.get("zfs")
         if not isinstance(zfs, dict):
             zfs = {}
@@ -1098,6 +1312,8 @@ class Workstation(QMainWindow):
         return self.job.state() == QProcess.ProcessState.NotRunning and os.access(ADMIN, os.X_OK)
 
     def update_controls(self):
+        self.linux_check.setEnabled(self.linux_available()
+                                    and self.linux_process.state() == QProcess.ProcessState.NotRunning)
         for form, device, rows in ((self.wifi_form, self.wifi, self.wifi_rows),
                                    (self.ble_form, self.ble, self.ble_rows)):
             present = bool(device.currentText())
@@ -1169,7 +1385,129 @@ class Workstation(QMainWindow):
             not any((row.get("origin") or "").startswith(name + "@") for row in datasets))
         self.zfs_dataset_destroy.setEnabled(admin and root_verified and destroyable)
 
+    def radio_summary(self):
+        wifi = self.inventory.get("wifi", [])
+        ssid = next((row["ssid"] for row in wifi if row.get("ssid") and
+                     row.get("state") == "COMPLETED"), None)
+        devices = self.hardware.get("wireless", [])
+        wireless = "Wi-Fi connected" if ssid else "Wi-Fi detected" if devices or wifi else "No Wi-Fi detected"
+        bluetooth = self.inventory.get("bluetooth", [])
+        if not self.inventory:
+            text = "Radio status unavailable"
+        else:
+            bt = "Bluetooth detected" if bluetooth else "No Bluetooth detected"
+            text = wireless + " · " + bt
+        self.hardware_fields["radios"].setText(text)
+
+    def refresh_hardware(self):
+        if (self.tabs.currentIndex() == PAGES.index("hardware") and
+                self.hardware_process.state() == QProcess.ProcessState.NotRunning):
+            self.hardware_process.start(CTL, ["hardware-json"])
+
+    @staticmethod
+    def read_report(process, code, status):
+        raw = bytes(process.readAllStandardOutput())
+        process.readAllStandardError()
+        if code or status != QProcess.ExitStatus.NormalExit:
+            raise ValueError("Hardware check failed")
+        report = json.loads(raw)
+        if not isinstance(report, dict) or report.get("version") != 1:
+            raise ValueError("Unsupported hardware inventory")
+        return report
+
+    def hardware_ready(self, code, status):
+        try:
+            data = self.read_report(self.hardware_process, code, status)
+            self.show_hardware(data)
+        except (ValueError, TypeError, KeyError, AttributeError):
+            self.clear_hardware()
+
+    def hardware_error(self, error):
+        if error == QProcess.ProcessError.FailedToStart:
+            self.clear_hardware()
+
+    def clear_hardware(self):
+        self.hardware = {}
+        self.graphics_identity = None
+        self.probed_adapters = None
+        self.linux_current = False
+        for field in self.hardware_fields.values():
+            field.setText("Unavailable")
+        self.test_vulkan.setEnabled(False)
+        self.linux_check.setEnabled(False)
+        self.hardware_fields["platform"].setText("Hardware details unavailable. Try Refresh.")
+
+    def show_hardware(self, data):
+        values = hardware_text(data)
+        adapters = [row for row in data.get("pci") or [] if row["kind"] == "graphics"]
+        changed = not self.hardware or self.graphics_identity != adapters
+        if changed:
+            self.probed_adapters = None
+            self.hardware_fields["vulkan"].setText("Check which adapters Vulkan can use.")
+        self.hardware = data
+        self.graphics_identity = adapters
+        if changed or not self.linux_available():
+            self.linux_current = False
+            self.hardware_fields["compatibility"].clear()
+        for key, value in values.items():
+            self.hardware_fields[key].setText(value)
+        self.radio_summary()
+        self.test_vulkan.setEnabled(self.graphics_process.state() == QProcess.ProcessState.NotRunning)
+        self.update_controls()
+
+    def check_vulkan(self):
+        if not self.hardware or self.graphics_process.state() != QProcess.ProcessState.NotRunning:
+            return
+        self.test_vulkan.setEnabled(False)
+        self.probed_adapters = self.graphics_identity
+        self.hardware_fields["vulkan"].setText("Checking Vulkan…")
+        self.graphics_process.start(CTL, ["vulkan-json"])
+
+    def graphics_ready(self, code, status):
+        try:
+            report = self.read_report(self.graphics_process, code, status)
+            result = vulkan_label(report["devices"])
+        except (ValueError, TypeError, KeyError, AttributeError):
+            result = vulkan_label(None)
+        if self.hardware and self.probed_adapters == self.graphics_identity:
+            self.hardware_fields["vulkan"].setText(result)
+        self.test_vulkan.setEnabled(bool(self.hardware))
+
+    def graphics_error(self, error):
+        if error == QProcess.ProcessError.FailedToStart:
+            self.hardware_fields["vulkan"].setText(vulkan_label(None))
+            self.test_vulkan.setEnabled(bool(self.hardware))
+
+    def linux_available(self):
+        return all(self.hardware.get(key) for key in ("linux64", "userland", "linux_python"))
+
+    def check_linux(self):
+        if not self.linux_check.isEnabled():
+            return
+        self.linux_current = True
+        self.linux_check.setEnabled(False)
+        self.hardware_fields["compatibility"].setText("Checking the Linux runtime…")
+        self.linux_process.start("/usr/local/bin/linuxbox", ["doctor", "native", "--json"])
+
+    def linux_ready(self, code, status):
+        data = bytes(self.linux_process.readAllStandardOutput())
+        self.linux_process.readAllStandardError()
+        try:
+            if code or status != QProcess.ExitStatus.NormalExit:
+                raise ValueError("Linux check failed")
+            result = linux_label(json.loads(data))
+        except (ValueError, TypeError, AttributeError):
+            result = "Check failed. Run linuxbox doctor native for details."
+        if self.linux_current and self.linux_available():
+            self.hardware_fields["compatibility"].setText(result)
+        self.linux_check.setEnabled(self.linux_available())
+
+    def linux_error(self, error):
+        if error == QProcess.ProcessError.FailedToStart:
+            self.linux_ready(1, None)
+
     def refresh(self):
+        self.refresh_hardware()
         if self.status_process.state() == QProcess.ProcessState.NotRunning:
             self.status_process.start(CTL, ["status-json"])
 
@@ -1190,6 +1528,7 @@ class Workstation(QMainWindow):
 
     def clear_inventory(self, message):
         self.inventory = {}
+        self.radio_summary()
         self.memory_bar.setRange(0, 0)
         self.set_fields(dict.fromkeys(self.fields))
         self.choices(self.wifi, [])
@@ -1453,17 +1792,29 @@ class Workstation(QMainWindow):
             self.statusBar().showMessage("Wait for the current operation to complete")
             return
         self.settings.setValue("geometry", self.saveGeometry())
-        self.status_process.kill()
-        self.status_process.waitForFinished(300)
+        for process in (self.status_process, self.hardware_process, self.graphics_process, self.linux_process):
+            if process.state() != QProcess.ProcessState.NotRunning:
+                process.kill()
+                process.waitForFinished(300)
         super().closeEvent(event)
+
+
+def settings_application():
+    sys.path.append("/usr/local/libexec/freebsd-desktop")
+    from desktoptheme import plasma_fallback
+
+    app = QApplication(["freebsd-host-settings", "-name", "freebsd-host-settings"])
+    plasma_fallback(app)
+    app.setDesktopFileName("freebsd-host-settings")
+    app.setApplicationDisplayName("Workstation Settings")
+    return app
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--page", choices=PAGES, default="system")
     args = parser.parse_args()
-    app = QApplication(sys.argv[:1])
-    app.setDesktopFileName("freebsd-host-settings")
+    app = settings_application()
     window = Workstation(args.page)
     window.show()
     return app.exec()

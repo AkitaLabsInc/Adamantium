@@ -3,12 +3,18 @@ Type=Application
 Name=Workstation Settings
 Comment=Adamantium hardware, virtual machines, recovery and power management
 Exec=/usr/local/bin/desktop-settings
-Icon=applications-system
+Icon=preferences-system
+StartupWMClass=freebsd-host-settings
 Categories=Settings;HardwareSettings;
-Keywords=Adamantium;Wi-Fi;Bluetooth;Audio;Power;Hibernate;Virtual Machines;
+Keywords=Adamantium;Wi-Fi;Bluetooth;Audio;Power;Hibernate;Virtual Machines;USB;Vulkan;GPU;Firmware;Passthrough;Linux;Jails;
 Terminal=false
 StartupNotify=true
-Actions=Network;Sound;Power;
+Actions=Hardware;Network;Sound;Power;
+
+[Desktop Action Hardware]
+Name=Hardware and compatibility
+Exec=/usr/local/bin/desktop-settings --page hardware
+Icon=computer
 
 [Desktop Action Network]
 Name=Network and Bluetooth

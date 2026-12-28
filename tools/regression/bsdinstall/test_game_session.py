@@ -39,6 +39,76 @@ class GuestGameTest(unittest.TestCase):
         return subprocess.run(["/bin/sh", EXAMPLES / "cachyos-game.sh", *options],
                               env=self.env, capture_output=True, text=True)
 
+    def test_gpu_check_distinguishes_software_and_virtual_devices(self):
+        self.tool("vulkaninfo", 'test "$1" = --summary || exit 2\nprintf "%s\\n" "$SUMMARY"')
+        self.tool("pacman", "exit 1")
+        cpu = "GPU0:\n    deviceType = PHYSICAL_DEVICE_TYPE_CPU\n    deviceName = llvmpipe"
+        for summary, message, expected in (
+                (cpu, "CPU software rendering", 1),
+                ("GPU0:\n    deviceName = NVIDIA", "No Vulkan GPU", 1),
+                (cpu + "\nGPU1:\n deviceType = VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU", "virtual GPU", 0),
+                (cpu + "\nGPU1:\n deviceType = PHYSICAL_DEVICE_TYPE_DISCRETE_GPU", "discrete GPU", 0),
+                ("GPU0:\n deviceType=PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU", "integrated", 0)):
+            with self.subTest(summary=summary):
+                self.env["SUMMARY"] = summary
+                result = self.launch("check", "--require-gpu")
+                self.assertEqual(result.returncode, expected, result.stderr)
+                self.assertIn(message, result.stdout)
+                self.assertIn("lib32-vulkan-icd-loader unavailable", result.stdout)
+        self.env["SUMMARY"] = cpu
+        self.assertEqual(self.launch("check").returncode, 0)
+        self.tool("vulkaninfo", 'echo "deviceType = PHYSICAL_DEVICE_TYPE_DISCRETE_GPU"; exit 17')
+        self.assertEqual(self.launch("check", "--require-gpu").returncode, 17)
+
+    def test_umu_runner_check_matches_launch_without_starting_a_game(self):
+        self.tool("vulkaninfo", "echo 'deviceType = PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU'")
+        self.tool("pacman", "exit 1")
+        self.tool("umu-run", 'touch "$HOME/started"')
+        runner = self.root / "Selected Proton"
+        runner.mkdir()
+        selected = ("check", "--require-gpu", "--require-proton", "--proton", str(runner))
+        binary = runner / "proton"
+        binary.mkdir()
+        self.assertNotEqual(self.launch(*selected).returncode, 0)
+        self.assertNotEqual(self.launch("--umu", "umu-1", "--proton", str(runner),
+                                        "--", "Game.exe").returncode, 0)
+        binary.rmdir()
+        binary.touch(mode=0o600)
+        self.assertNotEqual(self.launch(*selected).returncode, 0)
+        binary.chmod(0o700)
+        result = self.launch(*selected)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"Proton runner found at {runner}", result.stdout)
+        self.env["PROTONPATH"] = str(runner)
+        self.assertEqual(self.launch("check", "--require-proton").returncode, 0)
+        self.assertNotEqual(self.launch("check", "--proton", "relative").returncode, 0)
+        self.assertFalse((self.root / "started").exists())
+        self.assertFalse((self.root / ".local").exists())
+
+    def test_guest_check_keeps_partial_inventory_and_bounds_probes(self):
+        self.tool("timeout", """\
+            printf '%s\\n' "$*" >>"$HOME/probes"
+            shift 3
+            exec "$@"
+        """)
+        self.tool("pacman", "echo 'steam 1'; exit 1")
+        self.tool("vulkaninfo", "exit 124")
+        result = self.launch("check")
+        self.assertEqual(result.returncode, 124)
+        self.assertIn("Vulkan driver check timed out", result.stderr)
+        self.assertIn("steam 1\n", result.stdout)
+        self.assertNotIn("steam unavailable", result.stdout)
+        self.assertIn("lib32-vulkan-icd-loader unavailable", result.stdout)
+        self.assertEqual((self.root / "probes").read_text().splitlines(), [
+            "-k 2 5 pacman -Q steam proton-cachyos-slr vulkan-icd-loader lib32-vulkan-icd-loader",
+            "-k 2 20 vulkaninfo --summary"])
+        self.tool("pacman", "exit 124")
+        self.tool("vulkaninfo", "echo 'deviceType = PHYSICAL_DEVICE_TYPE_DISCRETE_GPU'")
+        result = self.launch("check", "--require-gpu")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Package lookup timed out", result.stdout)
+        self.assertIn("steam unknown", result.stdout)
+
     def test_gamescope_logging_preserves_game_arguments(self):
         self.tool("game-performance", 'echo performance; exec "$@"')
         self.tool("mangoapp", "exit 1")  # Gamescope starts this itself.

@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: BSD-2-Clause
+import fcntl
 import json
+from pathlib import Path
 import subprocess
+import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import leaudio
 
@@ -251,12 +254,38 @@ class AudioRouteTests(unittest.TestCase):
                    "    Address type: Public Device Address\n"
                    "    BD_ADDR 41:11:22:33:44:55\n"
                    "    Address type: Random Device Address\n")
-        with patch.object(leaudio, "checked_command", return_value=reports), \
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(leaudio, "SCAN_DIR", Path(tmp) / "ble"), \
+             patch.object(leaudio, "checked_command", side_effect=["LE enabled", reports]) as command, \
              patch.object(leaudio, "resolve_bond", side_effect=[None, args.bond_id]) as resolve:
             leaudio.rediscover_peer(args)
+        self.assertEqual(command.call_args_list, [
+            call(leaudio.HCCONTROL, "-n", args.node, "le_enable", "enable", timeout=15),
+            call(leaudio.HCCONTROL, "-N", "-n", args.node, "le_scan", "-A",
+                 "-n", "0", "-t", "5", timeout=15)])
         self.assertEqual(args.address, "41:11:22:33:44:55")
         self.assertTrue(args.random)
         self.assertEqual(resolve.call_count, 2)
+
+    def test_rediscovery_shares_the_desktop_scan_lock(self):
+        args = self.args()
+        args.random = True
+        args.bond_id = "112233445566-1-aabbccddeeff"
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(leaudio, "SCAN_DIR", Path(tmp)), \
+             patch.object(leaudio, "checked_command", side_effect=leaudio.AudioError("no LE events")) as command:
+            with (Path(tmp) / "ubt0hci.lock").open("w") as desktop:
+                fcntl.flock(desktop, fcntl.LOCK_EX)
+                with self.assertRaisesRegex(leaudio.AudioError, "already running on ubt0hci"):
+                    leaudio.rediscover_peer(args)
+                command.assert_not_called()
+            with self.assertRaisesRegex(leaudio.AudioError, "no LE events"):
+                leaudio.rediscover_peer(args)
+            command.assert_called_once_with(leaudio.HCCONTROL, "-n", "ubt0hci",
+                                            "le_enable", "enable", timeout=15)
+            # A failed enable must leave the next desktop scan free to start.
+            with (Path(tmp) / "ubt0hci.lock").open("w") as desktop:
+                fcntl.flock(desktop, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 if __name__ == "__main__":

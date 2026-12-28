@@ -223,6 +223,10 @@ echo NVIDIA_PACKAGE_VERIFIED
 """)
     (stage / "profile-session").write_text(SESSION_PROBE)
     (stage / "account.sh").chmod(0o600)
+    if getattr(args, "check_hardware", False):
+        shutil.copyfile(Path(__file__).with_name("hardware_page.py"), stage / "hardware_page.py")
+        with (stage / "account.sh").open("a") as account:
+            account.write("install -m 0444 /mnt/hardware_page.py /usr/local/libexec/hardware_page.py\n")
     if getattr(args, "appimage_window", None):
         shutil.copyfile(args.appimage_window, stage / "Window.AppImage")
         with (stage / "account.sh").open("a") as account:
@@ -451,6 +455,23 @@ def desktop_command(c, invocation):
     c.command(f"su - {USER} -c {shlex.quote(command)}")
 
 
+def check_hardware(c, reader, screens, resolution):
+    marker = "hardware-" + secrets.token_hex(6)
+    log = f"{HOME_DIR}/{marker}.log"
+    desktop_command(c, f"( /usr/local/bin/python3 -IB /usr/local/libexec/hardware_page.py {marker}; "
+                    f"echo HW_EXIT=$? ) >{log} 2>&1 </dev/null &")
+    c.command(f"for i in $(jot 105); do grep -qsE '^HW_(SHOWN|EXIT=)' {log} && break; sleep 1; done; "
+              f"cat {log}; grep -x HW_SHOWN {log}", 125)
+    try:
+        reader.pointer(5, 100, 0)
+        time.sleep(0.5)
+        snapshot(reader, screens / "hardware.png", resolution=resolution)
+    finally:
+        desktop_command(c, f"touch {marker}")
+    c.command(f"for i in $(jot 15); do grep -qs '^HW_EXIT=' {log} && break; sleep 1; done; "
+              f"cat {log}; grep -x HW_EXIT=0 {log}", 30)
+
+
 def check_appimage(c, reader, screens):
     # An installed disk may already contain a previous test extraction.
     cache = f"{HOME_DIR}/appimage-test-{secrets.token_hex(6)}"
@@ -552,6 +573,8 @@ def check_session(args, c, password, screens):
                   f"cat {HOME_DIR}/desktop-profile.log && "
                   f"grep -x DESKTOP_SESSION_PASSED {HOME_DIR}/desktop-profile.log", 330)
         snapshot(reader, screens / "plasma.png", resolution=args.resolution)
+        if getattr(args, "check_hardware", False):
+            check_hardware(c, reader, screens, args.resolution)
         if args.appimage_window:
             check_appimage(c, reader, screens)
         if args.display_pair:
@@ -720,6 +743,8 @@ def main():
                         help="repeat complete SDDM login and logout on the same boot")
     parser.add_argument("--exercise-search", action="store_true",
                         help="open Meta+Space search and test logout with KRunner loaded")
+    parser.add_argument("--check-hardware", action="store_true",
+                        help="exercise the installed Hardware page under software rendering in Plasma")
     parser.add_argument("--appimage-window", type=Path,
                         help="open the trusted appimage_window.c Type 2 probe twice via Quick Launch")
     parser.add_argument("--private-nvidia", action="store_true",

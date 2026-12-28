@@ -8,6 +8,15 @@ remain open until someone runs them on the target system.
 
 ## R25 test priorities
 
+- [x] Show firmware, USB, graphics, wireless, VM ownership and Linux
+  runtime checks in [Workstation Settings](../../../docs/images/hardware.png).
+  Identify software rendering and check Linux GPU availability separately.
+- [x] Test the R25 installer with BIOS and UEFI on two emulated chipsets.
+  Check Wi-Fi recovery, Bluetooth ATT and LinuxBox VNET jail teardown in
+  disposable guests. Verify the unprivileged view of PCI controller handoffs.
+- [ ] Resolve the i440FX OVMF startup stall with an xHCI tablet attached.
+  Check real chipsets, Wi-Fi, Bluetooth, LE Audio and passthrough under
+  load. Verify Proton rendering and input with a physical GPU and a game.
 - [x] Back up individual ZFS snapshots to a second pool, retry without
   duplicating a snapshot and send later changes incrementally. Recover
   two generations, a volume and locked encrypted data with the source offline.

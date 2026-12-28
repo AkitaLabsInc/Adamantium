@@ -37,7 +37,7 @@ DESKTOP_FILES = ("setup.sh", "desktop-packages", "plasma-select.sh", "plasma-log
                  "desktopctl.sh", "desktop-net.sh", "meshtastic.sh", "desktop-admin.py",
                  "install-discover.sh", "install-package-policy.sh", "adamantium-packages.rules",
                  "discover.py", "portsapps.py", "releasecheck.py", "org.adamantium.software.policy",
-                 "hostsettings.py", "adamantium.desktop", "host-settings.desktop",
+                 "hostsettings.py", "desktoptheme.py", "adamantium.desktop", "host-settings.desktop",
                  "vmagent.py", "vmsleep.py", "monitor.py", "hoststate.py", "wifi-profiles.sh",
                  "leaudio.py", "desktop-sleep.sh", "desktop-pressure.sh", "consolekit-power.sh",
                  "sudo-wheel.conf", "install-plasma-x11.sh", "plasma-x11.sh",

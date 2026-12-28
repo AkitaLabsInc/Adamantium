@@ -290,12 +290,31 @@ def diagnose(name, required, as_json):
             or not result["checks"] or not all(re.fullmatch(r"[a-z0-9_]+", k) and isinstance(v, str)
                                                for k, v in result["checks"].items())):
         raise ValueError("Invalid LinuxBox diagnostic result")
+    devices = result.get("vulkan_devices", [])
+    if (not isinstance(devices, list) or len(devices) > 64 or
+            not all(isinstance(device, dict) and isinstance(device.get("name"), str) and
+                    len(device["name"]) <= 256 and isinstance(device.get("api"), str) and
+                    re.fullmatch(r"[0-9]{1,3}\.[0-9]{1,4}\.[0-9]{1,4}", device["api"]) and
+                    device.get("type") in ("integrated", "discrete", "virtual", "cpu", "other") and
+                    type(device.get("graphics_queue")) is bool for device in devices)):
+        raise ValueError("Invalid LinuxBox Vulkan device report")
+    backend = profile["backend"]
+    if "vulkan_devices" in result:
+        result["backend"] = backend
     if as_json:
         print(json.dumps(result, sort_keys=True))
     else:
-        print(f'{name}  Linux {ascii(result["kernel"])}  UID {result["uid"]}')
+        title = {"native": "Linux ABI", "jail": "Linux jail", "vm": "Linux VM"}[backend]
+        print(f'{name}  {title}  Kernel {ascii(result["kernel"])}  UID {result["uid"]}')
         for check, status in result["checks"].items():
             print(f"{check:20} {ascii(status) if status != 'ok' else status}")
+        for device in devices:
+            kind = "CPU software renderer" if device["type"] == "cpu" else device["type"]
+            queue = "graphics queue" if device["graphics_queue"] else "no graphics queue"
+            print(f'Vulkan {device["api"]}  {ascii(device["name"])}  {kind}, {queue}')
+        if devices:
+            print("The driver reports these devices. Physical acceleration and game compatibility "
+                  "require a rendering test.")
     failed = [check for check in required if result["checks"].get(check) != "ok"]
     if failed:
         raise ValueError("Missing Linux features " + ", ".join(failed))
@@ -597,7 +616,8 @@ def main():
     doctor.add_argument("profile")
     doctor.add_argument("--json", action="store_true")
     doctor.add_argument("--require", action="append", default=[], metavar="CHECK",
-                        help="return failure if this check is missing or unavailable")
+                        help="fail if missing or unavailable. vulkan_device accepts CPU renderers. "
+                             "vulkan_gpu requires a GPU advertising a graphics queue, including virtual GPUs")
     add = commands.add_parser("add", help="register a prepared jail or SSH guest")
     add.add_argument("name")
     add.add_argument("backend", choices=["jail", "vm"])

@@ -6,7 +6,8 @@ latest plasma6-plasma plasma6-ksshaskpass plasma6-polkit-kde-agent-1 plasma6-xdg
 lts plasma6lts-plasma plasma6lts-ksshaskpass plasma6lts-polkit-kde-agent-1 plasma6lts-xdg-desktop-portal-kde plasma6lts-kwin-x11 krusader
 oss pipewire-spa-oss-ng
 linux linux_base-rl9
-linux-x11 linux-rl9-xorg-libs
+# LinuxBox runs its diagnostics with the Linux interpreter.
+linux-x11 linux-rl9-xorg-libs linux-rl9-python39
 python qt6-pyqt pyside6
 python-extra pyserial meshcore_cli pipx
 extra e2fsprogs-core waypipe wl-clipboard xclip wireshark reticulum socat

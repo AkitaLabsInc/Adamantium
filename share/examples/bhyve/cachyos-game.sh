@@ -7,10 +7,13 @@ usage()
 {
 	cat <<'EOF'
 Usage
-  adamantium-game check
+  adamantium-game check [--require-gpu] [--require-proton] [--proton DIRECTORY]
   adamantium-game [--performance] [--fps FPS] [--render-height HEIGHT]
                   [--output-height HEIGHT] [--benchmark SECONDS]
                   [--umu GAMEID [--proton DIRECTORY]] -- COMMAND [ARG ...]
+
+  --require-gpu checks for a Vulkan GPU, including a virtual GPU.
+  --require-proton checks for umu-run and the selected Proton executable.
 EOF
 }
 
@@ -32,7 +35,44 @@ positive()
 	esac
 }
 
-if [ "${1:-}" = check ] && [ "$#" -eq 1 ]; then
+probe()
+{
+	if command -v timeout >/dev/null 2>&1; then
+		timeout -k 2 "$@"
+	else
+		shift
+		"$@"
+	fi
+}
+
+runner=${PROTONPATH:-/usr/share/steam/compatibilitytools.d/proton-cachyos-slr}
+runner_available()
+{
+	case "$runner" in
+	/*) [ -f "$runner/proton" ] && [ -x "$runner/proton" ] ;;
+	*) return 1 ;;
+	esac
+}
+
+if [ "${1:-}" = check ]; then
+	shift
+	require_gpu=no
+	require_proton=no
+	while [ "$#" -gt 0 ]; do
+		case "$1" in
+		--require-gpu) require_gpu=yes ;;
+		--require-proton) require_proton=yes ;;
+		--proton)
+			case "${2:-}" in
+			/*) runner=$2 ;;
+			*) fail 'Use an absolute Proton runner directory' ;;
+			esac
+			shift
+			;;
+		*) fail "Unknown check option $1" ;;
+		esac
+		shift
+	done
 	if [ -r /dev/ntsync ] && [ -w /dev/ntsync ]; then
 		echo 'NTSync device accessible'
 	else
@@ -42,12 +82,68 @@ if [ "${1:-}" = check ] && [ "$#" -eq 1 ]; then
 		command -v "$tool" || printf '%s unavailable\n' "$tool"
 	done
 	if command -v pacman >/dev/null 2>&1; then
-		for package in steam proton-cachyos-slr vulkan-icd-loader lib32-vulkan-icd-loader; do
-			pacman -Q "$package" 2>/dev/null || :
-		done
+		# Query the installed database once. A partial installation can
+		# return a failure status alongside valid package versions.
+		set -- steam proton-cachyos-slr vulkan-icd-loader lib32-vulkan-icd-loader
+		missing=unavailable
+		versions=$(probe 5 pacman -Q "$@" 2>/dev/null) || {
+			case "$?" in
+			124|137) echo 'Package lookup timed out'; missing=unknown ;;
+			esac
+		}
+		printf '%s\n' "$versions" | awk -v packages="$*" -v missing="$missing" '
+			NF >= 2 { seen[$1] = 1; print }
+			END {
+				n = split(packages, names)
+				for (i = 1; i <= n; i++)
+					if (!seen[names[i]]) print names[i], missing
+			}'
+	fi
+	failed=0
+	if runner_available; then
+		printf 'Proton runner found at %s\n' "$runner"
+	else
+		printf 'Proton runner unavailable at %s\n' "$runner"
+		[ "$require_proton" = no ] || failed=1
+	fi
+	if [ "$require_proton" = yes ] && ! command -v umu-run >/dev/null 2>&1; then
+		failed=1
 	fi
 	need vulkaninfo
-	exec vulkaninfo --summary
+	# Preserve the loader status. A successful summary can still list
+	# only a CPU renderer, or list it ahead of the real GPU.
+	summary=$(LC_ALL=C probe 20 vulkaninfo --summary) || {
+		rc=$?
+		case "$rc" in
+		124|137) echo 'Vulkan driver check timed out' >&2 ;;
+		esac
+		exit "$rc"
+	}
+	printf '%s\n' "$summary"
+	kind=$(printf '%s\n' "$summary" | awk '
+		/^[[:space:]]*deviceType[[:space:]]*=/ {
+			sub(/^[^=]*=[[:space:]]*/, "")
+			if ($1 ~ /^(VK_)?PHYSICAL_DEVICE_TYPE_(DISCRETE|INTEGRATED)_GPU$/) gpu++
+			else if ($1 ~ /^(VK_)?PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU$/) virtual++
+			else if ($1 ~ /^(VK_)?PHYSICAL_DEVICE_TYPE_CPU$/) cpu++
+			else other++
+		}
+		END {
+			if (gpu) print "gpu"
+			else if (virtual) print "virtual"
+			else if (cpu && !other) print "cpu"
+			else print "unknown"
+		}')
+	case "$kind" in
+	gpu) echo 'Vulkan reports an integrated or discrete GPU' ;;
+	virtual) echo 'Vulkan reports a virtual GPU. Verify rendering on its host.' ;;
+	cpu) echo 'Vulkan reports only CPU software rendering' ;;
+	*) echo 'No Vulkan GPU could be identified' ;;
+	esac
+	if [ "$require_gpu" = yes ] && [ "$kind" != gpu ] && [ "$kind" != virtual ]; then
+		failed=1
+	fi
+	exit "$failed"
 fi
 
 performance=no
@@ -88,12 +184,9 @@ done
 
 if [ -n "$game" ]; then
 	need umu-run
-	: "${PROTONPATH:=/usr/share/steam/compatibilitytools.d/proton-cachyos-slr}"
-	PROTONPATH=${proton:-$PROTONPATH}
-	case "$PROTONPATH" in
-	/*) [ -x "$PROTONPATH/proton" ] || fail "Proton runner unavailable at $PROTONPATH" ;;
-	*) fail 'Set PROTONPATH to an installed Proton runner directory' ;;
-	esac
+	runner=${proton:-$runner}
+	runner_available || fail "Proton runner unavailable at $runner"
+	PROTONPATH=$runner
 	if [ -z "${WINEPREFIX:-}" ]; then
 		prefix_id=$game
 		if [ "$game" = umu-0 ]; then

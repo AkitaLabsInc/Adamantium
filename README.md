@@ -22,7 +22,8 @@ Source is at [AkitaLabsInc/Adamantium](https://github.com/AkitaLabsInc/Adamantiu
 [![Adamantium Workstation with the application launcher open above the floating dock](docs/images/workstation.png)](docs/images/workstation.png)
 
 [Sign-in screen](docs/images/login.png) ·
-[Control Center](docs/images/control-center.png)
+[Control Center](docs/images/control-center.png) ·
+[Hardware and Linux checks](docs/images/hardware.png) (R25 with updated source)
 
 ### A window for each guest
 

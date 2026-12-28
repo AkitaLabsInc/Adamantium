@@ -748,6 +748,146 @@ class ViewerTests(unittest.TestCase):
             stream_args("--help", "Desktop", "1920x1080", 60, 50,
                         "auto", "auto", False, True, "fullscreen")
 
+    def test_shutdown_and_device_recovery(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+        from vmcenter import (QApplication, QProcess, VMCenter, Guest)
+
+        self.app = QApplication.instance() or QApplication([])
+        running = Guest("profile/dev", "debian", "dev",
+                        {"console": "managed", "agent": "managed"},
+                        ("0:1:0:0 nvidia",), (), True, "running", True)
+        sibling = replace(running, key="profile/work", vm="fedora", profile="work")
+        current = [running, sibling]
+        with patch.object(VMCenter, "refresh_metrics"):
+            window = VMCenter("dev", discovery=lambda: list(current))
+        self.addCleanup(window.close)
+        for action in ("shutdown", "vm-stop"):
+            with self.subTest(action=action):
+                current[0] = running
+                window.refresh()
+                self.assertTrue(window.shutdown_button.isEnabled())
+                window.admin_action = action
+                window.admin_guest = running
+                window.admin_finished(0, QProcess.ExitStatus.NormalExit)
+                self.assertEqual(window.guest_status.text(), "Stopping")
+                self.assertFalse(window.shutdown_button.isEnabled())
+                self.assertFalse(window.reboot_button.isEnabled())
+                self.assertTrue(window.force_stop_button.isEnabled())
+                window.guest_list.setCurrentRow(1)
+                self.assertTrue(window.shutdown_button.isEnabled())
+                self.assertEqual(window.guest_status.text(), "Running")
+                window.guest_list.setCurrentRow(0)
+                current[0] = replace(running, present=False, phase="recovering")
+                window.refresh()
+                self.assertEqual(window.guest_status.text(), "Recovering")
+                self.assertEqual(window.stage.text(), "RECOVERING")
+                self.assertTrue(window.recover_button.isEnabled())
+                self.assertFalse(window.start_button.isEnabled())
+                self.assertFalse(window.force_stop_button.isEnabled())
+                self.assertFalse(window.stopping)
+                current[0] = replace(running, present=False, managed=False, phase="")
+                window.refresh()
+                self.assertEqual(window.guest_status.text(), "Stopped")
+                self.assertTrue(window.start_button.isEnabled())
+
+    def test_force_stop_rechecks_guest_after_confirmation(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+        from vmcenter import QApplication, Guest, QMessageBox, VMCenter
+
+        self.app = QApplication.instance() or QApplication([])
+        running = Guest("profile/dev", "debian", "dev", {}, (), (), True, "running", True)
+        current = [running]
+        with patch.object(VMCenter, "refresh_metrics"):
+            window = VMCenter("dev", discovery=lambda: list(current))
+        self.addCleanup(window.close)
+
+        def confirm(*args, **kwargs):
+            # The runner released the VM while the modal question was open.
+            current[0] = replace(running, present=False, phase="recovering")
+            return QMessageBox.StandardButton.Yes
+
+        with patch.object(QMessageBox, "question", side_effect=confirm), \
+                patch.object(window, "start_operation") as start:
+            window.force_stop_button.click()
+            start.assert_not_called()
+            self.assertEqual(window.guest_status.text(), "Recovering")
+            self.assertFalse(window.force_stop_button.isEnabled())
+
+    def test_profile_selection_beats_colliding_vm_name(self):
+        from unittest.mock import patch
+        from vmcenter import QApplication, Guest, VMCenter
+
+        self.app = QApplication.instance() or QApplication([])
+        target = Guest("profile/dev", "debian", "dev", {}, (), (), False)
+        unrelated = Guest("vm/dev", "dev", None, {}, (), (), True)
+        for expected in (None, target, unrelated):
+            with self.subTest(expected=expected), patch.object(VMCenter, "refresh_metrics"):
+                window = VMCenter("dev", discovery=lambda: [target, unrelated],
+                                  expected_guest=expected)
+                self.addCleanup(window.close)
+                self.assertEqual(window.current_guest(), expected or target)
+
+    def test_pending_requests_do_not_follow_a_replaced_profile(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+        from vmcenter import QApplication, Guest, QProcess, VMCenter
+
+        self.app = QApplication.instance() or QApplication([])
+        first = Guest("profile/dev", "debian", "dev", {"agent": "managed"}, (), (), True,
+                      "running", True)
+        replacement = replace(first, vm="fedora")
+        current = [first]
+        with patch.object(VMCenter, "refresh_metrics"):
+            window = VMCenter("dev", discovery=lambda: list(current))
+        self.addCleanup(window.close)
+        for changed_during_auth in (True, False):
+            current[0] = first
+            window.refresh()
+            window.admin_action = "shutdown"
+            window.admin_guest = first
+            if changed_during_auth:
+                current[0] = replacement
+                window.refresh()
+            window.admin_finished(0, QProcess.ExitStatus.NormalExit)
+            current[0] = replacement
+            window.refresh()
+            self.assertFalse(window.stopping)
+            self.assertEqual(window.guest_title.text(), "fedora")
+            self.assertEqual(window.guest_status.text(), "Running")
+            self.assertTrue(window.shutdown_button.isEnabled())
+        current[0] = replace(first, phase="recovering")
+        window.refresh()
+        self.assertFalse(window.shutdown_button.isEnabled())
+        self.assertFalse(window.reboot_button.isEnabled())
+        self.assertFalse(window.stop_button.isEnabled())
+        self.assertFalse(window.force_stop_button.isEnabled())
+        self.assertFalse(window.recover_button.isEnabled())
+
+    def test_failed_quick_launch_does_not_open_a_future_guest(self):
+        from dataclasses import replace
+        from unittest.mock import Mock, patch
+        from vmcenter import QApplication, Guest, VMCenter
+
+        self.app = QApplication.instance() or QApplication([])
+        guest = Guest("profile/dev", "debian", "dev", {"console": "managed"}, (), (), False)
+        current = [guest]
+        with patch.object(VMCenter, "refresh_metrics"):
+            window = VMCenter("dev", discovery=lambda: list(current))
+        self.addCleanup(window.close)
+        window.store = Mock()
+        window.open_after_start = guest
+        window.launches[guest.key] = time.monotonic() - 1
+        window.refresh()
+        self.assertFalse(window.launches)
+        self.assertIsNone(window.open_after_start)
+        self.assertIn("Open Log", window.activity.text())
+        with patch("vmcenter.QProcess.startDetached") as detached:
+            current[0] = replace(guest, present=True, managed=True, phase="running")
+            window.refresh()
+            detached.assert_not_called()
+
     def test_stop_and_force_stop(self):
         from dataclasses import replace
         from unittest.mock import patch
@@ -888,6 +1028,8 @@ class ViewerTests(unittest.TestCase):
                 directory.mkdir()
             (profiles / "gaming.profile").write_text("vm=cachyos\nagent=managed\n")
             (profiles / "dev.profile").write_text("vm=fedora\nconsole=managed\n")
+            (profiles / "empty.profile").touch()
+            (profiles / "broken.profile").write_bytes(b"vm=bad\xff")
             (vmm / "cachyos").touch()
             guests = discover_guests(profiles, views, vmm)
             self.assertEqual({g.vm for g in guests}, {"cachyos", "fedora"})
@@ -925,6 +1067,18 @@ class ViewerTests(unittest.TestCase):
                 window.jails_finished(0, None)
                 self.assertEqual(window.jail_selection(), ("deb", "7", True))
                 self.assertEqual(window.toggle_jail.text(), "Stop")
+                from vmcenter import QMessageBox
+
+                def reassign(*args, **kwargs):
+                    stats.readAllStandardOutput.return_value = b'jid=8 name="deb"\n'
+                    window.jails_finished(0, None)
+                    return QMessageBox.StandardButton.Yes
+
+                start.reset_mock()
+                with patch.object(QMessageBox, "question", side_effect=reassign):
+                    window.toggle_jail.click()
+                    start.assert_not_called()
+                    self.assertEqual(window.jail_selection(), ("deb", "8", True))
                 window.jails_finished(1, None)
                 self.assertFalse(window.toggle_jail.isEnabled())
             window.close()

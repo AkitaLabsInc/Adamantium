@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import argparse
 import errno
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -254,6 +255,19 @@ class LinuxAppTests(unittest.TestCase):
             apps.prepare_image(box.DATA, digest)
         self.assertFalse(target.exists())
 
+    @unittest.skipUnless(os.uname().sysname == "Linux", "requires the Linux eventfd and tty interfaces")
+    def test_linux_diagnostics_before_python_311(self):
+        with (patch.object(os, "eventfd", None, create=True),
+              patch.object(diagnostics.termios, "tcsetwinsize", None, create=True)):
+            self.assertTrue(diagnostics.epoll())
+            self.assertTrue(diagnostics.terminal())
+            with patch.object(diagnostics.c, "CDLL") as library, \
+                    patch.object(diagnostics.c, "get_errno", return_value=errno.ENOSYS):
+                library.return_value.eventfd.return_value = -1
+                with self.assertRaises(OSError) as error:
+                    diagnostics.epoll()
+                self.assertEqual(error.exception.errno, errno.ENOSYS)
+
     def test_namespace_diagnostic_without_python_unshare(self):
         with patch.object(os, "unshare", None, create=True), \
                 patch.object(diagnostics.c, "CDLL") as library:
@@ -263,6 +277,80 @@ class LinuxAppTests(unittest.TestCase):
             with patch.object(diagnostics.c, "get_errno", return_value=errno.EPERM):
                 with self.assertRaises(PermissionError):
                     diagnostics.user_namespace()
+
+    def test_vulkan_checks_distinguish_gpu_graphics_from_cpu_or_compute(self):
+        cpu = {"name": "llvmpipe", "type": "cpu", "api": "1.3.0", "graphics_queue": True}
+        card = {"name": "Guest GPU", "type": "discrete", "api": "1.4.0", "graphics_queue": True}
+        for devices, gpu in (([], False), ([cpu], False), ([dict(card, type="other")], False),
+                             ([dict(card, graphics_queue=False)], False), ([cpu, card], True),
+                             ([dict(card, type="virtual")], True), ([dict(card, type="integrated")], True)):
+            checks = {}
+            with self.subTest(devices=devices), patch.object(diagnostics, "vulkan_devices", return_value=devices):
+                self.assertEqual(diagnostics.vulkan_checks(checks), devices)
+                self.assertEqual(checks["vulkan_device"], "ok" if devices else "unavailable")
+                self.assertEqual(checks["vulkan_gpu"], "ok" if gpu else "unavailable")
+        with patch.object(diagnostics, "vulkan_devices", side_effect=OSError("loader missing")):
+            self.assertEqual(diagnostics.vulkan_checks(checks), [])
+        self.assertIn("loader missing", checks["vulkan_device"])
+        self.assertEqual(checks["vulkan_gpu"], "unavailable")
+
+    def test_vulkan_uses_full_driver_handles_and_cleans_up_on_error(self):
+        addresses = (0x123456789, 0x123456790) if diagnostics.c.sizeof(diagnostics.c.c_void_p) == 8 else (1, 2)
+
+        def enumerate_devices(instance, count, output):
+            count._obj.value = len(addresses)
+            if output is not None:
+                output[:] = addresses
+            return 0
+
+        def properties(device, output):
+            cpu = addresses.index(device.value) == 0
+            output._obj.kind = 4 if cpu else 3
+            output._obj.name = b"CPU" if cpu else b"Virtual GPU"
+            output._obj.api = (1 << 22) | (3 << 12) | 12
+
+        def queues(device, count, output):
+            count._obj.value = 2
+            if output is not None:
+                output[0].flags = 2
+                output[0].count = 1
+                output[1].flags = 1
+                output[1].count = int(device.value == addresses[1])
+
+        with patch.object(diagnostics.c, "CDLL") as library:
+            vk = library.return_value
+            vk.vkCreateInstance.return_value = 0
+            vk.vkEnumeratePhysicalDevices.side_effect = enumerate_devices
+            vk.vkGetPhysicalDeviceProperties.side_effect = properties
+            vk.vkGetPhysicalDeviceQueueFamilyProperties.side_effect = queues
+            self.assertEqual(diagnostics.vulkan_devices(), [
+                {"name": "CPU", "type": "cpu", "api": "1.3.12", "graphics_queue": False},
+                {"name": "Virtual GPU", "type": "virtual", "api": "1.3.12", "graphics_queue": True}])
+            vk.vkDestroyInstance.assert_called_once()
+            vk.vkDestroyInstance.reset_mock()
+            vk.vkEnumeratePhysicalDevices.side_effect = lambda *args: -3
+            with self.assertRaisesRegex(ValueError, "vkEnumeratePhysicalDevices returned -3"):
+                diagnostics.vulkan_devices()
+            vk.vkDestroyInstance.assert_called_once()
+
+    def test_doctor_reports_linux_backend_and_driver_data(self):
+        cpu = {"name": "llvmpipe\n", "type": "cpu", "api": "1.3.12", "graphics_queue": True}
+        report = {"uid": 1200, "kernel": "7.3", "backend": "native", "vulkan_devices": [cpu],
+                  "checks": {"vulkan_device": "ok", "vulkan_gpu": "unavailable"}}
+        with (patch.object(box, "ensure_vm"), patch.object(subprocess, "run") as run,
+              patch("sys.stdout", new_callable=io.StringIO) as out):
+            run.return_value.stdout = json.dumps(report)
+            box.diagnose("Studio", ["vulkan_device"], True)
+            self.assertEqual(json.loads(out.getvalue())["backend"], "vm")
+            with self.assertRaisesRegex(ValueError, "Missing Linux features vulkan_gpu"):
+                box.diagnose("Studio", ["vulkan_gpu"], False)
+            self.assertIn("Linux VM", out.getvalue())
+            self.assertIn("CPU software renderer", out.getvalue())
+            self.assertNotIn("llvmpipe\n", out.getvalue())
+            for invalid in ("bad", None, [{}], [dict(cpu, graphics_queue=1)], [dict(cpu, api="1.2")]):
+                run.return_value.stdout = json.dumps(dict(report, vulkan_devices=invalid))
+                with self.assertRaisesRegex(ValueError, "Invalid LinuxBox Vulkan"):
+                    box.diagnose("Studio", [], False)
 
     def test_sandbox_probe_requires_distinct_namespaces_and_pid_one(self):
         # Simulate an ABI accepting flags but leaving one namespace unchanged.

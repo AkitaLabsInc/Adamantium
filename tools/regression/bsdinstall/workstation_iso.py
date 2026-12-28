@@ -209,19 +209,20 @@ class Console:
             raise GuestCommandError(f"FreeBSD command failed: {line}")
         self.expect(rb"# ")
 
+    def configure_loader(self, line):
+        for attempt in range(3):
+            self.send(line, loader=True)
+            echo = self.loader_prompt(line)
+            if not line.startswith("set ") or line.encode() in echo:
+                return
+        raise RuntimeError(f"Loader repeatedly lost input for {line!r}")
+
     def boot(self, install, loader_settings=()):
         self.expect(AUTOBOOT_PROMPT, 120)
         self.process.stdin.write(b"3")
         self.expect(rb"OK ")
-        for line in ("set console=comconsole", "set bsdinstall.multicons_disable=YES",
-                     *loader_settings):
-            for attempt in range(3):
-                self.send(line, loader=True)
-                echo = self.loader_prompt(line)
-                if not line.startswith("set ") or line.encode() in echo:
-                    break
-            else:
-                raise RuntimeError(f"Loader repeatedly lost input for {line!r}")
+        for line in ("set bsdinstall.multicons_disable=YES", *loader_settings):
+            self.configure_loader(line)
         if not install:
             # A lost '-' in boot -s can silently boot to a login prompt.
             # Set the loader variable separately and confirm the round trip.
@@ -233,6 +234,11 @@ class Console:
                     break
             else:
                 raise RuntimeError("Could not confirm single-user mode in the loader")
+        # OVMF can drop input under load after "set console=comconsole".
+        # Single-user tests only need RB_SERIAL in the kernel. The live
+        # installer also needs the primary console switched for userland,
+        # so defer that change until all setup commands have been verified.
+        self.configure_loader("set console=comconsole" if install else "set boot_serial=YES")
         # A truncated boot command can return to the prompt with no error
         # message. Retry only after seeing the loader prompt on its own line.
         target = rb"Console type \[vt100\]:" if install else SINGLE_USER_PROMPT

@@ -659,6 +659,21 @@ class ReleasePackages(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unresolved dependency"):
             fetch.core_selection(catalogue, groups)
 
+    def test_linuxbox_runtime_is_explicit_without_nvidia(self):
+        # Keep the Linux interpreter when a newer X11 package drops its
+        # transitive dependency. Core needs only the native Python.
+        groups = fetch.package_groups()
+        runtime = {"linux-rl9-xorg-libs", "linux-rl9-python39"}
+        self.assertTrue(runtime.issubset(groups["linux-x11"]))
+        groups = {name: groups[name] for name in ("bootstrap", "guest", "linux-x11", "linux")}
+        groups.update(desktop=["python3"], latest=["plasma6-plasma"], lts=["plasma6lts-plasma"])
+        catalogue = {name: {"version": "1"} for names in groups.values() for name in names}
+        catalogue["python312"] = {"version": "1"}
+        catalogue["python3"]["deps"] = {"python312": {"version": "1"}}
+        for selected in fetch.desktop_profiles(catalogue, groups).values():
+            self.assertTrue(runtime.issubset(selected))
+        self.assertTrue(runtime.isdisjoint(fetch.core_selection(catalogue, groups)))
+
     def test_package_paths_and_digest(self):
         self.assertEqual(fetch.package_path({"path": "All/Hashed/test-1~2$abcd.pkg"}),
                          "All/Hashed/test-1~2$abcd.pkg")

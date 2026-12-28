@@ -265,6 +265,121 @@ def storage():
     return zfsmgr.probe(timeout=3)
 
 
+def pci_devices(text):
+    """Keep display, network, USB, bridge and assigned PCI functions."""
+    if text is None:
+        return None
+    rows = []
+    current = None
+    for line in text.splitlines():
+        if line.startswith((" ", "\t")):
+            match = re.fullmatch(r"\s*(vendor|device)\s*=\s*'(.+)'", line)
+            if current is not None and match:
+                current[match[1]] = match[2]
+            continue
+        current = None
+        header = re.match(r"(\w+\d+)@(pci\d+:\d+:\d+:\d+):\s+", line)
+        props = dict(re.findall(r"\b(class|vendor|device)=0x([0-9a-fA-F]+)", line))
+        if not header or len(props) != 3:
+            continue
+        unit, address = header.groups()
+        code = props["class"].lower()
+        kind = {"0600": "bridge", "0c03": "usb"}.get(code[:4])
+        kind = kind or {"03": "graphics", "02": "network"}.get(code[:2])
+        if not kind and not re.fullmatch(r"ppt\d+", unit):
+            continue
+        current = {"unit": unit, "address": address, "kind": kind or "other",
+                   "id": props["vendor"] + ":" + props["device"]}
+        rows.append(current)
+    return rows
+
+
+def passthrough(values):
+    """Only a confirmed empty owner and a positive availability allow idle."""
+    units = {}
+    for key, value in values.items():
+        match = re.fullmatch(r"dev\.ppt\.(\d+)\.(vm|available|reset_error|needs_bus_reset)", key)
+        if match:
+            units.setdefault("ppt" + match[1], {})[match[2]] = value
+    result = {}
+    for unit, info in units.items():
+        owner = info.get("vm")
+        if owner:
+            state = "assigned"
+        elif info.get("needs_bus_reset") == "1" or info.get("reset_error", "0") != "0":
+            state = "recovery"
+        elif owner is None or info.get("available") not in ("0", "1"):
+            state = "unknown"
+        else:
+            state = "idle" if info["available"] == "1" else "busy"
+        result[unit] = {"state": state, "owner": owner or ""}
+    return result
+
+
+def usb_devices(text, tree=None):
+    # usbconfig can return success with no usable device handles. devinfo
+    # exposes attached drivers without granting access to the USB endpoints.
+    if tree is None and (text is None or "lack of permissions" in text):
+        return None
+    devices = {}
+    for line in (text or "").splitlines():
+        match = re.match(r"^(ugen\d+\.\d+): <(.+)> at usbus\d+\b", line)
+        if not match or "root hub" in match[2].lower():
+            continue
+        speed = re.search(r"\bspd=\w+ \(([^()]+)\)", line)
+        devices[match[1]] = {"port": match[1], "name": match[2], "speed": speed[1] if speed else ""}
+    for line in (tree or "").splitlines():
+        # Never forward the raw PnP data, which can include a serial number.
+        desc = re.match(r"^\s*\w+\d+ <([^>]+)> ", line)
+        port = re.search(r"\bugen=(ugen\d+\.\d+)\b", line)
+        if not desc or not port or "root hub" in desc[1].lower():
+            continue
+        name = desc[1].partition(", class ")[0]
+        devices.setdefault(port[1], {"port": port[1], "name": name, "speed": ""})
+    return list(devices.values())
+
+
+def vulkan_devices(text):
+    # Parse a single device at a time. A CPU ICD alongside a discrete GPU
+    # should never supply the name, type or API version of its neighbour.
+    if text is None:
+        return None
+    devices = []
+    for section in re.split(r"(?m)^\s*GPU\d+:\s*$", text)[1:]:
+        device = fields(section, "=")
+        if device.get("deviceName") and device.get("deviceType"):
+            devices.append({"name": device["deviceName"], "type": device["deviceType"],
+                            "api": device.get("apiVersion", ""), "driver": device.get("driverName", "")})
+    return devices
+
+
+def hardware():
+    # This inventory is only requested while the hardware page is open.
+    # No bus scans, module loads or controller configuration changes.
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        pci = pool.submit(output, "/usr/sbin/pciconf", "-lv")
+        usb = pool.submit(output, "/usr/sbin/usbconfig", "list")
+        tree = pool.submit(output, "/usr/sbin/devinfo", "-v")
+        jails = pool.submit(output, "/usr/sbin/jls", "-n", "jid")
+        firmware = pool.submit(output, "/bin/kenv", "-q", "smbios.bios.version")
+        values = fields(output("/sbin/sysctl", "-i", "machdep.bootmethod", "kern.vm_guest",
+                               "kern.features.linux64", "net.wlan.devices", "dev.ppt",
+                               "hw.vmm.ppt.devices"), ":")
+        jail_rows = jails.result()
+        return {"version": 1, "boot": values.get("machdep.bootmethod"),
+                "firmware": (firmware.result() or "").strip(), "guest": values.get("kern.vm_guest"),
+                "pci": pci_devices(pci.result()), "usb": usb_devices(usb.result(), tree.result()),
+                "ppt": passthrough(values), "ppt_count": integer(values, "hw.vmm.ppt.devices"),
+                "wireless": values.get("net.wlan.devices", "").split(),
+                "linux64": values.get("kern.features.linux64") == "1",
+                "userland": os.access("/compat/linux/bin/sh", os.X_OK),
+                "linux_python": os.access("/compat/linux/usr/bin/python3", os.X_OK),
+                "vmm": os.path.exists("/dev/vmmctl"),
+                "bhyve": os.access("/usr/sbin/bhyve", os.X_OK),
+                "jails": (len(re.findall(r"(?m)^jid=\d+\s*$", jail_rows))
+                          if jail_rows is not None else None)}
+
+
 def collect():
     with ThreadPoolExecutor(max_workers=5) as pool:
         host = pool.submit(host_values)
@@ -285,6 +400,12 @@ if __name__ == "__main__":
 
     if len(sys.argv) == 1:
         print(json.dumps(collect(), ensure_ascii=True))
+    elif sys.argv[1:] == ["--hardware"]:
+        print(json.dumps(hardware()))
+    elif sys.argv[1:] == ["--vulkan"]:
+        # Never load display drivers as a side effect of periodic refresh.
+        summary = output("/usr/local/bin/vulkaninfo", "--summary", timeout=12)
+        print(json.dumps({"version": 1, "devices": vulkan_devices(summary)}))
     elif len(sys.argv) == 4 and sys.argv[1] == "--portal":
         signal.alarm(15)
         try:

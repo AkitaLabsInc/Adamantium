@@ -21,6 +21,56 @@ the original xHCI emulation. These tests used disposable overlays of an
 R25 installation under QEMU/KVM. Kernel and bhyve replacements were
 limited to the tests identified below. No physical devices were assigned.
 
+### Firmware, devices and desktop integration
+
+The [firmware test](firmware_boot.py) reached the R25 Workstation
+installer, checked the boot method, detected the USB tablet and powered
+off in four QEMU configurations.
+
+| Emulated chipset | BIOS | UEFI |
+| --- | --- | --- |
+| i440FX | xHCI passed | EHCI passed. With an xHCI tablet OVMF stalled before the loader. |
+| Q35 | xHCI passed | xHCI passed |
+
+The i440FX UEFI controls also booted without USB and with an empty xHCI
+controller. Pinning the emulator to one CPU did not resolve that stall.
+These were diskless installer boots. A separate Q35 UEFI installation
+reached Plasma X11 on ZFS.
+
+With updated source and the Linux X11 packages on disposable overlays,
+Plasma login, the [Hardware page](../../../docs/images/hardware.png)
+and logout passed at 1920 × 1080, 2560 × 1440 and 3840 × 2160.
+The desktop showed the USB
+tablet as the desktop user even when `usbconfig` had no accessible devices.
+The host used llvmpipe for a 32-frame Vulkan submission and readback test.
+The native Linux environment passed the event, terminal, file descriptor
+transfer and two memory checks. It lacked a render node and Linux
+`libvulkan.so.1`. The GPU requirement failed as expected. Native namespace
+and seccomp checks remain incomplete. A separate Linux test identified
+the installed UMU and Proton runner and rejected a CPU-only SwiftShader
+driver when a GPU was required. No game or physical GPU was tested.
+
+The emulated VT-d test rejected unsupported caching mode and recovered
+the USB controller. With caching disabled, the desktop account saw the
+expected idle and assigned states on six consecutive handoffs, then ten
+more on a fresh overlay. Neither run retained a stale owner after return.
+
+Under load OVMF sometimes dropped characters after the test harness
+selected a serial-only console. The harness now completes the loader
+settings before switching the live installer to serial. Single-user
+tests keep firmware input through the boot command and request the kernel
+serial console with `boot_serial=YES`. The ten-cycle run used that path.
+These changes affect only the test harness.
+
+The simulated Wi-Fi run covered two roaming round trips, automatic
+reconnection, profile isolation and rollback, TTLS, PEAP, certificate
+rejection, PMF and protected PSK, SAE and OWE group rekey and reconnect.
+The native Bluetooth ATT fixture passed GATT, LE bond and privacy tests,
+resolving-list recovery and HID over GATT. A LinuxBox VNET jail retained
+its MAC, address and default route through restart. Both ping runs passed
+and teardown removed the interface pair. Physical radio performance and
+live LE Audio still need separate testing.
+
 ### Debian USB fault
 
 Controller reset could disable endpoints by writing to an old firmware

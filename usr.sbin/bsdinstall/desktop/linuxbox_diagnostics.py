@@ -10,18 +10,29 @@ import os
 from pathlib import Path
 import select
 import socket
+import struct
 import sys
 import tempfile
 import termios
 
 
 def epoll():
-    fd = os.eventfd(0, os.EFD_CLOEXEC | os.EFD_NONBLOCK)
+    # The Rocky Linux 9 system Python predates os.eventfd (3.10).
+    create = getattr(os, "eventfd", None)
+    if create is None:
+        create = c.CDLL(None, use_errno=True).eventfd
+        create.argtypes = (c.c_uint, c.c_int)
+        create.restype = c.c_int
+    fd = create(0, os.O_CLOEXEC | os.O_NONBLOCK)
+    if fd < 0:
+        code = c.get_errno() or errno.EIO
+        raise OSError(code, os.strerror(code))
     try:
         with select.epoll() as poll:
             poll.register(fd, select.EPOLLIN)
-            os.eventfd_write(fd, 42)
-            return poll.poll(1) == [(fd, select.EPOLLIN)] and os.eventfd_read(fd) == 42
+            counter = struct.pack("=Q", 42)
+            return (os.write(fd, counter) == 8 and poll.poll(1) == [(fd, select.EPOLLIN)]
+                    and os.read(fd, 8) == counter)
     finally:
         os.close(fd)
 
@@ -29,6 +40,11 @@ def epoll():
 def terminal():
     master, slave = os.openpty()
     try:
+        # Python added the winsize helpers in 3.11.
+        if not getattr(termios, "tcsetwinsize", None):
+            size = struct.pack("=4H", 24, 80, 0, 0)
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, size)
+            return fcntl.ioctl(master, termios.TIOCGWINSZ, bytes(8)) == size
         termios.tcsetwinsize(slave, (24, 80))
         return termios.tcgetwinsize(master) == (24, 80)
     finally:
@@ -163,13 +179,29 @@ def render_node():
     return False
 
 
-def vulkan():
+def vulkan_devices():
+    """Enumerate the target's Linux Vulkan loader without a window or Vulkan tools."""
     class CreateInfo(c.Structure):
         _fields_ = [("type", c.c_uint32), ("next", c.c_void_p), ("flags", c.c_uint32),
                     ("app", c.c_void_p), ("layer_count", c.c_uint32), ("layers", c.c_void_p),
                     ("extension_count", c.c_uint32), ("extensions", c.c_void_p)]
 
+    class Properties(c.Structure):
+        # The VkPhysicalDeviceProperties prefix has a fixed Vulkan 1.0
+        # ABI. Reserve aligned space for the unused UUID, limits and
+        # sparse properties. Drivers always write the complete structure.
+        _fields_ = [("api", c.c_uint32), ("driver", c.c_uint32), ("vendor", c.c_uint32),
+                    ("device", c.c_uint32), ("kind", c.c_uint32), ("name", c.c_char * 256),
+                    ("tail", c.c_uint64 * 256)]
+
+    class QueueFamily(c.Structure):
+        _fields_ = [("flags", c.c_uint32), ("count", c.c_uint32), ("timestamp", c.c_uint32),
+                    ("granularity", c.c_uint32 * 3)]
+
     vk = c.CDLL("libvulkan.so.1")
+    vk.vkDestroyInstance.restype = None
+    vk.vkGetPhysicalDeviceProperties.restype = None
+    vk.vkGetPhysicalDeviceQueueFamilyProperties.restype = None
     info = CreateInfo(type=1)  # VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO
     instance, count = c.c_void_p(), c.c_uint32()
     status = vk.vkCreateInstance(c.byref(info), None, c.byref(instance))
@@ -179,9 +211,52 @@ def vulkan():
         status = vk.vkEnumeratePhysicalDevices(instance, c.byref(count), None)
         if status:
             raise ValueError(f"vkEnumeratePhysicalDevices returned {status}")
-        return count.value > 0
+        if count.value > 64:
+            raise ValueError("Unexpected number of Vulkan devices")
+        if not count.value:
+            return []
+        handles = (c.c_void_p * count.value)()
+        status = vk.vkEnumeratePhysicalDevices(instance, c.byref(count), handles)
+        if status:
+            raise ValueError(f"vkEnumeratePhysicalDevices returned {status}")
+        devices = []
+        for handle in handles[:count.value]:
+            # ctypes converts array elements to Python integers. Preserve
+            # the complete dispatchable pointer on 64-bit systems.
+            device = c.c_void_p(handle)
+            props, size = Properties(), c.c_uint32()
+            vk.vkGetPhysicalDeviceProperties(device, c.byref(props))
+            queues = vk.vkGetPhysicalDeviceQueueFamilyProperties
+            queues(device, c.byref(size), None)
+            if size.value > 256:
+                raise ValueError("Unexpected number of Vulkan queue families")
+            families = (QueueFamily * size.value)()
+            queues(device, c.byref(size), families)
+            # VK_QUEUE_GRAPHICS_BIT. Compute-only adapters cannot render a game.
+            graphics = any(q.count and q.flags & 1 for q in families[:size.value])
+            kind = {1: "integrated", 2: "discrete", 3: "virtual", 4: "cpu"}.get(props.kind, "other")
+            devices.append({"name": props.name.decode("utf-8", "replace"), "type": kind,
+                            "api": f"{(props.api >> 22) & 127}.{(props.api >> 12) & 1023}.{props.api & 4095}",
+                            "graphics_queue": graphics})
+        return devices
     finally:
         vk.vkDestroyInstance(instance, None)
+
+
+def vulkan_checks(results):
+    try:
+        devices = vulkan_devices()
+    except (OSError, AttributeError, ValueError) as exc:
+        results["vulkan_device"] = f"{type(exc).__name__} {exc}"[:180]
+        results["vulkan_gpu"] = "unavailable"
+        return []
+    # Keep the original enumeration check for callers that accept software
+    # Vulkan. A virtual GPU may also be backed by software on its host.
+    results["vulkan_device"] = "ok" if devices else "unavailable"
+    gpu = any(d["type"] in ("integrated", "discrete", "virtual") and d["graphics_queue"]
+              for d in devices)
+    results["vulkan_gpu"] = "ok" if gpu else "unavailable"
+    return devices
 
 
 def main():
@@ -193,13 +268,15 @@ def main():
                        ("memfd_pread", memfd_pread),
                        ("user_namespace", user_namespace), ("sandbox_namespaces", sandbox_namespaces),
                        ("seccomp_query", seccomp),
-                       ("drm_render_node", render_node), ("vulkan_device", vulkan)):
+                       ("drm_render_node", render_node)):
         try:
             ok = test()
             results[name] = "ok" if ok else "unavailable"
         except (OSError, AttributeError, ValueError, NotImplementedError) as exc:
             results[name] = f"{type(exc).__name__} {exc}"[:180]
-    print(json.dumps({"uid": os.geteuid(), "kernel": os.uname().release, "checks": results}))
+    devices = vulkan_checks(results)
+    print(json.dumps({"uid": os.geteuid(), "kernel": os.uname().release, "checks": results,
+                      "vulkan_devices": devices}))
 
 
 if __name__ == "__main__":

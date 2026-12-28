@@ -13,6 +13,11 @@ The [sign-in screen](images/login.png) and [launcher](images/workstation.png)
 show the R23 development build. The guest windows, Quick Launch and
 [Control Center](images/control-center.png) examples come from earlier builds.
 
+The [Hardware page](images/hardware.png) shows updated source in a
+1920 × 1080 R25 Workstation test VM. Settings identifies software Vulkan
+rendering and reports Linux runtime support separately. The preview ISO
+predates this page.
+
 The following screenshots show an R23 Workstation VM running updated
 source. The original R23 image predates the changes.
 

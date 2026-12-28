@@ -88,6 +88,24 @@ to a path that requires neither FreeBSD nor GPT. Retain `marker.log` and
 media and motherboard boot menus separately. Never reuse the boot test's
 CPU setting for hypervisor performance measurements.
 
+## Firmware and chipset boot checks
+
+On an amd64 KVM host with QEMU and OVMF, run the ISO without a target disk
+or network. Use new output directories. The runner verifies the installer,
+boot method, desktop bundle, USB driver and tablet, then powers down.
+
+```sh
+python3 -B tools/regression/bsdinstall/firmware_boot.py "$ISO" "$RUN/boot" --cpu "$CPU"
+python3 -B tools/regression/bsdinstall/firmware_boot.py "$ISO" "$RUN/control" \
+    --cpu "$CPU" --machine pc --firmware UEFI --controller xhci
+```
+
+The first command tests BIOS and UEFI with i440FX and Q35. It uses xHCI
+except on i440FX with OVMF, where a tablet attached to xHCI can stall
+before the loader. That combination uses EHCI. The second command tests
+the unresolved xHCI case explicitly. Retain the per-configuration serial
+logs and record the QEMU and firmware versions.
+
 ## Offline UFS installation
 
 Run from the source root on an amd64 Linux host with KVM, Python 3.11 or later,
@@ -148,6 +166,12 @@ python3 release/tools/verify-desktop-iso.py /path/to/disc1.iso \
 python3 -B tools/regression/bsdinstall/desktop_profile.py \
     /path/to/disc1.iso /path/to/new-profile-directory --filesystem zfs
 ```
+
+Add `--check-hardware --resolution 1920x1080` on builds containing the
+Hardware page and Linux X11 runtime. The normal desktop user must see
+UEFI, the USB controller and tablet. The test runs both on-demand checks
+and captures `hardware.png`. The unaccelerated VGA fixture must report
+software rendering and no Linux Vulkan GPU.
 
 The graphical runner also needs Pillow and OpenSSL. Use a new, private
 output directory for each run. Allow space for the installer image, the
@@ -596,6 +620,10 @@ python3 -B tools/regression/bsdinstall/guest_ppt.py "$INSTALLED" "$RUN" \
     --bhyve-uefi "$BHYVE_UEFI" --cpu "$CPU" --cycles 10
 ```
 
+Add `--check-inventory` with a ZFS Workstation test disk to compare
+the desktop user's `hardware-json` report with each claim, assignment
+and final return. The fixture stages the current inventory tools.
+
 Two disposable overlays exercise different emulated Intel IOMMU modes.
 With caching mode enabled, the VMM must decline assignment and the host
 must recover its tablet. With caching mode disabled, bhyve must own the
@@ -662,6 +690,13 @@ Review the [measurement limits](../../../usr.sbin/bsdinstall/desktop/PERFORMANCE
 before comparing results across machines.
 
 ## Controller identity, Vulkan and Proton
+
+Inside the prepared CachyOS guest, run
+`adamantium-game check --require-gpu --require-proton` before performance
+testing. Use `--proton /absolute/runner/directory` to check an alternate
+runner. The checks require a GPU reported by Vulkan, including a virtual
+GPU, plus `umu-run` and the selected Proton executable. Confirm rendering
+with the frame test below and launch the target game separately.
 
 Use only trusted disposable guest disks, programs and packages. The host
 runner requires the workstation test marker. These tests use QGA guest

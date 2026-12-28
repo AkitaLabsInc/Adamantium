@@ -4,6 +4,7 @@
 
 import argparse
 from dataclasses import dataclass
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -22,6 +23,7 @@ import time
 BTGATT = "/usr/sbin/btgatt"
 BTISO = "/usr/sbin/btiso"
 HCCONTROL = "/usr/sbin/hccontrol"
+SCAN_DIR = Path("/var/run/freebsd-desktop-ble")
 CONTROLLER = "/usr/local/bin/desktop-leaudio"
 NODE = re.compile(r"[A-Za-z0-9_-]{1,31}\Z")
 ADDRESS = re.compile(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\Z")
@@ -130,8 +132,19 @@ def rediscover_peer(args):
         return
     if not args.random and resolve_bond(args, args.address, False) == identity:
         return
-    reports = checked_command(HCCONTROL, "-n", args.node, "le_scan", "-A", "-n", "0", "-t", "5",
-                              timeout=15)
+    # Share desktopctl's per-controller scan lock. A second scan can
+    # otherwise disable the first one's advertising reports on exit.
+    SCAN_DIR.mkdir(mode=0o700, exist_ok=True)
+    with (SCAN_DIR / f"{args.node}.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise AudioError(f"A Bluetooth scan is already running on {args.node}") from exc
+        # Restore LE events after a controller reset. Request numeric
+        # addresses even when the device has a name in bluetooth/hosts.
+        checked_command(HCCONTROL, "-n", args.node, "le_enable", "enable", timeout=15)
+        reports = checked_command(HCCONTROL, "-N", "-n", args.node, "le_scan", "-A",
+                                  "-n", "0", "-t", "5", timeout=15)
     candidates = re.findall(r"(?m)^\s*BD_ADDR ((?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2})\s*\n"
                             r"\s*Address type: (Public Device Address|Random Device Address|"
                             r"Public Identity Address|Random \(static\) Identity Address)", reports)

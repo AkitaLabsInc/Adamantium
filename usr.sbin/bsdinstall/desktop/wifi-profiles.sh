@@ -86,6 +86,26 @@ on_ap()
 	    wlan_connection_matches "$ssid" "$mode" "$status"
 }
 
+wait_for_profile()
+{
+	local attempt status
+	# Test immediately and after every wait, including the last one. A
+	# timed-out control request may have written an incomplete response.
+	for attempt in 0 $(jot 30); do
+		[ "$attempt" -eq 0 ] || sleep 1
+		if ! status=$(cli status) || ! printf '%s\n' "$status" | grep -q '^wpa_state='; then
+			[ "$attempt" -lt 30 ] ||
+			    fail "Cannot verify the connection on $iface. Check the wireless service."
+			continue
+		fi
+		if printf '%s\n' "$status" | grep -Fxq "id_str=desktop_$ssid" &&
+		    wlan_connection_matches "$ssid" "$mode" "$status"; then
+			return 0
+		fi
+	done
+	return 1
+}
+
 # Operating modes are media options inside angle brackets. The same words
 # can be an SSID, which is not a mode.
 nonstation_media()
@@ -199,7 +219,8 @@ nearby|join|connect|forget|access-points|roam) ;;
 esac
 
 # Avoid taking over an AP, IBSS, mesh, or monitor interface.
-ifconfig "$iface" | nonstation_media &&
+media=$(ifconfig "$iface") || fail "Could not read the wireless interface $iface."
+printf '%s\n' "$media" | nonstation_media &&
     fail 'Choose a station interface.'
 case "$action" in
 access-points|roam)
@@ -323,23 +344,11 @@ cmp -s "$work/original" "$live" || fail 'The wireless service restarted during t
 trial=yes
 install -S -m 0600 "$work/new" "$live"
 reload || fail 'The supplicant rejected the network configuration.'
-if [ "$action" != forget ]; then
-	connected=no
-	for attempt in $(jot 30); do
-		status=$(cli status || :)
-		if printf '%s\n' "$status" | grep -Fxq "id_str=desktop_$ssid" &&
-		    wlan_connection_matches "$ssid" "$mode" "$status"; then
-			connected=yes
-			break
-		fi
-		sleep 1
-	done
-	if [ "$connected" != yes ]; then
-		case "$mode" in
-		enterprise|enterprise6) fail 'Association failed. Check the EAP method, server domain, CA and credentials.' ;;
-		*) fail 'Association failed. Check the security mode and password.' ;;
-		esac
-	fi
+if [ "$action" != forget ] && ! wait_for_profile; then
+	case "$mode" in
+	enterprise|enterprise6) fail 'Association failed. Check the EAP method, server domain, CA and credentials.' ;;
+	*) fail 'Association failed. Check the security mode and password.' ;;
+	esac
 fi
 cmp -s "$work/new" "$live" || fail 'The wireless service restarted during this operation.'
 install -S -m 0600 "$work/new" "$saved"

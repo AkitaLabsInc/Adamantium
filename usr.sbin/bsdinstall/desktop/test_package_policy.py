@@ -378,7 +378,8 @@ class UpgradePolicy(unittest.TestCase):
                      "kde6", "vm-bhyve-devel", "bhyve-firmware", "edk2-bhyve", "openzfs",
                      "openzfs-kmod", "wpa_supplicant-devel", "hostapd", "nvidia-driver-580",
                      "linux-nvidia-libs", "pkg", "PackageKit", "xdg-desktop-portal", "adamantium-cli",
-                     "linux_base-rl9", "linux-rl9-xorg-libs", "py312-pyside6", "py312-qt6-pyqt",
+                     "linux_base-rl9", "linux-rl9-xorg-libs", "linux-rl9-python39", "linux-rl9-python3",
+                     "py312-pyside6", "py312-qt6-pyqt",
                      "wifimgr", "krusader",
                      "firstboot-pkg-upgrade", "firstboot-freebsd-update"):
             with self.subTest(name=name):
@@ -393,6 +394,7 @@ class UpgradePolicy(unittest.TestCase):
                 ("linux-rl9-curl", "ftp/curl", "/compat/linux", ["linux"]),
                 ("curl", "ftp/linux-rl9-curl", "/compat/linux", ["linux"]),
                 ("linux-rl9-curl", "ftp/linux-rl9-curl", "/compat", ["linux"]),
+                ("linux-rl9-other", "lang/linux-rl9-python3", "/compat/linux", ["linux"]),
                 ("oss", "audio/oss", "/usr/local", ["audio", "kld"])):
             with self.subTest(origin=origin):
                 self.assertFalse(guard.eligible(name, origin, prefix, categories))

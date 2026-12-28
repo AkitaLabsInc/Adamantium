@@ -430,8 +430,8 @@ if [ -n "${BSDINSTALL_VM_BHYVE_SOURCE:-}" ] || [ -r "$assets/vm-bhyve-source.tar
 fi
 if [ "$arch" = amd64 ]; then
 	set -- "$@" $(packages_for guest)
-	# Linux X11 clients need this even without the NVIDIA compatibility
-	# libraries. Leave older installations intact on a media-free reapply.
+	# Linux X11 clients and diagnostics need this runtime even without
+	# NVIDIA. Leave older installations intact on a media-free reapply.
 	if [ "$reuse_platform" != yes ]; then
 		set -- "$@" $(packages_for linux-x11)
 	fi
@@ -536,7 +536,7 @@ install -m 0555 "$assets/linuxbox-create.sh" "$localbase/libexec/freebsd-desktop
 install -m 0555 "$assets/linuxbox-net.sh" "$localbase/libexec/freebsd-desktop/linuxbox-net"
 install -m 0555 "$assets/disks.py" "$localbase/bin/desktop-disks"
 install -m 0555 "$assets/vmcenter.py" "$localbase/bin/vmcenter"
-for module in vmworkspace vmquick; do
+for module in desktoptheme vmworkspace vmquick; do
 	install -m 0444 "$assets/$module.py" "$localbase/libexec/freebsd-desktop/$module.py"
 done
 install -m 0444 "$assets/rfbclient.py" "$localbase/libexec/freebsd-desktop/rfbclient.py"

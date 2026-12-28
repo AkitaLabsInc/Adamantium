@@ -3,7 +3,6 @@
 """Native desktop management and viewing for FreeBSD bhyve profiles."""
 
 import argparse
-import configparser
 from dataclasses import dataclass
 import ipaddress
 import json
@@ -18,11 +17,12 @@ import time
 # Installed beside the other desktop helpers; the source directory also
 # supports running this component directly.
 sys.path.append("/usr/local/libexec/freebsd-desktop")
+from desktoptheme import plasma_fallback
 from rfbclient import ConsoleSession
 from sharedframe import SharedFrameSession, region_size, shared_endpoint
 from vmagent import valid_name, VIEW_ROOT, VMM_ROOT
 from vmquick import CleanCopy, QuickLaunch, pin_to_dock, SystemHealth, SYSCTLS, host_metrics
-from vmworkspace import LinuxApp, WorkspaceStore, guest_id, valid_id, xdg
+from vmworkspace import LinuxApp, WorkspaceStore, guest_id, valid_id
 
 from PyQt6.QtCore import (QEvent, QObject, QProcess, QPropertyAnimation, QRect, QRectF,
                           Qt, QTimer, pyqtSignal, pyqtSlot)
@@ -178,7 +178,9 @@ def discover_guests(profile_root=PROFILE_ROOT, view_root=VIEW_ROOT, vmm_root=VMM
             if not valid_name(name):
                 continue
             settings, devices, jails = settings_from(path)
-            vm = settings.get("vm", name)
+            # An unreadable or incomplete profile is not a launch target.
+            # Its active journal, if any, still appears below.
+            vm = settings.get("vm", "")
             if valid_name(vm):
                 profiles[name] = (vm, settings, devices, jails)
     except OSError:
@@ -793,13 +795,14 @@ class VMCenter(QMainWindow):
             self.resize(1260, 820)
         self.workspace = workspace
         self.store = workspace.store if workspace else store
-        self.open_after_start = expected_guest if start else None
+        self.open_after_start = None
         self.adaptive = (workspace.adaptive if workspace else
                          self.store.read()["adaptive"] if self.store else False)
         self.paused = False
         self.discovery = discovery
         self.view_vm = view_vm
         self.initial = initial
+        self.initial_key = expected_guest.key if expected_guest else None
         self.guests = {}
         self.selected = None
         self.session = None
@@ -859,6 +862,7 @@ class VMCenter(QMainWindow):
                 # different VM, or claim hardware assigned after selection.
                 if (self.current_guest() == guest and self.start_button.isEnabled() and
                         guest in self.discovery()):
+                    self.open_after_start = expected_guest
                     self.action("vm-start")
             QTimer.singleShot(0, start_selected)
 
@@ -1179,19 +1183,21 @@ class VMCenter(QMainWindow):
         can_retry = bool(guest and guest.can_tile)
         if self.admin_action == "vm-start" and guest == self.admin_guest:
             stage, hint = "STARTING", "Authorizing startup and checking resources…"
-        elif (self.admin_action in ("vm-stop", "vm-force-stop") and
+        elif (self.admin_action in ("vm-stop", "vm-force-stop", "shutdown") and
               guest == self.admin_guest):
             stage, hint = "STOPPING", "Authorizing guest stop…"
-        elif stopping:
-            stage, hint = "STOPPING", "Waiting for the guest to stop and release devices."
         elif recover:
             stage, hint = "RECOVERING", "Waiting for devices to return to the host."
+        elif stopping:
+            stage, hint = "STOPPING", "Waiting for the guest to stop and release devices."
         elif launching or (guest and guest.phase == "starting"):
             stage, hint = "STARTING", "Waiting for the guest to start…"
         elif not guest:
             stage = "WAITING" if self.view_vm else "READY"
             hint = ("This display will reconnect when the guest starts." if self.view_vm
                     else "Select a guest or open a clean copy in Quick Launch.")
+        elif not guest.present and guest.managed:
+            stage, hint = "WAITING", "Waiting for the guest to restart or release devices."
         elif not guest.present:
             stage, hint = "STOPPED", "Choose Start to open this machine."
         elif not can_retry:
@@ -1329,14 +1335,23 @@ class VMCenter(QMainWindow):
             guests = [guest for guest in guests if guest.vm == self.view_vm and guest.managed]
         old_guest = self.current_guest()
         old_selection = self.selected
+        previous = self.guests
         self.guests = {guest.key: guest for guest in guests}
         now = time.monotonic()
+        # A profile name can be reused for another machine. Do not carry
+        # over an outstanding request to the new target.
+        for key in self.launches.keys() | self.stopping.keys():
+            if key not in self.guests or (key in previous and previous[key].vm != self.guests[key].vm):
+                self.launches.pop(key, None)
+                self.stopping.pop(key, None)
         for key in list(self.stopping):
-            guest = self.guests.get(key)
-            if guest is None or guest.status == "Stopped":
+            guest = self.guests[key]
+            # Recovery runs after bhyve exits. A retained recovery journal
+            # must not hide Recover devices behind the stop timeout.
+            if guest.status == "Stopped" or guest.phase == "recovering":
                 del self.stopping[key]
-                if guest and self.selected == key:
-                    self.activity.setText(f"{guest.vm} · stopped")
+                if self.selected == key:
+                    self.activity.setText(f"{guest.vm} · {guest.status}")
             elif now >= self.stopping[key]:
                 del self.stopping[key]
                 if self.selected == key:
@@ -1347,13 +1362,23 @@ class VMCenter(QMainWindow):
         changed = old_keys != [guest.key for guest in guests]
         if changed:
             self.guest_list.clear()
+        # Quick Launch supplies the exact inventory key. For command-line
+        # requests prefer a profile over an unrelated VM of the same name.
+        requested = self.initial_key or old_selection
+        if not requested and self.initial:
+            requested = next((g.key for g in guests if g.profile == self.initial), None)
+            if not requested:
+                requested = next((g.key for g in guests if g.vm == self.initial), None)
         selected_item = None
         for index, guest in enumerate(guests):
             status = "Stopping" if guest.key in self.stopping else guest.status
             if guest.key in self.launches:
-                if (guest.key in self.stopping or guest.present or guest.managed or
-                        time.monotonic() >= self.launches[guest.key]):
+                if guest.key in self.stopping or guest.present or guest.managed:
                     del self.launches[guest.key]
+                elif now >= self.launches[guest.key]:
+                    del self.launches[guest.key]
+                    if guest.key == old_selection:
+                        self.activity.setText(f"{guest.vm} did not start in time. Open Log to check startup.")
                 else:
                     status = "Launching"
             item = QListWidgetItem() if changed else self.guest_list.item(index)
@@ -1367,9 +1392,9 @@ class VMCenter(QMainWindow):
                     QPalette.ColorRole.Text if guest.present else QPalette.ColorRole.PlaceholderText))
             if changed:
                 self.guest_list.addItem(item)
-            if guest.key == old_selection or (self.initial and self.initial in (guest.profile, guest.vm)):
+            if guest.key == requested:
                 selected_item = item
-        self.initial = None
+        self.initial = self.initial_key = None
         if selected_item is None and guests:
             selected_item = self.guest_list.item(0)
         self.guest_list.setCurrentItem(selected_item)
@@ -1384,14 +1409,16 @@ class VMCenter(QMainWindow):
 
         guest = self.current_guest()
         self.startup()
-        if (self.open_after_start and self.open_after_start.key != self.selected):
-            self.open_after_start = None
+        if self.open_after_start:
+            waiting = self.admin_action == "vm-start" or self.open_after_start.key in self.launches
+            if (not guest or guest_id(guest) != guest_id(self.open_after_start)
+                    or guest.phase == "recovering" or (not waiting and guest.status == "Stopped")):
+                self.open_after_start = None
         if guest and guest.key in self.stopping:
             return
         if self.paused or not guest or not guest.can_tile:
             return
-        if (self.open_after_start and self.admin_action is None and
-                guest.vm == self.open_after_start.vm and self.store):
+        if self.open_after_start and self.admin_action is None and self.store:
             self.open_after_start = None
             self.disconnect_console()
             ok, _ = QProcess.startDetached(sys.executable, [os.path.abspath(__file__), "--view", guest.vm])
@@ -1478,12 +1505,16 @@ class VMCenter(QMainWindow):
         present = bool(guest and guest.present)
         profile = bool(guest and guest.profile)
         managed = bool(guest and guest.managed)
-        agent = bool(guest and guest.agent and present)
+        # The agent helper accepts only a running managed session. A VMM
+        # entry can already be visible during startup or linger in a poll
+        # that spans the transition to passthrough recovery.
         launching = bool(guest and guest.key in self.launches)
         stopping = bool(guest and guest.key in self.stopping)
-        self.host_input.setEnabled(idle and monitor and not stopping)
-        self.guest_input.setEnabled(idle and monitor and guest.present and not stopping)
         recovering = bool(guest and guest.phase == "recovering")
+        interactive = present and not stopping and not recovering
+        agent = interactive and guest.agent and guest.phase == "running"
+        self.host_input.setEnabled(idle and monitor and not stopping)
+        self.guest_input.setEnabled(idle and monitor and interactive)
         active = bool(guest and not stopping and not recovering and
                       (present or launching or guest.phase in ("starting", "running")))
         self.guest_title.setText(guest.vm if guest else "Select a guest")
@@ -1503,27 +1534,27 @@ class VMCenter(QMainWindow):
                                      not launching and not stopping)
         self.log_button.setEnabled(idle and profile)
         self.pin_button.setEnabled(bool(guest))
-        self.shutdown_button.setEnabled(idle and agent and not stopping)
-        self.reboot_button.setEnabled(idle and agent and not stopping)
+        self.shutdown_button.setEnabled(idle and agent)
+        self.reboot_button.setEnabled(idle and agent)
         self.recover_button.setEnabled(idle and (profile or managed) and not present and
                                        not launching and not stopping)
-        self.info_button.setEnabled(idle and agent and not stopping)
-        self.exchange_button.setEnabled(idle and present and not stopping and
-                                        os.access(LINUXBOX, os.X_OK))
-        self.address_button.setEnabled(idle and agent and not stopping)
+        self.info_button.setEnabled(idle and agent)
+        self.exchange_button.setEnabled(idle and interactive and os.access(LINUXBOX, os.X_OK))
+        self.address_button.setEnabled(idle and agent)
         moonlight = os.access(MOONLIGHT, os.X_OK)
-        self.pair_button.setEnabled(present and not stopping and moonlight)
-        self.play_button.setEnabled(present and not stopping and moonlight)
+        self.pair_button.setEnabled(interactive and moonlight)
+        self.play_button.setEnabled(interactive and moonlight)
         if not self.stream_status.text():
             self.stream_status.setText(
                 "Sunshine must be running in the guest desktop session."
                 if moonlight else "Install the moonlight-qt package to enable GPU streaming.")
         console = bool(guest and guest.settings.get(
             "shared_view" if self.shared_mode else "console") == "managed")
-        self.connect_button.setEnabled(console and present and not stopping)
+        self.connect_button.setEnabled(console and interactive)
         self.connect_button.setText("Disconnect" if self.want_console and present else "Connect")
         if self.view_vm and (not self.session or self.canvas.image.isNull()):
-            self.display_summary("Connecting" if guest and self.want_console else
+            self.display_summary("Recovering" if recovering else
+                                 "Connecting" if guest and self.want_console else
                                  "Disconnected" if guest else "Waiting for guest", False)
         self.cad_button.setEnabled(self.canvas.session is not None)
         self.compression.setEnabled(not self.shared_mode and console)
@@ -1906,6 +1937,12 @@ class VMCenter(QMainWindow):
                     f"Force stop {guest.vm}? Unsaved guest data may be lost.",
                     defaultButton=QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
                 return
+            # Discovery runs during the modal dialog. The VM can have
+            # exited or entered device recovery while awaiting the answer.
+            self.refresh()
+            if self.current_guest() != guest or not self.force_stop_button.isEnabled():
+                self.activity.setText(f"{guest.vm} changed. Review the guest before forcing a stop.")
+                return
             args = ["vm-stop", guest.vm, "force"]
         elif action in ("info", "shutdown", "reboot"):
             args = ["vm-agent", guest.vm, action]
@@ -1940,6 +1977,8 @@ class VMCenter(QMainWindow):
             action, guest = self.admin_action, self.admin_guest
             self.admin_action = None
             self.admin_guest = None
+            if action == "vm-start":
+                self.open_after_start = None
             if action in ("vm-stop", "vm-force-stop") and guest:
                 self.stopping.pop(guest.key, None)
             self.activity.setText("Could not start the selected operation")
@@ -1958,6 +1997,15 @@ class VMCenter(QMainWindow):
             self.update_controls()
             self.refresh_metrics()
             return
+        target = self.guests.get(guest.key)
+        if not target or target.vm != guest.vm:
+            # A profile can change during authorization. Never show the
+            # previous guest's results or apply a stop to its replacement.
+            self.open_after_start = None
+            self.refresh()
+            self.activity.setText(f"{guest.vm} · operation {'completed' if success else 'failed'}. "
+                                  "The guest inventory has changed.")
+            return
         if not success:
             self.open_after_start = None
             if action in ("vm-stop", "vm-force-stop"):
@@ -1968,13 +2016,15 @@ class VMCenter(QMainWindow):
                 self.tabs.setCurrentIndex(2)
             self.refresh()
             return
-        if action in ("vm-stop", "vm-force-stop"):
+        if action in ("vm-stop", "vm-force-stop", "shutdown"):
+            # An agent shutdown request can take time to finish. Track it
+            # like a stop, but keep the guest display visible during exit.
             self.stopping[guest.key] = time.monotonic() + STOP_TIMEOUT
             self.launches.pop(guest.key, None)
             self.open_after_start = None
-            if self.selected == guest.key:
+            if self.selected == guest.key and action != "shutdown":
                 self.disconnect_console()
-            label = "Force stop" if action == "vm-force-stop" else "Stop"
+            label = {"vm-force-stop": "Force stop", "vm-stop": "Stop", "shutdown": "Shutdown"}[action]
             self.activity.setText(f"{label} requested for {guest.vm}. Waiting for guest state.")
         elif action == "vm-start":
             self.stopping.pop(guest.key, None)
@@ -1984,7 +2034,7 @@ class VMCenter(QMainWindow):
             self.activity.setText(f"{guest.vm} · launch requested")
             if self.selected == guest.key and guest.settings.get("console") == "managed":
                 self.want_console = True
-        elif action in ("shutdown", "reboot"):
+        elif action == "reboot":
             self.activity.setText(f"{guest.vm} · {action} requested. Waiting for guest state.")
         elif action == "info":
             self.activity.setText(f"{guest.vm} · guest agent replied")
@@ -2076,6 +2126,9 @@ class VMCenter(QMainWindow):
         if jid and QMessageBox.question(
                 self, "Stop jail", f"Stop {name} and its processes?",
                 defaultButton=QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        if self.jail_selection() != jail:
+            self.activity.setText(f"{name} changed. Review the jail before stopping it.")
             return
         args = ["stop", name, jid] if jid else ["start", name]
         self.start_operation("jail-" + args[0], None, PKEXEC,
@@ -2170,44 +2223,6 @@ class VMCenter(QMainWindow):
                 process.kill()
                 process.waitForFinished(100)
         super().closeEvent(event)
-
-
-def plasma_fallback(app):
-    """Pick up kdeglobals when Qt falls back to its generic Unix theme."""
-    if QIcon.themeName() not in ("", "hicolor"):
-        return
-    config = configparser.ConfigParser(strict=False, interpolation=None, delimiters=("=",))
-    home = xdg("CONFIG", ".config")
-    try:
-        config.read(["/usr/local/etc/xdg/kdeglobals", home / "kdedefaults/kdeglobals",
-                     home / "kdeglobals"], encoding="utf-8")
-        icons = config.get("Icons", "Theme", fallback="")
-        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", icons):
-            QIcon.setThemeName(icons)
-        # Only replace Qt's factory palette on the stock Adamantium scheme.
-        palette = app.palette()
-        if (config.get("General", "ColorScheme", fallback="") != "Adamantium" or
-                palette.window().color() != QColor("#efefef")):
-            return
-        for role, group, key in (
-            ("Window", "Window", "BackgroundNormal"), ("WindowText", "Window", "ForegroundNormal"),
-            ("Base", "View", "BackgroundNormal"), ("AlternateBase", "Window", "BackgroundAlternate"),
-            ("Text", "View", "ForegroundNormal"), ("PlaceholderText", "View", "ForegroundInactive"),
-            ("Button", "Button", "BackgroundNormal"), ("ButtonText", "Button", "ForegroundNormal"),
-            ("Highlight", "Selection", "BackgroundNormal"), ("HighlightedText", "Selection", "ForegroundNormal"),
-            ("Link", "Window", "ForegroundLink"), ("ToolTipBase", "Tooltip", "BackgroundNormal"),
-            ("ToolTipText", "Tooltip", "ForegroundNormal"),
-        ):
-            rgb = config.get("Colors:" + group, key).split(",")
-            if len(rgb) != 3 or not all(0 <= int(v) <= 255 for v in rgb):
-                return
-            palette.setColor(QPalette.ColorRole[role], QColor(*map(int, rgb)))
-        for role in ("Text", "ButtonText", "WindowText"):
-            palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole[role],
-                             palette.placeholderText().color())
-        app.setPalette(palette)
-    except (configparser.Error, UnicodeError, ValueError):
-        return
 
 
 def apply_theme(app):

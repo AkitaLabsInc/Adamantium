@@ -370,6 +370,24 @@ timer, Focus exceptions and job controls.
 | Meta + L | Lock the session |
 | Ctrl + F in Workstation Settings | Find a page, group or action by name |
 
+Open [Workstation Settings → Hardware](../../../docs/images/hardware.png) or
+run `desktop-settings --page hardware`.
+The page shows the boot mode, host bridge, graphics adapters, USB devices,
+radios, running jail count and PCI devices reserved for bhyve. An assigned
+device shows its VM owner. **Manage VMs** opens VM Center, where you can
+check recovery before using the device again. **Wireless settings** opens
+the Wi-Fi and Bluetooth controls.
+
+**Check Vulkan** lists the adapters reported by the host driver and labels
+software rendering. **Check Linux runtime** runs five basic event, terminal
+and memory checks inside the native Linux environment. It reports Linux GPU
+visibility separately. Use a Linux VM for Flatpak when namespace or
+seccomp support is missing. Both checks run on request. Refreshing the
+inventory does not load a graphics driver or start a wireless scan.
+
+For the machine-readable reports, run `desktopctl hardware-json`,
+`desktopctl vulkan-json` or `linuxbox doctor native --json` as the desktop user.
+
 Meta is the Windows or Command key on most keyboards. Personal bindings
 take priority. Choose **System Settings → Keyboard → Shortcuts** to change
 them. Workstation Settings uses a section picker when the sidebar would
@@ -1442,11 +1460,14 @@ feature is missing.
 linuxbox install debian python3
 linuxbox doctor debian --json --require memfd_pread --require shm_fd_transfer
 linuxbox doctor fedora --require user_namespace --require seccomp_query
+linuxbox doctor native --require vulkan_gpu
 ```
 
 The checks cover `epoll_eventfd`, `pty_ioctl`, `shm_fd_transfer`,
-`memfd_pread`, `memfd_seals`, `user_namespace`, `seccomp_query`,
-`drm_render_node` and `vulkan_device`. Seccomp status and device
+`memfd_pread`, `memfd_seals`, `user_namespace`, `sandbox_namespaces`,
+`seccomp_query`, `drm_render_node`, `vulkan_device` and `vulkan_gpu`.
+The first Vulkan check accepts a CPU renderer. The second requires an
+integrated, discrete or virtual GPU with a graphics queue. Seccomp status and device
 enumeration alone cannot confirm sandbox isolation or GPU acceleration.
 In a Debian 13 Linux jail the tested VS Code tunnel and NVIDIA command-line
 tools started, but Edge could not create its browser sandbox. Use a full

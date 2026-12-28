@@ -19,7 +19,7 @@ root_required()
 
 usage()
 {
-	fail 'usage: desktopctl monitor identify iicN|monitor VM status,host,guest|jail start name|jail stop name jid|status|status-json|devices|radios|wifi status|wifi access-points interface|wifi roam interface|wifi nearby interface|wifi saved interface|wifi join interface|wifi connect interface|wifi forget interface|wifi capabilities interface|wifi scan interface|wifi scan6 interface|wifi reconnect interface|wifi recover interface|ble-status node|ble-link node handle|ble-scan node [auto|legacy|extended|coded [interval window [duplicates]]]|vm-cache|workloads|vm-pressure check,preview,run|audio|audio-devices|audio-stats|audio-latency [auto|frames]|graphics|updates|upgrade|sleep [--guests]|hibernate [--guests]|hibernate-storage [provider|off]|hibernate-test sector|image|sleep-status|sleep-recover|wake-report|wake-recover|vm profile|vm-start profile|vm-check profile|vm-log profile|vm-stop name [graceful|force]|vm-recover vm-name|vm-agent vm-name action'
+	fail 'usage: desktopctl monitor identify iicN|monitor VM status,host,guest|jail start name|jail stop name jid|status|status-json|hardware-json|vulkan-json|devices|radios|wifi status|wifi access-points interface|wifi roam interface|wifi nearby interface|wifi saved interface|wifi join interface|wifi connect interface|wifi forget interface|wifi capabilities interface|wifi scan interface|wifi scan6 interface|wifi reconnect interface|wifi recover interface|ble-status node|ble-link node handle|ble-scan node [auto|legacy|extended|coded [interval window [duplicates]]]|vm-cache|workloads|vm-pressure check,preview,run|audio|audio-devices|audio-stats|audio-latency [auto|frames]|graphics|updates|upgrade|sleep [--guests]|hibernate [--guests]|hibernate-storage [provider|off]|hibernate-test sector|image|sleep-status|sleep-recover|wake-report|wake-recover|vm profile|vm-start profile|vm-check profile|vm-log profile|vm-stop name [graceful|force]|vm-recover vm-name|vm-agent vm-name action'
 }
 
 known_wlan()
@@ -64,10 +64,10 @@ wifi_ensure_supplicant()
 		if wifi_wait_pong "$iface"; then
 			return 0
 		fi
-		service wpa_supplicant restart "$iface" >/dev/null 2>&1 ||
+		service wpa_supplicant restart "$iface" 9>&- >/dev/null 2>&1 ||
 		    return 1
 	else
-		service wpa_supplicant start "$iface" >/dev/null 2>&1 ||
+		service wpa_supplicant start "$iface" 9>&- >/dev/null 2>&1 ||
 		    return 1
 	fi
 	wifi_wait_pong "$iface"
@@ -96,23 +96,26 @@ wifi_reconnect_request()
 
 wifi_recover()
 {
-	local iface="$1" status
+	local iface="$1" status pass started=no
 	known_wlan "$iface" || fail 'select a configured wireless interface'
 	if ! ifconfig "$iface" >/dev/null 2>&1; then
-		service netif start "$iface" || fail "cannot recreate $iface"
+		service netif start "$iface" 9>&- || fail "cannot recreate $iface"
+		started=yes
 	fi
-	status=$(timeout 2 wpa_cli -i "$iface" status 2>/dev/null) || status=
-	if printf '%s\n' "$status" | grep -qx 'wpa_state=COMPLETED'; then
-		return 0
-	fi
-	if printf '%s\n' "$status" | grep -Eq '^wpa_state=(SCANNING|ASSOCIATING|ASSOCIATED|4WAY_HANDSHAKE|GROUP_HANDSHAKE)$'; then
-		return 0
-	fi
-	if ! printf '%s\n' "$status" | grep -q '^wpa_state='; then
-		service netif start "$iface" >/dev/null 2>&1 || :
-	fi
-	wifi_ensure_supplicant "$iface" ||
-	    fail "cannot restore wpa_supplicant on $iface"
+	# Starting netif or waiting for a recovering supplicant can already
+	# initiate association. Recheck before overriding a live handshake.
+	for pass in before after; do
+		status=$(timeout 2 wpa_cli -i "$iface" status 2>/dev/null) || status=
+		if printf '%s\n' "$status" | grep -Eq '^wpa_state=(SCANNING|AUTHENTICATING|ASSOCIATING|ASSOCIATED|4WAY_HANDSHAKE|GROUP_HANDSHAKE|COMPLETED)$'; then
+			return 0
+		fi
+		[ "$pass" = before ] || break
+		if [ "$started" = no ] && ! printf '%s\n' "$status" | grep -q '^wpa_state='; then
+			service netif start "$iface" 9>&- >/dev/null 2>&1 || :
+		fi
+		wifi_ensure_supplicant "$iface" ||
+		    fail "cannot restore wpa_supplicant on $iface"
+	done
 	status=$(wifi_reconnect_request "$iface") ||
 	    fail "cannot request reassociation on $iface"
 	printf '%s\n' "$status"
@@ -187,6 +190,10 @@ case "${1:-}" in
 status-json)
 	[ "$#" -eq 1 ] || usage
 	exec /usr/local/libexec/freebsd-desktop/hoststate
+	;;
+hardware-json|vulkan-json)
+	[ "$#" -eq 1 ] || usage
+	exec /usr/local/libexec/freebsd-desktop/hoststate "--${1%-json}"
 	;;
 status)
 	uname -KU
@@ -307,26 +314,33 @@ wifi)
 			timeout 3 wpa_cli -i "$3" get_capability "$capability" 2>/dev/null || :
 		done
 		;;
-	scan|scan6|reconnect|recover)
+	reconnect|recover)
 		[ "$#" -eq 3 ] || usage
 		root_required
+		# Serialize wake recovery and manual reconnection with a profile
+		# trial. Never let a service inherit the profile lock.
+		if [ -d /etc/desktop-wifi ]; then
+			known_wlan "$3" || fail 'select a configured wireless interface'
+			install -d -m 0700 /var/run/desktop-wifi
+			exec 9> "/var/run/desktop-wifi/$3.lock"
+			lockf -t 0 9 || fail "A Wi-Fi operation is running on $3."
+		fi
 		if [ "$2" = recover ]; then
 			wifi_recover "$3"
-			exit 0
-		fi
-		if [ "$2" = reconnect ]; then
+		else
 			wifi_reconnect "$3"
-			exit 0
 		fi
+		;;
+	scan|scan6)
+		[ "$#" -eq 3 ] || usage
+		root_required
 		ifconfig -g wlan | grep -Fxq "$3" || fail 'select a current wireless interface'
 		if [ "$2" = scan ] && [ "$(timeout 3 wpa_cli -i "$3" ping 2>/dev/null)" = PONG ]; then
 			[ "$(timeout 45 wpa_cli -i "$3" scan_wait 30)" = OK ] ||
 			    fail "scan did not complete on $3"
 			exec wpa_cli -i "$3" scan_results
 		fi
-		if [ "$2" = scan ] || [ "$2" = scan6 ]; then
-			exec ifconfig -v "$3" "$2"
-		fi
+		exec ifconfig -v "$3" "$2"
 		;;
 	*) usage ;;
 	esac
@@ -374,8 +388,11 @@ ble-scan)
 	install -d -m 0700 /var/run/freebsd-desktop-ble
 	exec 9> "/var/run/freebsd-desktop-ble/$node.lock"
 	lockf -t 0 9 || fail 'a managed scan is already running on this controller'
-	hccontrol -n "$node" le_enable enable || :
-	exec hccontrol -n "$node" le_scan -v -n 0 -t 10 -i "$interval" -w "$window" "$@"
+	hccontrol -n "$node" le_enable enable ||
+	    fail "Could not enable LE events on $node. Check the Bluetooth controller."
+	# The pairing dialog accepts addresses, including for devices that
+	# already have a local Bluetooth hostname.
+	exec hccontrol -N -n "$node" le_scan -v -n 0 -t 10 -i "$interval" -w "$window" "$@"
 	;;
 updates|upgrade)
 	[ "$#" -eq 1 ] || usage
