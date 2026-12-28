@@ -11,17 +11,28 @@ import subprocess
 from workstation_iso import Console, check_console
 
 
+def optical_drive(iso, machine, firmware, drive):
+    # The i440FX firmware can stall even with USB entirely absent. Keep
+    # xHCI and its tablet present from reset and move the CD off PIIX IDE.
+    if drive == "auto":
+        drive = "virtio-scsi" if (machine, firmware) == ("pc", "UEFI") else "ide"
+    media = f"file={iso},format=raw,media=cdrom,readonly=on"
+    if drive == "virtio-scsi":
+        return ["-drive", f"if=none,id=iso,{media}",
+                "-device", "virtio-scsi-pci,id=scsi",
+                "-device", "scsi-cd,bus=scsi.0,drive=iso"]
+    return ["-drive", media]
+
+
 def boot(args, machine, firmware):
-    # On the lab OVMF build, i440FX with a tablet on qemu-xhci can
-    # stall before the loader. Keep the explicit xHCI control runnable.
-    controller = args.controller or ("ehci" if (machine, firmware) == ("pc", "UEFI") else "xhci")
+    controller = args.controller
     model = {"ehci": "usb-ehci", "xhci": "qemu-xhci"}[controller]
     stage = args.output / f"{machine}-{firmware.lower()}-{controller}"
     stage.mkdir()
     cmd = ["qemu-system-x86_64", "-enable-kvm", "-cpu", args.cpu, "-machine", machine,
            "-smp", "2", "-m", "3072", "-nic", "none", "-monitor", "none",
            "-serial", "stdio", "-vga", "std", "-boot", "order=d",
-           "-drive", f"file={args.iso},format=raw,media=cdrom,readonly=on",
+           *optical_drive(args.iso, machine, firmware, args.cdrom),
            "-device", f"{model},id=usb", "-device", "usb-tablet,bus=usb.0"]
     if firmware == "UEFI":
         cmd.extend(["-display", "none"])
@@ -61,8 +72,9 @@ def main():
     parser.add_argument("--cpu", default="host")
     parser.add_argument("--machine", choices=("pc", "q35"))
     parser.add_argument("--firmware", choices=("BIOS", "UEFI"))
-    parser.add_argument("--controller", choices=("ehci", "xhci"),
-                        help="force one controller for all selected configurations")
+    parser.add_argument("--controller", choices=("ehci", "xhci"), default="xhci")
+    parser.add_argument("--cdrom", choices=("auto", "ide", "virtio-scsi"), default="auto",
+                        help="default to VirtIO SCSI on i440FX UEFI and the chipset drive elsewhere")
     parser.add_argument("--code", type=Path, default=Path("/usr/share/OVMF/x64/OVMF_CODE.4m.fd"))
     parser.add_argument("--vars", type=Path, default=Path("/usr/share/OVMF/x64/OVMF_VARS.4m.fd"))
     args = parser.parse_args()

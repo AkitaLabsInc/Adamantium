@@ -149,6 +149,7 @@ struct rfb_softc {
 	struct rfb_options options;
 	bool		extkeyevent_sent;
 	bool		force_full;
+	bool		dense;
 	bool		zlib_initialized;
 	z_stream	zstream;
 	uint8_t		*zbuf;
@@ -485,7 +486,9 @@ fast_crc32(void *buf, int len, uint32_t crcval)
 
 	while (q >= 2) {
 		memcpy(&pair, p, sizeof(pair));
-		asm("crc32q %1, %0" : "+r" (crc) : "rm" (pair));
+		/* Keep the unaligned load in a register instead of spilling
+		 * the temporary to the stack for a memory operand. */
+		asm("crc32q %1, %0" : "+r" (crc) : "r" (pair));
 		p += 2;
 		q -= 2;
 	}
@@ -609,6 +612,62 @@ rfb_send_rect(struct rfb_softc *rc, int cfd, struct bhyvegc_image *gc,
 #define	PIX_PER_CELL	32
 
 /*
+ * Compare one horizontal band of cells against the previous snapshot.
+ * Once a row differs, copy the rest of the band and checksum the snapshot.
+ * Never checksum the live framebuffer, which the guest can change mid-scan.
+ */
+static bool
+rfb_update_band(uint32_t *dst, const uint32_t *src, int width, int rows)
+{
+	int row;
+
+	for (row = 0; row < rows; row++) {
+		if (memcmp(dst, src, width * sizeof(*dst)) != 0) {
+			memcpy(dst, src, (rows - row) * width * sizeof(*dst));
+			return (true);
+		}
+		dst += width;
+		src += width;
+	}
+	return (false);
+}
+
+/*
+ * Both paths use the same contiguous checksum loop.  Keep comparison and
+ * copy decisions out of it, and use a constant size for full-width cells.
+ */
+static void
+rfb_checksum_rows(struct rfb_softc *rc, int first, int rows, int xcells)
+{
+	uint32_t *buf, *crc;
+	int x, y, cw, w;
+
+	w = rc->width;
+	for (y = first; y < first + rows; y++) {
+		crc = rc->crc_tmp + (y / PIX_PER_CELL) * xcells;
+		buf = rc->framebuf + y * w;
+		if (rc->hw_crc) {
+			for (x = 0; x < w / PIX_PER_CELL; x++) {
+				crc[x] = fast_crc32(buf,
+				    PIX_PER_CELL * sizeof(*buf), crc[x]);
+				buf += PIX_PER_CELL;
+			}
+			cw = w % PIX_PER_CELL;
+			if (cw != 0)
+				crc[x] = fast_crc32(buf, cw * sizeof(*buf),
+				    crc[x]);
+		} else {
+			for (x = 0; x < xcells; x++) {
+				cw = MIN(w - x * PIX_PER_CELL, PIX_PER_CELL);
+				crc[x] = (uint32_t)crc32(crc[x],
+				    (Bytef *)buf, cw * sizeof(*buf));
+				buf += cw;
+			}
+		}
+	}
+}
+
+/*
  * Return 1 for a completed update, 0 when the outstanding request still
  * needs a frame, or -1 on connection failure.  The checksum and the wire
  * bytes are derived from the same framebuffer copy.
@@ -617,10 +676,10 @@ static int
 rfb_send_screen(struct rfb_softc *rc, int cfd, bool full)
 {
 	struct bhyvegc_image *image, frame;
-	uint32_t *buf, *crc_p;
+	uint32_t *buf;
 	size_t size;
 	int x, y, w, h, xcells, ycells, changes, cw, ch, cell;
-	int rects, start, end;
+	int rects, start, end, bands, next_band;
 	bool announce_ext;
 
 	console_refresh();
@@ -666,38 +725,43 @@ rfb_send_screen(struct rfb_softc *rc, int cfd, bool full)
 			return (-1);
 		rc->framebuf = buf;
 		rc->framebuflen = size;
+		full = true;
 	}
-	memcpy(rc->framebuf, frame.data, size);
-	frame.data = rc->framebuf;
-
 	full |= rc->force_full || announce_ext;
 	xcells = howmany(w, PIX_PER_CELL);
 	ycells = howmany(h, PIX_PER_CELL);
 	memset(rc->crc_tmp, 0, sizeof(uint32_t) * xcells * ycells);
-	changes = 0;
-	for (y = 0; y < h; y++) {
-		crc_p = rc->crc_tmp + (y / PIX_PER_CELL) * xcells;
-		buf = frame.data + y * w;
-		for (x = 0; x < xcells; x++) {
-			cw = MIN(w - x * PIX_PER_CELL, PIX_PER_CELL);
-			if (rc->hw_crc)
-				crc_p[x] = fast_crc32(buf,
-				    cw * sizeof(uint32_t), crc_p[x]);
-			else
-				crc_p[x] = (uint32_t)crc32(crc_p[x],
-				    (Bytef *)buf, cw * sizeof(uint32_t));
-			buf += cw;
+	if (full || rc->dense) {
+		memcpy(rc->framebuf, frame.data, size);
+		rfb_checksum_rows(rc, 0, h, xcells);
+	} else {
+		for (y = 0; y < h; y += PIX_PER_CELL) {
+			ch = MIN(h - y, PIX_PER_CELL);
+			if (rfb_update_band(rc->framebuf + y * w,
+			    frame.data + y * w, w, ch)) {
+				rfb_checksum_rows(rc, y, ch, xcells);
+			} else {
+				cell = (y / PIX_PER_CELL) * xcells;
+				memcpy(rc->crc_tmp + cell, rc->crc + cell,
+				    xcells * sizeof(*rc->crc));
+			}
 		}
 	}
+	changes = 0;
+	frame.data = rc->framebuf;
 	/*
 	 * Count modified cells for the full-frame threshold, but send only
 	 * one rectangle per horizontal run within each row of cells.
 	 */
-	rects = 0;
+	bands = next_band = rects = 0;
 	for (cell = 0; cell < xcells * ycells; cell++) {
 		if (rc->crc[cell] != rc->crc_tmp[cell]) {
 			if (cell % xcells == 0 || rc->crc_tmp[cell - 1] == 0)
 				rects++;
+			if (cell >= next_band) {
+				bands++;
+				next_band = cell - cell % xcells + xcells;
+			}
 			rc->crc[cell] = rc->crc_tmp[cell];
 			rc->crc_tmp[cell] = 1;
 			changes++;
@@ -705,6 +769,11 @@ rfb_send_screen(struct rfb_softc *rc, int cfd, bool full)
 			rc->crc_tmp[cell] = 0;
 	}
 
+	/*
+	 * Widespread changes make row comparisons extra work on the next
+	 * scan.  A quiet scan restores the incremental path automatically.
+	 */
+	rc->dense = !full && bands * 2 >= ycells;
 	if (full || changes * 100 >= xcells * ycells * RFB_SEND_ALL_THRESH) {
 		if (rfb_send_update_header(rc, cfd, 1 + announce_ext) < 0)
 			return (-1);

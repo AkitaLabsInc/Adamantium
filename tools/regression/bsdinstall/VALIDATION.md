@@ -1,6 +1,6 @@
 # Workstation release validation
 
-**December 27, 2026. Use isolated test systems only.** Use a blank VM
+**December 28, 2026. Use isolated test systems only.** Use a blank VM
 or spare hardware. Disconnect unrelated storage. Keep a tested backup
 before installing. The [checklist](../../../usr.sbin/bsdinstall/desktop/TODO.md)
 records the remaining release work.
@@ -29,13 +29,20 @@ off in four QEMU configurations.
 
 | Emulated chipset | BIOS | UEFI |
 | --- | --- | --- |
-| i440FX | xHCI passed | EHCI passed. With an xHCI tablet OVMF stalled before the loader. |
+| i440FX | xHCI passed | xHCI passed with a VirtIO SCSI CD. An earlier EHCI control also passed. |
 | Q35 | xHCI passed | xHCI passed |
 
-The i440FX UEFI controls also booted without USB and with an empty xHCI
-controller. Pinning the emulator to one CPU did not resolve that stall.
-These were diskless installer boots. A separate Q35 UEFI installation
-reached Plasma X11 on ZFS.
+With QEMU 11.2.0 and 4 MiB OVMF, the intermittent i440FX stall
+before the loader also occurred without any USB controller or tablet.
+Moving the installer CD from PIIX IDE to VirtIO SCSI kept the tablet on
+xHCI from reset. Ten of ten probes reached the loader in 0.82–0.86 s.
+Three independent installer boots then verified UEFI, the Workstation
+bundle, the xHCI driver, the tablet and shutdown. Adding a second IDE
+CD reproduced the stall. Two SCSI CDs worked in the console tests below.
+This [test configuration](README.md#firmware-and-chipset-boot-checks)
+works around the stall. The firmware cause remains open. These tests
+had no target disk. A separate Q35 UEFI installation reached Plasma X11
+on ZFS.
 
 With updated source and the Linux X11 packages on disposable overlays,
 Plasma login, the [Hardware page](../../../docs/images/hardware.png)
@@ -48,7 +55,7 @@ transfer and two memory checks. It lacked a render node and Linux
 `libvulkan.so.1`. The GPU requirement failed as expected. Native namespace
 and seccomp checks remain incomplete. A separate Linux test identified
 the installed UMU and Proton runner and rejected a CPU-only SwiftShader
-driver when a GPU was required. No game or physical GPU was tested.
+driver when a GPU was required. No physical GPU was assigned to these VMs.
 
 The emulated VT-d test rejected unsupported caching mode and recovered
 the USB controller. With caching disabled, the desktop account saw the
@@ -70,6 +77,50 @@ resolving-list recovery and HID over GATT. A LinuxBox VNET jail retained
 its MAC, address and default route through restart. Both ping runs passed
 and teardown removed the interface pair. Physical radio performance and
 live LE Audio still need separate testing.
+
+### Console performance and gaming checks
+
+The [bhyve RFB benchmark](../../../usr.sbin/bhyve/tests/rfb_bench.c)
+compared the previous scanner (`ba08310da404`) with the new scanner
+in the R25 live system. Each workload used 100 pairs in alternating
+order with hardware CRC. The table gives the median ratio of new to
+previous thread CPU time per pair. Lower is better. A second run
+exchanged the two snapshot buffers every two iterations.
+
+| Update | 1080p | 1080p exchanged | 4K | 4K exchanged |
+| --- | ---: | ---: | ---: | ---: |
+| Idle | 62.0% | 59.1% | 54.6% | 56.7% |
+| Cursor | 63.5% | 55.3% | 55.4% | 58.3% |
+| Terminal | 65.5% | 60.4% | 55.6% | 57.4% |
+| Last pixel in each full band | 100.8% | 90.7% | 87.0% | 91.7% |
+| Every cell | 100.4% | 92.0% | 88.3% | 91.2% |
+| Every pixel | 103.1% | 90.4% | 88.7% | 93.2% |
+
+Busy 1080p results varied with the run. The test writes to
+`/dev/null` and excludes guest drawing, transport and presentation.
+It cannot measure game FPS or input latency. The RFB unit tests also
+passed in the live system. A separate sanitizer run compared 4,800
+randomized frames with raw and zlib encoding and hardware and software
+checksums. The wire bytes and checksums matched.
+
+On the **CachyOS build host**, the Steam launcher, both Vulkan loaders,
+Wine, UMU and Proton checks passed. The RTX 3070 reported Vulkan 1.4.357.
+The [offscreen test](vulkan_frames.c) verified 32 frames at 640 × 360
+in each of four runs. Both 32-bit and 64-bit Linux binaries passed.
+The Windows binary passed under Wine 11.23 and Proton Experimental
+11.0-20261221. The latter logged desktop and service startup errors.
+Direct Proton-CachyOS SLR tests with an empty Steam directory failed
+to find the Steam client or timed out preparing a prefix. These tests
+did not launch Steam, display a game or assign the GPU to bhyve.
+
+### Flatpak sandbox and portal
+
+An isolated Linux session with Flatpak 1.18.6, GNOME Platform 50,
+a private D-Bus session and a test portal verified sandbox metadata,
+bus access, both portal query tools and the denied-property path.
+The new check reads the OpenURI version from inside the app's sandbox.
+It needs a separate test with a full guest desktop and a real file picker.
+Native Flatpak still requires missing Linux namespace support.
 
 ### Debian USB fault
 

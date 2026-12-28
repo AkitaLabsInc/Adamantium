@@ -9,6 +9,8 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
+import socket
 import subprocess
 import tempfile
 import unittest
@@ -270,6 +272,7 @@ class LinuxAppTests(unittest.TestCase):
 
     def test_namespace_diagnostic_without_python_unshare(self):
         with patch.object(os, "unshare", None, create=True), \
+                patch.object(diagnostics, "_namespace_id", side_effect=[(1, 2), (1, 3)]), \
                 patch.object(diagnostics.c, "CDLL") as library:
             library.return_value.unshare.return_value = 0
             self.assertTrue(diagnostics.user_namespace())
@@ -277,6 +280,19 @@ class LinuxAppTests(unittest.TestCase):
             with patch.object(diagnostics.c, "get_errno", return_value=errno.EPERM):
                 with self.assertRaises(PermissionError):
                     diagnostics.user_namespace()
+
+    def test_user_namespace_requires_observable_isolation(self):
+        for original in ((1, 2), FileNotFoundError()):
+            with (self.subTest(original=original), patch.object(diagnostics, "_unshare") as unshare,
+                  patch.object(diagnostics, "_namespace_id", side_effect=[original, (1, 2)]),
+                  patch.object(diagnostics, "_child_check", lambda check: check())):
+                self.assertFalse(diagnostics.user_namespace())
+                unshare.assert_called_once_with(0x10000000)
+        with (patch.object(diagnostics, "_unshare", side_effect=OSError(errno.ENOSYS, "unavailable")),
+              patch.object(diagnostics, "_namespace_id", side_effect=FileNotFoundError()),
+              self.assertRaises(OSError) as error):
+            diagnostics.user_namespace()
+        self.assertEqual(error.exception.errno, errno.ENOSYS)
 
     def test_vulkan_checks_distinguish_gpu_graphics_from_cpu_or_compute(self):
         cpu = {"name": "llvmpipe", "type": "cpu", "api": "1.3.0", "graphics_queue": True}
@@ -387,31 +403,100 @@ class LinuxAppTests(unittest.TestCase):
             run.assert_not_called()
             run.return_value = subprocess.CompletedProcess([], 0)
             self.cli("flatpak-check", "Studio", "org.demo.App")
-            sandbox, portal = [call.args[0] for call in run.call_args_list]
-            self.assertEqual(sandbox[-1], "flatpak run --sandbox --command=/usr/bin/test "
-                                          "org.demo.App -r /.flatpak-info")
-            self.assertEqual(portal[-1], 'flatpak run --command=/bin/sh org.demo.App '
-                                         '-c \'test -S "$XDG_RUNTIME_DIR/bus"\'')
-            for cmd in (sandbox, portal):
-                for item in ("-x", "ForwardAgent=no", "ControlPath=none", "BatchMode=yes",
-                             "ClearAllForwardings=yes", "tester@work"):
-                    self.assertIn(item, cmd)
+            run.assert_called_once()
+            cmd = run.call_args.args[0]
+            for item in ("-x", "ForwardAgent=no", "ControlPath=none", "BatchMode=yes",
+                         "ClearAllForwardings=yes", "tester@work"):
+                self.assertIn(item, cmd)
+            self.assertEqual(shlex.split(cmd[-1]), ["/bin/sh", "-c", box.FLATPAK_CHECK, "linuxbox",
+                                                    "org.demo.App", box.FLATPAK_PORTAL, "check"])
             self.assertEqual(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
             self.assertFalse(list(applications()))
-            for status, reason in [(1, "sandbox"), (255, "SSH")]:
+            for status, reason in [(1, "sandbox"), (10, "not installed"), (11, "sandbox"), (12, "session bus"),
+                                   (127, "Install Flatpak"), (255, "SSH")]:
                 run.reset_mock()
                 run.return_value = subprocess.CompletedProcess([], status)
                 with self.assertRaisesRegex(ValueError, reason):
                     self.cli("flatpak-check", "Studio", "org.demo.App")
-            run.reset_mock()
-            run.side_effect = [subprocess.CompletedProcess([], 0),
-                               subprocess.CompletedProcess([], 1)]
-            with self.assertRaisesRegex(ValueError, "portal"):
-                self.cli("flatpak-check", "Studio", "org.demo.App")
-            run.side_effect = None
+            for status, reason in [(14, "portal unavailable"), (15, "Portal unverified")]:
+                run.return_value = subprocess.CompletedProcess([], status)
+                with patch("sys.stdout", new_callable=io.StringIO) as output:
+                    box.check_flatpak("Studio", "org.demo.App")
+                self.assertIn(reason, output.getvalue())
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.cli("flatpak-check", "Studio", "org.demo.App", "--require-portal")
             run.side_effect = subprocess.TimeoutExpired(cmd, 30)
             with self.assertRaisesRegex(ValueError, "too long"):
                 self.cli("flatpak-check", "Studio", "org.demo.App")
+
+    def test_flatpak_probe_executes_both_checks_before_export(self):
+        # Run the exact remote shell payload with stand-ins for the guest
+        # Flatpak and gdbus commands. No desktop, SSH or live bus needed.
+        with tempfile.TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX) as bus:
+            tools = Path(directory)
+            guest = tools / "flatpak"
+            guest.write_text("""#!/bin/sh
+case "$*" in
+    'run --sandbox --command=/usr/bin/test org.demo.App -r /.flatpak-info')
+        echo 'org.demo.Other'
+        exit "$SANDBOX_RC" ;;
+    'run --command=/bin/sh org.demo.App -c '*) exec /bin/sh -c "$5" ;;
+    'list --app --columns=application,name') printf 'org.demo.App\\tEditor\\n' ;;
+    'info --show-ref org.demo.App') exit 0 ;;
+    *) exit 1 ;;
+esac
+""")
+            guest.chmod(0o700)
+            dbus = tools / "gdbus"
+            dbus.write_text("""#!/bin/sh
+case "$0" in
+  */gdbus)
+    expected='call --session --timeout 5 --dest org.freedesktop.portal.Desktop'
+    expected="$expected --object-path /org/freedesktop/portal/desktop --method org.freedesktop.DBus.Properties.Get"
+    expected="$expected org.freedesktop.portal.OpenURI version" ;;
+  */dbus-send)
+    expected='--session --print-reply --reply-timeout=5000 --dest=org.freedesktop.portal.Desktop'
+    expected="$expected /org/freedesktop/portal/desktop org.freedesktop.DBus.Properties.Get"
+    expected="$expected string:org.freedesktop.portal.OpenURI string:version" ;;
+esac
+test "$*" = "$expected" || exit 1
+exit "$PORTAL_RC"
+""")
+            dbus.chmod(0o700)
+            env = dict(PATH=directory, XDG_RUNTIME_DIR=directory, SANDBOX_RC="0", PORTAL_RC="0")
+            inner = box.FLATPAK_PORTAL.replace("/usr/bin/", "./")
+
+            def invoke(mode="check"):
+                return subprocess.run(["/bin/sh", "-c", box.FLATPAK_CHECK, "linuxbox", "org.demo.App",
+                                       box.FLATPAK_BUS if mode == "add" else inner, mode],
+                                      cwd=directory, env=env, text=True, capture_output=True, timeout=5)
+
+            self.assertEqual(invoke().returncode, 12)
+            bus.bind(str(tools / "bus"))
+            self.assertEqual(invoke().returncode, 0)
+            env["PORTAL_RC"] = "1"
+            self.assertEqual(invoke().returncode, 14)
+            fallback = dbus.rename(tools / "dbus-send")
+            self.assertEqual(invoke().returncode, 14)
+            env["PORTAL_RC"] = "0"
+            self.assertEqual(invoke().returncode, 0)
+            fallback.unlink()
+            self.assertEqual(invoke().returncode, 15)
+            result = invoke("add")
+            self.assertEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "org.demo.App\tEditor\n")
+            env["SANDBOX_RC"] = "1"
+            self.assertEqual(invoke("add").returncode, 11)
+
+    def test_flatpak_headless_profile_cannot_register_or_launch_a_window(self):
+        box.save_profile("Server", dict(self.profile, display="none", start_guest="test"))
+        with patch.object(box, "ensure_vm") as boot, patch.object(os, "execv") as launch:
+            with self.assertRaisesRegex(ValueError, "X11"):
+                self.cli("flatpak", "Server", "org.demo.App", "--install-from", "lab")
+            with self.assertRaisesRegex(ValueError, "X11"):
+                box.run_application("Server", ["flatpak"], flatpak="org.demo.App")
+            boot.assert_not_called()
+            launch.assert_not_called()
 
     def test_flatpak_profile_discovery_validation_and_launch(self):
         box.save_profile("NoDisplay", dict(self.profile, display="none"))
@@ -427,16 +512,12 @@ class LinuxAppTests(unittest.TestCase):
             run.return_value = subprocess.CompletedProcess([], 0, "org.demo.App\tEditor\n")
             with self.assertRaisesRegex(ValueError, "not installed"):
                 self.cli("flatpak", "Studio", "org.demo.Missing")
+            run.reset_mock()
             self.cli("flatpak", "Studio", "org.demo.App", "--install-from", "lab")
-            self.assertEqual(run.call_args_list[-4].args[0][-1],
+            self.assertEqual(run.call_count, 2)
+            self.assertEqual(run.call_args_list[0].args[0][-1],
                              "flatpak install --user lab org.demo.App")
-            self.assertEqual(run.call_args_list[-3].args[0][-1],
-                             "flatpak run --sandbox --command=/usr/bin/test "
-                             "org.demo.App -r /.flatpak-info")
-            self.assertEqual(run.call_args_list[-2].args[0][-1],
-                             'flatpak run --command=/bin/sh org.demo.App '
-                             '-c \'test -S "$XDG_RUNTIME_DIR/bus"\'')
-            self.assertEqual(run.call_args.args[0][-1], "flatpak list --app --columns=application,name")
+            self.assertEqual(shlex.split(run.call_args.args[0][-1])[-3:], ["org.demo.App", box.FLATPAK_BUS, "add"])
         item, = applications()
         self.assertEqual((item.title, item.kind), ("Editor", "Flatpak"))
         self.assertEqual(ElementTree.parse(item.icon).find("{*}text").text, "E")

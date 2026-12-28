@@ -315,6 +315,9 @@ def diagnose(name, required, as_json):
         if devices:
             print("The driver reports these devices. Physical acceleration and game compatibility "
                   "require a rendering test.")
+        if backend != "vm" and result["checks"].get("sandbox_namespaces") != "ok":
+            print("Linux namespace isolation is unverified. For Flatpak, choose a Linux VM in "
+                  "Quick Launch → Add Linux App.")
     failed = [check for check in required if result["checks"].get(check) != "ok"]
     if failed:
         raise ValueError("Missing Linux features " + ", ".join(failed))
@@ -332,8 +335,7 @@ def run_application(name, argv, launcher=None, *, image=None, flatpak=None):
         from vmworkspace import WorkspaceStore
         return apps.launch_image(DATA, image, launcher, WorkspaceStore())
     if flatpak is not None:
-        if profile["backend"] != "vm":
-            raise ValueError("Flatpak requires a Linux VM profile")
+        require_flatpak_vm(profile, graphical=True)
         argv = ["flatpak", "run", apps.flatpak_id(flatpak)]
     if profile["backend"] == "jail":
         ensure_jail(profile)
@@ -493,17 +495,23 @@ def export_application(args, **metadata):
     print(entry)
 
 
-def flatpak_profile(name):
+def require_flatpak_vm(profile, *, graphical):
     apps.normal_user()
-    profile = read_profile(name)
     if profile["backend"] != "vm":
-        raise ValueError("Use a Linux VM profile for Flatpak. The sandbox needs Linux namespaces.")
+        raise ValueError("Flatpak needs Linux namespaces. Choose a Linux VM in Quick Launch → Add Linux App.")
+    if graphical and profile.get("display") not in ("x11", "wayland"):
+        raise ValueError("Choose a Linux VM profile with X11 forwarding or Wayland via Waypipe.")
+
+
+def flatpak_profile(name, *, graphical=False):
+    profile = read_profile(name)
+    require_flatpak_vm(profile, graphical=graphical)
     ensure_vm(profile)
     return profile
 
 
-def flatpak_probe(profile, query):
-    cmd = command(profile, ["flatpak", *query])
+def flatpak_probe(profile, argv):
+    cmd = command(profile, argv)
     cmd[1:1] = [*SSH_PROBE_OPTIONS, "-o", "BatchMode=yes", "-o", "ConnectTimeout=8"]
     try:
         result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -512,36 +520,86 @@ def flatpak_probe(profile, query):
         raise ValueError("The Linux VM took too long. Check the VM and try again.") from None
     if result.returncode == 255:
         raise ValueError("Check the VM’s SSH host key and sign in with your SSH key first.")
+    if result.returncode == 127:
+        raise ValueError("Install Flatpak in the Linux VM and try again.")
     return result
 
 
-def check_flatpak(name, app_id):
+# One noninteractive SSH connection for the selected VM. Pass the validated
+# ID as a positional argument, never as shell source. Leave stdout for the
+# app list so runtime output cannot become the name of a desktop shortcut.
+FLATPAK_CHECK = r"""
+command -v flatpak >/dev/null || exit 127
+if ! flatpak run --sandbox --command=/usr/bin/test "$1" -r /.flatpak-info >&2; then
+    flatpak info --show-ref "$1" >/dev/null 2>&1 || exit 10
+    exit 11
+fi
+flatpak run --command=/bin/sh "$1" -c "$2" >&2
+case $? in
+    0) ;;
+    14) exit 14 ;;
+    15) exit 15 ;;
+    *) exit 12 ;;
+esac
+if [ "$3" = add ]; then
+    flatpak list --app --columns=application,name || exit 13
+fi
+"""
+
+# The session-bus socket alone cannot establish whether a portal responds.
+# A property read exercises the app's own filtered D-Bus connection without
+# opening a URI, forwarding the desktop or granting new permissions.
+FLATPAK_BUS = 'test -S "$XDG_RUNTIME_DIR/bus" || exit 1'
+FLATPAK_PORTAL = FLATPAK_BUS + r"""
+if [ -x /usr/bin/gdbus ]; then
+    /usr/bin/gdbus call --session --timeout 5 --dest org.freedesktop.portal.Desktop \
+        --object-path /org/freedesktop/portal/desktop --method org.freedesktop.DBus.Properties.Get \
+        org.freedesktop.portal.OpenURI version >/dev/null || exit 14
+elif [ -x /usr/bin/dbus-send ]; then
+    /usr/bin/dbus-send --session --print-reply --reply-timeout=5000 \
+        --dest=org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop \
+        org.freedesktop.DBus.Properties.Get string:org.freedesktop.portal.OpenURI string:version \
+        >/dev/null || exit 14
+else
+    exit 15
+fi
+"""
+
+
+def check_flatpak(name, app_id, require_portal=False):
     identity = apps.flatpak_id(app_id)
     profile = flatpak_profile(name)
-    check_flatpak_profile(profile, identity)
-    print(f"Sandbox opened for {identity} in {name}.")
+    result = check_flatpak_profile(profile, identity)
+    warning = {
+        14: "OpenURI portal unavailable. Check the VM’s desktop session and xdg-desktop-portal service.",
+        15: "Portal unverified. The app runtime needs gdbus or dbus-send for this check.",
+    }.get(result.returncode)
+    if require_portal and warning:
+        raise ValueError(warning)
+    print(f"Sandbox opened for {identity} in {name}.", warning or "The OpenURI portal responded.")
 
 
-def check_flatpak_profile(profile, identity):
-    # Use the selected runtime's test utility without the application entry
-    # point, desktop forwarding or the app's usual extra permissions.
-    result = flatpak_probe(profile, ["run", "--sandbox", "--command=/usr/bin/test",
-                                     identity, "-r", "/.flatpak-info"])
-    if result.returncode:
+def check_flatpak_profile(profile, identity, *, add=False):
+    # Only an explicit check should contact the desktop portal. Adding an
+    # app still requires sandbox metadata and the VM's session-bus socket.
+    result = flatpak_probe(profile, ["/bin/sh", "-c", FLATPAK_CHECK, "linuxbox", identity,
+                                     FLATPAK_BUS if add else FLATPAK_PORTAL, "add" if add else "check"])
+    if result.returncode == 10:
+        raise ValueError(f"{identity} is not installed. Check the app ID and the selected VM.")
+    if result.returncode == 12:
+        raise ValueError("Could not verify the Flatpak session bus. Check the VM's "
+                         "desktop session and the app's runtime.")
+    if result.returncode == 13:
+        raise ValueError("Could not list installed Flatpaks in the VM.")
+    if result.returncode and (add or result.returncode not in (14, 15)):
         raise ValueError("Could not verify the sandbox. Check that the app and its runtime "
                          "are installed, the runtime has /usr/bin/test and the VM allows "
                          "Bubblewrap to create namespaces.")
-    # A normal run must expose the session bus for Flatpak portals. Keep the
-    # probe restricted to a shell builtin and avoid starting the application.
-    result = flatpak_probe(profile, ["run", "--command=/bin/sh", identity, "-c",
-                                     'test -S "$XDG_RUNTIME_DIR/bus"'])
-    if result.returncode:
-        raise ValueError("Could not verify Flatpak portal access. Check the VM's "
-                         "session bus and the app's runtime.")
+    return result
 
 
 def installed_flatpaks(profile):
-    result = flatpak_probe(profile, ["list", "--app", "--columns=application,name"])
+    result = flatpak_probe(profile, ["flatpak", "list", "--app", "--columns=application,name"])
     if result.returncode:
         raise ValueError("Could not list Flatpaks. Check guest SSH access and install Flatpak in the VM.")
     return apps.flatpak_rows(result.stdout)
@@ -561,12 +619,11 @@ def add_application(args):
         app_id = apps.flatpak_id(args.app_id)
         if args.install_from:
             valid_name(args.install_from)
-        profile = flatpak_profile(args.profile)
+        profile = flatpak_profile(args.profile, graphical=True)
         if args.install_from:
             install = ["flatpak", "install", "--user", args.install_from, app_id]
             subprocess.run(command(profile, install, tty=sys.stdin.isatty()), check=True)
-        check_flatpak_profile(profile, app_id)
-        installed = installed_flatpaks(profile)
+        installed = apps.flatpak_rows(check_flatpak_profile(profile, app_id, add=True).stdout)
         if app_id not in installed:
             raise ValueError(f"{app_id} is not installed in {args.profile}. "
                              "Install it in the VM or select an existing remote with --install-from.")
@@ -671,6 +728,8 @@ def main():
     check = commands.add_parser("flatpak-check", help="test a Flatpak sandbox in a Linux VM")
     check.add_argument("profile")
     check.add_argument("app_id")
+    check.add_argument("--require-portal", action="store_true",
+                       help="require the OpenURI desktop portal to respond inside the sandbox")
     flatpak = commands.add_parser("flatpak", help="add a Linux VM Flatpak to Quick Launch")
     flatpak.add_argument("profile")
     flatpak.add_argument("app_id")
@@ -725,7 +784,7 @@ def main():
             signal.signal(signal.SIGTERM, signal.default_int_handler)
         add_application(args)
     elif args.action == "flatpak-check":
-        check_flatpak(args.profile, args.app_id)
+        check_flatpak(args.profile, args.app_id, args.require_portal)
     elif args.action == "flatpaks":
         installed = installed_flatpaks(flatpak_profile(args.profile))
         print(json.dumps(installed) if args.json else

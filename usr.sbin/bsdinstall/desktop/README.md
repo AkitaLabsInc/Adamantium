@@ -1404,11 +1404,12 @@ an independently managed VM. To allow startup, select the corresponding
 managed guest. **List apps** contacts the VM and may start it. Select
 an installed application. **Check Sandbox** opens a restricted Flatpak
 sandbox for that app in the VM and checks for readable Flatpak metadata.
-It runs the runtime's `/usr/bin/test` without opening the app or forwarding
-the desktop or SSH agent. If it fails, check the SSH connection, the
-installed runtime and Bubblewrap permissions. Custom runtimes without
-that utility cannot complete this check. Display forwarding and portals
-need a separate check when the app opens.
+It uses the runtime's `/usr/bin/test` and `/bin/sh` to check metadata
+and the session bus. It then asks the guest's OpenURI portal for its
+version over the app's D-Bus connection. This opens no links and forwards
+neither the display nor the SSH agent. A portal warning can mean the
+service is unavailable or the runtime lacks both `gdbus` and `dbus-send`.
+Open the app to test display forwarding and a real file picker.
 
 Choose **Add App** to save the shortcut. Only the application
 window comes back to Plasma. Flatpak and its permissions, updates and
@@ -1430,10 +1431,11 @@ linuxbox launch editor
 linuxbox add Studio vm studio-host --user developer --manager apt --display x11
 linuxbox flatpaks Studio
 linuxbox flatpak Studio org.gnome.Calculator --install-from flathub --launcher calc
-linuxbox flatpak-check Studio org.gnome.Calculator
+linuxbox flatpak-check Studio org.gnome.Calculator --require-portal
 linuxbox launch calc
 ```
 
+Omit `--require-portal` to treat a failed portal check as a warning.
 Omit `--install-from` to add an installed app. Without `--launcher`,
 repeat imports of the same image or VM and app ID reuse the shortcut.
 Specify an existing launcher ID only to replace it, for example to update
@@ -1949,6 +1951,14 @@ and frame-time capture. Obtain the NVIDIA driver matching the guest kernel
 through CachyOS. See the [guest setup and benchmarks](../../../share/examples/bhyve/README.profile)
 and the [CachyOS gaming guide](https://wiki.cachyos.org/configuration/gaming/).
 
+In the guest, run `adamantium-game check --require-steam --require-gpu --require-proton`.
+Add `--require-wine` if you also run Windows programs outside Proton.
+The check leaves Steam closed. For [Steam on Linux](https://github.com/ValveSoftware/steam-for-linux),
+install matching 32-bit and 64-bit graphics drivers and run the
+[rendering tests](../../../tools/regression/bsdinstall/README.md#controller-identity-vulkan-and-proton)
+before testing your game. For gaming, use the assigned GPU's display or
+an accelerated stream. The VM console is useful for setup and recovery.
+
 The netmap and VALE backends publish deferred VirtIO transmissions at the
 end of bounded batches, reclaim slots before dropping a packet and reserve
 space for all fragments. TAP keeps its direct receive mode. For guest-native
@@ -2419,6 +2429,10 @@ already configured in the Fedora development environment:
 ```
 linuxbox run fedora env ALL_PROXY=socks5h://127.0.0.1:1080 curl -I https://github.com/
 ```
+
+LinuxBox applies the same idea of avoiding repeated connection setup
+locally. When adding a Flatpak shortcut, one SSH session checks the
+sandbox and bus and reads the installed app list. No relay is involved.
 
 Gaming and VR traffic use the direct network path. Satmux's Linux relay and
 client behavior on the target network require separate measurements, and

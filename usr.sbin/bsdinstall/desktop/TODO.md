@@ -14,8 +14,10 @@ remain open until someone runs them on the target system.
 - [x] Test the R25 installer with BIOS and UEFI on two emulated chipsets.
   Check Wi-Fi recovery, Bluetooth ATT and LinuxBox VNET jail teardown in
   disposable guests. Verify the unprivileged view of PCI controller handoffs.
-- [ ] Resolve the i440FX OVMF startup stall with an xHCI tablet attached.
-  Check real chipsets, Wi-Fi, Bluetooth, LE Audio and passthrough under
+- [x] Keep the xHCI tablet attached on i440FX UEFI by using VirtIO SCSI
+  for the installer CD. Verify ten loader starts and three installer boots.
+- [ ] Isolate the intermittent OVMF stall with an IDE CD, also seen without USB.
+- [ ] Check real chipsets, Wi-Fi, Bluetooth, LE Audio and passthrough under
   load. Verify Proton rendering and input with a physical GPU and a game.
 - [x] Back up individual ZFS snapshots to a second pool, retry without
   duplicating a snapshot and send later changes incrementally. Recover
@@ -30,6 +32,8 @@ remain open until someone runs them on the target system.
 - [ ] Exercise recovery on separate physical storage. Test physical
   device loss and a full pool. Evaluate opt-in scheduling and
   retention without removing the last common incremental base.
+- [x] Check Flatpak sandbox metadata, session bus and OpenURI portal in
+  LinuxBox. Require a graphical VM profile before adding a desktop shortcut.
 - [ ] Test representative third-party AppImages, accelerated applications
   and VM-hosted Flatpaks on physical graphics hardware.
 - [x] Fix the R24 VM profile launch failure under FreeBSD sh. Exercise
@@ -42,6 +46,8 @@ remain open until someone runs them on the target system.
   4K. Verify independent input, both guest exits and logout to SDDM.
 - [x] Service input during large RFB updates and bound temporary storage
   for full-width frames. Record the [decoder measurements](PERFORMANCE.md#compressed-console-updates-in-r24).
+- [x] Skip unchanged console bands and compare sparse and busy updates in
+  the [RFB benchmark](../../../tools/regression/bsdinstall/VALIDATION.md#console-performance-and-gaming-checks).
 - [x] Report agent and bhyve shutdown results independently for both
   windows. Retain early Debian warnings across serial reconnects.
 - [x] Require matching VM and PCI identities across all three recovery
@@ -1116,6 +1122,9 @@ These items track the shared platform work.
   on both boots. Both Linux 32-bit Vulkan runs passed. The separate Steam
   query returned 254 because the client requires an online update.
   Retain the guest version report when testing an update.
+- [x] Check the Steam launcher, both Linux Vulkan loaders, standalone
+  Wine and the selected Proton runner. Verify offscreen rendering on the
+  Linux build host. Guest GPU and Steam gameplay tests are still open.
 - [x] Add per-game Proton prefixes, opt-in CachyOS performance settings,
   Gamescope scaling and logging compatible with `vmbench`. Native CachyOS
   imported 240 Gamescope and 229 MangoHud Vulkan frame samples and ran a

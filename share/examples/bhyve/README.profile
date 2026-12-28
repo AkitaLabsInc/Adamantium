@@ -610,6 +610,11 @@ GPU stream for gaming.
 
 Run adamantium-game check as the guest desktop user to see the available
 tools, NTSync device access, package versions and active Vulkan driver.
+Use adamantium-game check --require-steam --require-gpu --require-proton
+to require a Steam launcher, both Vulkan loaders, a GPU, UMU and Proton
+with bundled Wine. Add --require-wine for standalone Wine. Check the
+game itself on the intended GPU before relying on those results.
+
 To render at 1080p and present at 4K with a 120 Hz target, put this command
 in a Steam game's launch options.
 

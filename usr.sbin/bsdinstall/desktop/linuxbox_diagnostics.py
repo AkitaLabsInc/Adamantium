@@ -129,8 +129,15 @@ def _child_check(check):
 
 def user_namespace():
     def probe():
+        # A compatibility layer may accept a flag without providing the
+        # isolation it promises. Verify the namespace identity changed.
+        try:
+            original = _namespace_id("user")
+        except FileNotFoundError:
+            # Still run unshare so an ABI without it can report ENOSYS.
+            original = None
         _unshare(getattr(os, "CLONE_NEWUSER", 0x10000000))
-        return True
+        return original is not None and _namespace_id("user") != original
 
     return _child_check(probe)
 

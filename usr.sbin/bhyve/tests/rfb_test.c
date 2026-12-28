@@ -202,6 +202,74 @@ test_runs(bool hw_crc)
 }
 
 static void
+test_band_refresh(bool hw_crc)
+{
+	struct rfb_softc rc = {0};
+	uint32_t row[32];
+	off_t offset;
+	size_t size;
+	FILE *file;
+	int fd, y;
+
+	/* Three bands with partial right and bottom edges. */
+	rc.hw_crc = hw_crc;
+	image.width = rc.width = 129;
+	image.height = rc.height = 75;
+	size = image.width * image.height * sizeof(*image.data);
+	image.data = malloc(size);
+	rc.crc = calloc(15, sizeof(*rc.crc));
+	rc.crc_tmp = calloc(15, sizeof(*rc.crc_tmp));
+	assert(image.data != NULL && rc.crc != NULL && rc.crc_tmp != NULL);
+	for (y = 0; y < image.height * image.width; y++)
+		image.data[y] = y + 1;
+	file = tmpfile();
+	assert(file != NULL);
+	fd = fileno(file);
+	assert(rfb_send_screen(&rc, fd, true) == 1);
+	offset = lseek(fd, 0, SEEK_CUR);
+	assert(rfb_send_screen(&rc, fd, false) == 0);
+
+	/*
+	 * Keep the middle band intact.  The top and bottom bands first
+	 * differ on their last row, well after the cell origin.
+	 */
+	image.data[31 * image.width + 37]++;
+	image.data[74 * image.width + 128]++;
+	assert(rfb_send_screen(&rc, fd, false) == 1);
+	read_header(fd, &offset, 2);
+	read_rect(fd, &offset, 32, 0, 32, 32, RFB_ENCODING_RAW);
+	for (y = 0; y < 32; y++) {
+		read_bytes(fd, &offset, row, sizeof(row));
+		assert(memcmp(row, &image.data[y * image.width + 32],
+		    sizeof(row)) == 0);
+	}
+	read_rect(fd, &offset, 128, 64, 1, 11, RFB_ENCODING_RAW);
+	for (y = 64; y < 75; y++) {
+		read_bytes(fd, &offset, row, sizeof(*row));
+		assert(*row == image.data[y * image.width + 128]);
+	}
+	assert(memcmp(rc.framebuf, image.data, size) == 0);
+	/* The next scan takes the dense path, then switches back. */
+	assert(rc.dense);
+	assert(rfb_send_screen(&rc, fd, false) == 0);
+	assert(!rc.dense);
+	assert(lseek(fd, 0, SEEK_CUR) == offset);
+
+	/* Even an identical image must satisfy a non-incremental request. */
+	assert(rfb_send_screen(&rc, fd, true) == 1);
+	read_header(fd, &offset, 1);
+	read_rect(fd, &offset, 0, 0, 129, 75, RFB_ENCODING_RAW);
+	assert(lseek(fd, 0, SEEK_CUR) == offset + (off_t)size);
+	assert(rfb_send_screen(&rc, fd, false) == 0);
+	free(image.data);
+	free(rc.crc);
+	free(rc.crc_tmp);
+	free(rc.framebuf);
+	free(rc.rectbuf);
+	fclose(file);
+}
+
+static void
 test_local_hint(void)
 {
 	struct rfb_softc rc = {0};
@@ -345,8 +413,11 @@ main(void)
 {
 	test_delta_and_resize();
 	test_runs(false);
-	if (sse42_supported())
+	test_band_refresh(false);
+	if (sse42_supported()) {
 		test_runs(true);
+		test_band_refresh(true);
+	}
 	test_local_hint();
 	test_zlib();
 	test_invalid_messages();

@@ -97,14 +97,25 @@ boot method, desktop bundle, USB driver and tablet, then powers down.
 ```sh
 python3 -B tools/regression/bsdinstall/firmware_boot.py "$ISO" "$RUN/boot" --cpu "$CPU"
 python3 -B tools/regression/bsdinstall/firmware_boot.py "$ISO" "$RUN/control" \
-    --cpu "$CPU" --machine pc --firmware UEFI --controller xhci
+    --cpu "$CPU" --machine pc --firmware UEFI --cdrom ide
 ```
 
-The first command tests BIOS and UEFI with i440FX and Q35. It uses xHCI
-except on i440FX with OVMF, where a tablet attached to xHCI can stall
-before the loader. That combination uses EHCI. The second command tests
-the unresolved xHCI case explicitly. Retain the per-configuration serial
-logs and record the QEMU and firmware versions.
+The first command tests BIOS and UEFI with i440FX and Q35. All four
+start with the tablet on xHCI. The default `--cdrom auto` attaches
+the ISO to VirtIO SCSI for i440FX with OVMF and uses the chipset drive
+elsewhere. The second command restores the intermittent pre-loader
+stall configuration. Use `--controller ehci` to change only the USB
+controller, or `--cdrom virtio-scsi` to force the alternate optical path.
+Retain the serial logs and record the QEMU and firmware versions.
+
+For an existing i440FX UEFI test command replace its `-cdrom` or IDE
+optical drive with the following arguments. Place any second test CD on
+the same SCSI bus with a distinct drive ID. Leave the boot disk alone.
+
+```sh
+-drive "if=none,id=iso,file=$ISO,format=raw,media=cdrom,readonly=on" \
+-device virtio-scsi-pci,id=scsi -device scsi-cd,bus=scsi.0,drive=iso
+```
 
 ## Offline UFS installation
 
@@ -692,11 +703,14 @@ before comparing results across machines.
 ## Controller identity, Vulkan and Proton
 
 Inside the prepared CachyOS guest, run
-`adamantium-game check --require-gpu --require-proton` before performance
+`adamantium-game check --require-steam --require-gpu --require-proton` before performance
 testing. Use `--proton /absolute/runner/directory` to check an alternate
 runner. The checks require a GPU reported by Vulkan, including a virtual
-GPU, plus `umu-run` and the selected Proton executable. Confirm rendering
-with the frame test below and launch the target game separately.
+GPU, plus `umu-run`, Proton and its bundled Wine. The Steam check looks for
+the launcher and resolves dependencies of both Linux Vulkan loaders.
+Add `--require-wine` to check standalone Wine separately. Verify both
+driver architectures with the frame test below. Start Steam and test a
+game on the assigned GPU before reporting gameplay performance.
 
 Use only trusted disposable guest disks, programs and packages. The host
 runner requires the workstation test marker. These tests use QGA guest

@@ -7,13 +7,17 @@ usage()
 {
 	cat <<'EOF'
 Usage
-  adamantium-game check [--require-gpu] [--require-proton] [--proton DIRECTORY]
+  adamantium-game check [--require-steam] [--require-gpu] [--require-wine]
+                        [--require-proton] [--proton DIRECTORY]
   adamantium-game [--performance] [--fps FPS] [--render-height HEIGHT]
                   [--output-height HEIGHT] [--benchmark SECONDS]
                   [--umu GAMEID [--proton DIRECTORY]] -- COMMAND [ARG ...]
 
+  --require-steam checks the guest launcher and 32/64-bit Vulkan loaders.
   --require-gpu checks for a Vulkan GPU, including a virtual GPU.
-  --require-proton checks for umu-run and the selected Proton executable.
+  --require-wine checks the standalone Wine version.
+  --require-proton checks umu-run, Proton and its bundled Wine executable.
+  These checks do not launch Steam or a game.
 EOF
 }
 
@@ -54,14 +58,69 @@ runner_available()
 	esac
 }
 
+bundled_wine()
+{
+	for path in "$runner/files/bin" "$runner/dist/bin"; do
+		for wine in "$path/wine" "$path/wine64"; do
+			if [ -f "$wine" ] && [ -x "$wine" ]; then
+				printf 'Proton includes %s\n' "$wine"
+				return 0
+			fi
+		done
+	done
+	echo 'Bundled Wine unavailable. Check the selected Proton installation.'
+	return 1
+}
+
+wine_version()
+{
+	if command -v wine >/dev/null 2>&1 &&
+	    version=$(LC_ALL=C WINEDEBUG=-all probe 5 wine --version 2>/dev/null); then
+		case "$version" in
+		wine-[0-9]*) printf 'Standalone Wine reports %s\n' "$version"; return 0 ;;
+		esac
+	fi
+	echo 'Standalone Wine did not report a version. Check wine --version in the guest.'
+	return 1
+}
+
+vulkan_loader()
+{
+	# Check the ELF class before asking the matching glibc interpreter
+	# to resolve the loader's dependencies. No Steam client code runs.
+	case "$1" in
+	32) header=7f454c460101 ;;
+	64) header=7f454c460201 ;;
+	esac
+	for file in "$2" "$3"; do
+		if [ ! -f "$file" ] || [ ! -r "$file" ] ||
+		    [ "$(od -An -tx1 -N6 "$file" | tr -d '[:space:]')" != "$header" ]; then
+			printf 'Expected a %s-bit ELF file at %s. Check %s in the guest.\n' "$1" "$file" "$4"
+			return 1
+		fi
+	done
+	if [ -x "$2" ] && listing=$(LC_ALL=C probe 5 "$2" --list "$3" 2>&1); then
+		case "$listing" in
+		''|*'not found'*) ;;
+		*) printf '%s-bit Vulkan loader dependencies resolved\n' "$1"; return 0 ;;
+		esac
+	fi
+	printf '%s-bit loader check failed. Check %s and its dependencies.\n' "$1" "$4"
+	return 1
+}
+
 if [ "${1:-}" = check ]; then
 	shift
 	require_gpu=no
 	require_proton=no
+	require_steam=no
+	require_wine=no
 	while [ "$#" -gt 0 ]; do
 		case "$1" in
 		--require-gpu) require_gpu=yes ;;
 		--require-proton) require_proton=yes ;;
+		--require-steam) require_steam=yes ;;
+		--require-wine) require_wine=yes ;;
 		--proton)
 			case "${2:-}" in
 			/*) runner=$2 ;;
@@ -100,16 +159,38 @@ if [ "${1:-}" = check ]; then
 			}'
 	fi
 	failed=0
+	if [ "$require_steam" = yes ]; then
+		steam=$(command -v steam || :)
+		if [ -f "$steam" ] && [ -x "$steam" ]; then
+			printf 'Steam launcher found at %s\n' "$steam"
+		else
+			echo 'Steam launcher unavailable. Check the steam package in the guest.'
+			failed=1
+		fi
+		vulkan_loader 32 /lib/ld-linux.so.2 /usr/lib32/libvulkan.so.1 \
+		    'lib32-glibc and lib32-vulkan-icd-loader' || failed=1
+		vulkan_loader 64 /lib64/ld-linux-x86-64.so.2 /usr/lib/libvulkan.so.1 \
+		    'glibc and vulkan-icd-loader' || failed=1
+		echo 'The Steam client, 32-bit GPU driver and game rendering still need separate tests.'
+	fi
+	if [ "$require_wine" = yes ]; then
+		wine_version || failed=1
+	fi
 	if runner_available; then
 		printf 'Proton runner found at %s\n' "$runner"
+		if [ "$require_proton" = yes ]; then
+			bundled_wine || failed=1
+		fi
 	else
 		printf 'Proton runner unavailable at %s\n' "$runner"
 		[ "$require_proton" = no ] || failed=1
 	fi
 	if [ "$require_proton" = yes ] && ! command -v umu-run >/dev/null 2>&1; then
+		echo 'Install the UMU launcher in this guest for non-Steam Proton games.'
 		failed=1
 	fi
-	need vulkaninfo
+	command -v vulkaninfo >/dev/null 2>&1 ||
+	    fail 'Install vulkan-tools in this guest to check Vulkan devices'
 	# Preserve the loader status. A successful summary can still list
 	# only a CPU renderer, or list it ahead of the real GPU.
 	summary=$(LC_ALL=C probe 20 vulkaninfo --summary) || {
@@ -121,14 +202,30 @@ if [ "${1:-}" = check ]; then
 	}
 	printf '%s\n' "$summary"
 	kind=$(printf '%s\n' "$summary" | awk '
+		# A virtual device can identify a software backend in its
+		# driver details. Keep that evidence local to its GPU entry.
+		function finish() {
+			if (software || type == "cpu") cpu++
+			else if (type == "gpu") gpu++
+			else if (type == "virtual") virtual++
+			else if (type == "other") other++
+			software = 0
+			type = ""
+		}
+		/^[[:space:]]*GPU[0-9]+:/ { finish(); next }
+		/^[[:space:]]*(deviceName|driverName|driverID)[[:space:]]*=/ {
+			if (tolower($0) ~ /llvmpipe|lavapipe|swiftshader|softpipe/) software = 1
+		}
 		/^[[:space:]]*deviceType[[:space:]]*=/ {
+			if (type != "") finish()
 			sub(/^[^=]*=[[:space:]]*/, "")
-			if ($1 ~ /^(VK_)?PHYSICAL_DEVICE_TYPE_(DISCRETE|INTEGRATED)_GPU$/) gpu++
-			else if ($1 ~ /^(VK_)?PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU$/) virtual++
-			else if ($1 ~ /^(VK_)?PHYSICAL_DEVICE_TYPE_CPU$/) cpu++
-			else other++
+			if ($1 ~ /^(VK_)?PHYSICAL_DEVICE_TYPE_(DISCRETE|INTEGRATED)_GPU$/) type = "gpu"
+			else if ($1 ~ /^(VK_)?PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU$/) type = "virtual"
+			else if ($1 ~ /^(VK_)?PHYSICAL_DEVICE_TYPE_CPU$/) type = "cpu"
+			else type = "other"
 		}
 		END {
+			finish()
 			if (gpu) print "gpu"
 			else if (virtual) print "virtual"
 			else if (cpu && !other) print "cpu"
@@ -141,6 +238,7 @@ if [ "${1:-}" = check ]; then
 	*) echo 'No Vulkan GPU could be identified' ;;
 	esac
 	if [ "$require_gpu" = yes ] && [ "$kind" != gpu ] && [ "$kind" != virtual ]; then
+		echo 'Check the VM graphics device and install its matching guest driver.'
 		failed=1
 	fi
 	exit "$failed"

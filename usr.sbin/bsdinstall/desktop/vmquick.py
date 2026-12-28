@@ -465,7 +465,7 @@ class AddLinuxApp(QDialog):
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
         buttons.rejected.connect(self.reject)
         self.check = buttons.addButton("Check Sandbox", QDialogButtonBox.ButtonRole.ActionRole)
-        self.check.setToolTip("Open a restricted Flatpak sandbox in the VM without starting the app.")
+        self.check.setToolTip("Check the sandbox, session bus and OpenURI portal in the VM without starting the app.")
         self.check.clicked.connect(self.check_sandbox)
         self.add = buttons.addButton("Add App", QDialogButtonBox.ButtonRole.AcceptRole)
         self.add.setProperty("primary", True)
@@ -526,12 +526,12 @@ class AddLinuxApp(QDialog):
 
     def check_sandbox(self):
         self.start(["flatpak-check", self.source.currentData(), self.packages.currentData()],
-                   "Opening a restricted sandbox in the Linux VM…")
+                   "Checking the VM’s sandbox and desktop portal…")
 
     def select_package(self):
         self.name.setText(self.packages.currentData(Qt.ItemDataRole.UserRole + 1) or "")
         if self.packages.currentData():
-            self.note.setText("You can check the sandbox in the VM before adding this app.")
+            self.note.setText("Check Sandbox also tests the VM’s desktop portal for opening links.")
         self.refresh()
 
     def browse(self):
