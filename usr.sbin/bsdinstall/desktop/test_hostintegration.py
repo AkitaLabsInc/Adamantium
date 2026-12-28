@@ -176,6 +176,8 @@ class DesktopAuthorization(unittest.TestCase):
         for request in (
                 ["control", "zfs", "status"],
                 ["control", "zfs", "snapshot-create", "zroot/home", "backup_1"],
+                ["control", "zfs", "backup", "zroot/home@before", "vault/home"],
+                ["control", "zfs", "restore", "vault/home@before", "zroot/recovered"],
                 ["control", "zfs", "snapshot-destroy", "zroot/home@backup_1"],
                 ["control", "zfs", "snapshot-rollback", "zroot/home@backup_1"],
                 ["control", "zfs", "dataset-create", "zroot/home", "media"],
@@ -191,6 +193,10 @@ class DesktopAuthorization(unittest.TestCase):
                         ["control", "zfs", "snapshot-create", "zroot/home"],
                         ["control", "zfs", "snapshot-create", "zroot/home", "bad name"],
                         ["control", "zfs", "snapshot-create", "zroot/home", "../escape"],
+                        ["control", "zfs", "backup", "zroot/home", "vault/home"],
+                        ["control", "zfs", "backup", "zroot/home@saved", "vault"],
+                        ["control", "zfs", "restore", "vault/home@saved", "zroot/../system"],
+                        ["control", "zfs", "restore", "vault/home@saved", "zroot/data", "-F"],
                         ["control", "zfs", "snapshot-destroy", "zroot/home"],
                         ["control", "zfs", "snapshot-destroy", "zroot/home@a@b"],
                         ["control", "zfs", "snapshot-rollback", "zroot/.."],
@@ -1290,6 +1296,67 @@ class ZfsDesktop(unittest.TestCase):
                 ],
             },
         }
+
+    def test_zfs_transfer_confirmations(self):
+        try:
+            from PyQt6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("PyQt6 unavailable")
+        gui = load("hostsettings", "hostsettings.py")
+        app = QApplication.instance() or QApplication([])
+        window = gui.Workstation("control", initial_refresh=False)
+        window.timer.stop()
+        data = self.fixture()
+        report = data["zfs"]
+        try:
+            with (patch.object(gui.os, "access", return_value=True),
+                  patch.object(window, "privileged") as auth,
+                  patch.object(gui.QInputDialog, "getItem") as select,
+                  patch.object(gui.QMessageBox, "question") as confirm,
+                  patch.object(gui.QMessageBox, "warning") as warn):
+                window.show_inventory(data)
+                window.zfs_snapshot.setCurrentText("zroot/home@before")
+                self.assertFalse(window.zfs_backup.isEnabled())
+                self.assertTrue(window.zfs_restore.isEnabled())
+                report["pools"].append(dict(report["pools"][0], name="vault"))
+                report["datasets"].append(dict(report["datasets"][0], name="vault"))
+                window.show_inventory(data)
+                self.assertTrue(window.zfs_backup.isEnabled())
+                confirm.return_value = gui.QMessageBox.StandardButton.No
+                select.return_value = ("vault/home", True)
+                window.zfs_backup.click()
+                auth.assert_not_called()
+                self.assertIn("vault/home", select.call_args.args[3])
+                # A previous destination may have a completely different
+                # name. Prefer a real matching copy over a guessed path.
+                report["datasets"].append(dict(report["datasets"][0], name="vault/archives",
+                                                pool="vault", readonly=True, mounted=False))
+                before = next(row for row in report["snapshots"] if row["name"] == "zroot/home@before")
+                before["other_pool_copies"] = ["vault/archives@renamed"]
+                window.show_inventory(data)
+                window.zfs_backup.click()
+                self.assertEqual(select.call_args.args[3][0], "vault/archives")
+                auth.assert_not_called()
+                confirm.return_value = gui.QMessageBox.StandardButton.Yes
+                window.zfs_backup.click()
+                auth.assert_called_once_with("control", "zfs", "backup", "zroot/home@before", "vault/home")
+                auth.reset_mock()
+                for target in ("zroot/home", "zroot/ROOT/oops", "zroot/vol/child", "vault/../test"):
+                    select.return_value = (target, True)
+                    window.zfs_restore.click()
+                self.assertEqual(warn.call_count, 4)
+                auth.assert_not_called()
+                select.return_value = ("zroot/recovered", True)
+                window.zfs_restore.click()
+                auth.assert_called_once_with("control", "zfs", "restore", "zroot/home@before",
+                                             "zroot/recovered")
+                report["root_error"] = "Root unknown"
+                window.show_inventory(data)
+                self.assertFalse(window.zfs_restore.isEnabled())
+                self.assertFalse(window.zfs_backup.isEnabled())
+        finally:
+            window.close()
+            app.processEvents()
 
     def test_zfs_inventory_controls_and_actions(self):
         try:

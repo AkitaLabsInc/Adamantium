@@ -1356,6 +1356,16 @@ Launch** in the file manager. Check the publisher and download before use.
 The file runs with your desktop user's permissions and **has no sandbox**.
 Import checks the format and copies the file without executing its contents.
 The SHA-256 name identifies duplicate bytes. It cannot verify a publisher.
+In the post-R25 source, importing identical bytes again checks the stored
+image and reuses it without writing another temporary copy. LinuxBox checks
+the digest before extracting a cold image. If the stored copy is damaged,
+close the app, move the damaged file and its matching extraction aside,
+then reimport a known good download. An existing extraction is a user-writable
+cache. A warm launch does not recheck every file in it.
+
+New amd64 Workstation installations include the Rocky Linux 9 X11 client
+libraries even on machines without NVIDIA graphics. Existing R25 installations
+need the matching Adamantium platform packages for this change.
 
 The first launch runs the image's
 [`--appimage-extract` command](https://docs.appimage.org/user-guide/run-appimages.html)
@@ -1760,8 +1770,9 @@ the host reports available pools and datasets. The page shows pool health,
 capacity, allocation, fragmentation, deduplication, scrub and resilver state,
 the root dataset, and details for the selected pool, dataset and snapshot.
 If the running root cannot be verified, the page keeps inventory and
-scrubs available and disables dataset creation, destruction and snapshot
-rollback. Refresh the inventory after resolving the mount or dataset error.
+scrubs available and disables dataset creation, destruction, rollback,
+backup and restore. Refresh the inventory after resolving the mount or
+dataset error.
 
 **Open a Clean Copy** can share a verified base image using a ZFS clone.
 Each guest stores its own changes. This works with pool-wide deduplication
@@ -1812,9 +1823,66 @@ clone. New datasets are refused under boot-environment datasets, inside
 volumes and on name conflicts, and must fit OpenZFS component, 50-level
 depth and 256-byte full-name limits. A scrub start is refused while a pool is
 resilvering or already scrubbing (not paused), and a scrub stop requires an
-active scrub. Pool creation and destruction, device replacement, properties,
-encryption and send/receive are not part of this page; use `zpool` and `zfs`
-directly for those.
+active scrub. Use `zpool` and `zfs` directly for pool creation and destruction,
+device replacement, key management and advanced replication options.
+
+#### Back up a snapshot and restore a copy
+
+The post-R25 **ZFS storage** page can copy a filesystem or volume snapshot
+to a different imported pool. Put that pool on separate physical storage.
+A second pool on the same disk shares the risk of losing the disk.
+Keep a tested offline copy and store any encryption keys separately.
+
+1. Shut down guests that write to the dataset and quiesce applications.
+   Create a snapshot for **each** dataset needed for recovery, including
+   VM configuration and any separate disk volumes. The operation excludes
+   child datasets. Resume the applications after all snapshots are taken.
+2. Select a snapshot and choose **Back up snapshot…**. Enter a new
+   destination under an existing filesystem on another pool. The first
+   transfer creates a read-only, unmounted backup. Volume devices stay hidden.
+3. Keep the last shared snapshot on both sides. For the next backup choose
+   a newer source snapshot and the same destination. The manager sends
+   only the changes since the destination's latest matching snapshot.
+   It identifies the base by snapshot GUID, even after a rename. It skips
+   an identical snapshot and refuses a conflicting history.
+   If the common base is gone, choose a fresh destination.
+4. To test recovery, select the snapshot **on the backup pool**, choose
+   **Restore a copy…** and give it a new name. Existing datasets stay
+   intact. Restores remain offline until you explicitly activate them.
+
+For example, with pools `zroot` and `vault` already imported, the same
+workflow at the command line is
+
+```sh
+sudo adam zfs snapshot-create zroot/data daily-01
+sudo adam zfs backup zroot/data@daily-01 vault/data
+# After the next consistent snapshot
+sudo adam zfs snapshot-create zroot/data daily-02
+sudo adam zfs backup zroot/data@daily-02 vault/data
+adam zfs status
+sudo adam zfs restore vault/data@daily-01 zroot/recovered
+```
+
+For a recovered filesystem, choose an unused mount point and inspect the
+files before returning them to service. For an encrypted copy first load
+the original key using `zfs load-key` with the appropriate key location.
+
+```sh
+sudo zfs set mountpoint=/mnt/recovered zroot/recovered
+sudo zfs mount -o ro zroot/recovered
+```
+
+For a recovered **volume**, review the device name and guest configuration
+before setting `volmode=dev` on the recovered volume. Do not attach both
+copies of a disk with the same identity to a running guest.
+
+Backup and restore use local ZFS send and receive without forced rollback.
+Encrypted sources use raw streams and can remain locked. Matching snapshot
+GUIDs in the inventory identify copies across imported pools, including
+renamed datasets. They do not prove that every block can still be read.
+Scrub the backup pool and regularly restore and compare real files.
+Transfers are manual. The manager does not schedule backups, prune old
+snapshots or copy an entire boot environment tree.
 
 ## High-performance guests and resource placement
 

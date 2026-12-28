@@ -457,16 +457,24 @@ class ZfsManagement(unittest.TestCase):
         self.assertEqual([row["name"] for row in datasets[3:]],
                          ["zroot/.hidden", "zroot/%recv", "zroot/with space"])
         snaps = zfs.parse_snapshots(
-            "zroot/home@backup\t1024\t2048\t1700000000\n"
-            "zroot/home@legacy\t-\t2048\tWed Dec 31 12:00 2026\n"
-            "zroot/home@backup%1\t-\t2048\t1700000000\n")
+            "zroot/home@backup\t1024\t2048\t1700000000\t22\t9\n"
+            "zroot/home@legacy\t-\t2048\tWed Dec 31 12:00 2026\t25\t8\n"
+            "zroot/home@backup%1\t-\t2048\t1700000000\t29\t11\n"
+            "vault/renamed@saved\t-\t2048\t1700000000\t22\t400\n"
+            "zroot/another@copy\t-\t2048\t1700000000\t22\t401\n"
+            "vault/home@backup\t-\t2048\t1700000000\t30\t402\n")
+        self.assertEqual(snaps[0]["other_pool_copies"], ["vault/renamed@saved"])
+        self.assertEqual(snaps[-1]["other_pool_copies"], [])
+        self.assertEqual(zfs._history({"snapshots": snaps}, "vault/renamed"),
+                         {"vault/renamed@saved": ("22", 400)})
         self.assertEqual(snaps[0]["snapshot"], "backup")
         self.assertEqual(snaps[0]["creation"], 1700000000)
         self.assertEqual(snaps[1]["creation"], None)
         self.assertEqual(snaps[1]["creation_text"], "Wed Dec 31 12:00 2026")
         self.assertEqual(snaps[2]["snapshot"], "backup%1")
-        for bad in ("zroot/home\t1\t2\t3\n", "zroot/home@a@b\t1\t2\t3\n",
-                    "-bad@snap\t1\t2\t3\n"):
+        for bad in ("zroot/home\t1\t2\t3\t4\t5\n", "zroot/home@a@b\t1\t2\t3\t4\t5\n",
+                    "-bad@snap\t1\t2\t3\t4\t5\n", "zroot/home@snap\t1\t2\t3\t-\t5\n",
+                    "zroot/home@snap\t1\t2\t3\t4\t0\n"):
             with self.assertRaises(ValueError):
                 zfs.parse_snapshots(bad)
         self.assertTrue(zfs._valid_pool("tank"))
@@ -502,7 +510,7 @@ class ZfsManagement(unittest.TestCase):
                         self.dataset("zroot/ROOT/old") +
                         self.dataset("zroot/home"))
             if args[0] == zfs.ZFS and "snapshot" in args:
-                return "zroot/home@snap1\t128\t512\t1700000000\n"
+                return "zroot/home@snap1\t128\t512\t1700000000\t99\t24\n"
             if args[0] == zfs.MOUNT:
                 return "zroot/ROOT/default\t/\tzfs\trw\t0\t0\n"
             if args[0] == zfs.BECTL:
@@ -567,6 +575,128 @@ class ZfsManagement(unittest.TestCase):
         with patch.object(zfs, "command", side_effect=ValueError("zpool not found")):
             with self.assertRaisesRegex(ValueError, "zpool not found"):
                 zfs.status()
+
+    def backup_fixture(self, existing=False):
+        report = self.report()
+        report["pools"].append(dict(self.pool(), name="vault"))
+        report["datasets"].append(self.row("vault"))
+        if existing:
+            report["datasets"].append(dict(self.row("vault/copy"), readonly=True))
+        return report
+
+    def test_transfer_rejects_invalid_or_unsafe_targets_before_send(self):
+        report = self.backup_fixture()
+        with patch.object(zfs, "command") as run:
+            for op, target in (("backup", "zroot/other"), ("restore", "zroot/home"),
+                               ("restore", "zroot/ROOT/other"), ("restore", "zroot/home/child/new"),
+                               ("restore", "zroot/vol/child"), ("restore", "vault"),
+                               ("backup", "vault/bad name"), ("backup", "vault/../data"),
+                               ("backup", "vault/absent/new"), ("restore", "zroot/scratch/new"),
+                               ("restore", "zroot/clone")):
+                with self.subTest(target=target), self.assertRaises(ValueError):
+                    zfs._transfer(report, op, "zroot/home@snap1", target)
+            report["root_error"] = "cannot verify root"
+            with self.assertRaisesRegex(ValueError, "cannot verify root"):
+                zfs._transfer(report, "backup", "zroot/home@snap1", "vault/copy")
+            run.assert_not_called()
+
+    def test_full_backup_protection_and_identity(self):
+        for encrypted, flag in (("off", "-c"), ("aes-256-gcm", "-w")):
+            settings = {"readonly": "on", "mountpoint": "none", "canmount": "off",
+                        zfs.BACKUP_SOURCE: "45"}
+            props = [{"guid": "45", "encryption": encrypted},
+                     dict(settings, encryption=encrypted), {"guid": "20"}]
+            with (self.subTest(encrypted=encrypted), patch.object(zfs, "_stream") as stream,
+                  patch.object(zfs, "_properties", side_effect=props),
+                  patch.object(zfs, "_history", return_value={"zroot/home@snap1": ("20", 7)})):
+                result = zfs._transfer(self.backup_fixture(), "backup", "zroot/home@snap1", "vault/copy")
+                self.assertIn("Full backup", result)
+                self.assertIn("Excluded 1 descendant", result)
+                send, receive = stream.call_args.args
+                self.assertEqual(send, [zfs.ZFS, "send", flag, "zroot/home@snap1"])
+                self.assertEqual(receive[:3], [zfs.ZFS, "receive", "-u"])
+                self.assertEqual(receive[-1], "vault/copy@snap1")
+                self.assertNotIn("-F", receive)
+                for key, value in settings.items():
+                    self.assertIn(f"{key}={value}", receive)
+
+    def test_restore_zvol_requires_correct_snapshot_and_stays_hidden(self):
+        report = self.backup_fixture()
+        report["snapshots"].append(self.snapshot("zroot/vol@clean"))
+        with (patch.object(zfs, "_stream") as stream, patch.object(zfs, "_properties",
+              side_effect=[{"guid": "33", "encryption": "off"}, {"readonly": "off", "volmode": "none"},
+                           {"guid": "202"}]),
+              patch.object(zfs, "_history", return_value={"zroot/vol@clean": ("101", 15)})):
+            with self.assertRaisesRegex(ValueError, "verification failed"):
+                zfs._transfer(report, "restore", "zroot/vol@clean", "vault/new")
+            self.assertIn("volmode=none", stream.call_args.args[1])
+            self.assertNotIn("mountpoint=none", stream.call_args.args[1])
+
+    def test_backup_incremental_only_from_matching_latest_snapshot(self):
+        report = self.backup_fixture(existing=True)
+        source = {"zroot/home@snap1": ("48", 7), "zroot/home@older": ("18", 2)}
+        previous = {"vault/copy@older": ("18", 550)}
+        settings = {"readonly": "on", "mountpoint": "none", "canmount": "off",
+                    zfs.BACKUP_SOURCE: "17"}
+        for copies, expected in [(previous, "Incremental"),
+                                 ({"vault/copy@renamed": ("18", 550)}, "Incremental"),
+                                 ({"vault/copy@renamed": ("48", 901)}, "Already"),
+                                 ({"vault/copy@snap1": ("48", 900)}, "Already"),
+                                 ({"vault/copy@snap1": ("78", 900)}, None),
+                                 ({"vault/copy@older": ("81", 450)}, None),
+                                 ({**previous, "vault/copy@foreign": ("44", 701)}, None),
+                                 ({}, None)]:
+            with (self.subTest(copies=copies), patch.object(zfs, "_stream") as stream,
+                  patch.object(zfs, "_properties", side_effect=[
+                      {"guid": "17", "encryption": "off"}, settings, settings, {"guid": "48"}]),
+                  patch.object(zfs, "_history", side_effect=[source, copies])):
+                if expected:
+                    result = zfs._transfer(report, "backup", "zroot/home@snap1", "vault/copy")
+                    self.assertIn(expected, result)
+                    if expected == "Already":
+                        self.assertIn(next(iter(copies)), result)
+                else:
+                    with self.assertRaises(ValueError):
+                        zfs._transfer(report, "backup", "zroot/home@snap1", "vault/copy")
+                if expected == "Incremental":
+                    self.assertEqual(stream.call_args.args[0][-3:],
+                                     ["-i", "zroot/home@older", "zroot/home@snap1"])
+                    self.assertEqual(stream.call_args.args[1],
+                                     [zfs.ZFS, "receive", "-u", "vault/copy@snap1"])
+                else:
+                    stream.assert_not_called()
+
+    def test_backup_markers_cannot_be_inherited_or_mismatched(self):
+        with patch.object(zfs, "command", return_value=(
+                f"{zfs.BACKUP_SOURCE}\t17\tinherited from vault\n")):
+            with self.assertRaisesRegex(ValueError, "not an Adamantium backup"):
+                zfs._properties("vault/copy", zfs.BACKUP_SOURCE)
+        with patch.object(zfs, "command", return_value=f"{zfs.BACKUP_SOURCE}\t18\tlocal\n"):
+            with self.assertRaisesRegex(ValueError, "expected"):
+                zfs._check_target("vault/copy", {zfs.BACKUP_SOURCE: "17"})
+
+    def test_encrypted_backup_never_accepts_an_unencrypted_copy(self):
+        props = [{"guid": "17", "encryption": "aes-256-gcm"},
+                 {"readonly": "on", "mountpoint": "none", "canmount": "off",
+                  zfs.BACKUP_SOURCE: "17", "encryption": "off"}]
+        with (patch.object(zfs, "_stream") as stream,
+              patch.object(zfs, "_properties", side_effect=props),
+              patch.object(zfs, "_history", return_value={"zroot/home@snap1": ("48", 7)})):
+            with self.assertRaisesRegex(ValueError, "expected encryption"):
+                zfs._transfer(self.backup_fixture(existing=True), "backup",
+                              "zroot/home@snap1", "vault/copy")
+            stream.assert_not_called()
+
+    def test_binary_stream_forwards_data_and_requires_both_exits(self):
+        python = control.sys.executable
+        send = [python, "-c", "import sys; sys.stdout.buffer.write(bytes(range(256)) * 4096)"]
+        receive = [python, "-c", "import sys; sys.exit(sys.stdin.buffer.read()!=bytes(range(256))*4096)"]
+        zfs._stream(send, receive)
+        for sender, reader in (([python, "-c", send[-1] + "; sys.exit(2)"], receive),
+                               (send, [python, "-c", "import sys; sys.exit(3)"]),
+                               (send, ["/no/such/receiver"])):
+            with self.subTest(reader=reader), self.assertRaisesRegex(ValueError, "transfer failed"):
+                zfs._stream(sender, reader)
 
     def test_plan_snapshots_and_datasets(self):
         report = self.report()
@@ -645,7 +775,7 @@ class ZfsManagement(unittest.TestCase):
     def test_unverified_root_preserves_inventory_but_blocks_dataset_changes(self):
         datasets = (self.dataset("zroot/ROOT/current version", mounted="yes") +
                     self.dataset("zroot/ROOT/old"))
-        snapshots = "zroot/ROOT/current version@boot\t0\t100\t1700000000\n"
+        snapshots = "zroot/ROOT/current version@boot\t0\t100\t1700000000\t23\t19\n"
         mounted = "zroot/ROOT/current version /\t\t\tzfs\trw\t0 0\n"
 
         def probe(mount):
@@ -679,6 +809,8 @@ class ZfsManagement(unittest.TestCase):
                         patch.object(zfs, "command") as command:
                     for operation, args in (("dataset-create", ["zroot/ROOT/old", "child"]),
                                             ("dataset-destroy", ["zroot/ROOT/old"]),
+                                            ("backup", ["zroot/ROOT/current version@boot", "vault/old"]),
+                                            ("restore", ["zroot/ROOT/current version@boot", "zroot/rescue"]),
                                             ("snapshot-rollback", ["zroot/ROOT/current version@boot"])):
                         with self.assertRaisesRegex(ValueError, "Cannot verify"):
                             zfs.manage(operation, args)

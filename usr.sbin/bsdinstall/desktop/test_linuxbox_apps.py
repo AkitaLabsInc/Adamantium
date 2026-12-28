@@ -4,6 +4,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import argparse
 import errno
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -78,6 +79,105 @@ class LinuxAppTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Damaged"):
             apps.import_image(box.DATA, self.source)
         self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_duplicate_skips_staging_and_verifies_both_files(self):
+        digest = apps.import_image(box.DATA, self.source)
+        path = apps.image_path(box.DATA, digest)
+        other = self.root / "another.AppImage"
+        other.write_bytes(self.source.read_bytes())
+        with patch.object(tempfile, "TemporaryDirectory", side_effect=AssertionError("staged duplicate")):
+            self.assertEqual(apps.import_image(box.DATA, other), digest)
+            original = path.read_bytes()
+            path.chmod(0o600)
+            path.write_bytes(original[:-1] + b"!")
+            with self.assertRaisesRegex(ValueError, "Damaged"):
+                apps.import_image(box.DATA, other)
+        # Same size alone is insufficient for a cache hit.
+        other.write_bytes(original[:-1] + b"?")
+        second = apps.import_image(box.DATA, other)
+        self.assertNotEqual(second, digest)
+        self.assertEqual(apps.image_path(box.DATA, second).read_bytes(), other.read_bytes())
+
+    def test_import_rejects_changing_content_but_ignores_link_removal(self):
+        digest = apps.import_image(box.DATA, self.source)
+        path = apps.image_path(box.DATA, digest)
+        stage = self.root / "staging"
+        os.link(path, stage)
+        hash_file = hashlib.file_digest
+
+        def unlink_staging(stream, algorithm):
+            if os.path.samestat(os.fstat(stream.fileno()), path.stat()):
+                stage.unlink()
+            return hash_file(stream, algorithm)
+
+        with patch.object(hashlib, "file_digest", side_effect=unlink_staging):
+            self.assertEqual(apps.import_image(box.DATA, self.source), digest)
+        self.assertFalse(stage.exists())
+
+        def append_input(stream, algorithm):
+            result = hash_file(stream, algorithm)
+            with self.source.open("ab") as writer:
+                writer.write(b"more")
+            return result
+
+        with patch.object(hashlib, "file_digest", side_effect=append_input), \
+                self.assertRaisesRegex(ValueError, "changed"):
+            apps.import_image(box.DATA, self.source)
+        self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_cold_extraction_refuses_damaged_restored_bytes(self):
+        digest = apps.import_image(box.DATA, self.source)
+        path = apps.image_path(box.DATA, digest)
+        path.chmod(0o700)
+        path.write_bytes(path.read_bytes()[:-1] + b"!")
+        with patch("subprocess.run") as extract, self.assertRaisesRegex(ValueError, "Damaged"):
+            apps.prepare_image(box.DATA, digest)
+        extract.assert_not_called()
+        self.assertFalse((self.root / "CACHE/linuxbox/appimages" / digest).exists())
+
+    def test_empty_extraction_recovers_without_destroying_a_partial_cache(self):
+        digest = apps.import_image(box.DATA, self.source)
+        target = self.root / "CACHE/linuxbox/appimages" / digest
+        target.mkdir(parents=True)
+        target.parent.chmod(0o700)
+        leftover = target / "private"
+        leftover.write_text("keep")
+        with patch("subprocess.run") as run:
+            with self.assertRaisesRegex(ValueError, "Incomplete"):
+                apps.prepare_image(box.DATA, digest)
+            self.assertEqual(leftover.read_text(), "keep")
+            leftover.unlink()
+            self.assertIsNone(apps.prepare_image(box.DATA, digest, cached_only=True))
+            run.assert_not_called()
+
+        def extract(argv, cwd, **kwargs):
+            path = Path(cwd) / "squashfs-root"
+            path.mkdir()
+            (path / "AppRun").touch(mode=0o755)
+            return subprocess.CompletedProcess(argv, 0)
+
+        with patch("subprocess.run", side_effect=extract) as run:
+            entry, _ = apps.prepare_image(box.DATA, digest)
+            self.assertEqual(Path(entry), target / "AppRun")
+            with patch.object(hashlib, "file_digest", side_effect=AssertionError("rehash on warm launch")):
+                self.assertEqual(apps.prepare_image(box.DATA, digest, cached_only=True)[0], entry)
+            run.assert_called_once()
+
+    def test_menu_launch_shares_validation_without_parsing_unrelated_commands(self):
+        for flags in ([], ["--desktop"]):
+            with patch.object(argparse, "ArgumentParser", side_effect=AssertionError("unexpected parse")), \
+                    patch.object(box, "launch_shortcut") as open_app:
+                self.cli("launch", *flags, "demo")
+                args, = open_app.call_args.args
+                self.assertEqual((args.launcher, args.desktop), ("demo", bool(flags)))
+        with self.assertRaisesRegex(ValueError, "Invalid name"):
+            self.cli("launch", "../demo")
+        with patch.object(box, "launch_shortcut") as open_app:
+            self.cli("launch", "demo", "--desktop")
+            self.assertTrue(open_app.call_args.args[0].desktop)
+            with patch("sys.stderr"), self.assertRaises(SystemExit):
+                self.cli("launch", "--desktop", "demo", "extra")
+            open_app.assert_called_once()
 
     def test_fail_closed_on_wrong_format_or_digest(self):
         for header in (b"", b"\x7fELF", self.source.read_bytes().replace(b"AI\x02", b"AI\x01"),

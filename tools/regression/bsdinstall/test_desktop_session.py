@@ -57,6 +57,34 @@ class SessionHooks(unittest.TestCase):
         subprocess.run(["sh", "-n", script], check=True)
         self.assertLess(script.read_text().index("kern.vm_guest"), script.read_text().index("/boot/kernel/"))
 
+    def test_appimage_window_probe_runs_as_desktop_user(self):
+        image = self.home / "probe"
+        image.write_bytes(b"fixture")
+        args = SimpleNamespace(output=self.home, filesystem="zfs", early_logout=False,
+                               appimage_window=image)
+        with patch.object(subprocess, "run"):
+            desktop_profile.make_payload(args, "fixture")
+        payload = self.home / "payload"
+        self.assertEqual((payload / "Window.AppImage").read_bytes(), image.read_bytes())
+        account = (payload / "account.sh").read_text()
+        self.assertIn("pkg info -e linux-rl9-xorg-libs", account)
+        self.assertIn("install -m 0444 /mnt/Window.AppImage", account)
+        self.assertNotIn("linuxbox appimage", account)
+        commands = []
+        console = SimpleNamespace(command=lambda line, *args: commands.append(line))
+        with (patch.object(desktop_profile.time, "sleep"), patch.object(desktop_profile, "keys") as keys,
+              patch.object(desktop_profile, "snapshot"), patch("builtins.print")):
+            desktop_profile.check_appimage(console, None, self.home)
+        launches = [line for line in commands if "vmcenter --quick" in line]
+        self.assertEqual(len(launches), 2)
+        self.assertEqual(launches[0].replace("window-cold", "window-warm"), launches[1])
+        self.assertEqual([call.args[1] for call in keys.call_args_list],
+                         [list(map(ord, "windowtest")) + [0xff0d], [ord("b")]] * 2)
+        for line in commands:
+            if "linuxbox appimage" in line or "vmcenter --quick" in line or "stat -f" in line:
+                self.assertTrue(line.startswith("su - desktoptest -c "))
+            subprocess.run(["sh", "-n", "-c", line], check=True)
+
     def test_paired_key_timing_uses_one_complete_set(self):
         log = "PAIR_KEY_FRAME_US Atlas 3\n"
         for vm in ("Atlas", "Boreal"):

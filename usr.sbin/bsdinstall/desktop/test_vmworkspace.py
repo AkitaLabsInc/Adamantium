@@ -22,7 +22,7 @@ from PyQt6.QtWidgets import QApplication
 import rfbclient
 from vmcenter import ConsoleCanvas, DisplayWorkspace, Guest, QuickLaunch, VMCenter, plasma_fallback
 from vmquick import AddLinuxApp, CleanCopy, SystemHealth
-from vmworkspace import (WorkspaceStore, applications, clean_command, dock_entry,
+from vmworkspace import (LinuxApp, WorkspaceStore, applications, clean_command, dock_entry,
                          dock_script, guest_id, valid_id)
 
 
@@ -119,6 +119,51 @@ class WorkspaceTests(unittest.TestCase):
         QTest.keyClick(picker.search, Qt.Key.Key_Return)
         self.assertEqual(picker.choice, item)
         self.assertFalse(self.store.read()["recent"])
+
+    def test_filter_reuses_linux_and_guest_rows_and_skips_hidden_choices(self):
+        app = LinuxApp("writer", "Linux Writer", "native", "AppImage")
+        self.store.remember(used=guest_id(self.a))
+        with patch("vmquick.applications", return_value=[app]):
+            picker = QuickLaunch([self.a, self.b], self.store)
+        self.addCleanup(picker.close)
+        picker.show()
+        first = picker.results.item(0)
+        panel = picker.results.itemWidget(first)
+        with patch("vmquick.QFrame", side_effect=AssertionError("recreated panel")):
+            # 'at' matches Atlas and native but skips Boreal between them.
+            picker.search.setText("at")
+            self.assertEqual(picker.selected(), self.a)
+            QTest.keyClick(picker.search, Qt.Key.Key_Down)
+            self.assertEqual(picker.selected(), app)
+            self.assertEqual(picker.open_button.text(), "Open app")
+            QTest.keyClick(picker.search, Qt.Key.Key_Up)
+            self.assertEqual(picker.selected(), self.a)
+            picker.search.setText("no match")
+            self.assertIsNone(picker.selected())
+            self.assertFalse(picker.open_button.isEnabled())
+            self.assertFalse(picker.dock.isEnabled())
+            QTest.keyClick(picker.search, Qt.Key.Key_Down)
+            picker.choose()
+            self.assertIsNone(picker.choice)
+            picker.search.setText("BOREAL")
+            self.assertEqual(picker.selected(), self.b)
+            picker.search.clear()
+            self.assertEqual(picker.title.text(), "Continue Working")
+            self.assertEqual(picker.selected(), self.a)
+            self.assertIs(picker.results.itemWidget(first), panel)
+
+    def test_import_refreshes_filtered_choices(self):
+        picker = QuickLaunch([self.a], self.store)
+        self.addCleanup(picker.close)
+        picker.search.setText("Atlas")
+        new = LinuxApp("writer", "Linux Writer", "native", "AppImage")
+        with patch("vmquick.AddLinuxApp") as dialog, patch("vmquick.applications", return_value=[new]):
+            dialog.return_value.launcher = new.name
+            self.assertTrue(picker.add_app())
+        self.assertEqual(picker.search.text(), "")
+        self.assertEqual(picker.selected(), new)
+        picker.search.setText("atlas")
+        self.assertEqual(picker.selected(), self.a)
 
     def test_add_image_only_accepts_one_local_drop_and_allows_retry(self):
         path = self.root / "Local App.AppImage"
@@ -329,6 +374,40 @@ esac
         self.assertEqual(a.stage.text(), "RECOVERING")
         self.assertTrue(a.retry_button.isHidden())
         self.assertIsNone(a.session)
+
+    def test_bulk_workspace_uses_one_layout_and_ignores_old_tile_adjustments(self):
+        guests = [self.a, self.b]
+        ws = DisplayWorkspace(lambda: guests, self.store)
+        self.addCleanup(lambda: [v.close() for v in list(ws.windows.values())])
+        self.store.update(layout={guest_id(g): ["", 0, 0, 8000, 7500, False] for g in guests})
+        with patch.object(self.store, "read", wraps=self.store.read) as read:
+            self.assertTrue(ws.restore())
+            read.assert_called_once_with()
+            for window in list(ws.windows.values()):
+                self.assertFalse(window.canvas.fit)
+                window.close()
+            read.reset_mock()
+            with patch("vmcenter.QTimer.singleShot") as later:
+                self.assertTrue(ws.display(""))
+                read.assert_not_called()
+                adjust = later.call_args.args[1]
+        a, b = ws.windows.values()
+        a.close()
+        self.assertTrue(ws.display(self.a.vm))
+        reopened = ws.windows[self.a.vm]
+        self.assertIsNot(reopened, a)
+        with patch.object(reopened, "move") as move, patch.object(b, "move") as sibling:
+            adjust()
+            move.assert_not_called()
+            sibling.assert_called_once()
+        with patch("vmcenter.QTimer.singleShot") as later:
+            self.assertTrue(ws.display(""))
+            adjust = later.call_args.args[1]
+        self.assertTrue(ws.restore())
+        with patch.object(reopened, "move") as move, patch.object(b, "move") as sibling:
+            adjust()
+            move.assert_not_called()
+            sibling.assert_not_called()
 
     def test_metrics_not_starved(self):
         with patch.object(QProcess, "start") as start:

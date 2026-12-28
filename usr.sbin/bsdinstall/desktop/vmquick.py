@@ -221,11 +221,11 @@ class QuickLaunch(QDialog):
         self.open_button.setDefault(True)
         self.open_button.clicked.connect(self.choose)
         self.results.itemActivated.connect(self.choose)
-        self.results.currentRowChanged.connect(self.update_action)
+        self.results.currentItemChanged.connect(self.update_action)
         self.search.textChanged.connect(self.filter)
         for widget in (self.search, self.results, self.empty, self.buttons):
             layout.addWidget(widget)
-        self.filter("")
+        self.populate()
         self.search.setFocus()
 
     def update_summary(self):
@@ -266,10 +266,8 @@ class QuickLaunch(QDialog):
         if added:
             self.apps = list(applications())
             self.update_summary()
-            if self.search.text():
-                self.search.clear()
-            else:
-                self.filter("")
+            self.search.clear()
+            self.populate()
             for i in range(self.results.count()):
                 item = self.results.item(i).data(Qt.ItemDataRole.UserRole)
                 if isinstance(item, LinuxApp) and item.name == dialog.launcher:
@@ -295,20 +293,21 @@ class QuickLaunch(QDialog):
             return
         self.recent.clear()
         self.clear_action.setEnabled(False)
-        self.filter(self.search.text())
+        self.populate()
 
-    def filter(self, text):
+    def populate(self):
+        # The inventory changes only after importing a launcher or clearing
+        # history. Build the sorted panels and load their icons once.
         self.results.clear()
-        query = text.strip().casefold()
+        self.entries = []
         rank = {key: i for i, key in enumerate(self.recent)}
-        recent = False
+        self.has_recent = False
         rows = []
         for item in [*self.guests, *self.apps]:
             app = isinstance(item, LinuxApp)
             title = item.title if app else item.vm
             status = item.kind if app else item.status
-            if query not in f"{title} {item.profile or ''} {status}".casefold():
-                continue
+            keywords = f"{title} {item.profile or ''} {status}".casefold()
             index = rank.get(identity(item), len(rank))
             profile = item.profile or ("Managed display" if item.managed else "Local VM")
             if app and item.kind == "AppImage":
@@ -318,7 +317,7 @@ class QuickLaunch(QDialog):
             live = not app and item.can_tile
             icon = "adamantium" if app else "adamantium-vm" if live else "computer-laptop"
             if index < len(rank):
-                recent = True
+                self.has_recent = True
                 icon = "document-open-recent"
             if app and item.kind in ("AppImage", "Flatpak"):
                 icon = item.icon
@@ -326,8 +325,9 @@ class QuickLaunch(QDialog):
             row.setData(Qt.ItemDataRole.AccessibleTextRole, f"{title}, {profile}, {status}")
             row.setData(Qt.ItemDataRole.UserRole, item)
             rows.append(((index, not live, title.casefold(), identity(item)),
-                         row, title, profile, status, icon))
-        for _, row, title, profile, status, icon in sorted(rows, key=lambda pair: pair[0]):
+                         row, title, profile, status, icon, keywords))
+        for _, row, title, profile, status, icon, keywords in sorted(rows, key=lambda pair: pair[0]):
+            self.entries.append((row, keywords))
             self.results.addItem(row)
             panel = QFrame()
             panel.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
@@ -351,36 +351,51 @@ class QuickLaunch(QDialog):
             line.addWidget(QLabel(status))
             row.setSizeHint(QSize(0, max(58, panel.sizeHint().height())))
             self.results.setItemWidget(row, panel)
-        self.title.setText("Continue Working" if recent and not query else "Quick Launch")
-        self.empty.setVisible(not rows)
-        self.results.setCurrentRow(0)
-        self.update_action()
+        self.filter(self.search.text())
+
+    def filter(self, text):
+        query = text.strip().casefold()
+        first = None
+        for row, keywords in self.entries:
+            hidden = query not in keywords
+            if hidden != row.isHidden():
+                row.setHidden(hidden)
+            if not hidden and first is None:
+                first = row
+        self.title.setText("Continue Working" if self.has_recent and not query else "Quick Launch")
+        self.empty.setVisible(first is None)
+        self.results.setCurrentItem(first)
+        if first:
+            self.results.scrollToItem(first)
+        self.update_action(first)
 
     def eventFilter(self, obj, event):
         if obj is self.search and event.type() == QEvent.Type.KeyPress:
             step = {Qt.Key.Key_Up: -1, Qt.Key.Key_Down: 1}.get(event.key())
             if step:
                 index = self.results.currentRow() + step
-                if 0 <= index < self.results.count():
-                    self.results.setCurrentRow(index)
+                while 0 <= index < self.results.count():
+                    if not self.results.item(index).isHidden():
+                        self.results.setCurrentRow(index)
+                        break
+                    index += step
                 return True
         return super().eventFilter(obj, event)
 
     def selected(self):
         row = self.results.currentItem()
-        return row.data(Qt.ItemDataRole.UserRole) if row else None
+        return row.data(Qt.ItemDataRole.UserRole) if row and not row.isHidden() else None
 
-    def update_action(self):
+    def update_action(self, current, previous=None):
         item = self.selected()
         self.open_button.setEnabled(item is not None)
         self.open_button.setText(item.quick_action if item else "Open")
         self.dock.setEnabled(item is not None)
         self.dock.setText("Pin to Dock")
-        for i in range(self.results.count()):
-            row = self.results.item(i)
-            panel = self.results.itemWidget(row)
+        for row in (current, previous):
+            panel = self.results.itemWidget(row) if row else None
             if panel:
-                role = QPalette.ColorRole.HighlightedText if row.isSelected() else QPalette.ColorRole.Text
+                role = QPalette.ColorRole.HighlightedText if row is current else QPalette.ColorRole.Text
                 for child in panel.findChildren(QLabel):
                     child.setForegroundRole(role)
 

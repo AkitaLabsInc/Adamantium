@@ -378,7 +378,8 @@ class UpgradePolicy(unittest.TestCase):
                      "kde6", "vm-bhyve-devel", "bhyve-firmware", "edk2-bhyve", "openzfs",
                      "openzfs-kmod", "wpa_supplicant-devel", "hostapd", "nvidia-driver-580",
                      "linux-nvidia-libs", "pkg", "PackageKit", "xdg-desktop-portal", "adamantium-cli",
-                     "linux_base-rl9", "py312-pyside6", "py312-qt6-pyqt", "wifimgr", "krusader",
+                     "linux_base-rl9", "linux-rl9-xorg-libs", "py312-pyside6", "py312-qt6-pyqt",
+                     "wifimgr", "krusader",
                      "firstboot-pkg-upgrade", "firstboot-freebsd-update"):
             with self.subTest(name=name):
                 self.assertFalse(guard.allowed(name))

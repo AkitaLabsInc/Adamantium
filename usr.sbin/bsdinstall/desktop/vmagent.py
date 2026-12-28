@@ -7,8 +7,6 @@ import json
 import os
 from pathlib import Path
 import re
-import secrets
-import socket
 import stat
 import sys
 import time
@@ -83,6 +81,8 @@ class GuestAgent:
         return result
 
     def synchronize(self):
+        import secrets
+
         # Discard responses from a previous connection to the virtio port.
         # The nonce distinguishes a stale delimited reply from this request.
         nonce = secrets.randbits(63)
@@ -148,6 +148,8 @@ class GuestAgent:
 
 
 def run_action(name, action):
+    import socket
+
     directory = VIEW_ROOT / name
     info = directory.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:

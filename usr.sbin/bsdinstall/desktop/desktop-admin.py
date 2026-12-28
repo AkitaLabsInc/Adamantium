@@ -59,6 +59,10 @@ def zfs_snapshot(value):
 def zfs_operation(args):
     if args == ["control", "zfs", "status"]:
         return True
+    if len(args) == 5 and args[:2] == ["control", "zfs"] and args[2] in ("backup", "restore"):
+        target = args[4]
+        return (zfs_snapshot(args[3]) and zfs_dataset(target) and "/" in target and
+                ZFS_NEW.fullmatch(target.rsplit("/", 1)[1]) is not None)
     if len(args) == 5 and args[:3] == ["control", "zfs", "snapshot-create"]:
         return zfs_dataset(args[3]) and ZFS_NEW.fullmatch(args[4]) is not None
     if len(args) == 5 and args[:3] == ["control", "zfs", "dataset-create"]:

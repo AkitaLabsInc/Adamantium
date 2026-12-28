@@ -508,6 +508,26 @@ An independent repeat with the [reusable test](../../../tools/regression/bsdinst
 recorded 133.1 ms on first launch and medians of 100.0 ms from the CLI
 and 9.62 ms for the loaded picker with other VMs active.
 
+#### Post-R25 AppImage comparison
+
+Two runs per build used disposable overlays of the same R25 Workstation
+installation under KVM. The [guest probe](../../../tools/regression/bsdinstall/appimage_guest.py)
+ran a small static Linux command to completion, with 16 warm samples per
+path per run. Numbers in each pair are separate runs in milliseconds.
+
+| Entry point | R25 | Candidate |
+| --- | ---: | ---: |
+| First launch including extraction | 83.26 / 87.50 | 64.70 / 70.37 |
+| Warm CLI median | 71.73 / 74.73 | 48.70 / 47.10 |
+| Warm CLI p95 | 78.53 / 80.75 | 56.06 / 53.71 |
+| Loaded picker median | 5.77 / 6.65 | 6.81 / 5.71 |
+
+The shortcut path now loads only the modules it needs and avoids building
+the full argument parser. The loaded picker already bypassed that work.
+Its timings overlap. With 16 samples the nearest-rank p95 is the maximum.
+These measurements cover the probe through process exit. They exclude
+GUI frame latency and Linux VM startup.
+
 ### R25 paired guest input
 
 The [R25 tests](../../../tools/regression/bsdinstall/VALIDATION.md#r25-private-workstation-preview)
@@ -578,6 +598,30 @@ in the two 4K allocation trials. The worst input still took 138.4 ms.
 The guest workload changed and other host activity varied. This result
 helps separate drawing from other delays. It cannot predict a speedup
 for arbitrary VM applications. Keep both workloads in the test plan.
+
+#### 1080p with the updated launcher and workspace
+
+Two more runs used the post-R25 kernel and bhyve, the candidate desktop
+tools and two CachyOS windows. Each run opened the Linux AppImage probe
+twice before starting the VMs. Each guest then processed 256 measured
+keys at 1280 × 720. Only the guest test program changed its drawing
+strategy. Times are in milliseconds from injected key to Qt canvas.
+
+| Guest drawing | VM | Median | p95 | p99 | Maximum | Over 100 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Allocate per frame | Atlas | 38.4 | 81.1 | 131.4 | 216.1 | 6 |
+| Allocate per frame | Boreal | 38.9 | 61.2 | 195.1 | 225.6 | 6 |
+| Reuse buffers | Atlas | 46.0 | 72.3 | 86.7 | 90.8 | 0 |
+| Reuse buffers | Boreal | 47.3 | 76.7 | 88.4 | 107.3 | 2 |
+
+The slowest Boreal key in the allocation run took 0.411 ms to dispatch,
+223.934 ms from dispatch to scanout and about 1.25 ms from scanout to
+canvas. The matching guest paint took 211.857 ms. In the reuse run,
+the slowest Boreal key still spent 102.260 ms between dispatch and
+scanout while its matching paint took 2.057 ms. The reuse run had fewer
+long delays and higher medians. Host load varied. These results leave
+the source of the remaining stalls open. No guest CPU or graphics defaults
+were changed on the basis of these two runs.
 
 ### Compressed console updates in R24
 

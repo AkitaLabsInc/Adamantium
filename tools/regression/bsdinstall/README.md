@@ -353,7 +353,7 @@ Use new output directories and a kernel that matches the installed modules.
 
 ```sh
 python3 -B tools/regression/bsdinstall/zfs_recovery.py "$INSTALLED" "$RUN/zfs" \
-    --bhyve-uefi "$BHYVE_UEFI" --cpu "$CPU" --check-manager
+    --bhyve-uefi "$BHYVE_UEFI" --cpu "$CPU" --check-encryption
 python3 -B tools/regression/bsdinstall/core_notes.py "$INSTALLED" "$RUN/cores" \
     --bhyve-uefi "$BHYVE_UEFI" --cpu "$CPU" --kernel "$TEST_KERNEL"
 ```
@@ -362,7 +362,17 @@ Both runners open the disk with QEMU snapshots. The ZFS probe creates
 two private files in guest tmpfs. It checks rollback, cloning and sparse
 file deallocation, exports the mirror, alters one replica, scrubs and
 verifies both exported copies. `--check-manager` includes this checkout's
-ZFS manager. The core probe optionally boots the replacement kernel in
+ZFS manager and a second file-backed pool. It requires a failed full
+transfer under a 1 MiB quota, a successful retry and an identical retry
+that transfers no data. It then truncates an incremental stream, checks
+the previous snapshot, retries with the complete stream and recovers both
+generations and a volume after exporting the source.
+`--check-encryption` includes those checks and
+requires a raw encrypted full and incremental backup without loading the
+source key. The test loads the key on the restored copy only and verifies
+the files before unloading it again. Look for `ZFS_RAW_RESTORE_PASS` and
+`ZFS_RECOVERY_CLEANUP_PASS`. All test keys and pool devices are temporary.
+The core probe optionally boots the replacement kernel in
 the overlay. Omit `--kernel` to check the installed build. Only the two
 test helpers should exit on signal 6. Check for `CORE_NOTES_PASS` after
 both 40-thread records and WITNESS checks.
@@ -939,6 +949,42 @@ then 32 warm invocations each through the CLI and the cached picker path.
 For the latter it forks a loaded interpreter, calls the same launch
 method as Quick Launch and waits for exit. Run GUI and time-to-first-frame
 tests separately.
+
+To build the two small probes on x86-64 Linux, set `RUNTIME` to a trusted
+Type 2 x86-64 AppImage runtime, use a compiler compatible with Rocky Linux
+9 and install the X11 development files and SquashFS tools. Run from the
+repository root with an empty working directory in `PROBES`.
+
+```sh
+tests=tools/regression/bsdinstall
+mkdir "$PROBES/cli" "$PROBES/window"
+cc -O2 -static "$tests/appimage_cli.c" -o "$PROBES/cli/AppRun"
+cc -O2 "$tests/appimage_window.c" -o "$PROBES/window/AppRun" -lX11
+for probe in cli window; do
+    output="$PROBES/$probe.AppImage"
+    mksquashfs "$PROBES/$probe" "$output" -noappend -comp gzip \
+        -offset "$(stat -c %s "$RUNTIME")"
+    dd if="$RUNTIME" of="$output" conv=notrunc status=none
+    chmod 755 "$output"
+done
+python3 -B "$tests/appimage_guest.py" "$INSTALLED" "$RUN/linuxbox" \
+    --cpu "$CPU" --bhyve-uefi "$BHYVE_UEFI" --image "$PROBES/cli.AppImage"
+python3 -B "$tests/desktop_profile.py" "$ISO" "$RUN/window" \
+    --cpu "$CPU" --installed-disk "$INSTALLED" --resolution 1920x1080 \
+    --appimage-window "$PROBES/window.AppImage"
+```
+
+Use a disposable regression disk with the desktop test account. The first
+probe runs this checkout's LinuxBox tools in a temporary overlay. It checks
+the Linux ABI, two shortcuts sharing a single import and extraction,
+rejection of damaged bytes before extraction and 16 warm samples per path.
+Use `--installed` in a separate output directory for the reference build.
+The window test uses the installed desktop and requires the Linux X11
+libraries. It opens Quick Launch twice and requires the Linux client to
+receive a real X11 expose event, process a key from the console and exit
+successfully on both launches. The probe uses a new extraction cache
+and compares the AppRun inode before and after the second launch.
+Only use these options with trusted probes.
 
 For a fresh private NVIDIA installation add `--private-nvidia` to the
 `desktop_profile.py` invocation. The test forces the NVIDIA graphics

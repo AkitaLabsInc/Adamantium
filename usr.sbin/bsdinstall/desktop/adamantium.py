@@ -417,7 +417,11 @@ def main():
                                       "Use update to review changes and upgrade to stage them on ZFS.")
     application.add_argument("operation", choices=("list", "install", "refresh", "update", "upgrade"))
     application.add_argument("names", nargs="*", metavar="APP")
-    zfs = commands.add_parser("zfs", help="inspect and manage ZFS pools, datasets and snapshots")
+    zfs = commands.add_parser(
+        "zfs", help="manage ZFS pools, datasets, snapshots and backups",
+        epilog="Use 'adam zfs backup pool/data@today vault/data' for one dataset on another pool. "
+               "Repeat with a newer snapshot for incremental transfers. "
+               "Use 'adam zfs restore vault/data@today pool/recovered' for a new, offline copy.")
     zfs.add_argument("--json", action="store_true", default=argparse.SUPPRESS,
                      help="emit the versioned local report")
     zfs.add_argument("operation", choices=tuple(zfsmgr.OPERATIONS))

@@ -2,21 +2,14 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Run Linux applications through the host ABI, named jails, or SSH guests."""
 
-import argparse
-import hashlib
-import importlib.util
-import ipaddress
 import json
 import os
 from pathlib import Path
-import pwd
 import re
-import shlex
-import signal
 import subprocess
 import sys
-import tempfile
 import time
+from types import SimpleNamespace
 
 sys.path.append("/usr/local/libexec/freebsd-desktop")
 import linuxbox_apps as apps
@@ -48,6 +41,8 @@ def valid_name(value):
 
 
 def network_options(vnet=False, bridge=None, address=None, gateway=None):
+    import ipaddress
+
     if bridge is None and address is None and gateway is None:
         return ["-", "-", "-"] if vnet else []
     if not re.fullmatch(r"bridge[0-9]+", bridge or "") or not address:
@@ -71,6 +66,8 @@ def profile_path(name):
 
 
 def write_file(path, content, mode=0o600, *, exclusive=False):
+    import tempfile
+
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(dir=path.parent)
     try:
@@ -208,6 +205,8 @@ def command(profile, argv, *, root=False, gui=False, tty=False):
                     'test "$(id -u)" -ne 0 && cd "$HOME" && exec "$@"', "linuxbox", *argv]
         return privileged([*args, profile["target"], *argv])
     if backend == "vm":
+        import shlex
+
         if gui and not root and profile.get("display") == "wayland":
             if not os.environ.get("WAYLAND_DISPLAY"):
                 raise ValueError("Waypipe requires a local Wayland session")
@@ -330,6 +329,9 @@ def run_application(name, argv, launcher=None, *, image=None, flatpak=None):
 
 def exchange(args):
     """Keep file and clipboard access in the unprivileged SSH account."""
+    import importlib.util
+    import shlex
+
     profile = read_profile(args.profile)
     if profile["backend"] != "vm" or os.geteuid() == 0:
         raise ValueError("Use an SSH guest profile and your normal desktop account")
@@ -549,6 +551,7 @@ def add_application(args):
         if app_id not in installed:
             raise ValueError(f"{app_id} is not installed in {args.profile}. "
                              "Install it in the VM or select an existing remote with --install-from.")
+        import hashlib
         digest = hashlib.sha256(f"{args.profile}/{app_id}".encode()).hexdigest()
         args.launcher = args.launcher or "flatpak-" + digest[:24]
         args.title = args.title or installed[app_id]
@@ -566,7 +569,28 @@ def launch_application(args):
                     image=saved.get("image"), flatpak=saved.get("flatpak"))
 
 
+def launch_shortcut(args):
+    try:
+        launch_application(args)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        if args.desktop:
+            from PyQt6.QtWidgets import QApplication, QMessageBox
+            qt = QApplication([])
+            dialog = QMessageBox(QMessageBox.Icon.Warning, "Linux app", "Could not open this app.")
+            dialog.setInformativeText(str(exc))
+            dialog.exec()
+        raise
+
+
 def main():
+    # Menu and dock shortcuts have two fixed forms. Avoid building the
+    # entire CLI on every click. All other forms still go through argparse.
+    if (sys.argv[1:-1] in (["launch"], ["launch", "--desktop"]) and
+            NAME.fullmatch(sys.argv[-1])):
+        return launch_shortcut(SimpleNamespace(launcher=sys.argv[-1], desktop=len(sys.argv) == 4))
+
+    import argparse
+
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     doctor = commands.add_parser("doctor", help="check Linux application capabilities in the target")
@@ -654,6 +678,7 @@ def main():
             raise ValueError("A new jail name may contain letters, digits, underscores or hyphens and must contain a non-digit")
         if args.name == "native" or profile_path(args.name).exists():
             raise ValueError("Profile already exists")
+        import pwd
         user = pwd.getpwuid(os.getuid())
         net = network_options(args.vnet, args.bridge, args.address, args.gateway)
         subprocess.run(privileged([CREATE, args.name, user.pw_name, str(user.pw_uid), args.suite, *net]), check=True)
@@ -676,6 +701,7 @@ def main():
     elif args.action in ("appimage", "flatpak"):
         if args.action == "appimage" and __name__ == "__main__":
             # QProcess.terminate() must unwind an interrupted temporary copy.
+            import signal
             signal.signal(signal.SIGTERM, signal.default_int_handler)
         add_application(args)
     elif args.action == "flatpak-check":
@@ -685,16 +711,7 @@ def main():
         print(json.dumps(installed) if args.json else
               "\n".join(f"{key}\t{title}" for key, title in installed.items()))
     elif args.action == "launch":
-        try:
-            launch_application(args)
-        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
-            if args.desktop:
-                from PyQt6.QtWidgets import QApplication, QMessageBox
-                qt = QApplication([])
-                dialog = QMessageBox(QMessageBox.Icon.Warning, "Linux app", "Could not open this app.")
-                dialog.setInformativeText(str(exc))
-                dialog.exec()
-            raise
+        launch_shortcut(args)
     elif args.action == "list":
         print("native\tLinux ABI")
         for path in sorted((CONFIG / "profiles").glob("*.json")):

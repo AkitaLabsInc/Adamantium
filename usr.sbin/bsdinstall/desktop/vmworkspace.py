@@ -1,14 +1,12 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Per-user VM window state and Plasma launchers. No privileged operations."""
 
-from dataclasses import dataclass
+from collections import namedtuple
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
 import re
-import tempfile
 
 from vmagent import valid_name
 
@@ -19,6 +17,8 @@ def xdg(name, default):
 
 
 def atomic(path, text):
+    import tempfile
+
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, encoding="utf-8",
                                      delete=False) as tmp:
@@ -125,12 +125,8 @@ class WorkspaceStore:
             self.autostart.unlink(missing_ok=True)
 
 
-@dataclass(frozen=True)
-class LinuxApp:
-    name: str
-    title: str
-    profile: str
-    kind: str = "Linux app"
+class LinuxApp(namedtuple("LinuxApp", "name title profile kind", defaults=("Linux app",))):
+    __slots__ = ()
 
     @property
     def icon(self):
@@ -191,6 +187,8 @@ def flatpak_profiles():
 
 
 def dock_entry(item):
+    import hashlib
+
     directory = xdg("DATA", ".local/share") / "applications"
     if isinstance(item, LinuxApp):
         path = directory / f"linuxbox-{item.name}.desktop"

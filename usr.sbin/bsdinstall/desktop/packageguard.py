@@ -30,7 +30,7 @@ CATEGORIES = {"base", "kld", "kde-plasma", "kde-plasma6lts", "kde-frameworks",
               "x11-drivers", "x11-servers"}
 PLATFORM = re.compile(
     r"^(?:adamantium|adamanium|freebsd|pkg|packagekit|polkit|dbus|consolekit2|sudo|"
-    r"wifimgr|linux_base|ca_root_nss|pulseaudio|waypipe|krusader|virglrenderer|"
+    r"wifimgr|linux_base|linux-rl9-xorg-libs|ca_root_nss|pulseaudio|waypipe|krusader|virglrenderer|"
     r"py[0-9]+-(?:pyside6|qt6-pyqt)|firstboot-(?:freebsd-update|pkg-upgrade)|"
     r"plasma\d*(?:lts)?|kf\d+|kde\d*|qt\d+|sddm|kwin|kio|dolphin|konsole|"
     r"xdg-desktop-portal|xorg|xwayland|wayland|libinput|libdrm|mesa|pipewire|wireplumber|"

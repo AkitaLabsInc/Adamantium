@@ -50,6 +50,13 @@ controller. All four reboot and shutdown pairs passed. Host load varied.
 The short control runs also passed, so use the deterministic handoff
 test to distinguish the builds. Retain the normal CPU and queue defaults.
 
+An additional two reboot and shutdown cycles with LinuxBox and patched
+bhyve passed all four Debian boots. Linux reported two controllers and
+verified tablet identities through three rebinds on each boot. Agent
+readiness occurred at 36.25, 29.24, 31.68 and 28.58 seconds of guest
+uptime. Two LinuxBox services used distinct identities, private state
+and loopback-only networking. These were nested tests with pinned vCPUs.
+
 ### Watchdog and lock ordering
 
 The CachyOS test previously started a fixed 90-second countdown after
@@ -86,6 +93,9 @@ Host load differed between runs. See the
 | [ZFS snapshots and clones](zfs_recovery.py) | A clone of a dataset with a 4 MiB payload initially used zero exclusive bytes. Independent writes and rollback preserved the expected contents. Pool-wide deduplication remains off by default. |
 | Sparse virtual disk | Deallocating 4 MiB returned allocated space from 4,465,152 to 270,848 bytes while retaining the 32 MiB logical size and both boundary records. This tests the backing file, independent of automatic guest discard and physical SSD TRIM. |
 | Mirror repair | A scrub repaired one damaged 128 KiB record and reported zero remaining errors. Both exported file-backed members contained the correct bytes. A good replica was available. Snapshots on the same pool cannot protect against losing that pool. |
+| Snapshot backups | A second pool received a full backup, skipped retries before and after a source snapshot rename, and accepted an incremental backup from the renamed base. With the original pool exported, both filesystem generations matched byte for byte. A recovered volume returned the expected 128 KiB record. |
+| Interrupted transfers | A 1 MiB quota stopped a 4 MiB initial backup without leaving a half-created dataset. Removing the final 512 bytes from the incremental stream caused the receiver to reject it. The previous snapshot survived. Both transfers succeeded on retry. |
+| Locked backups | Raw full and incremental transfers preserved an encrypted filesystem with its key unloaded. After exporting the source, the backup stayed locked while the recovered dataset was unlocked using the original key. The two files matched all 262,144 bytes. |
 | [Memory pressure](guest_pressure.py) | In two runs, concurrent Debian and Fedora guests each inflated to 128 MiB, returned to zero under guest pressure and verified 25 write, flush and readback cycles per run. Wired PCI guests are excluded from ballooning. |
 | [Emulated VT-d](guest_ppt.py) | Unsupported caching mode refused assignment and recovered the tablet. With caching disabled, all 20 assignment, release and immediate controller return cycles passed. |
 
@@ -93,6 +103,38 @@ The new desktop ZFS checks keep inventory and scrubs available if the
 running root cannot be verified. They block dataset creation, destruction
 and snapshot rollback in that state. Physical GPU, USB controller and
 Wi-Fi coverage, long Debian runs and latency under load remain open.
+
+### Linux applications after R25
+
+The [CLI probe](appimage_guest.py) verified the Linux ABI, two shortcuts
+sharing one image and one extraction and rejection of a damaged image
+before a fresh extraction. The [launch measurements](../../../usr.sbin/bsdinstall/desktop/PERFORMANCE.md#post-r25-appimage-comparison)
+compare the installed and candidate launchers on the same test disk.
+
+The non-NVIDIA R25 installation lacked Linux libX11. In a disposable
+overlay the signed R25 repository supplied `linux-rl9-xorg-libs` and its
+dependencies. With the candidate launchers, a [Linux X11 client](appimage_window.c)
+packaged as a Type 2 AppImage opened from Quick Launch on Plasma X11 at
+1080p. Both the first and cached launches exposed a window, received
+keyboard input and exited successfully. The session returned to SDDM.
+
+A fresh offline ZFS install repeated this test using the R25 ISO with
+candidate desktop installer files mounted over the installer directory
+in the test VM. With graphics set to `none`, the profile installed the
+Linux X11 libraries without a separate package request. The test compared
+the installed ZFS manager, LinuxBox and VM Center with the staged files.
+Both window launches, portals, audio, sudo, VM D-Bus and logout passed.
+The later snapshot rename change was tested in the separate recovery VM.
+
+This is a small test client. Applications with additional libraries,
+GPU acceleration, sandbox or Linux namespace requirements need separate tests.
+
+The two [paired window runs](../../../usr.sbin/bsdinstall/desktop/PERFORMANCE.md#1080p-with-the-updated-launcher-and-workspace)
+also exercised the updated Quick Launch picker, repeated dock pins,
+workspace save and restore, independent keyboard and pointer input,
+minimize and resume, both guest shutdowns and logout. Both completed.
+Across 512 keys per run, 12 took over 100 ms when the guest test client
+allocated a buffer per frame and two took over 100 ms with buffer reuse.
 
 ## R25 private Workstation preview
 

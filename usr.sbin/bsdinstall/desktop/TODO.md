@@ -8,6 +8,21 @@ remain open until someone runs them on the target system.
 
 ## R25 test priorities
 
+- [x] Back up individual ZFS snapshots to a second pool, retry without
+  duplicating a snapshot and send later changes incrementally. Recover
+  two generations, a volume and locked encrypted data with the source offline.
+- [x] Exercise native Linux commands and Type 2 AppImages in Workstation.
+  Check shared storage, damage detection, launch timings and cold and
+  cached X11 windows with keyboard input in Plasma.
+- [x] Retest two Debian reboot and shutdown cycles with dual xHCI and
+  independent LinuxBox service state.
+- [x] Verify retry and recovery after a destination quota failure and an
+  incomplete incremental receive on disposable pools.
+- [ ] Exercise recovery on separate physical storage. Test physical
+  device loss and a full pool. Evaluate opt-in scheduling and
+  retention without removing the last common incremental base.
+- [ ] Test representative third-party AppImages, accelerated applications
+  and VM-hosted Flatpaks on physical graphics hardware.
 - [x] Fix the R24 VM profile launch failure under FreeBSD sh. Exercise
   preflight with and without the runner lock and verify that bhyve
   receives the expected VM name without inheriting that lock.

@@ -552,6 +552,12 @@ class Workstation(QMainWindow):
             "edit-undo", True)
         self.actions(zfs, self.zfs_snapshot_create, self.zfs_snapshot_destroy,
                      self.zfs_snapshot_rollback)
+        self.zfs_backup = self.button(
+            "Back up snapshot…", lambda: self.zfs_transfer("backup"), "document-save-as", True)
+        self.zfs_restore = self.button(
+            "Restore a copy…", lambda: self.zfs_transfer("restore"), "document-revert", True)
+        self.zfs_restore.setToolTip("Recover the selected snapshot to a new, offline dataset.")
+        self.actions(zfs, self.zfs_backup, self.zfs_restore)
         self.zfs_dataset_create = self.button(
             "Create dataset…", self.zfs_dataset_create_action, "list-add", True)
         self.zfs_dataset_destroy = self.button(
@@ -662,6 +668,9 @@ class Workstation(QMainWindow):
                     creation = ""
             if creation:
                 parts.append(creation)
+            if snapshot.get("other_pool_copies"):
+                parts.append("Matching snapshots on other pools  " +
+                             ", ".join(snapshot["other_pool_copies"]))
             if any((row.get("origin") or "") == snapshot.get("name")
                    for row in report.get("datasets", [])):
                 parts.append("clone origin")
@@ -727,6 +736,70 @@ class Workstation(QMainWindow):
             prompt = (f"Roll back {snapshot['dataset']} to {snapshot['name']}? "
                       "Data written after this snapshot will be lost and cannot be recovered.")
         self.zfs_operate(operation, snapshot["name"], prompt=prompt)
+
+    def zfs_transfer(self, operation):
+        report = self.zfs_report()
+        snap = self.zfs_row(report.get("snapshots", []), self.zfs_snapshot.currentText())
+        datasets = report.get("datasets", [])
+        source = self.zfs_row(datasets, snap.get("dataset"))
+        if not source or not self.admin_ready() or report.get("root_error"):
+            return
+        backup = operation == "backup"
+        title = "Back up snapshot" if backup else "Restore a copy"
+        name = source["name"]
+        leaf = name.rsplit("/", 1)[-1]
+        if not ZFS_NEW.fullmatch(leaf):
+            leaf = "data"
+        pools = [p["name"] for p in report["pools"] if p["name"] != name.split("/")[0]]
+        if not backup:
+            pools.append(name.split("/")[0])
+            leaf = leaf[:53] + "-recovered"
+        choices = [f"{p}/{leaf}" for p in pools]
+        if backup:
+            # Suggest previously used names, including renamed datasets.
+            # The privileged manager independently verifies ownership and lineage.
+            previous = {copy.split("@")[0] for row in report["snapshots"]
+                        if row["dataset"] == name for copy in row.get("other_pool_copies", [])}
+            matches = sorted(row["name"] for row in datasets if row["name"] in previous
+                             and row.get("readonly") and not row.get("mounted"))
+            choices = matches + [choice for choice in choices if choice not in matches]
+        if not choices:
+            return
+        if backup:
+            hint = ("Choose a dataset on another pool. Use the same destination for later "
+                    "snapshots to send only changes.")
+        else:
+            hint = "Choose a new dataset. The original and the backup will stay intact."
+        target, ok = QInputDialog.getItem(
+            self, title, f"{snap['name']}\n{hint}", choices, 0, True)
+        if not ok:
+            return
+        target = target.strip()
+        parent, _, child = target.rpartition("/")
+        existing = self.zfs_row(datasets, target)
+        if (not ZFS_NEW.fullmatch(child) or len(target + "@" + snap["snapshot"]) >= 256
+                or target.count("/") >= 50 or target.split("/")[0] not in pools
+                or self.zfs_row(datasets, parent).get("type") != "filesystem"
+                or inside_boot_environment(target, report.get("root"), datasets)
+                or target in report.get("protected", []) or target == name
+                or target.startswith(name + "/")):
+            QMessageBox.warning(self, title, "Choose a valid destination under an existing "
+                                "filesystem outside the source and boot environments.")
+            return
+        if existing and (not backup or not existing.get("readonly") or existing.get("mounted")
+                         or existing.get("origin") or existing.get("type") != source["type"]):
+            QMessageBox.warning(self, title, "Choose an unused destination." if not backup else
+                                "Choose an unused destination or a matching read-only backup.")
+            return
+        if backup:
+            effect = ("Only a matching backup can be extended. Older snapshots will be kept."
+                      if existing else "This creates a read-only backup on another pool.")
+        else:
+            effect = ("The recovered volume will stay hidden until you enable its device."
+                      if source["type"] == "volume" else "The recovered filesystem will stay unmounted.")
+        self.zfs_operate(operation, snap["name"], target,
+                         prompt=f"{title} from {snap['name']} to {target}?\n\n{effect} "
+                                "Only this dataset is included. Child datasets are separate.")
 
     def zfs_dataset_create_action(self):
         report = self.zfs_report()
@@ -1069,6 +1142,13 @@ class Workstation(QMainWindow):
         be_parent = inside_boot_environment(
             dataset.get("name", ""), zfs.get("root") or "", datasets)
         root_verified = available and not zfs.get("root_error")
+        can_copy = (admin and root_verified and bool(snapshot)
+                    and bool(self.zfs_row(datasets, snapshot.get("dataset"))))
+        other_pool = any(p.get("name") != snapshot.get("dataset", "").split("/")[0] for p in pools)
+        self.zfs_backup.setEnabled(can_copy and other_pool)
+        self.zfs_backup.setToolTip("Send this snapshot to another pool." if other_pool else
+                                   "Import a second ZFS pool to store independent backups.")
+        self.zfs_restore.setEnabled(can_copy)
         can_create = admin and root_verified and dataset.get("type") == "filesystem" and not be_parent
         self.zfs_new_dataset.setEnabled(can_create)
         self.zfs_dataset_create.setEnabled(can_create)

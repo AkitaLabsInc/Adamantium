@@ -223,6 +223,12 @@ echo NVIDIA_PACKAGE_VERIFIED
 """)
     (stage / "profile-session").write_text(SESSION_PROBE)
     (stage / "account.sh").chmod(0o600)
+    if getattr(args, "appimage_window", None):
+        shutil.copyfile(args.appimage_window, stage / "Window.AppImage")
+        with (stage / "account.sh").open("a") as account:
+            account.write("""pkg info -e linux-rl9-xorg-libs
+install -m 0444 /mnt/Window.AppImage /usr/local/libexec/Window.AppImage
+""")
     if getattr(args, "test_kernel", None):
         shutil.copyfile(args.test_kernel, stage / "kernel")
         with (stage / "account.sh").open("a") as account:
@@ -436,16 +442,51 @@ def check_logout(c, marker):
               f"sed -n '/{marker}/,$p' /var/log/messages")
 
 
-def check_displays(c, reader, screens, launcher=False):
-    c.command(f"sh {DISPLAY_KIT}/display_pair.sh start")
-    flag = " --launcher" if launcher else ""
+def desktop_command(c, invocation):
     command = ('export DISPLAY=$(cat "$HOME/desktop-test-display") '
                'XAUTHORITY=$(cat "$HOME/desktop-test-xauth") '
                'XDG_RUNTIME_DIR=$(cat "$HOME/desktop-test-runtime") '
                'DBUS_SESSION_BUS_ADDRESS=$(cat "$HOME/desktop-test-bus"); '
-               f'(/usr/local/bin/python3 -IB {DISPLAY_KIT}/display_pair.py{flag}; echo VIEWER_EXIT=$?) '
-               '>display-pair.log 2>&1 </dev/null &')
+               + invocation)
     c.command(f"su - {USER} -c {shlex.quote(command)}")
+
+
+def check_appimage(c, reader, screens):
+    # An installed disk may already contain a previous test extraction.
+    cache = f"{HOME_DIR}/appimage-test-{secrets.token_hex(6)}"
+    entry = f"{cache}/linuxbox/appimages/$(sha256 -q /usr/local/libexec/Window.AppImage)/AppRun"
+    desktop_command(c, "/usr/local/bin/linuxbox appimage /usr/local/libexec/Window.AppImage "
+                    f"--launcher windowtest --title WindowTest && mkdir -m 700 {cache}")
+    for phase in ("cold", "warm"):
+        log = f"{HOME_DIR}/window-{phase}.log"
+        desktop_command(c, f"(XDG_CACHE_HOME={cache} /usr/local/bin/vmcenter --quick; echo APP_EXIT=$?) "
+                        f">{log} 2>&1 </dev/null &")
+        time.sleep(3)
+        keys(reader, [ord(key) for key in "windowtest"] + [0xff0d])
+        try:
+            c.command(f"for i in $(jot 25); do grep -qs '^APPIMAGE_WINDOW_SHOWN' {log} "
+                      f"&& break; sleep 1; done; grep -x APPIMAGE_WINDOW_SHOWN {log}", 40)
+            snapshot(reader, screens / f"appimage-{phase}.png")
+            keys(reader, [ord("b")])
+            c.command(f"for i in $(jot 15); do grep -qs '^APP_EXIT=' {log} && break; "
+                      f"sleep 1; done; grep -x APPIMAGE_WINDOW_INPUT {log} && "
+                      f"grep -x APP_EXIT=0 {log}", 30)
+            if phase == "cold":
+                desktop_command(c, f"stat -f %i {entry} >{cache}/first-inode")
+            else:
+                desktop_command(c, f'test "$(stat -f %i {entry})" = "$(cat {cache}/first-inode)"')
+        except (GuestCommandError, TimeoutError):
+            snapshot(reader, screens / f"appimage-{phase}-failed.png")
+            c.command(f"tail -20 {log}")
+            raise
+        print(f"Quick Launch AppImage window and keyboard passed ({phase})", flush=True)
+
+
+def check_displays(c, reader, screens, launcher=False):
+    c.command(f"sh {DISPLAY_KIT}/display_pair.sh start")
+    flag = " --launcher" if launcher else ""
+    desktop_command(c, f'(/usr/local/bin/python3 -IB {DISPLAY_KIT}/display_pair.py{flag}; '
+                    'echo VIEWER_EXIT=$?) >display-pair.log 2>&1 </dev/null &')
     log = f"{HOME_DIR}/display-pair.log"
     try:
         stages = ["DISPLAY_PAIR_VISIBLE", "DISPLAY_PAIR_PASSED"]
@@ -511,6 +552,8 @@ def check_session(args, c, password, screens):
                   f"cat {HOME_DIR}/desktop-profile.log && "
                   f"grep -x DESKTOP_SESSION_PASSED {HOME_DIR}/desktop-profile.log", 330)
         snapshot(reader, screens / "plasma.png", resolution=args.resolution)
+        if args.appimage_window:
+            check_appimage(c, reader, screens)
         if args.display_pair:
             check_displays(c, reader, screens, args.display_launcher)
         if args.exercise_search:
@@ -677,6 +720,8 @@ def main():
                         help="repeat complete SDDM login and logout on the same boot")
     parser.add_argument("--exercise-search", action="store_true",
                         help="open Meta+Space search and test logout with KRunner loaded")
+    parser.add_argument("--appimage-window", type=Path,
+                        help="open the trusted appimage_window.c Type 2 probe twice via Quick Launch")
     parser.add_argument("--private-nvidia", action="store_true",
                         help="install and check the pinned NVIDIA package in a fresh test VM")
     parser.add_argument("--display-pair", type=Path, nargs=2, metavar=("CACHYOS_RAW", "BHYVE_UEFI"),
@@ -701,6 +746,8 @@ def main():
         parser.error("--private-nvidia needs a fresh installation")
     if args.test_kernel and not args.installed_disk:
         parser.error("--test-kernel needs a disposable --installed-disk overlay")
+    if args.appimage_window and args.login_cycles != 1:
+        parser.error("use one login cycle with --appimage-window")
     if (args.display_bhyve or args.display_damage or args.display_launcher or args.display_pin_vcpus or
             args.display_samples is not None) and not args.display_pair:
         parser.error("display options require --display-pair")

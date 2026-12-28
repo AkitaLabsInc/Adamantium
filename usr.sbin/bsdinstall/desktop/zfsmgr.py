@@ -26,6 +26,8 @@ RESERVED_POOLS = frozenset(("mirror", "raidz", "draid", "anymirror", "anyraid"))
 OPERATIONS = {
     "status": 0,
     "snapshot-create": 2,
+    "backup": 2,
+    "restore": 2,
     "snapshot-destroy": 1,
     "snapshot-rollback": 1,
     "dataset-create": 2,
@@ -160,19 +162,28 @@ def parse_datasets(text):
 
 def parse_snapshots(text):
     snapshots = []
+    copies = {}
     for line in (text or "").splitlines():
         if not line.strip() or line == "no datasets available":
             continue
         fields = line.split("\t")
-        require(len(fields) == 4, "unexpected zfs list snapshot output")
-        name, used, refer, creation = fields
+        require(len(fields) == 6, "unexpected zfs list snapshot output")
+        name, used, refer, creation, guid, txg = fields
         require(_valid_snapshot(name), "unexpected snapshot name in zfs list")
+        require(guid.isdecimal() and int(guid) > 0 and txg.isdecimal() and int(txg) > 0,
+                f"cannot verify snapshot identity for '{name}'")
         dataset, snapshot = name.split("@")
+        copies.setdefault(guid, []).append(name)
         snapshots.append({"name": name, "dataset": dataset, "snapshot": snapshot,
                           "pool": dataset.split("/", 1)[0], "used": _number(used),
-                          "refer": _number(refer),
+                          "refer": _number(refer), "guid": guid, "createtxg": int(txg),
                           "creation": _number(creation),
                           "creation_text": "" if creation.isdigit() else creation})
+    # A received snapshot keeps its GUID, even if the dataset was renamed.
+    # Matching names alone say nothing about whether two snapshots match.
+    for row in snapshots:
+        row["other_pool_copies"] = [name for name in copies[row["guid"]]
+                                    if name.split("@")[0].split("/")[0] != row["pool"]]
     return snapshots
 
 
@@ -261,7 +272,7 @@ def probe(timeout=5):
             "-o", "name,type,used,avail,refer,mountpoint,compression,readonly,quota,origin,mounted",
             "-s", "name", timeout=timeout))
         snapshots = parse_snapshots(command(
-            ZFS, "list", "-Hp", "-t", "snapshot", "-o", "name,used,refer,creation",
+            ZFS, "list", "-Hp", "-t", "snapshot", "-o", "name,used,refer,creation,guid,createtxg",
             "-s", "name", timeout=timeout))
         # Keep inventory and scrubs available if the mount table cannot be
         # verified. An unknown root must never look like a confirmed UFS root.
@@ -393,6 +404,151 @@ def _plan(report, operation, args):
     raise ValueError("unknown ZFS operation")
 
 
+# Only local markers created by this manager authorize incremental receives.
+# Snapshot identities still have to match on both sides of the stream.
+BACKUP_SOURCE = "org.adamantium:source-guid"
+
+
+def _properties(name, *keys):
+    rows = command(ZFS, "get", "-Hp", "-o", "property,value,source", ",".join(keys), name)
+    values = {}
+    for line in rows.splitlines():
+        fields = line.split("\t")
+        require(len(fields) == 3 and fields[0] in keys and fields[0] not in values,
+                f"unexpected properties for '{name}'")
+        key, value, source = fields
+        if key == BACKUP_SOURCE:
+            require(source == "local", f"'{name}' is not an Adamantium backup")
+        values[key] = value
+    require(values.keys() == set(keys), f"incomplete properties for '{name}'")
+    return values
+
+
+def _history(report, dataset):
+    return {row["name"]: (row["guid"], row["createtxg"]) for row in report["snapshots"]
+            if row["dataset"] == dataset}
+
+
+def _stream(send, receive):
+    # Pass the binary stream directly between zfs processes. Neither large
+    # payloads nor diagnostic pipes should fill the manager's memory. Wait
+    # for both ends without applying the short metadata command timeout.
+    import tempfile
+    try:
+        with tempfile.TemporaryFile() as errors:
+            sender = subprocess.Popen(send, cwd="/", env=ENV, stdin=subprocess.DEVNULL,
+                                      stdout=subprocess.PIPE, stderr=errors)
+            receiver = None
+            try:
+                receiver = subprocess.Popen(receive, cwd="/", env=ENV, stdin=sender.stdout,
+                                            stdout=subprocess.DEVNULL, stderr=errors)
+                sender.stdout.close()
+                recv_rc = receiver.wait()
+                send_rc = sender.wait()
+            finally:
+                sender.stdout.close()
+                for child in (receiver, sender):
+                    if child is not None and child.poll() is None:
+                        child.kill()
+                        child.wait()
+            if send_rc or recv_rc:
+                errors.seek(0)
+                reason = errors.read(4096).decode(errors="replace").strip()
+                raise ValueError(f"ZFS transfer failed (send {send_rc}, receive {recv_rc}). {reason}")
+    except OSError as error:
+        raise ValueError(f"ZFS transfer failed. {error}") from error
+
+
+def _check_target(name, settings):
+    current = _properties(name, *settings)
+    for key, value in settings.items():
+        require(current[key] == value, f"'{name}' does not have the expected {key} property")
+
+
+def _transfer(report, operation, snapshot, target):
+    require(not report.get("root_error"), report.get("root_error"))
+    snap = _snapshot(report, snapshot)
+    source = snap["dataset"]
+    dataset = _dataset(report, source)
+    backup = operation == "backup"
+    require(_valid_dataset(target) and "/" in target, "choose a destination below a pool root")
+    parent, leaf = target.rsplit("/", 1)
+    _new_component(leaf, "destination")
+    require(_dataset(report, parent)["type"] == "filesystem", "invalid destination parent")
+    require(not inside_boot_environment(target, report["root"], report["datasets"]) and
+            target not in report["protected"], "cannot receive into a boot environment")
+    require(target != source and not target.startswith(source + "/"),
+            "choose a destination outside the source dataset")
+    require(not backup or source.split("/")[0] != target.split("/")[0],
+            "choose a different pool for the backup")
+    received = target + "@" + snap["snapshot"]
+    require(_valid_snapshot(received), "destination snapshot name is too long")
+    existing = next((d for d in report["datasets"] if d["name"] == target), None)
+    if existing:
+        require(backup, "restore requires a new dataset")
+        require(existing["type"] == dataset["type"] and existing["readonly"] and
+                not existing["mounted"] and not existing["origin"],
+                "destination must be an isolated, read-only backup")
+
+    info = _properties(source, "guid", "encryption")
+    require(info["guid"].isdecimal() and int(info["guid"]) > 0 and
+            info["encryption"] not in ("", "-"), "cannot verify source properties")
+    history = _history(report, source)
+    require(snapshot in history, "source snapshot is missing")
+    guid, txg = history[snapshot]
+    settings = {"readonly": "on" if backup else "off"}
+    if dataset["type"] == "filesystem":
+        settings.update(mountpoint="none", canmount="off" if backup else "noauto")
+    else:
+        settings["volmode"] = "none"
+    if backup:
+        settings[BACKUP_SOURCE] = info["guid"]
+
+    # Raw sends preserve ciphertext even if an encrypted source is unlocked.
+    # Avoid embedded blocks on ordinary sends to allow inherited encryption.
+    encrypted = info["encryption"] != "off"
+    expected = dict(settings)
+    if encrypted:
+        expected["encryption"] = info["encryption"]
+    excluded = sum(row["name"].startswith(source + "/") for row in report["datasets"])
+    scope = (f" Excluded {excluded} descendant dataset{'s' if excluded != 1 else ''}."
+             if excluded else "")
+    send = [ZFS, "send", "-w" if encrypted else "-c"]
+    receive = [ZFS, "receive", "-u"]
+    mode = "Full backup" if backup else "Restore"
+    if existing:
+        _check_target(target, expected)
+        copies = _history(report, target)
+        if received in copies:
+            require(copies[received][0] == guid, "destination snapshot has a different identity")
+        # A snapshot can be renamed independently on either pool. Keep
+        # the actual source name for send -i and report the real copy.
+        for name, (copy_guid, _) in copies.items():
+            if copy_guid == guid:
+                return f"Already backed up to '{name}'. Snapshot GUID verified.{scope}"
+        require(copies, "destination has no backup snapshots")
+        # Transaction groups only have meaning within their own pool.
+        latest_guid, _ = max(copies.values(), key=lambda pair: pair[1])
+        base = next((name for name, (ident, birth) in history.items()
+                     if ident == latest_guid and birth < txg), None)
+        require(base is not None,
+                "no matching incremental base. Keep the latest source snapshot or use a new destination")
+        send.extend(["-i", base])
+        mode = "Incremental backup"
+    else:
+        for key, value in settings.items():
+            receive.extend(["-o", f"{key}={value}"])
+    _stream([*send, snapshot], [*receive, received])
+    try:
+        _check_target(target, expected)
+        identity = _properties(received, "guid")
+        require(identity["guid"] == guid, "received snapshot GUID differs from the source")
+    except ValueError as error:
+        raise ValueError(f"Received '{received}' but verification failed. {error}") from error
+    isolation = "Volume device disabled." if dataset["type"] == "volume" else "Filesystem unmounted."
+    return f"{mode} complete. Verified '{received}' by snapshot GUID. {isolation}{scope}"
+
+
 def manage(operation, args):
     require(operation in OPERATIONS, "unknown ZFS operation")
     count = OPERATIONS[operation]
@@ -404,8 +560,11 @@ def manage(operation, args):
     require_host_root()
     with locked():
         report = status()
-        command_args, message = _plan(report, operation, args)
-        command(*command_args)
+        if operation in ("backup", "restore"):
+            message = _transfer(report, operation, *args)
+        else:
+            command_args, message = _plan(report, operation, args)
+            command(*command_args)
         updated = status()
         updated["message"] = message
         return updated
@@ -463,3 +622,5 @@ def display(data):
         print("Snapshots")
         for row in data["snapshots"]:
             print(f"  {row['name']}  {_size(row['used'])}  {_creation(row)}")
+            for copy in row.get("other_pool_copies", []):
+                print(f"    Matching snapshot on another pool  {copy}")

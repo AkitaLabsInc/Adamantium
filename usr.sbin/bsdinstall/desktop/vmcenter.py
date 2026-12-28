@@ -591,6 +591,7 @@ class DisplayWorkspace(QObject):
         self.guests = []
         self.windows = {}
         self.foreground = None
+        self.tile_request = None
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
 
@@ -609,12 +610,14 @@ class DisplayWorkspace(QObject):
         for window in self.windows.values():
             window.update_budget()
 
-    def window(self, name):
+    def window(self, name, *, use_last_position=True):
         if name not in self.windows:
             view = VMCenter(view_vm=name, discovery=lambda: self.guests, workspace=self)
             view.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
             self.windows[name] = view
-            if self.store and view.current_guest():
+            # Restore and Tile already supply all positions. Avoid a full
+            # state-file read and an intermediate resize for each display.
+            if use_last_position and self.store and view.current_guest():
                 item = self.store.read()["windows"].get(guest_id(view.current_guest()))
                 if item:
                     self.place(view, item)
@@ -691,7 +694,8 @@ class DisplayWorkspace(QObject):
             item = layout.get(guest_id(guest))
             if not item or not guest.can_tile:
                 continue
-            window = self.window(guest.vm)
+            self.tile_request = None
+            window = self.window(guest.vm, use_last_position=False)
             window.tabs.setCurrentIndex(0)
             self.place(window, item)
             window.show()
@@ -705,8 +709,11 @@ class DisplayWorkspace(QObject):
             return False
         active = QApplication.activeWindow()
         screen = active.screen() if active else QApplication.primaryScreen()
+        request = self.tile_request = object()
+        views = []
         for name in names:
-            window = self.window(name)
+            window = self.window(name, use_last_position=False)
+            views.append(window)
             if window.isFullScreen():
                 window.fullscreen()
             window.showNormal()
@@ -716,10 +723,14 @@ class DisplayWorkspace(QObject):
             window.raise_()
         # X11 decorations are only known once the WM has mapped each frame.
         def arrange():
+            # A newer Tile, a restored layout or a reopened guest takes
+            # precedence over this delayed adjustment.
+            if self.tile_request is not request or screen not in QApplication.screens():
+                return
             rects = tile_rects(screen.availableGeometry(), len(names))
-            for name, rect in zip(names, rects):
-                window = self.windows.get(name)
-                if window and not window.isFullScreen() and not window.isMinimized():
+            for name, window, rect in zip(names, views, rects):
+                if (self.windows.get(name) is window and
+                        not window.isFullScreen() and not window.isMinimized()):
                     margins = window.windowHandle().frameMargins()
                     window.resize(rect.marginsRemoved(margins).size())
                     window.move(rect.topLeft())
