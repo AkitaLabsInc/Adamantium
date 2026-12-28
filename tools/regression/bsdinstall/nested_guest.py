@@ -7,6 +7,7 @@ import selectors
 import shutil
 import subprocess
 
+from firmware_boot import optical_drive
 from workstation_iso import Console, check_console
 
 
@@ -25,6 +26,8 @@ def options(description, *, linux=True):
     parser.add_argument("output", type=Path, help="new output directory")
     parser.add_argument("--bhyve-uefi", type=Path, required=True)
     parser.add_argument("--cpu", default="host")
+    parser.add_argument("--cdrom", choices=("auto", "virtio-scsi"), default="auto",
+                        help="test payload drive on the outer Q35 VM (default chipset SATA)")
     parser.add_argument("--code", type=Path, default=Path("/usr/share/OVMF/x64/OVMF_CODE.4m.fd"))
     parser.add_argument("--vars", type=Path, default=Path("/usr/share/OVMF/x64/OVMF_VARS.4m.fd"))
     return parser
@@ -100,7 +103,10 @@ def _boot(args, out, iso):
     media = getattr(args, "gaming_media", None)
     if media:
         command += ["-drive", f"if=virtio,format=raw,readonly=on,file={media.absolute()}"]
-    command += ["-drive", f"file={iso},format=raw,media=cdrom,readonly=on"]
+    # A firmware stall can precede the host loader, before bhyve runs.
+    # Keep both the disk overlays and the inner guest configuration fixed
+    # when comparing the test CD on SATA and VirtIO SCSI.
+    command += optical_drive(iso, "q35", "UEFI", getattr(args, "cdrom", "auto"))
     with (selectors.DefaultSelector() as selector, (out / "serial.log").open("wb") as log,
           subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, bufsize=0) as process):

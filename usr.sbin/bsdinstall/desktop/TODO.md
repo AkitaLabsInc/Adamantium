@@ -6,6 +6,33 @@ to distinguish R11 from later source changes. A checked entry records the
 specific implementation or test described. Hardware and end-to-end results
 remain open until someone runs them on the target system.
 
+## R26 candidate
+
+- [x] Include the USB reset and ELF core fixes in a private Workstation
+  candidate. Verify identical live and installed kernel, VMM, Linux,
+  NTSync and bhyve binaries and exercise the installer on BIOS and UEFI.
+- [x] Boot an 8 GiB emulated USB device using both automatic discovery
+  and explicit priority. Verify GPT, both boot partitions and the bundle.
+- [x] Complete Core update trial, fallback, confirmation and rollback.
+  Boot the branded loader with the theme enabled, disabled and removed.
+- [x] Avoid blocking desktop input on a busy workspace file. Coalesce
+  high-resolution wheel events and release held keys and buttons when
+  the GPU display disappears.
+- [x] Remove the gaming profile's latency marker during recovery.
+  Reject incomplete PCI inventories and unavailable prebound devices.
+  Distinguish the Venus driver from a directly assigned NVIDIA GPU.
+- [x] Run simultaneous VM windows at 1080p and 4K. Verify the installed
+  Linux AppImage launcher at 1440p, four Debian boots with dual xHCI and
+  recovery of all four guest disks across two simultaneous ZFS workloads.
+- [ ] Investigate the 237 ms peak key response at 4K with guest paint and
+  host scheduling traces. Retain both fresh and reused drawing buffers.
+- [ ] Reproduce the Q35 OVMF stall before the host loader. Compare the
+  same test payload on SATA and VirtIO SCSI and retain failures.
+- [ ] Qualify the [R26 candidate](../../../tools/regression/bsdinstall/VALIDATION.md#r26-private-workstation-candidate)
+  on physical hardware. Check driver recovery, Wi-Fi, Bluetooth, audio,
+  storage, graphics and input latency. Keep the physical acceptance report
+  separate from the VM results.
+
 ## R25 test priorities
 
 - [x] Show firmware, USB, graphics, wireless, VM ownership and Linux

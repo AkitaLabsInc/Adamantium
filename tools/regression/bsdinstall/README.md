@@ -464,6 +464,13 @@ with cloud-init and systemd. The outer VM uses temporary disk snapshots
 and no external networking. Give each run a new output directory. Use
 the same CPU overrides and offline FreeBSD Python packages as above.
 
+If the outer Q35 firmware stops before the Adamantium loader, keep
+the failed serial log. Repeat in a fresh directory with
+`--cdrom virtio-scsi` to move only the outer test CD off SATA. The host
+and guest disk overlays, inner USB configuration and bhyve binary stay
+the same. Record both results. A failure before the host loader cannot
+establish whether a Linux guest starts successfully.
+
 ```sh
 python3 -B tools/regression/bsdinstall/guest_storage.py \
     /path/to/disk.qcow2 /path/to/debian.raw /path/to/new-storage-output \

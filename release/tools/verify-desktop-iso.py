@@ -115,11 +115,16 @@ RELEASE_SOURCES = {
     "release/tools/verify-desktop-iso.py",
     "sys/dev/acpica/acpi.c",
     "sys/kern/sys_generic.c",
+    "sys/kern/imgact_elf.c",
+    "sys/kern/kern_proc.c",
+    "sys/sys/user.h",
     "sys/dev/ntsync/ntsync.c",
     "sys/dev/ntsync/ntsyncvar.h",
     "sys/dev/ntsync/linux_ntsync.c",
     "contrib/lib9p/backend/fs.c",
     "usr.sbin/bhyve/pci_virtio_9p.c",
+    "usr.sbin/bhyve/pci_xhci.c",
+    "usr.sbin/bhyve/rfb.c",
     "sys/sys/errno.h",
     "tools/regression/bsdinstall/desktop_profile.py",
     "tools/regression/bsdinstall/core_profile.py",
@@ -139,15 +144,17 @@ RELEASE_SOURCES = {
     "usr.sbin/bsdinstall/scripts/Makefile",
     *INSTALLER.values(),
 }
+KERNEL_FILES = ("boot/kernel/kernel", "boot/kernel/vmm.ko",
+                "boot/kernel/linux64.ko", "boot/kernel/linux.ko",
+                "boot/kernel/ntsync.ko", "boot/kernel/linux_ntsync.ko")
+LIVE_BINARIES = ("usr/sbin/bhyve", *KERNEL_FILES)
 EXPECTED = {
     "base.txz": ("usr/bin/cc", "usr/bin/clang", "usr/bin/ld.lld",
                  "libexec/ld-elf32.so.1",
                  "usr/sbin/bhyve", "usr/lib/libprivate9p.so.1", *INSTALLER, *HOST_TOOLS,
                  *(ASSETS + "/" + file for file in DESKTOP_FILES),
                  ASSETS + "/vm-bhyve-source.tar.gz"),
-    "kernel.txz": ("boot/kernel/kernel", "boot/kernel/vmm.ko",
-                   "boot/kernel/linux64.ko", "boot/kernel/linux.ko",
-                   "boot/kernel/ntsync.ko", "boot/kernel/linux_ntsync.ko"),
+    "kernel.txz": KERNEL_FILES,
     "lib32.txz": ("usr/lib32/libc.so.7",
                   "usr/lib32/libc++.so.1", "usr/lib32/libprivate9p.so.1"),
     "src.txz": ("usr/src/Makefile", "usr/src/sys/conf/newvers.sh",
@@ -333,6 +340,20 @@ def verify_distsets(root, source=None, manager=None, full=True, live=None):
                                     f"Installer source mismatch: {key}")
                         if live:
                             verify_live(live, key, data, executable)
+                    elif key in LIVE_BINARIES:
+                        require(member.isfile() and member.size > 0, f"Expected a binary: {key}")
+                        executable = key == "usr/sbin/bhyve"
+                        if executable:
+                            require(member.mode & 0o111, f"Installed binary is not executable: {key}")
+                        if live:
+                            binary = live / key
+                            require(binary.is_file() and not binary.is_symlink()
+                                    and binary.stat().st_size == member.size
+                                    and digest(binary) == hashlib.file_digest(
+                                        archive.extractfile(member), "sha256").hexdigest(),
+                                    f"Live and installed binaries differ: {key}")
+                            if executable:
+                                require(binary.stat().st_mode & 0o111, f"Live binary is not executable: {key}")
                     elif key in HOST_TOOLS:
                         require(member.isfile(), f"Expected a host tool: {key}")
                         data = archive.extractfile(member).read()
@@ -401,7 +422,7 @@ def main():
             sections.append("freebsd-desktop")
             live = root / "live"
             extract = ["xorriso", "-osirrox", "on", "-indev", iso]
-            for key in ("usr/sbin/bsdinstall", "usr/libexec/bsdinstall", ASSETS,
+            for key in (*LIVE_BINARIES, "usr/sbin/bsdinstall", "usr/libexec/bsdinstall", ASSETS,
                         "usr/share/bsdconfig/common.subr", "boot/lua", "boot/images", "etc/rc.d/os-release",
                         "etc/rc.d/cleanvar", "usr/share/examples/bhyve", "usr/share/misc/adamantium-release"):
                 (live / key).parent.mkdir(parents=True, exist_ok=True)

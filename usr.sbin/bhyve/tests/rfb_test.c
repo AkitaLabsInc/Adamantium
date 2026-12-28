@@ -4,12 +4,46 @@
 
 #undef NDEBUG
 #include <assert.h>
+#include <sys/types.h>
+#include <sys/uio.h>
 
+static ssize_t test_writev(int, const struct iovec *, int);
+
+#define writev test_writev
 #define NO_OPENSSL
 #include "../rfb.c"
+#undef writev
 
 int raw_stdio;
 static struct bhyvegc_image image;
+
+static int writev_error;
+static ssize_t writev_limit = -1;
+
+/* Inject a short first write at any byte of a rectangle. */
+static ssize_t
+test_writev(int fd, const struct iovec *iov, int count)
+{
+	struct iovec short_iov[3];
+	size_t left;
+	int i;
+
+	if (writev_error != 0) {
+		errno = writev_error;
+		writev_error = 0;
+		return (-1);
+	}
+	if (writev_limit < 0)
+		return (writev(fd, iov, count));
+	assert(count == 2 || count == 3);
+	left = writev_limit;
+	for (i = 0; i < count; i++) {
+		short_iov[i] = iov[i];
+		short_iov[i].iov_len = MIN(left, iov[i].iov_len);
+		left -= short_iov[i].iov_len;
+	}
+	return (writev(fd, short_iov, count));
+}
 
 struct bhyvegc_image *
 console_get_image(void)
@@ -71,6 +105,43 @@ read_rect(int fd, off_t *offset, int x, int y, int w, int h, uint32_t encoding)
 	assert(ntohs(hdr.x) == x && ntohs(hdr.y) == y);
 	assert(ntohs(hdr.width) == w && ntohs(hdr.height) == h);
 	assert(ntohl(hdr.encoding) == encoding);
+}
+
+static void
+test_rect_writes(bool zlib)
+{
+	struct rfb_srvr_rect_hdr hdr = {
+		.width = htons(1), .height = htons(1),
+		.encoding = htonl(zlib ? RFB_ENCODING_ZLIB : RFB_ENCODING_RAW)
+	};
+	uint32_t data = 0x12345678, value;
+	off_t offset = 0;
+	FILE *file;
+	int fd, total;
+
+	file = tmpfile();
+	assert(file != NULL);
+	fd = fileno(file);
+	total = sizeof(hdr) + (zlib ? sizeof(uint32_t) : 0) + sizeof(data);
+	for (writev_limit = 1; writev_limit <= total; writev_limit++) {
+		writev_error = EINTR;
+		assert(rfb_write_rect(fd, &hdr, &data, sizeof(data)) ==
+		    sizeof(data));
+		read_rect(fd, &offset, 0, 0, 1, 1, ntohl(hdr.encoding));
+		if (zlib) {
+			read_bytes(fd, &offset, &value, sizeof(value));
+			assert(ntohl(value) == sizeof(data));
+		}
+		read_bytes(fd, &offset, &value, sizeof(value));
+		assert(value == data && lseek(fd, 0, SEEK_CUR) == offset);
+	}
+	writev_limit = 0;
+	assert(rfb_write_rect(fd, &hdr, &data, sizeof(data)) == -1);
+	writev_limit = -1;
+	writev_error = EAGAIN;
+	assert(rfb_write_rect(fd, &hdr, &data, sizeof(data)) == -1);
+	assert(lseek(fd, 0, SEEK_CUR) == offset);
+	fclose(file);
 }
 
 static void
@@ -411,6 +482,8 @@ test_invalid_messages(void)
 int
 main(void)
 {
+	test_rect_writes(false);
+	test_rect_writes(true);
 	test_delta_and_resize();
 	test_runs(false);
 	test_band_refresh(false);

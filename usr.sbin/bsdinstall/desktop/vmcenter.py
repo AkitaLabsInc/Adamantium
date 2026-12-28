@@ -312,6 +312,7 @@ class ConsoleCanvas(QWidget):
         self.pressed = {}
         self.button_mask = 0
         self.last_point = (0, 0)
+        self.wheel_remainder = [0, 0]
         self.fit = True
         self.notice = "Select a guest with a managed console"
         self.last_input = 0.0
@@ -372,6 +373,9 @@ class ConsoleCanvas(QWidget):
     def clear_frame(self):
         self.trace_start = self.trace_accept = 0
         self.capture_ns = self.read_ns = 0
+        # A GPU scanout may disappear while the firmware input channel
+        # stays connected. Release a drag before losing its scale factors.
+        self.release_input()
         self.image = QImage()
         self.frame_bytes = None
         self.update()
@@ -455,12 +459,26 @@ class ConsoleCanvas(QWidget):
         if point is None:
             return
         self.mark_input()
+        if event.phase() == Qt.ScrollPhase.ScrollBegin:
+            self.wheel_remainder = [0, 0]
         delta = event.angleDelta()
-        for value, positive, negative in ((delta.y(), 8, 16), (delta.x(), 32, 64)):
-            if value:
-                for _ in range(min(16, max(1, abs(value) // 120))):
-                    self.send_pointer(*point, self.button_mask | (positive if value > 0 else negative))
-                    self.send_pointer(*point, self.button_mask)
+        # RFB sends a button pair for each wheel notch. High-resolution
+        # wheels can split Qt's 120 units per notch over many input events.
+        for axis, (value, positive, negative) in enumerate(((delta.y(), 8, 16), (delta.x(), 32, 64))):
+            pending = self.wheel_remainder[axis]
+            if pending * value > 0:
+                value += pending
+            if not value:
+                continue
+            steps, partial = divmod(abs(value), 120)
+            self.wheel_remainder[axis] = partial if value > 0 else -partial
+            if steps:
+                self.last_point = point
+            for _ in range(min(16, steps)):
+                self.send_pointer(*point, self.button_mask | (positive if value > 0 else negative))
+                self.send_pointer(*point, self.button_mask)
+        if event.phase() == Qt.ScrollPhase.ScrollEnd:
+            self.wheel_remainder = [0, 0]
         event.accept()
 
     def event(self, event):
@@ -500,6 +518,7 @@ class ConsoleCanvas(QWidget):
                 self.send_pointer(*self.last_point, 0)
         self.pressed.clear()
         self.button_mask = 0
+        self.wheel_remainder = [0, 0]
 
     def focusOutEvent(self, event):
         self.release_input()

@@ -126,15 +126,37 @@ def environment(inventory, system):
     return "unknown"
 
 
-def vulkan_device(output, gpu):
-    matches = []
+def vulkan_devices(output, gpu):
+    """Match each driver to its own device, including on mixed GPU desktops."""
+    if gpu not in ("nvidia", "venus"):
+        return []
     sections = re.split(r"(?m)^\s*GPU(\d+):\s*$", output)
-    for index, section in zip(sections[1::2], sections[2::2]):
-        if gpu == "nvidia" and re.search(r"deviceName\s*=.*NVIDIA", section, re.I):
-            matches.append(int(index))
-        elif gpu == "venus" and re.search(r"(?:driverID\s*=\s*DRIVER_ID_MESA_VENUS\b|driverName\s*=\s*venus\b)", section, re.I):
-            matches.append(int(index))
-    if len(matches) != 1:
+    # A summary without numbered sections can identify a driver but cannot
+    # safely select an adapter for a frame workload.
+    devices = zip(sections[1::2], sections[2::2]) if len(sections) > 1 else [(None, output)]
+    matches = []
+    for index, section in devices:
+        fields = dict(re.findall(r"(?m)^[ \t]*(\w+)[ \t]*=[ \t]*(.*)$", section))
+        kind = fields.get("deviceType", "").strip().upper()
+        name = fields.get("deviceName", "")
+        driver = fields.get("driverName", "") + " " + fields.get("driverID", "")
+        if kind.endswith("_CPU") or re.search(r"llvmpipe|lavapipe|swiftshader|softpipe",
+                                              name + " " + driver, re.I):
+            continue
+        venus = re.search(r"\b(?:(?:VK_)?DRIVER_ID_MESA_)?VENUS\b", driver, re.I)
+        # A Venus device can include the host's physical GPU in its name.
+        if gpu == "nvidia" and (venus or kind.endswith("_VIRTUAL_GPU") or
+                                not re.search(r"\bNVIDIA\b", name, re.I)):
+            continue
+        if gpu == "venus" and not venus:
+            continue
+        matches.append(int(index) if index is not None else None)
+    return matches
+
+
+def vulkan_device(output, gpu):
+    matches = vulkan_devices(output, gpu)
+    if len(matches) != 1 or matches[0] is None:
         raise AcceptanceError("GPU workload requires an unambiguous selected Vulkan device")
     return matches[0]
 
@@ -202,23 +224,23 @@ def guest_check(args):
             checks[f"{kind}_{value}"] = found
     if args.gpu == "nvidia":
         checks["nvidia_driver"] = (results["gpu"]["status"] == 0 and
-                                   bool(results["gpu"].get("output")))
-        vulkan = results["vulkan"].get("output", "")
-        checks["nvidia_vulkan"] = (results["vulkan"]["status"] == 0 and
-                                   re.search(r"deviceName\s*=.*NVIDIA", vulkan, re.I) is not None)
+                                   bool(re.search(r"(?m)^[^,\n]+,[ \t]*\d+\b",
+                                                  results["gpu"].get("output", ""))))
     elif args.gpu == "virgl":
-        renderer = results.get("gl", {}).get("output", "")
-        checks["virgl_renderer"] = bool(re.search(r"OpenGL renderer string:.*virgl", renderer, re.I))
-    elif args.gpu == "venus":
+        gl = results.get("gl", {})
+        checks["virgl_renderer"] = (gl.get("status") == 0 and bool(re.search(
+            r"OpenGL renderer string:.*virgl", gl.get("output", ""), re.I)))
+    if args.gpu in ("nvidia", "venus"):
         vulkan = results.get("vulkan", {})
-        checks["venus_vulkan"] = (vulkan.get("status") == 0 and bool(re.search(
-            r"(?:driverID\s*=\s*DRIVER_ID_MESA_VENUS\b|driverName\s*=\s*venus\b)",
-            vulkan.get("output", ""), re.I)))
+        checks[args.gpu + "_vulkan"] = (vulkan.get("status") == 0 and
+                                        bool(vulkan_devices(vulkan.get("output", ""), args.gpu)))
     frames = getattr(args, "gpu_frames", None)
     if frames:
         if args.gpu not in ("nvidia", "venus"):
             raise AcceptanceError("A Vulkan frame test requires --gpu nvidia or venus")
         try:
+            if not checks[args.gpu + "_vulkan"] or not checks.get("nvidia_driver", True):
+                raise AcceptanceError("GPU workload skipped after driver or Vulkan checks failed")
             index = vulkan_device(results["vulkan"].get("output", ""), args.gpu)
             results["gpu_workload"] = probe({"gpu_workload": ["vkcube", "--c", str(frames),
                                                     "--gpu_number", str(index), "--suppress_popups"]})["gpu_workload"]

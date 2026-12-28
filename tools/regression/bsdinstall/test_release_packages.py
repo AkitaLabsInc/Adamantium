@@ -736,6 +736,32 @@ class ReleasePackages(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "not an executable installer"):
                     verify.verify_distsets(root)
 
+    def test_live_kernel_modules_and_bhyve_match_install_sets(self):
+        for key in verify.LIVE_BINARIES:
+            name = "base.txz" if key == "usr/sbin/bhyve" else "kernel.txz"
+            with self.subTest(binary=key), tempfile.TemporaryDirectory() as folder, \
+                    patch.object(verify, "EXPECTED", {name: (key,)}):
+                root = Path(folder)
+                path = root / name
+                live = root / "live" / key
+                live.parent.mkdir(parents=True)
+                live.write_bytes(b"good")
+                live.chmod(0o755)
+                with tarfile.open(path, "w:xz") as archive:
+                    member = tarfile.TarInfo("./" + key)
+                    member.mode, member.size = 0o555, 4
+                    archive.addfile(member, io.BytesIO(b"good"))
+                (root / "MANIFEST").write_text(f"{name} {verify.digest(path)} 1\n")
+                verify.verify_distsets(root, live=root / "live")
+                live.write_bytes(b"old!")
+                with self.assertRaisesRegex(ValueError, "binaries differ"):
+                    verify.verify_distsets(root, live=root / "live")
+                if key == "usr/sbin/bhyve":
+                    live.write_bytes(b"good")
+                    live.chmod(0o644)
+                    with self.assertRaisesRegex(ValueError, "not executable"):
+                        verify.verify_distsets(root, live=root / "live")
+
     def test_installer_library_required_and_matches_live_source(self):
         key = "usr/libexec/bsdinstall/zfsboot.subr"
         with tempfile.TemporaryDirectory() as folder, \

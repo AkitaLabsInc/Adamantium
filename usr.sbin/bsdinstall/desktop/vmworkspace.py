@@ -88,7 +88,12 @@ class WorkspaceStore:
     def update(self, **changes):
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with self.path.with_suffix(".lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            # Launchers and the display event loop both write here. A paused
+            # writer must never stall input or keep another app from starting.
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise BlockingIOError("The workspace is busy. Try again.") from None
             data = self.read()
             if "used" in changes:
                 key = changes.pop("used")

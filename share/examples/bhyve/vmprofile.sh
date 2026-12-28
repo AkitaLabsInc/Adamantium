@@ -296,9 +296,11 @@ record_for()
 # A PCIe link reset affects every function on the downstream bus.
 link_members()
 {
-	local prefix=${1%:*}
+	local prefix=${1%:*} inventory
 	prefix=${prefix%:*}:
-	pciconf -l | awk -v prefix="$prefix" '
+	# A failed enumeration may have already printed some functions.
+	inventory=$(pciconf -l) || return 1
+	printf '%s\n' "$inventory" | awk -v prefix="$prefix" '
 	    { split($1, a, "@"); sub(/:$/, "", a[2]);
 	      if (index(a[2], prefix) == 1) print a[2] }' | sort
 }
@@ -364,7 +366,7 @@ EOF
 
 reset_link()
 {
-	local device="$1" action="$2" members path bus member record
+	local device="$1" action="$2" members path bus member record prefix expected
 	local attempt round rounds ready current
 	path=$(devinfo -p "$device") || return 1
 	set -- $path
@@ -373,9 +375,18 @@ reset_link()
 	pci[0-9]*) ;;
 	*) say "Cannot identify the upstream PCI bus of $device"; return 1 ;;
 	esac
-	members=$(link_members "$device")
-	[ -n "$members" ] || return 1
+	members=$(link_members "$device") || return 1
+	[ -n "$members" ] && record_for "$device" >/dev/null || return 1
 	check_link_members "$members" "$action" || return 1
+	# Also check the reverse direction. A missing sibling may still be
+	# recorded in the recovery journal even if it vanished from pciconf.
+	prefix=${device%:*}
+	expected=$(printf '%s\n' "$records" | awk -v prefix="${prefix%:*}:" '
+	    index($1, prefix) == 1 { print $1 }' | sort) || return 1
+	[ "$members" = "$expected" ] || {
+		say "PCIe functions missing from $bus"
+		return 1
+	}
 	[ "$action" = reset ] || return 0
 
 	rounds=1
@@ -1074,7 +1085,7 @@ prepare_resources()
 
 preflight()
 {
-	local entry device driver id selected expected firmware
+	local entry device driver id selected expected firmware prefix
 	[ ! -e "$vmmdev/$vm_name" ] || die "VM $vm_name already exists"
 	# Use the same expanded config for validation and every guest boot.
 	config_dump=$(bhyve -k "$config" -M $wire -o monitor.no_reboot=true \
@@ -1133,6 +1144,17 @@ preflight()
 	done
 	auto_nvidia_links || die "cannot inspect NVIDIA PCIe reset topology"
 	reset_links check || die "PCIe reset preflight failed"
+	# An idle PPT function can still be awaiting recovery. Fail before
+	# running hooks or detaching other devices unless this bus is reset.
+	for entry in $devices; do
+		[ "${entry#*=}" = ppt ] || continue
+		device=${entry%=*}
+		prefix=${device%:*}
+		case " $resets" in
+		*" ${prefix%:*}:"*) continue ;;
+		esac
+		ppt_available "$device" || die "$device is not ready for passthrough"
+	done
 	for dataset in $snapshots; do
 		zfs list -H -o name "$dataset" >/dev/null ||
 		    die "snapshot dataset $dataset does not exist"
@@ -1323,7 +1345,7 @@ recover_session()
 	    "$completed/active/jails" "$completed/active/restore" \
 	    "$completed/active/hooks" "$completed/active/view" \
 	    "$completed/active/resources" "$completed/active/profile-path" \
-	    "$completed/active/usb"
+	    "$completed/active/usb" "$completed/active/latency-sensitive"
 	rmdir "$completed/active" "$completed"
 }
 

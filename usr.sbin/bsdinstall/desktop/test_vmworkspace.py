@@ -2,20 +2,23 @@
 """Exercise launcher, layout and display behavior without touching a real dock."""
 
 from dataclasses import replace
+import fcntl
 from io import BytesIO
 import json
 import os
 from pathlib import Path
 import struct
+import subprocess
+import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import zlib
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6.QtCore import QEvent, QMimeData, Qt, QProcess, QUrl
-from PyQt6.QtGui import QColor, QIcon, QPalette
+from PyQt6.QtCore import QEvent, QMimeData, QPoint, QPointF, Qt, QProcess, QUrl
+from PyQt6.QtGui import QColor, QIcon, QPalette, QWheelEvent
 from PyQt6.QtQml import QJSEngine
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
@@ -90,6 +93,27 @@ class WorkspaceTests(unittest.TestCase):
             atomic.assert_not_called()
             self.store.update(used="app/editor", adaptive=False)
             atomic.assert_called_once()
+
+    def test_stalled_workspace_writer_does_not_block_another_launcher(self):
+        self.store.remember(used="vm/Atlas")
+        with self.store.path.with_suffix(".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            child = subprocess.run([sys.executable, "-B", "-c", """
+from vmworkspace import WorkspaceStore
+store = WorkspaceStore()
+store.remember(used="app/editor")
+try:
+    store.update(adaptive=False)
+except BlockingIOError as error:
+    print(error)
+else:
+    raise AssertionError("The lock owner must retain its workspace")
+"""], cwd=Path(__file__).parent, capture_output=True, text=True, timeout=5, check=True)
+        self.assertIn("workspace is busy", child.stdout)
+        self.assertEqual(self.store.read()["recent"], ["vm/Atlas"])
+        self.assertTrue(self.store.read()["adaptive"])
+        self.store.remember(used="app/editor")
+        self.assertEqual(self.store.read()["recent"], ["app/editor", "vm/Atlas"])
 
     def test_exported_app_and_quick_search(self):
         apps = self.root / "CONFIG/linuxbox/launchers"
@@ -453,6 +477,71 @@ esac
             self.assertEqual(image.pixelColor(x, y).name(), "#0b0f15")
             self.assertEqual(image.pixelColor(w - 1 - x, h - 1 - y).name(), "#0b0f15")
             self.assertEqual(image.pixelColor(w // 2, h // 2).name(), "#ff0000")
+
+    def wheel(self, canvas, y=0, x=0, phase=Qt.ScrollPhase.NoScrollPhase):
+        point = QPointF(canvas.width() / 2, canvas.height() / 2)
+        event = QWheelEvent(point, point, QPoint(), QPoint(x, y), Qt.MouseButton.NoButton,
+                            Qt.KeyboardModifier.NoModifier, phase, False)
+        event.ignore()
+        canvas.wheelEvent(event)
+        self.assertTrue(event.isAccepted())
+
+    def connected_canvas(self):
+        canvas = ConsoleCanvas()
+        self.addCleanup(canvas.close)
+        canvas.show_frame(rfbclient.Frame(32, 18, bytes(32 * 18 * 4)))
+        session = rfbclient.ConsoleSession("fixture")
+        self.addCleanup(session._wake_read.close)
+        self.addCleanup(session._wake_write.close)
+        canvas.session = session
+        session._connected = True
+        return canvas, session
+
+    def test_lost_gpu_scanout_releases_drag_while_dimensions_are_known(self):
+        canvas, session = self.connected_canvas()
+        session._width, session._height = 640, 480
+        canvas.scaled_input = True
+        canvas.last_point = (8, 9)
+        canvas.button_mask = 1
+        canvas.pressed = {42: 0xffe1}
+        canvas.clear_frame()
+        canvas.release_input()
+        self.assertEqual([item[0] for item in session._input], ["release", "button"])
+        self.assertEqual(struct.unpack(">BBHH", session._input[-1][2]), (5, 0, 160, 240))
+
+    def test_high_resolution_wheel_does_not_overflow_rfb_input(self):
+        canvas, session = self.connected_canvas()
+        # 360 small deltas are three whole notches. Sending a button pair
+        # per event would exhaust the 512-entry queue and disconnect input.
+        for _ in range(360):
+            self.wheel(canvas, y=1)
+        self.assertFalse(session._stopping.is_set())
+        self.assertEqual([item[1] for item in session._input], [8, 0] * 3)
+        self.wheel(canvas, y=-240, x=120)
+        self.assertEqual([item[1] for item in session._input][-6:], [16, 0, 16, 0, 32, 0])
+
+    def test_wheel_fraction_does_not_leak_across_gestures_and_guests(self):
+        canvas = ConsoleCanvas()
+        self.addCleanup(canvas.close)
+        canvas.session = Mock()
+        frame = rfbclient.Frame(32, 18, bytes(32 * 18 * 4))
+        canvas.show_frame(frame)
+        self.wheel(canvas, y=80, x=-90)
+        self.wheel(canvas, phase=Qt.ScrollPhase.ScrollEnd)
+        self.wheel(canvas, y=50, x=-60)
+        canvas.release_input()
+        self.wheel(canvas, y=80, x=-90)
+        canvas.clear_frame()
+        canvas.show_frame(frame)
+        self.wheel(canvas, y=60, x=-60)
+        self.wheel(canvas, y=-60, x=-30)
+        canvas.session.pointer.assert_not_called()
+        canvas.button_mask = 1
+        self.wheel(canvas, x=-30)
+        self.wheel(canvas, y=-60)
+        canvas.release_input()
+        self.assertEqual([call.args[2] for call in canvas.session.pointer.call_args_list], [65, 1, 17, 1, 0])
+        self.assertEqual(canvas.session.pointer.call_args.args[:2], (16, 9))
 
     def test_delta_frame_then_disjoint_tiles(self):
         session = rfbclient.ConsoleSession("unused")

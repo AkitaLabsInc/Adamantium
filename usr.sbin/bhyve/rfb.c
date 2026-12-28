@@ -35,6 +35,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/uio.h>
 #include <sys/un.h>
 #include <arpa/inet.h>
 #include <machine/cpufunc.h>
@@ -313,6 +314,42 @@ rfb_write(int fd, const void *buf, size_t size)
 	return (done);
 }
 
+/* Send a rectangle's header and pixels together, even with TCP_NODELAY. */
+static int
+rfb_write_rect(int fd, struct rfb_srvr_rect_hdr *hdr, void *pixels, size_t size)
+{
+	struct iovec iov[3];
+	uint32_t zlen;
+	ssize_t sent;
+	int i, count;
+
+	iov[0] = (struct iovec){ hdr, sizeof(*hdr) };
+	count = 1;
+	if (hdr->encoding == htonl(RFB_ENCODING_ZLIB)) {
+		zlen = htonl(size);
+		iov[count++] = (struct iovec){ &zlen, sizeof(zlen) };
+	}
+	iov[count++] = (struct iovec){ pixels, size };
+	do {
+		sent = writev(fd, iov, count);
+	} while (sent < 0 && errno == EINTR);
+	if (sent <= 0)
+		return (-1);
+
+	/* A short write can end anywhere, including inside the length. */
+	for (i = 0; i < count; i++) {
+		if ((size_t)sent >= iov[i].iov_len) {
+			sent -= iov[i].iov_len;
+			continue;
+		}
+		if (rfb_write(fd, (char *)iov[i].iov_base + sent,
+		    iov[i].iov_len - sent) < 0)
+			return (-1);
+		sent = 0;
+	}
+	return (size);
+}
+
 static int
 rfb_send_server_init_msg(struct rfb_softc *rc, int cfd)
 {
@@ -537,7 +574,6 @@ rfb_send_rect(struct rfb_softc *rc, int cfd, struct bhyvegc_image *gc,
 	struct rfb_srvr_rect_hdr hdr;
 	const uint32_t *src;
 	uint32_t *pixels, *row;
-	uint32_t zlen;
 	size_t size, bound;
 	int i, j, error;
 
@@ -596,17 +632,11 @@ rfb_send_rect(struct rfb_softc *rc, int cfd, struct bhyvegc_image *gc,
 		size = rc->zbuflen - rc->zstream.avail_out;
 
 		hdr.encoding = htonl(RFB_ENCODING_ZLIB);
-		zlen = htonl(size);
-		if (rfb_write(cfd, &hdr, sizeof(hdr)) < 0 ||
-		    rfb_write(cfd, &zlen, sizeof(zlen)) < 0)
-			return (-1);
-		return (rfb_write(cfd, rc->zbuf, size));
+		return (rfb_write_rect(cfd, &hdr, rc->zbuf, size));
 	}
 
 	hdr.encoding = htonl(RFB_ENCODING_RAW);
-	if (rfb_write(cfd, &hdr, sizeof(hdr)) < 0)
-		return (-1);
-	return (rfb_write(cfd, pixels, size));
+	return (rfb_write_rect(cfd, &hdr, pixels, size));
 }
 
 #define	PIX_PER_CELL	32

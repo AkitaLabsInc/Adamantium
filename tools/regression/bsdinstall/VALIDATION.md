@@ -5,7 +5,8 @@ or spare hardware. Disconnect unrelated storage. Keep a tested backup
 before installing. The [checklist](../../../usr.sbin/bsdinstall/desktop/TODO.md)
 records the remaining release work.
 
-See the [post-R25 stability checks](#post-r25-stability-checks),
+See the [R26 candidate](#r26-private-workstation-candidate),
+[post-R25 stability checks](#post-r25-stability-checks),
 [R25 preview](#r25-private-workstation-preview),
 [withdrawn R24](#r24-private-workstation-preview),
 [release channel checks](#adamantium-release-channels),
@@ -13,6 +14,113 @@ See the [post-R25 stability checks](#post-r25-stability-checks),
 [R20 results](#r20-private-workstation-preview),
 [R19 results](#r19-private-workstation-preview) and
 [R18 Debian test instructions](#r18-private-workstation-preview).
+
+## R26 private Workstation candidate
+
+The December 28 build is a private amd64 test image with the NVIDIA
+package. Keep it local. Physical GPU recovery, gaming, radio and
+storage qualification remain open. The build host uses its only GPU
+for the desktop and exposes no IOMMU groups.
+
+R26 uses the R25 offline catalogue and userland with updated installer
+assets, a relinked GENERIC kernel and rebuilt bhyve. The source snapshot
+passed 514 Python tests. The [ISO verifier](../../../release/tools/verify-desktop-iso.py)
+checked all five distribution sets, 1,089 desktop archives and 53 firmware
+archives. It now compares the live and installed kernel, VMM, Linux and
+NTSync modules and bhyve binary. Both live binary digests also matched
+the build outputs in the running installer.
+
+### Installation and recovery
+
+The installer detected the xHCI tablet on both i440FX and Q35 with BIOS
+and UEFI. i440FX UEFI used the VirtIO SCSI optical workaround. Both
+profiles installed on fresh 48 GiB virtual disks. The desktop installer
+rejected missing distributions, duplicate disk selections and an imported
+pool before partitioning. It preserved the unrelated pool, GELI and EFI
+partition fixtures. Core booted Linux with one and two network queue
+pairs and passed the update trial, fallback, confirmation and rollback
+checks. The restored fixture reported the original version.
+
+The EFI loader passed video, serial, timeout, theme disable and removal
+checks. An 8 GiB [USB image](../../../release/tools/desktop-usb-image.py)
+booted from an emulated xHCI storage device through automatic discovery
+and explicit priority. Both boots confirmed the media size, EFI and BIOS
+partitions, intact GPT, installer payloads and modern Wi-Fi setting. This
+exercise used a temporary image file. No external drive was written.
+
+### VM console and graphics
+
+The RFB and xHCI unit tests passed in the live system. Sending each
+rectangle with a single vectored write reduced median sender CPU time
+for raw 32 × 32 rectangles by 25% and 27% in two socket pair tests.
+The first alternated two samples per revision at 20,000 rectangles per
+sample. The repeat used four samples per revision at 50,000 rectangles
+each. Compressed results ranged from 2% slower to 12% faster. These
+measurements exclude the display and network. A separate short-write
+test covers interruptions and partial header, length and pixel writes.
+
+The NVIDIA module test passed startup, ten reloads, final unload and
+WITNESS lock order checks with the matching DRM stack in a VM without an
+assigned GPU. On the Linux build host, the updated acceptance tool
+selected the RTX 3070 and ran 120 Vulkan cube frames on an isolated X
+display. Steam gameplay and physical passthrough remain unverified.
+
+Two CachyOS windows ran side by side in the installed Plasma session.
+Quick Launch, independent input, both guest shutdowns, authenticated
+login, desktop portals, audio services, sudo, VM D-Bus and logout to
+SDDM passed on a 1080p desktop and again at 4K. Each guest rendered
+at 1280 × 720 during measurement. The table shows milliseconds between
+an injected key and matching pixels in the Qt canvas, 320 keys per VM.
+
+| Desktop | Guest | Median | p95 | p99 | Maximum | Paint for slowest response |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 1080p | Atlas | 39.3 | 64.1 | 127.6 | 148.8 | 130.0 |
+| 1080p | Boreal | 43.0 | 69.4 | 125.3 | 213.1 | 181.0 |
+| 4K | Atlas | 49.9 | 79.7 | 133.3 | 221.2 | 187.7 |
+| 4K | Boreal | 51.9 | 75.0 | 101.2 | 237.4 | 200.5 |
+
+On the slowest 4K key, dispatch took 0.615 ms. Another 234.655 ms
+elapsed before scanout, then 1.095 ms to the reader and 1.048 ms to
+the canvas. Guest paint includes allocating and filling a Wayland
+buffer. It overlaps the other timings. The VMs used nested virtualization
+on a busy host. See the [buffer reuse comparison](../../../usr.sbin/bsdinstall/desktop/PERFORMANCE.md#reusing-guest-drawing-buffers)
+for a separate workload. Peak latency remains open.
+
+### Installed applications and PCI ownership
+
+At 2560 × 1440 the installed Hardware page opened under software
+rendering. A Type 2 Linux X11 AppImage opened from Quick Launch on
+both cold and warm launches and handled a key each time. The CLI test
+verified the Linux ABI, shared import, extraction and damage detection.
+These tests used the installed LinuxBox tools and small test clients.
+
+With emulated VT-d caching enabled, the unsupported mode was rejected
+and the USB controller returned to the host. With caching disabled,
+ten consecutive handoffs passed and the desktop inventory followed
+the idle, assigned and returned states. This test assigned a virtual
+USB controller. It did not exercise a physical GPU reset.
+
+### Debian and ZFS on R26
+
+One outer Q35 VM stopped in OVMF before the host loader. The serial
+log held only 73 bytes of terminal setup after 120 seconds. Six
+subsequent loader probes passed on each of SATA and VirtIO SCSI. The
+cause remains open. The post-build test runner now supports
+`--cdrom virtio-scsi` to isolate the test CD without changing guest disks.
+This harness change brought the checkout to 515 passing Python tests.
+
+With the test CD on VirtIO SCSI, two complete reboot and shutdown
+cycles passed. Debian reported two xHCI controllers on all four boots.
+It checked both tablet identities across three controller rebinds per
+boot, separate LinuxBox service state, framebuffer reconnection and the
+guest agent. Guest uptime at readiness ranged from 29.58 to 34.22 s.
+
+The initial storage fixture lacked `fio`. With `fio` 3.43 supplied on
+the test CD, two concurrent Debian guests each tested a ZFS file and
+a zvol on the same disposable pool. All four two-queue disks passed
+direct I/O verification, guest discard, queue reset and recovery of
+synced data after forced guest power loss. The pool reported healthy.
+This doesn't test loss of host power or discard on a physical SSD.
 
 ## Post-R25 stability checks
 

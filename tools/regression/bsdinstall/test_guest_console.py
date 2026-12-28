@@ -318,6 +318,27 @@ nc() {
             subprocess.run(["sh", "-c", script], cwd=tmp, check=True)
             self.assertEqual(log.read_text(), "first warning\nlater fault\n")
 
+    def test_payload_transport_preserves_guest_disks(self):
+        parser = nested_guest.options("test")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            variables = root / "template.fd"
+            variables.touch()
+            for flags in ([], ["--cdrom", "virtio-scsi"]):
+                args = parser.parse_args([str(root / "host.qcow2"), str(root / "guest.raw"),
+                                          tmp, "--bhyve-uefi", "bhyve.fd", "--vars", str(variables),
+                                          *flags])
+                with patch.object(subprocess, "Popen", side_effect=OSError("test launch")) as popen:
+                    with self.assertRaisesRegex(OSError, "test launch"):
+                        nested_guest._boot(args, root, root / "payload.iso")
+                command = popen.call_args.args[0]
+                self.assertIn(f"if=virtio,format=qcow2,file={root}/host.qcow2,snapshot=on", command)
+                self.assertIn(f"if=virtio,format=raw,file={root}/guest.raw,snapshot=on", command)
+                drives = [item for item in command if "media=cdrom" in item]
+                self.assertEqual(len(drives), 1)
+                self.assertIn(f"file={root}/payload.iso,format=raw,media=cdrom,readonly=on", drives[0])
+                self.assertEqual("scsi-cd,bus=scsi.0,drive=iso" in command, bool(flags))
+
     def test_cycles_stop_on_failure(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(nested_guest, "make_iso") as make_iso, \
                 patch.object(nested_guest, "_boot", side_effect=[None, RuntimeError]) as boot:
