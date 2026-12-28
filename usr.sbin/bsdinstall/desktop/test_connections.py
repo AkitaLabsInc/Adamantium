@@ -37,7 +37,7 @@ class Connections(unittest.TestCase):
         for name in ("tap1", "epair0a", "lo0", "bridge0", "vlan100", "lagg0", "vmnet0"):
             self.assertFalse(net.links(ETHERNET.replace("vtnet0", name)))
         self.assertFalse(net.links(ETHERNET + "bridge0: flags=1\n        member: vtnet0 flags=1\n"))
-        report = net.inventory(lambda *args: {net.IFCONFIG: WIFI + ETHERNET,
+        report = net.inventory(lambda *args, **options: {net.IFCONFIG: WIFI + ETHERNET,
                                net.ROUTE: ROUTE, "/sbin/sysctl": "iwlwifi0 iwn1"}.get(args[0]))
         self.assertEqual(report["default"], "vtnet0")
         self.assertEqual(report["gateway"], "10.0.2.2")
@@ -45,7 +45,7 @@ class Connections(unittest.TestCase):
         self.assertEqual(report["links"][0]["address"], "10.0.2.15/24")
         self.assertEqual(report["links"][1]["state"], "associated")
         self.assertTrue(net.links(ETHERNET + "        inet 10.1.2.3 netmask 255.255.255.0\n")[0]["multiple"])
-        self.assertEqual(net.inventory(lambda *args: None)["links"], [])
+        self.assertEqual(net.inventory(lambda *args, **options: None)["links"], [])
 
     def test_access_point_is_neither_a_station_nor_a_free_radio(self):
         import hoststate

@@ -3,6 +3,7 @@
 """Read host links and apply limited, locally authorized FreeBSD network changes."""
 
 import fcntl
+from contextlib import contextmanager
 import ipaddress
 import json
 import os
@@ -14,7 +15,9 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import mullvadsettings
 import securedns
+import torsettings
 import vpnsettings
 
 
@@ -29,9 +32,12 @@ RESOLVER = Path("/etc/resolvconf.conf")
 DNS_HEADER = "# Preferred DNS servers set by Adamantium Workstation\n"
 
 
-def run(*args, timeout=10, optional=False):
-    result = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                            errors="replace", timeout=timeout)
+def run(*args, timeout=10, optional=False, input_data=None):
+    if isinstance(input_data, bytes):
+        input_data = input_data.decode("ascii", "strict")
+    result = subprocess.run(args, input=input_data,
+                            stdin=subprocess.DEVNULL if input_data is None else None,
+                            capture_output=True, text=True, errors="replace", timeout=timeout)
     # FreeBSD sysrc -i suppresses unknown-key diagnostics but returns 1.
     if optional and result.returncode == 1 and not result.stdout and not result.stderr:
         return ""
@@ -94,6 +100,16 @@ def attached(text):
     return set(re.findall(r"(?m)^\s*parent interface: (\w+)", text))
 
 
+@contextmanager
+def lock():
+    with open("/var/run/adamantium-network.lock", "a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError("Another network change is in progress.") from error
+        yield
+
+
 def inventory(read):
     adapters = read(IFCONFIG, "-a") or ""
     rows = links(adapters)
@@ -123,7 +139,8 @@ def inventory(read):
             "encrypted": os.access(securedns.BLOCKY, os.X_OK), "links": rows,
             "default": interface, "gateway": gateway, "preferred": preferred,
             "dns": re.findall(r"(?m)^\s*nameserver[ \t]+([0-9a-fA-F.:]+)", text)[:3],
-            "radios": sorted(set(parents(read)) - attached(adapters))}
+            "radios": sorted(set(parents(read)) - attached(adapters)),
+            "tor": torsettings.inventory(read), "mullvad": mullvadsettings.inventory(read)}
 
 
 def address(value):
@@ -371,11 +388,7 @@ def request():
 def main(args, values=None):
     if os.geteuid() != 0 or os.uname().sysname != "FreeBSD":
         raise ValueError("Run with sudo or use System Settings.")
-    with open("/var/run/adamantium-network.lock", "a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as error:
-            raise ValueError("Another network change is in progress.") from error
+    with lock():
         if args == ["dns"]:
             securedns.switch(sys.modules[__name__], request() if values is None else values)
             print("DNS preferences updated.")
@@ -398,12 +411,18 @@ def main(args, values=None):
                 print(f"Updated the MTU on {name}.")
             else:
                 raise ValueError("Unsupported connection action.")
+        elif args[:1] == ["tor"] and len(args) > 1:
+            torsettings.main(args[1:], net=sys.modules[__name__], acquire=False)
+            print("Tor routing updated.")
+        elif args[:1] == ["mullvad"] and len(args) > 1:
+            mullvadsettings.main(args[1:], values=values, net=sys.modules[__name__], acquire=False)
+            print("Mullvad VPN updated.")
         else:
             raise ValueError("Invalid network request.")
 
 
 def cli(args, as_json):
-    if args in ([], ["status"], ["vpn", "list"]):
+    if args in ([], ["status"], ["vpn", "list"], ["tor", "status"], ["mullvad", "status"]):
         def read(*command, **options):
             try:
                 return run(*command, **options)
@@ -412,7 +431,24 @@ def cli(args, as_json):
         info = inventory(read)
         vpn = info["vpn"]
         if as_json:
-            print(json.dumps(vpn if args == ["vpn", "list"] else info))
+            if args == ["vpn", "list"]:
+                print(json.dumps(vpn))
+            elif args == ["tor", "status"]:
+                print(json.dumps(info["tor"]))
+            elif args == ["mullvad", "status"]:
+                print(json.dumps(info["mullvad"]))
+            else:
+                print(json.dumps(info))
+            return 0
+        if args == ["tor", "status"]:
+            tor = info["tor"]
+            print("Tor", "enabled" if tor["enabled"] else "off",
+                  "running" if tor["running"] else "stopped",
+                  "custom" if tor["custom"] else "")
+            return 0
+        if args == ["mullvad", "status"]:
+            mullvad = info["mullvad"]
+            print("Mullvad", mullvad["state"], *filter(None, (mullvad["location"], mullvad["endpoint"])))
             return 0
         if args != ["vpn", "list"]:
             for row in info["links"]:
@@ -426,14 +462,23 @@ def cli(args, as_json):
         print("VPN", *filter(None, (vpn["active"], vpn["state"])))
         for name, kind in vpn["profiles"].items():
             print(name, kind)
+        tor = info.get("tor", {})
+        if isinstance(tor, dict):
+            print("Tor", "enabled" if tor.get("enabled") else "off",
+                  "running" if tor.get("running") else "stopped",
+                  *(["custom"] if tor.get("custom") else []))
+        mullvad = info.get("mullvad", {})
+        if isinstance(mullvad, dict):
+            print("Mullvad", mullvad.get("state", "Unknown"),
+                  *filter(None, (mullvad.get("location"), mullvad.get("endpoint"))))
         return 0
     if as_json:
-        raise ValueError("Use --json with network status or vpn list.")
+        raise ValueError("Use --json with network status, vpn list, tor status or mullvad status.")
     if args[0] in ("ipv4", "mtu") and len(args) >= 3:
         main(args[:2], args[2:])
     elif args[0] == "dns" and len(args) >= 2:
         main(["dns"], args[1:])
-    elif args[0] in ("vpn", "enable-wifi"):
+    elif args[0] in ("vpn", "enable-wifi", "tor", "mullvad"):
         main(args)
     else:
         raise ValueError("See adam network --help for available operations.")

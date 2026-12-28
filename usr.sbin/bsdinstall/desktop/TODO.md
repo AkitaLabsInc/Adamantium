@@ -20,6 +20,27 @@ remain open until someone runs them on the target system.
 - [x] Add a VPN and DNS panel and matching `adam network` operations.
   Verify an MTU change, WireGuard handshake, OpenVPN certificate login,
   six encrypted DNS configurations and automatic rollback in a guest.
+- [x] Add transparent IPv4 Tor routing with `ipfw`, local Tor DNS and
+  TransPort listeners, conflict checks, rollback and boot reapply. Add
+  per-VM Tor routing on an isolated private `torvms` switch with static
+  addressing and NIC/switch restoration. Cover desktop and VM Manager
+  actions in unit and UI regression tests.
+- [ ] Verify transparent Tor routing, per-VM Tor routing for multiple
+  guests, conflict refusal and reboot reapply on a physical FreeBSD
+  workstation with the Tor package.
+- [x] Add optional Mullvad VPN status, daemon, account, connection,
+  lockdown and auto-connect controls with standard-input-only login.
+  Verify admin allowlisting and argument rejection in desktop tests.
+- [ ] Exercise Mullvad login, connection, package update display and
+  Tor conflict handling on a physical host with the package installed.
+- [x] Add unprivileged GnuPG key inventory, key generation, public-key
+  import/export and confirmed deletion, including packaging tests.
+  Exercise a real GnuPG 2.4 generate/export/delete lifecycle in a
+  temporary home directory.
+- [ ] Exercise GnuPG key creation, import/export and deletion through
+  the Workstation Settings UI on a FreeBSD workstation.
+- [x] Install the new desktop modules and Tor boot service, enable
+  `adamantium_tor`, and require them in desktop package and ISO checks.
 - [x] Add Alpine, Fedora Silverblue, Nobara and SteamOS to vm-bhyve.
   Resolve the three online catalogues and boot Alpine media in QEMU.
 - [ ] Install all four guests on bhyve. Verify the SteamOS recovery drive,

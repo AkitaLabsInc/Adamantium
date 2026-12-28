@@ -257,7 +257,8 @@ install_host_tools()
 	install -m 0555 "$assets/wifi-profiles.sh" "$localbase/libexec/freebsd-desktop/wifi-profiles"
 	install -m 0555 "$assets/desktop-sleep.sh" "$localbase/etc/rc.d/desktop_sleep"
 	install -m 0555 "$assets/desktop-pressure.sh" "$localbase/etc/rc.d/desktop_pressure"
-	for module in adamantium networksettings securedns vpnsettings beupdate packageguard platformfiles portsapps releasecheck zfsmgr; do
+	install -m 0555 "$assets/adamantium-tor.sh" "$localbase/etc/rc.d/adamantium_tor"
+	for module in adamantium networksettings securedns vpnsettings beupdate packageguard platformfiles portsapps releasecheck zfsmgr torsettings mullvadsettings gnupgsettings; do
 		install -m 0555 "$assets/$module.py" "$localbase/libexec/freebsd-desktop/$module.py"
 	done
 	ln -sf ../libexec/freebsd-desktop/adamantium.py "$localbase/sbin/adamantiumctl"
@@ -686,7 +687,8 @@ if [ ! -e "$target/etc/bluetooth/bthidd.conf" ] && [ ! -L "$target/etc/bluetooth
 	(umask 077; set -C; : > "$target/etc/bluetooth/bthidd.conf")
 fi
 in_target /usr/sbin/sysrc dbus_enable=YES linux_enable=YES \
-    hcsecd_enable=YES sdpd_enable=YES bthidd_enable=YES desktop_sleep_enable=YES
+    hcsecd_enable=YES sdpd_enable=YES bthidd_enable=YES desktop_sleep_enable=YES \
+    adamantium_tor_enable=YES
 in_target /usr/local/bin/python3 -I /usr/local/libexec/freebsd-desktop/devices.py --configure
 if [ "$arch" = amd64 ] && [ -r "$target/boot/kernel/linux_ntsync.ko" ]; then
 	in_target /usr/sbin/sysrc 'kld_list+=linux_ntsync'

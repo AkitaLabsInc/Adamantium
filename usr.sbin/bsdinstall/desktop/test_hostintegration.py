@@ -2,14 +2,19 @@
 """Session selection, host inventory and privileged desktop operations."""
 
 import importlib.util
+import io
+import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
-from unittest.mock import patch
+from contextlib import redirect_stdout
+from unittest.mock import MagicMock, patch
 
 ROOT = Path(__file__).resolve().parent
 
@@ -164,6 +169,36 @@ hw.hibernate.polled_writer: 0
         self.assertEqual(result["audio"], {"server": "PipeWire"})
         self.assertEqual(result["version"], 1)
         probe.assert_called_once_with(timeout=3)
+
+    def test_collect_workstation_includes_gnupg_inventory(self):
+        host = {"release": "16.0-CURRENT", "cpu": "Test CPU", "cpus": 8,
+                "memory": {}, "power": {}, "graphics": {}}
+        gnupg = {"installed": True, "version": "2.4.9", "modern": True,
+                 "homedir_exists": False, "permissions_ok": False,
+                 "keys": [], "secret_keys": 0, "error": ""}
+        devices = {"version": 1, "queues": []}
+        connections = {"version": 1, "links": []}
+        gnupg_module = types.ModuleType("gnupgsettings_probe")
+        gnupg_module.inventory = lambda read: gnupg
+        networks_module = types.ModuleType("networksettings_probe")
+        networks_module.inventory = lambda read: connections
+        devices_module = types.ModuleType("devices_probe")
+        devices_module.inventory = lambda: devices
+        with patch.object(state, "host_values", return_value=dict(host)), \
+                patch.object(state, "wireless", return_value=[]), \
+                patch.object(state, "bluetooth", return_value=[]), \
+                patch.object(state, "audio", return_value={"server": "PipeWire"}), \
+                patch.object(state.zfsmgr, "probe", return_value={"available": False}), \
+                patch.dict(sys.modules, {"gnupgsettings": gnupg_module,
+                                         "networksettings": networks_module,
+                                         "devices": devices_module}):
+            result = state.collect(workstation=True)
+        self.assertEqual(result["gnupg"], gnupg)
+        self.assertEqual(result["connections"], connections)
+        self.assertEqual(result["devices"], devices)
+        self.assertEqual(result["version"], 1)
+        source = (ROOT / "hoststate.py").read_text()
+        self.assertIn('("networksettings", "devices", "gnupgsettings")', source)
 
 
 
@@ -1685,6 +1720,738 @@ if root is None:
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue(installed.is_symlink())
             self.assertEqual(target_file.read_bytes(), custom)
+
+
+
+class GnuPGSettings(unittest.TestCase):
+    def setUp(self):
+        self.gnupg = load("gnupgsettings_tests", "gnupgsettings.py")
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name) / "gnupg"
+        environment = patch.dict(os.environ, {"GNUPGHOME": str(self.home)})
+        environment.start()
+        self.addCleanup(environment.stop)
+
+    @staticmethod
+    def colon(*values):
+        return ":".join(values)
+
+    def keyring_text(self):
+        alice = "1111111111111111111111111111111111111111"
+        alice_sub = "2222222222222222222222222222222222222222"
+        bob = "3333333333333333333333333333333333333333"
+        carol = "4444444444444444444444444444444444444444"
+        public = "\n".join([
+            self.colon("pub", "u", "255", "22", "ALICEID", "1700000000", "1800000000",
+                       "", "", "", "", "scESC"),
+            self.colon("fpr", "", "", "", "", "", "", "", "", alice),
+            self.colon("uid", "-", "", "", "", "1700000000", "", "HASH", "",
+                       r"Alice \x3calice@example.org\x3e"),
+            self.colon("sub", "-", "255", "18", "ALICESUB", "1700000000", "1800000000",
+                       "", "", "", "", "e"),
+            self.colon("fpr", "", "", "", "", "", "", "", "", alice_sub),
+            self.colon("pub", "-", "2048", "1", "BOBID", "1600000000", "", "", "", "", "", "sc"),
+            self.colon("fpr", "", "", "", "", "", "", "", "", bob),
+            self.colon("uid", "-", "", "", "", "1600000000", "", "HASH", "",
+                       "Bob <bob@example.org>"),
+        ]) + "\n"
+        secret = "\n".join([
+            self.colon("sec", "u", "255", "22", "ALICEID", "1700000000", "1800000000",
+                       "", "", "", "", "scESC"),
+            self.colon("fpr", "", "", "", "", "", "", "", "", alice),
+            self.colon("uid", "-", "", "", "", "1700000000", "", "HASH", "",
+                       "Alice <alice@example.org>"),
+            self.colon("ssb", "u", "255", "18", "ALICESUB", "1700000000", "1800000000",
+                       "", "", "", "", "e"),
+            self.colon("fpr", "", "", "", "", "", "", "", "", alice_sub),
+            self.colon("sec", "u", "255", "22", "CAROLID", "1500000000", "", "", "", "", "sc"),
+            self.colon("fpr", "", "", "", "", "", "", "", "", carol),
+            self.colon("uid", "-", "", "", "", "1500000000", "", "HASH", "",
+                       "Carol <carol@example.org>"),
+        ]) + "\n"
+        return alice, alice_sub, bob, carol, public, secret
+
+    def test_run_helpers_and_errors(self):
+        completed = types.SimpleNamespace(returncode=0, stdout=b"out\n", stderr=b"warn\n")
+        with patch.object(self.gnupg.subprocess, "run", return_value=completed) as execute:
+            self.assertEqual(self.gnupg.run("gpg", "--version"), "out\n")
+            args, kwargs = execute.call_args
+            self.assertEqual(args[0], ["gpg", "--version"])
+            self.assertIsNone(kwargs["input"])
+            self.assertIs(kwargs["stdin"], self.gnupg.subprocess.DEVNULL)
+            self.assertTrue(kwargs["capture_output"])
+            self.assertFalse(kwargs["text"])
+            self.assertEqual(kwargs["timeout"], 30)
+            self.assertEqual(self.gnupg.run("gpg", include_stderr=True), "out\nwarn\n")
+            self.assertEqual(self.gnupg.run("gpg", input_data="secret"), "out\n")
+            self.assertEqual(execute.call_args.kwargs["input"], b"secret")
+            self.assertEqual(self.gnupg.run("gpg", timeout=5, input_data=b"\x00"), "out\n")
+            self.assertEqual(execute.call_args.kwargs["timeout"], 5)
+            self.assertEqual(execute.call_args.kwargs["input"], b"\x00")
+        failed = types.SimpleNamespace(returncode=2,
+                                       stdout=b"ignored", stderr=b"  first\n\tsecond" + b" x" * 300)
+        with patch.object(self.gnupg.subprocess, "run", return_value=failed):
+            with self.assertRaises(ValueError) as caught:
+                self.gnupg.run("gpg")
+        self.assertEqual(len(str(caught.exception)), 240)
+        self.assertNotIn("\n", str(caught.exception))
+        self.assertTrue(str(caught.exception).startswith("first second"))
+        with patch.object(self.gnupg.subprocess, "run",
+                          return_value=types.SimpleNamespace(returncode=1, stdout=b"", stderr=b"  ")):
+            with self.assertRaises(ValueError) as caught:
+                self.gnupg.run("gpg")
+        self.assertEqual(str(caught.exception), "GnuPG request failed.")
+        for error in (OSError("missing"), subprocess.TimeoutExpired(["gpg"], 1)):
+            with patch.object(self.gnupg.subprocess, "run", side_effect=error):
+                with self.assertRaises(ValueError) as caught:
+                    self.gnupg.run("gpg")
+            self.assertEqual(str(caught.exception), "Could not run GnuPG.")
+        self.assertEqual(self.gnupg.read_text(lambda *_: "ok"), "ok")
+        self.assertEqual(self.gnupg.read_text(
+            lambda *_: subprocess.CompletedProcess([], 0, stdout=b"bytes", stderr=b"")), "bytes")
+        self.assertIsNone(self.gnupg.read_text(
+            lambda *_: subprocess.CompletedProcess([], 1, stdout=b"bytes", stderr=b"")))
+        self.assertIsNone(self.gnupg.read_text(lambda *_: 3))
+        for error in (ValueError("bad"), OSError("bad"), subprocess.TimeoutExpired(["gpg"], 1)):
+            with patch.object(self.gnupg, "run", side_effect=error):
+                self.assertIsNone(self.gnupg.read_text(self.gnupg.run, "gpg"))
+        self.assertEqual(self.gnupg.version_tuple("gpg (GnuPG) 2.4.9\n"), (2, 4, 9))
+        self.assertEqual(self.gnupg.version_tuple("no version"), ())
+        self.assertEqual(self.gnupg.version_tuple(None), ())
+
+    def test_inventory_states_and_keyring(self):
+        with patch.object(self.gnupg, "installed", return_value=False), \
+                patch.object(self.gnupg, "run") as execute:
+            info = self.gnupg.inventory()
+        self.assertFalse(info["installed"])
+        self.assertEqual(info["error"], "GnuPG is not installed.")
+        execute.assert_not_called()
+        self.assertEqual(self.gnupg.inventory(lambda *_: None)["error"],
+                         "Could not read the GnuPG version.")
+        self.assertEqual(self.gnupg.inventory(lambda *_: "gpg without a version")["error"],
+                         "GnuPG is not available.")
+        version = "gpg (GnuPG) 2.4.9\n"
+        info = self.gnupg.inventory(lambda *_: version)
+        self.assertTrue(info["installed"])
+        self.assertTrue(info["modern"])
+        self.assertEqual(info["version"], "2.4.9")
+        self.assertFalse(info["homedir_exists"])
+        self.assertEqual(info["keys"], [])
+        self.home.mkdir(mode=0o755)
+        alice, alice_sub, bob, carol, public, secret = self.keyring_text()
+        replies = {
+            "--version": version,
+            "--list-keys": public,
+            "--list-secret-keys": secret,
+        }
+
+        def reader(*args):
+            return replies.get(args[-1])
+
+        info = self.gnupg.inventory(reader)
+        self.assertTrue(info["homedir_exists"])
+        self.assertFalse(info["permissions_ok"])
+        self.assertEqual(info["error"], "")
+        self.assertEqual(info["secret_keys"], 2)
+        self.assertEqual([key["uid"] for key in info["keys"]],
+                         ["Alice <alice@example.org>", "Carol <carol@example.org>",
+                          "Bob <bob@example.org>"])
+        alice_key = info["keys"][0]
+        self.assertTrue(alice_key["secret"])
+        self.assertEqual(alice_key["fingerprint"], alice)
+        self.assertEqual(alice_key["id"], "ALICEID")
+        self.assertEqual(alice_key["algorithm"], "EdDSA")
+        self.assertEqual(alice_key["bits"], 255)
+        self.assertEqual(alice_key["validity"], "u")
+        self.assertEqual(alice_key["capabilities"], "scESC")
+        self.assertEqual(alice_key["created"], "2023-11-14")
+        self.assertEqual(alice_key["expires"], "2027-01-15")
+        self.assertEqual(alice_key["subkeys"][0]["fingerprint"], alice_sub)
+        self.assertEqual(alice_key["subkeys"][0]["algorithm"], "ECDH")
+        self.assertTrue(alice_key["subkeys"][0]["secret"])
+        self.assertEqual(info["keys"][1]["fingerprint"], carol)
+        self.assertTrue(info["keys"][1]["secret"])
+        self.assertFalse(info["keys"][2]["secret"])
+        self.assertEqual(info["keys"][2]["fingerprint"], bob)
+        self.assertEqual(info["keys"][2]["algorithm"], "RSA")
+        self.assertEqual(info["keys"][2]["expires"], "")
+        partial = self.gnupg.inventory(lambda *args: version if args[-1] == "--version" else None)
+        self.assertEqual(partial["error"], "Could not read the GnuPG keyring.")
+        with patch.object(self.gnupg, "installed", return_value=True), \
+                patch.object(self.gnupg, "run", side_effect=[version, public, secret]):
+            info = self.gnupg.inventory()
+        self.assertEqual(info["secret_keys"], 2)
+
+    def test_keyring_parsing_edge_cases(self):
+        self.assertEqual(self.gnupg.parse_keyring(""), [])
+        text = "\n".join([
+            self.colon("pub", "-", "0", "", "SHORTID", "", "", "", "", "", "", ""),
+            self.colon("fpr", "", "", "", "", "", "", "", "", "abcdef"),
+            self.colon("uid", "-", "", "", "", "", "", "", "", r"Bad \xZZ name"),
+            self.colon("fpr", "", "", "", "", "", "", "", "", "0123456789abcdef"),
+            self.colon("sub", "-", "0", "99", "SUB", "", "", "", "", "", "", ""),
+            self.colon("uid", "-", "", "", "", "", "", "", "", "ignored"),
+        ])
+        keys = self.gnupg.parse_keyring(text)
+        self.assertEqual(len(keys), 1)
+        self.assertEqual(keys[0]["fingerprint"], "ABCDEF")
+        self.assertEqual(keys[0]["uid"], r"Bad \xZZ name")
+        self.assertEqual(keys[0]["algorithm"], "Unknown")
+        self.assertEqual(keys[0]["subkeys"][0]["algorithm"], "Algorithm 99")
+        keys = self.gnupg.parse_keyring(
+            self.colon("sec", "-", "255", "22", "ID", "", "", "", "", "", "", "")
+            + "\n" + self.colon("fpr", "", "", "", "", "", "", "", "", "1234")
+            + "\n" + self.colon("ssb", "-", "255", "18", "SID", "", "", "", "", "", "", ""),
+            secret=False)
+        self.assertTrue(keys[0]["secret"])
+        self.assertTrue(keys[0]["subkeys"][0]["secret"])
+        merged = self.gnupg.merge_keys(keys, keys)
+        self.assertEqual(len(merged), 1)
+        self.assertEqual(self.gnupg.algorithm_name("22"), "EdDSA")
+        self.assertEqual(self.gnupg.algorithm_name(""), "Unknown")
+        self.assertEqual(self.gnupg.date_value("not-a-date"), "")
+        self.assertEqual(self.gnupg.date_value("0"), "")
+        self.assertEqual(self.gnupg.date_value("999999999999999999"), "")
+        self.assertEqual(self.gnupg.unescape(r"\x41\x42"), "AB")
+
+    def test_validators(self):
+        self.assertEqual(self.gnupg.validate_name("Alice"), "Alice")
+        for invalid in ("", " Alice", "Alice ", "A\nB", "A" * 129, None, 3, "A\x7f"):
+            with self.subTest(name=invalid), self.assertRaises(ValueError):
+                self.gnupg.validate_name(invalid)
+        for valid in ("a@example.org", "first.last+tag@sub.example.co.uk",
+                      "a" * 64 + "@" + "b" * 63 + "." + "c" * 63 + ".org"):
+            self.assertEqual(self.gnupg.validate_email(valid), valid)
+        for invalid in ("", "a@example", "a@-example.org", "a@example-.org",
+                        "a b@example.org", "a@example.org\n", "a@" * 200, None):
+            with self.subTest(email=invalid), self.assertRaises(ValueError):
+                self.gnupg.validate_email(invalid)
+        for valid in ("0", "1y", "12m", "1200d", "2027-01-01", "1w"):
+            self.assertEqual(self.gnupg.validate_expire(valid), valid)
+        for invalid in ("", "1", "01y", "0d", "2027-1-1", "-1y", "1y ", " 1y", None):
+            with self.subTest(expire=invalid), self.assertRaises(ValueError):
+                self.gnupg.validate_expire(invalid)
+        self.assertIsNone(self.gnupg.validate_passphrase(None))
+        self.assertIsNone(self.gnupg.validate_passphrase(""))
+        self.assertEqual(self.gnupg.validate_passphrase("secret phrase"), "secret phrase")
+        self.assertEqual(self.gnupg.validate_passphrase("x" * 256), "x" * 256)
+        for invalid in ("x" * 257, "bad\npass", "bad\tpass", "bad\x7fpass", 3):
+            with self.subTest(passphrase=invalid), self.assertRaises(ValueError):
+                self.gnupg.validate_passphrase(invalid)
+        self.assertEqual(self.gnupg.validate_fingerprint("a" * 40), "A" * 40)
+        self.assertEqual(self.gnupg.validate_fingerprint("b" * 64), "B" * 64)
+        for invalid in ("a" * 39, "g" * 40, "", None, "A" * 41):
+            with self.subTest(fingerprint=invalid), self.assertRaises(ValueError):
+                self.gnupg.validate_fingerprint(invalid)
+
+    def test_private_homedir_and_umask(self):
+        home = self.gnupg.prepare_homedir()
+        self.assertEqual(home, self.home)
+        self.assertEqual(stat.S_IMODE(home.stat().st_mode), 0o700)
+        self.home.chmod(0o755)
+        self.assertEqual(self.gnupg.prepare_homedir(), self.home)
+        self.assertEqual(stat.S_IMODE(self.home.stat().st_mode), 0o700)
+        real = Path(self.tmp.name) / "real"
+        real.mkdir(mode=0o700)
+        target = Path(self.tmp.name) / "link"
+        target.symlink_to(real, target_is_directory=True)
+        environment = patch.dict(os.environ, {"GNUPGHOME": str(target)})
+        with environment:
+            with self.assertRaisesRegex(ValueError, "redirected"):
+                self.gnupg.prepare_homedir()
+        file_path = Path(self.tmp.name) / "file"
+        file_path.write_text("x")
+        environment = patch.dict(os.environ, {"GNUPGHOME": str(file_path)})
+        with environment:
+            with self.assertRaisesRegex(ValueError, "not a directory"):
+                self.gnupg.prepare_homedir()
+        with patch.object(self.gnupg.os, "geteuid", return_value=self.home.stat().st_uid + 1):
+            with self.assertRaisesRegex(ValueError, "not owned"):
+                self.gnupg.prepare_homedir()
+        original = os.umask(0o022)
+        os.umask(original)
+        try:
+            with self.gnupg._PrivateUmask():
+                inside = os.umask(0o022)
+                os.umask(inside)
+                self.assertEqual(inside, 0o077)
+                with self.assertRaises(RuntimeError):
+                    with self.gnupg._PrivateUmask():
+                        raise RuntimeError("boom")
+            after = os.umask(0o022)
+            os.umask(after)
+            self.assertEqual(after, 0o022)
+        finally:
+            os.umask(original)
+
+    def test_batch_and_generate_key(self):
+        batch = self.gnupg.batch_parameters("Alice", "alice@example.org", "2y", None)
+        self.assertIn("Key-Type: eddsa\n", batch)
+        self.assertIn("Key-Curve: Ed25519\n", batch)
+        self.assertIn("Key-Usage: sign,cert\n", batch)
+        self.assertIn("Subkey-Type: ecdh\n", batch)
+        self.assertIn("Subkey-Curve: Cv25519\n", batch)
+        self.assertIn("Subkey-Usage: encrypt\n", batch)
+        self.assertIn("Name-Real: Alice\n", batch)
+        self.assertIn("Name-Email: alice@example.org\n", batch)
+        self.assertIn("Expire-Date: 2y\n", batch)
+        self.assertIn("%no-protection\n%commit\n", batch)
+        protected = self.gnupg.batch_parameters("Alice", "alice@example.org", "0", "secret")
+        self.assertNotIn("%no-protection", protected)
+        self.assertIn("Passphrase: secret\n%commit\n", protected)
+        for args in (("Bad\nName", "a@example.org", "0", None),
+                     ("Alice", "a@example.org\n", "0", None),
+                     ("Alice", "a@example.org", "0", "bad\npass")):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                self.gnupg.batch_parameters(*args)
+        listed = "\n".join([
+            self.colon("sec", "u", "255", "22", "KEYID", "", "", "", "", "", "", "sc"),
+            self.colon("fpr", "", "", "", "", "", "", "", "", "A" * 40),
+            self.colon("uid", "-", "", "", "", "", "", "", "", "Alice <alice@example.org>"),
+            self.colon("sec", "u", "255", "22", "OTHER", "", "", "", "", "", "", "sc"),
+            self.colon("fpr", "", "", "", "", "", "", "", "", "B" * 40),
+            self.colon("uid", "-", "", "", "", "", "", "", "", "Bob <bob@example.org>"),
+        ]) + "\n"
+        calls = []
+
+        def execute(*args, **kwargs):
+            calls.append((args, kwargs))
+            if "--generate-key" in args:
+                current = os.umask(0o022)
+                os.umask(current)
+                self.assertEqual(current, 0o077)
+            return "" if "--generate-key" in args else listed
+
+        with patch.object(self.gnupg, "run", side_effect=execute):
+            fingerprint = self.gnupg.generate_key("Alice", "alice@example.org", "1y", "secret")
+        self.assertEqual(fingerprint, "A" * 40)
+        self.assertIn("--generate-key", calls[0][0])
+        self.assertNotIn("Alice", calls[0][0])
+        self.assertNotIn("alice@example.org", calls[0][0])
+        self.assertNotIn("secret", calls[0][0])
+        self.assertEqual(calls[0][1]["input_data"],
+                         self.gnupg.batch_parameters("Alice", "alice@example.org", "1y", "secret"))
+        self.assertEqual(stat.S_IMODE(self.home.stat().st_mode), 0o700)
+        no_match = (listed.replace("Alice", "Someone")
+                    .replace("alice@example.org", "someone@example.org")
+                    .replace("Bob", "Zzz").replace("bob@example.org", "zzz@example.org"))
+        with patch.object(self.gnupg, "run", side_effect=lambda *args, **kwargs:
+                          "" if "--generate-key" in args else no_match):
+            self.assertEqual(self.gnupg.generate_key("Alice", "alice@example.org"), "A" * 40)
+        with patch.object(self.gnupg, "run", return_value=""):
+            self.assertEqual(self.gnupg.generate_key("Alice", "alice@example.org"), "")
+
+    def test_import_export_and_delete(self):
+        armor = "-----BEGIN PGP PUBLIC KEY BLOCK-----\nkeydata\n-----END PGP PUBLIC KEY BLOCK-----\n"
+        for invalid in (b"\xff", "", [], "x" * (self.gnupg.MAX_IMPORT + 1),
+                        armor.replace("PUBLIC", "PRIVATE"),
+                        "-----BEGIN PGP PUBLIC KEY BLOCK-----".replace("-----", "") + "\nkey"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.gnupg.import_key(invalid)
+        with patch.object(self.gnupg, "run", return_value="gpg: key imported\nsecond line\n") as execute:
+            result = self.gnupg.import_key(armor.encode("utf-8"))
+        self.assertEqual(result, "gpg: key imported")
+        args, kwargs = execute.call_args
+        self.assertIn("--import", args)
+        self.assertEqual(kwargs["input_data"], armor)
+        self.assertTrue(kwargs["include_stderr"])
+        with patch.object(self.gnupg, "run", return_value=armor + "extra\n"):
+            self.assertEqual(self.gnupg.export_key("a" * 40), armor + "extra\n")
+            self.assertIn("A" * 40, self.gnupg.run.call_args.args)
+            self.assertIn("--armor", self.gnupg.run.call_args.args)
+            self.assertIn("--export", self.gnupg.run.call_args.args)
+        with patch.object(self.gnupg, "run", return_value="no armor"):
+            with self.assertRaisesRegex(ValueError, "No public key"):
+                self.gnupg.export_key("a" * 40)
+        with patch.object(self.gnupg, "run") as execute:
+            for confirm in (False, None, 1, "yes"):
+                with self.subTest(confirm=confirm), self.assertRaisesRegex(ValueError, "Confirm"):
+                    self.gnupg.delete_key("a" * 40, confirm=confirm)
+            execute.assert_not_called()
+        with patch.object(self.gnupg, "run", return_value="gpg: deleted\nmore") as execute:
+            self.assertEqual(self.gnupg.delete_key("b" * 40, secret=True, confirm=True),
+                             "gpg: deleted")
+            args, kwargs = execute.call_args
+            self.assertIn("--delete-secret-and-public-key", args)
+            self.assertIn("B" * 40, args)
+            self.assertTrue(kwargs["include_stderr"])
+        with patch.object(self.gnupg, "run", return_value="gpg: deleted\n") as execute:
+            self.assertEqual(self.gnupg.delete_key("b" * 40, confirm=True), "gpg: deleted")
+            self.assertIn("--delete-key", execute.call_args.args)
+            self.assertNotIn("--delete-secret-and-public-key", execute.call_args.args)
+        with patch.object(self.gnupg, "run", side_effect=ValueError("gpg failed")):
+            with self.assertRaisesRegex(ValueError, "gpg failed"):
+                self.gnupg.import_key(armor)
+        self.assertFalse(hasattr(self.gnupg, "require_root"))
+
+    def test_main_cli(self):
+        with patch.object(self.gnupg, "inventory", return_value={"installed": True}), \
+                redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(self.gnupg.main([]), 0)
+        self.assertEqual(json.loads(output.getvalue()), {"installed": True})
+        with patch.object(self.gnupg, "inventory", return_value={"installed": False}), \
+                redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(self.gnupg.main(["status"]), 0)
+        self.assertEqual(json.loads(output.getvalue()), {"installed": False})
+        with patch.object(self.gnupg, "import_key", return_value="imported") as imported, \
+                patch.object(sys, "stdin", io.StringIO("armor")), \
+                redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(self.gnupg.main(["import"]), 0)
+        imported.assert_called_once_with("armor")
+        self.assertEqual(output.getvalue(), "imported\n")
+        with patch.object(self.gnupg, "export_key", return_value="ARMOR\n") as exported, \
+                redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(self.gnupg.main(["export", "a" * 40]), 0)
+        exported.assert_called_once_with("a" * 40)
+        self.assertEqual(output.getvalue(), "ARMOR\n")
+        for invalid in (["import", "extra"], ["export"], ["export", "a", "b"],
+                        ["delete", "a" * 40], ["status", "extra"]):
+            with self.subTest(args=invalid), self.assertRaises(ValueError):
+                self.gnupg.main(invalid)
+
+
+class GnuPGDesktop(unittest.TestCase):
+    def setUp(self):
+        try:
+            self.gui = load("hostsettings_gnupg", "hostsettings.py")
+        except ModuleNotFoundError as exc:
+            if exc.name == "PyQt6":
+                self.skipTest("PyQt6 unavailable")
+            raise
+        self.app = self.gui.QApplication.instance() or self.gui.QApplication([])
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.window = self.gui.Workstation("control", initial_refresh=False)
+        self.addCleanup(self.window.deleteLater)
+        self.addCleanup(self.window.timer.stop)
+        self.fingerprint = "A" * 40
+        self.public_fingerprint = "B" * 40
+        self.info = {
+            "installed": True, "version": "2.4.9", "modern": True,
+            "homedir_exists": True, "permissions_ok": True, "error": "",
+            "secret_keys": 1,
+            "keys": [
+                {"fingerprint": self.fingerprint, "uid": "Alice <alice@example.org>",
+                 "algorithm": "EdDSA", "bits": 255, "secret": True,
+                 "created": "2026-01-01", "expires": "2027-01-01",
+                 "subkeys": [{"fingerprint": "C" * 40, "algorithm": "ECDH", "bits": 255,
+                              "secret": True}]},
+                {"fingerprint": self.public_fingerprint, "uid": "Bob <bob@example.org>",
+                 "algorithm": "RSA", "bits": 2048, "secret": False},
+            ],
+        }
+
+    def report(self):
+        data = ZfsDesktop.fixture()
+        data["gnupg"] = self.info
+        return data
+
+    def show(self):
+        with patch.object(self.window, "admin_ready", return_value=True):
+            self.window.show_inventory(self.report())
+
+    def test_key_list_selection_and_status(self):
+        self.show()
+        self.assertEqual(self.window.fields["gpg_status"].text(),
+                         "GnuPG 2.4.9 · 2 keys · 1 with private key")
+        self.assertEqual(self.window.fields["gpg_storage"].text(),
+                         "Private keyring directory (0700)")
+        self.assertTrue(self.window.gpg_generate.isEnabled())
+        self.assertTrue(self.window.gpg_import.isEnabled())
+        self.assertTrue(self.window.gpg_refresh.isEnabled())
+        self.assertFalse(self.window.gpg_export.isEnabled())
+        self.assertFalse(self.window.gpg_delete.isEnabled())
+        self.assertEqual(self.window.gpg_keys.count(), 2)
+        first = self.window.gpg_keys.item(0)
+        self.assertIn("Alice <alice@example.org> — EdDSA 255 · private key · "
+                      "AAAAAAAAAAAAAAAA…", first.text())
+        self.assertIn("Fingerprint: " + self.fingerprint, first.toolTip())
+        self.assertIn("Created: 2026-01-01", first.toolTip())
+        self.assertIn("Expires: 2027-01-01", first.toolTip())
+        self.assertIn("Subkeys: 1", first.toolTip())
+        self.assertEqual(first.data(self.gui.Qt.ItemDataRole.UserRole)["fingerprint"],
+                         self.fingerprint)
+        self.window.gpg_keys.setCurrentRow(0)
+        self.assertEqual(self.window.gpg_delete.text(), "Delete key pair…")
+        self.assertTrue(self.window.gpg_export.isEnabled())
+        self.assertTrue(self.window.gpg_delete.isEnabled())
+        self.window.gpg_keys.setCurrentRow(1)
+        self.assertEqual(self.window.gpg_delete.text(), "Delete public key…")
+        self.assertIn("RSA 2048 · public key", self.window.gpg_keys.item(1).text())
+        self.show()
+        self.assertEqual(self.window.selected_gpg_key()["fingerprint"],
+                         self.public_fingerprint)
+        reordered = dict(self.info, keys=list(reversed(self.info["keys"])))
+        self.window.update_gpg_controls(reordered)
+        self.assertEqual(self.window.selected_gpg_key()["fingerprint"],
+                         self.public_fingerprint)
+
+    def test_unavailable_legacy_and_error_states(self):
+        self.show()
+        self.window.update_gpg_controls({"installed": False, "error": "GnuPG is not installed.",
+                                         "keys": [{"fingerprint": self.fingerprint}]})
+        self.assertEqual(self.window.fields["gpg_status"].text(), "GnuPG is not installed.")
+        self.assertEqual(self.window.fields["gpg_storage"].text(), "Unavailable")
+        self.assertFalse(self.window.gpg_generate.isEnabled())
+        self.assertFalse(self.window.gpg_import.isEnabled())
+        self.assertTrue(self.window.gpg_refresh.isEnabled())
+        self.assertFalse(self.window.gpg_export.isEnabled())
+        self.assertFalse(self.window.gpg_delete.isEnabled())
+        self.assertEqual(self.window.gpg_keys.count(), 0)
+        self.window.update_gpg_controls({"installed": True, "version": "2.0.0",
+                                         "modern": False, "homedir_exists": False,
+                                         "keys": []})
+        self.assertEqual(self.window.fields["gpg_status"].text(), "GnuPG 2.0.0 · 0 keys")
+        self.assertEqual(self.window.fields["gpg_storage"].text(),
+                         "Not created yet (created when you add a key)")
+        self.assertFalse(self.window.gpg_generate.isEnabled())
+        self.assertIn("2.1", self.window.gpg_generate.toolTip())
+        self.assertTrue(self.window.gpg_import.isEnabled())
+        self.window.update_gpg_controls({"installed": True, "version": "2.4.0",
+                                         "modern": True, "homedir_exists": True,
+                                         "permissions_ok": False, "keys": ["bad", {},
+                                                                          {"fingerprint": "D" * 40,
+                                                                           "secret": False}]})
+        self.assertEqual(self.window.fields["gpg_storage"].text(),
+                         "Permissions need tightening (fixed when changing keys)")
+        self.assertEqual(self.window.gpg_keys.count(), 2)
+        self.assertIn("Unnamed key", self.window.gpg_keys.item(0).text())
+        with patch.object(self.gui.gnupgsettings, "inventory", return_value=self.info) as inventory:
+            self.window.refresh_gpg()
+        inventory.assert_called_once_with()
+        self.assertEqual(self.window.gpg_keys.count(), 2)
+        with patch.object(self.gui.gnupgsettings, "inventory", side_effect=ValueError("keyring locked")):
+            self.window.refresh_gpg()
+        self.assertEqual(self.window.fields["gpg_status"].text(), "keyring locked")
+        self.window.clear_inventory("Desktop tools are unavailable")
+        self.assertEqual(self.window.gpg_keys.count(), 0)
+        self.assertEqual(self.window.fields["gpg_status"].text(), "GnuPG is not installed")
+        self.assertEqual(self.window.fields["gpg_storage"].text(), "Unavailable")
+        self.assertFalse(self.window.gpg_generate.isEnabled())
+        self.assertFalse(self.window.gpg_import.isEnabled())
+        self.assertFalse(self.window.gpg_export.isEnabled())
+        self.assertFalse(self.window.gpg_delete.isEnabled())
+        self.assertTrue(self.window.gpg_refresh.isEnabled())
+
+    def test_generate_dialog_and_action(self):
+        dialog = self.gui.GenerateKeyDialog(self.window)
+        dialog.name.setText(" Alice ")
+        dialog.email.setText("alice@example.org")
+        dialog.expire.setText("6m")
+        dialog.passphrase.setText("secret")
+        dialog.confirm.setText("different")
+        with self.assertRaisesRegex(ValueError, "do not match"):
+            dialog.values()
+        with patch.object(self.gui.QMessageBox, "warning") as warning:
+            dialog.accept()
+        warning.assert_called_once()
+        self.assertNotEqual(dialog.result(), self.gui.QDialog.DialogCode.Accepted)
+        dialog.confirm.setText("secret")
+        self.assertEqual(dialog.values()[0], "Alice")
+        dialog.accept()
+        self.assertEqual(dialog.result(), self.gui.QDialog.DialogCode.Accepted)
+        self.assertEqual(dialog.values(), ("Alice", "alice@example.org", "6m", "secret"))
+        dialog.email.setText("bad")
+        with self.assertRaises(ValueError):
+            dialog.values()
+        dialog.deleteLater()
+        fake = MagicMock()
+        fake.exec.return_value = self.gui.QDialog.DialogCode.Accepted
+        fake.values.return_value = ("Alice", "alice@example.org", "2y", "secret")
+        with patch.object(self.gui, "GenerateKeyDialog", return_value=fake), \
+                patch.object(self.gui.gnupgsettings, "generate_key",
+                             return_value=self.fingerprint) as generate, \
+                patch.object(self.window, "refresh_gpg") as refresh, \
+                patch.object(self.window, "privileged") as privileged:
+            self.window.generate_gpg_key()
+        generate.assert_called_once_with("Alice", "alice@example.org", "2y", "secret")
+        privileged.assert_not_called()
+        fake.passphrase.clear.assert_called_once_with()
+        fake.confirm.clear.assert_called_once_with()
+        fake.deleteLater.assert_called_once_with()
+        refresh.assert_called_once_with()
+        self.assertIn(self.fingerprint[-16:], self.window.statusBar().currentMessage())
+        fake = MagicMock()
+        fake.exec.return_value = self.gui.QDialog.DialogCode.Rejected
+        with patch.object(self.gui, "GenerateKeyDialog", return_value=fake), \
+                patch.object(self.gui.gnupgsettings, "generate_key") as generate:
+            self.window.generate_gpg_key()
+        generate.assert_not_called()
+        fake = MagicMock()
+        fake.exec.return_value = self.gui.QDialog.DialogCode.Accepted
+        fake.values.return_value = ("Alice", "alice@example.org", "2y", "secret")
+        with patch.object(self.gui, "GenerateKeyDialog", return_value=fake), \
+                patch.object(self.gui.gnupgsettings, "generate_key",
+                             side_effect=ValueError("generation failed")), \
+                patch.object(self.gui.QMessageBox, "warning") as warning, \
+                patch.object(self.window, "refresh_gpg") as refresh:
+            self.window.generate_gpg_key()
+        warning.assert_called_once()
+        refresh.assert_not_called()
+        fake.passphrase.clear.assert_called_once_with()
+        fake.deleteLater.assert_called_once_with()
+
+    def test_import_action_and_limits(self):
+        armor = b"-----BEGIN PGP PUBLIC KEY BLOCK-----\nkey\n-----END PGP PUBLIC KEY BLOCK-----\n"
+        path = Path(self.tmp.name) / "key.asc"
+        path.write_bytes(armor)
+        self.show()
+        with patch.object(self.gui.QFileDialog, "getOpenFileName",
+                          return_value=(str(path), "")), \
+                patch.object(self.gui.gnupgsettings, "import_key",
+                             return_value="gpg: key imported") as imported, \
+                patch.object(self.window, "refresh_gpg") as refresh, \
+                patch.object(self.window, "privileged") as privileged, \
+                patch.object(self.gui.QMessageBox, "warning") as warning:
+            self.window.import_gpg_key()
+        imported.assert_called_once_with(armor)
+        privileged.assert_not_called()
+        warning.assert_not_called()
+        refresh.assert_called_once_with()
+        self.assertEqual(self.window.statusBar().currentMessage(), "gpg: key imported")
+        with patch.object(self.gui.QFileDialog, "getOpenFileName", return_value=("", "")), \
+                patch.object(self.gui.gnupgsettings, "import_key") as imported:
+            self.window.import_gpg_key()
+        imported.assert_not_called()
+        oversized = Path(self.tmp.name) / "large.asc"
+        oversized.write_bytes(b"x" * (self.gui.gnupgsettings.MAX_IMPORT + 1))
+        with patch.object(self.gui.QFileDialog, "getOpenFileName",
+                          return_value=(str(oversized), "")), \
+                patch.object(self.gui.gnupgsettings, "import_key") as imported, \
+                patch.object(self.gui.QMessageBox, "warning") as warning:
+            self.window.import_gpg_key()
+        imported.assert_not_called()
+        warning.assert_called_once()
+        self.assertIn("too large", warning.call_args.args[2])
+        with patch.object(self.gui.QFileDialog, "getOpenFileName",
+                          return_value=(str(path), "")), \
+                patch.object(self.gui.gnupgsettings, "import_key",
+                             side_effect=ValueError("bad key")), \
+                patch.object(self.gui.QMessageBox, "warning") as warning:
+            self.window.import_gpg_key()
+        warning.assert_called_once()
+        self.assertIn("bad key", warning.call_args.args[2])
+
+    def test_export_writes_private_file_and_refuses_symlink(self):
+        self.show()
+        self.window.gpg_keys.setCurrentRow(0)
+        armor = "-----BEGIN PGP PUBLIC KEY BLOCK-----\nkey\n-----END PGP PUBLIC KEY BLOCK-----\n"
+        target = Path(self.tmp.name) / "exported.asc"
+        target.write_text("old content much longer than replacement")
+        target.chmod(0o644)
+        with patch.object(self.gui.gnupgsettings, "export_key", return_value=armor) as exported, \
+                patch.object(self.gui.QFileDialog, "getSaveFileName",
+                             return_value=(str(target), "")), \
+                patch.object(self.window, "privileged") as privileged, \
+                patch.object(self.gui.QMessageBox, "warning") as warning:
+            self.window.export_gpg_key()
+        exported.assert_called_once_with(self.fingerprint)
+        privileged.assert_not_called()
+        warning.assert_not_called()
+        self.assertEqual(target.read_text(), armor)
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+        outside = Path(self.tmp.name) / "outside"
+        outside.write_text("unchanged")
+        link = Path(self.tmp.name) / "link.asc"
+        link.symlink_to(outside)
+        with patch.object(self.gui.gnupgsettings, "export_key", return_value=armor), \
+                patch.object(self.gui.QFileDialog, "getSaveFileName",
+                             return_value=(str(link), "")), \
+                patch.object(self.gui.QMessageBox, "warning") as warning:
+            self.window.export_gpg_key()
+        warning.assert_called_once()
+        self.assertEqual(outside.read_text(), "unchanged")
+        with patch.object(self.gui.gnupgsettings, "export_key",
+                          side_effect=ValueError("no key")), \
+                patch.object(self.gui.QFileDialog, "getSaveFileName") as save, \
+                patch.object(self.gui.QMessageBox, "warning") as warning:
+            self.window.export_gpg_key()
+        warning.assert_called_once()
+        save.assert_not_called()
+        with patch.object(self.gui.gnupgsettings, "export_key", return_value=armor), \
+                patch.object(self.gui.QFileDialog, "getSaveFileName", return_value=("", "")):
+            self.window.export_gpg_key()
+        self.window.gpg_keys.clearSelection()
+        with patch.object(self.gui.gnupgsettings, "export_key") as exported:
+            self.window.export_gpg_key()
+        exported.assert_not_called()
+
+    def test_delete_confirmations(self):
+        self.show()
+        self.window.gpg_keys.setCurrentRow(0)
+        with patch.object(self.gui.QMessageBox, "question",
+                          return_value=self.gui.QMessageBox.StandardButton.No) as question, \
+                patch.object(self.gui.gnupgsettings, "delete_key") as delete:
+            self.window.delete_gpg_key()
+        delete.assert_not_called()
+        self.assertIn("key pair including its private key", question.call_args.args[2])
+        self.assertIn(self.fingerprint, question.call_args.args[2])
+        with patch.object(self.gui.QMessageBox, "question",
+                          return_value=self.gui.QMessageBox.StandardButton.Yes), \
+                patch.object(self.gui.gnupgsettings, "delete_key",
+                             return_value="gpg: deleted") as delete, \
+                patch.object(self.window, "refresh_gpg") as refresh, \
+                patch.object(self.window, "privileged") as privileged:
+            self.window.delete_gpg_key()
+        delete.assert_called_once_with(self.fingerprint, secret=True, confirm=True)
+        privileged.assert_not_called()
+        refresh.assert_called_once_with()
+        self.assertEqual(self.window.statusBar().currentMessage(), "gpg: deleted")
+        self.window.gpg_keys.setCurrentRow(1)
+        with patch.object(self.gui.QMessageBox, "question",
+                          return_value=self.gui.QMessageBox.StandardButton.Yes) as question, \
+                patch.object(self.gui.gnupgsettings, "delete_key",
+                             return_value="gpg: deleted") as delete, \
+                patch.object(self.window, "refresh_gpg"):
+            self.window.delete_gpg_key()
+        self.assertIn("delete this public key", question.call_args.args[2])
+        self.assertNotIn("including its private key", question.call_args.args[2])
+        delete.assert_called_once_with(self.public_fingerprint, secret=False, confirm=True)
+        with patch.object(self.gui.QMessageBox, "question",
+                          return_value=self.gui.QMessageBox.StandardButton.Yes), \
+                patch.object(self.gui.gnupgsettings, "delete_key",
+                             side_effect=ValueError("cannot delete")), \
+                patch.object(self.gui.QMessageBox, "warning") as warning:
+            self.window.delete_gpg_key()
+        warning.assert_called_once()
+        self.window.gpg_keys.clearSelection()
+        with patch.object(self.gui.QMessageBox, "question") as question:
+            self.window.delete_gpg_key()
+        question.assert_not_called()
+
+
+class DesktopPackaging(unittest.TestCase):
+    def test_new_desktop_modules_and_tor_service_are_packaged(self):
+        makefile = (ROOT.parent / "Makefile").read_text()
+        setup = (ROOT / "setup.sh").read_text()
+        verify = (ROOT.parents[2] / "release/tools/verify-desktop-iso.py").read_text()
+        for entry in ("desktop/torsettings.py", "desktop/mullvadsettings.py",
+                      "desktop/gnupgsettings.py", "desktop/adamantium-tor.sh"):
+            with self.subTest(entry=entry):
+                self.assertIn(entry, makefile)
+        for module in ("torsettings", "mullvadsettings", "gnupgsettings"):
+            self.assertIn(module, setup)
+            self.assertIn(module + ".py", verify)
+        self.assertIn('install -m 0555 "$assets/adamantium-tor.sh" '
+                      '"$localbase/etc/rc.d/adamantium_tor"', setup)
+        self.assertIn("adamantium_tor_enable=YES", setup)
+        self.assertIn('"adamantium-tor.sh"', verify)
+        script = ROOT / "adamantium-tor.sh"
+        for path in (ROOT / "setup.sh", script):
+            result = subprocess.run(["sh", "-n", str(path)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        source = script.read_text()
+        self.assertIn("# PROVIDE: adamantium_tor", source)
+        self.assertIn("# REQUIRE: NETWORKING", source)
+        self.assertIn("# KEYWORD: shutdown", source)
+        self.assertIn("rcvar=adamantium_tor_enable", source)
+        self.assertIn("/usr/local/bin/python3 -I "
+                      "/usr/local/libexec/freebsd-desktop/torsettings.py reapply", source)
+        self.assertIn("/usr/local/bin/python3 -I "
+                      "/usr/local/libexec/freebsd-desktop/torsettings.py shutdown", source)
+        self.assertIn('run_rc_command "$1"', source)
+        self.assertTrue(os.access(script, os.X_OK))
 
 
 if __name__ == "__main__":

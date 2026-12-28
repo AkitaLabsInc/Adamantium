@@ -101,6 +101,16 @@ def operation(args):
         return args
     if args == ["network", "dns"]:
         return args
+    if args in (["network", "tor", "system", "on"], ["network", "tor", "system", "off"]):
+        return args
+    if (len(args) == 5 and args[:3] == ["network", "tor", "vm"] and
+            vm_name(args[3]) and args[4] in ("enable", "disable")):
+        return args
+    if (len(args) in (3, 4) and args[:2] == ["network", "mullvad"] and
+            ((len(args) == 3 and args[2] in ("login", "logout", "connect", "disconnect", "reconnect"))
+             or (len(args) == 4 and args[2] in ("lockdown", "auto-connect", "daemon") and
+                 args[3] in ("on", "off")))):
+        return args
     if (len(args) == 3 and args[0] == "network" and args[1] in ("enable-wifi", "ipv4", "mtu")
             and re.fullmatch(r"[a-z][a-z0-9]{0,13}[0-9]", args[2])):
         return args

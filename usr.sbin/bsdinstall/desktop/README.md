@@ -24,6 +24,7 @@ source distribution for links to the build and test tools.
 | Run a guest | [Profiles](#native-and-virtual-desktops) · [VM Center](#vm-center-and-guest-display) · [Monitor switching](#switching-a-physical-monitor) |
 | Plan capacity | [Admission](#shared-workload-admission) · [Memory management](#automatic-guest-memory-management) · [Performance](PERFORMANCE.md) |
 | Configure services | [LinuxBox](#linuxbox) · [Jails](#private-networking-and-standalone-jails) · [ZFS storage](#zfs-storage) · [Power and disks](#power-networking-and-disks) |
+| Protect traffic and keys | [VPN, Tor and Mullvad](#vpn-and-encrypted-dns) · [GnuPG keys](#gnupg-keys) |
 | Connect devices | [Wi-Fi, Bluetooth and mesh](#wireless-and-mesh-communications) · [Hardware checklist](TODO.md) |
 
 ## Installation
@@ -460,7 +461,8 @@ desktop authorization prompt.
 | Search for | What you can do |
 | --- | --- |
 | Wi-Fi & Ethernet | Choose DHCP or manual IPv4, change DNS and open Plasma proxy settings. Advanced settings show link details and IPv6 addresses and let you adjust the MTU. |
-| VPN & DNS | Add, edit or import a WireGuard tunnel. Import OpenVPN client certificates and choose encrypted DNS. |
+| VPN & DNS | Add, edit or import a WireGuard tunnel. Import OpenVPN client certificates, choose encrypted DNS, enable transparent Tor routing and manage optional Mullvad VPN. |
+| Encryption & Keys | Create a GnuPG key, import or export public keys, delete a selected public key or key pair and reload the keyring. |
 | Printers, Cameras & Storage | Add printers, choose a print queue, preview a webcam, configure digital cameras and change automount preferences. |
 | Adamantium Workstation | Check the release, hardware, audio, Bluetooth, power, VM controls, updates and ZFS backups. |
 
@@ -537,8 +539,20 @@ Automatic to restore network DNS. Existing custom resolver configurations
 are preserved. To use a WireGuard profile with its own DNS servers,
 choose Automatic first.
 
+**Mullvad VPN** is optional and is installed with the system package manager.
+The **Mullvad VPN** group starts and stops the daemon, logs in with the 16-digit
+account number, connects or disconnects and switches lockdown mode and
+auto-connect. The account number is requested in a hidden field and passed only
+over standard input; it is not shown, logged or accepted as a command argument.
+**Software** shows the installed version and, when the configured repository
+provides a `mullvad-vpn` or `mullvad` package, whether a newer version is
+available. Update it with the system package manager. The daemon controls do
+not change whether Mullvad starts at boot.
+
 The same controls are available from a terminal. These examples are
 independent operations. Replace the sample device names and file paths.
+`mullvad login` reads the account number from standard input, never as an
+argument; protect any file used for redirection.
 
 ```sh
 adam network status
@@ -555,7 +569,86 @@ sudo adam network vpn connect Office
 sudo adam network vpn disconnect Office
 sudo adam network vpn replace Office wireguard < updated.conf
 sudo adam network vpn remove Office
+adam network tor status
+adam --json network tor status
+sudo adam network tor system on
+sudo adam network tor system off
+sudo adam network tor vm Office enable
+sudo adam network tor vm Office disable
+adam network mullvad status
+adam --json network mullvad status
+sudo adam network mullvad daemon on
+sudo adam network mullvad daemon off
+sudo adam network mullvad login < mullvad-account.txt
+sudo adam network mullvad logout
+sudo adam network mullvad connect
+sudo adam network mullvad disconnect
+sudo adam network mullvad reconnect
+sudo adam network mullvad lockdown on
+sudo adam network mullvad lockdown off
+sudo adam network mullvad auto-connect on
+sudo adam network mullvad auto-connect off
 ```
+
+### Transparent Tor routing
+
+Transparent Tor is optional. Install the Tor package with its `_tor` service
+user, then open **System Settings → VPN & DNS**. **Enable Tor routing** applies
+to the whole computer: outbound IPv4 TCP traffic is redirected through the local
+Tor service and DNS queries use Tor's DNSPort. Tor listens on loopback ports
+9040 and 9053, and Adamantium owns a reserved range of `ipfw` rules while
+routing is active. Enabling requires the IPv4 `ipfw` firewall, no global IPv6
+addresses, no encrypted DNS or running Blocky, and no Mullvad connection or
+blocking options. It refuses an existing Tor configuration and shows
+**Administrator-managed configuration** instead of taking it over. Disabling
+removes Adamantium's rules and managed files and stops Tor when no routed VMs
+remain.
+
+The installer enables the `adamantium_tor` boot service. At start it reapplies
+saved routing after checking prerequisites; at shutdown it removes Adamantium's
+rules and stops Tor. If prerequisites no longer hold, routing is not restored.
+
+Per-VM Tor routing is configured in **VM Manager** while the VM is stopped.
+The VM's adapters are moved to the isolated `torvms` switch, which uses
+`172.31.253.0/24` with no DHCP. Configure a unique static IPv4 address in that
+subnet with gateway and DNS server `172.31.253.1` in the guest. Guest DNS and TCP
+traffic is forwarded to local Tor, while other inbound traffic and IPv6 on the
+bridge are blocked. Only `virtio-net` and `e1000` adapters are supported. SLIRP,
+running VMs, subnet collisions, an existing administrator-created `torvms`
+switch and more than 16 routed VMs are refused. Disabling restores the VM's
+previous switches and MTUs. Removing the last routed VM destroys `torvms`,
+restores IPv4 forwarding and stops Tor unless system routing or other routed VMs
+remain. Per-VM routing does not redirect the host's own traffic unless system
+routing is also enabled. The JSON status includes the recorded address and
+gateway for each routed VM; because there is no DHCP, configure the guest
+manually.
+
+System and per-VM routing conflict with encrypted DNS and Mullvad VPN. Tor
+cannot be enabled while Mullvad is connected or has lockdown mode or
+auto-connect enabled; an unreadable Mullvad state is treated as blocking.
+While Tor is active, Mullvad cannot connect or reconnect or turn on lockdown
+mode or auto-connect. Existing options can be turned off and disconnect remains
+available. `adam network tor status` is read-only; changes require root.
+
+### GnuPG keys
+
+Open **System Settings → Encryption & Keys**, or search for GPG, PGP, GnuPG,
+Keys or Encryption. Key management is unprivileged and runs as the desktop
+user without an administrator prompt. Keys live in `GNUPGHOME` when set, or
+`~/.gnupg`. Adamantium refuses a symlinked keyring directory, checks ownership,
+tightens the directory to `0700` before changing keys and creates private
+material with umask `077`. Secret keys and passphrases are never displayed or
+logged and are not sent to administrator services.
+
+**Create key…** generates an Ed25519 sign/certification key with a Cv25519
+encryption subkey and requires GnuPG 2.1 or newer. Supply a user ID and optional
+passphrase; passphrase fields are cleared after the dialog. **Import public
+key…** accepts ASCII-armored public keys up to 256 KiB and rejects private-key
+material. **Export public key…** writes an ASCII-armored file with mode `0600`
+without following an existing symlink. **Delete public key…** removes a public
+key; for a selected key pair the action becomes **Delete key pair…** and removes
+the private key after confirmation. **Reload keys** refreshes the listing,
+which shows public and private keys with their fingerprints and user IDs.
 
 ### Session selection
 

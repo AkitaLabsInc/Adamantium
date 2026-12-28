@@ -384,13 +384,15 @@ def hardware():
 
 
 def collect(workstation=False):
-    with ThreadPoolExecutor(max_workers=7 if workstation else 5) as pool:
+    with ThreadPoolExecutor(max_workers=8 if workstation else 5) as pool:
         if workstation:
             # Keep Core and the frequently polled panel free of peripheral probes.
             import devices
+            import gnupgsettings
             import networksettings
             peripherals = pool.submit(devices.inventory)
             connections = pool.submit(networksettings.inventory, output)
+            gnupg = pool.submit(gnupgsettings.inventory, output)
         host = pool.submit(host_values)
         wifi = pool.submit(wireless)
         ble = pool.submit(bluetooth)
@@ -398,7 +400,8 @@ def collect(workstation=False):
         zfs = pool.submit(storage)
         result = host.result()
         if workstation:
-            result.update(devices=peripherals.result(), connections=connections.result())
+            result.update(devices=peripherals.result(), connections=connections.result(),
+                          gnupg=gnupg.result())
         result.update({"version": 1, "wifi": wifi.result(), "bluetooth": ble.result(),
                        "audio": sound.result(), "zfs": zfs.result()})
     return result
@@ -415,7 +418,7 @@ if __name__ == "__main__":
         try:
             print(json.dumps(collect(workstation=True)))
         except ModuleNotFoundError as error:
-            if error.name not in ("networksettings", "devices"):
+            if error.name not in ("networksettings", "devices", "gnupgsettings"):
                 raise
             sys.exit("This inventory requires the Workstation desktop tools.")
     elif sys.argv[1:] == ["--hardware"]:

@@ -26,13 +26,14 @@ from PyQt6.QtWidgets import (QApplication, QComboBox, QCompleter, QDialog, QDial
 
 
 sys.path.append("/usr/local/libexec/freebsd-desktop")
-from networkpanel import NetworkPanel
+from networkpanel import NetworkPanel, note
+import gnupgsettings
 
 CTL = "/usr/local/sbin/desktopctl"
 ADMIN = "/usr/local/libexec/freebsd-desktop/desktop-admin"
 PORTS = "/usr/local/libexec/freebsd-desktop/portsapps.py"
 CONTROL = "/usr/local/sbin/adamantiumctl"
-PAGES = ("system", "hardware", "network", "sound", "power", "control", "devices", "vpn")
+PAGES = ("system", "hardware", "network", "sound", "power", "control", "devices", "vpn", "keys")
 WIFI_MODES = {"sae": "WPA3", "transition": "WPA2/WPA3", "psk": "WPA2",
               "enterprise": "WPA2/WPA3 Enterprise", "enterprise6": "6 GHz Enterprise",
               "owe": "Enhanced Open", "open": "Open"}
@@ -49,6 +50,60 @@ def inside_boot_environment(name, root, datasets):
     blocked = {root, parent}
     blocked.update(item for item in names if isinstance(item, str) and item.startswith(parent + "/"))
     return any(name == item or name.startswith(item + "/") for item in blocked)
+
+
+class GenerateKeyDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Create GnuPG key")
+        self.name = QLineEdit()
+        self.name.setPlaceholderText("Full name")
+        self.email = QLineEdit()
+        self.email.setPlaceholderText("name@example.org")
+        self.expire = QLineEdit("2y")
+        self.expire.setPlaceholderText("e.g. 2y, 6m or 0")
+        self.passphrase = QLineEdit()
+        self.passphrase.setEchoMode(QLineEdit.EchoMode.Password)
+        self.passphrase.setPlaceholderText("Optional passphrase")
+        self.confirm = QLineEdit()
+        self.confirm.setEchoMode(QLineEdit.EchoMode.Password)
+        self.confirm.setPlaceholderText("Repeat passphrase")
+        explanation = label("Creates an Ed25519 signing key with a Cv25519 encryption subkey "
+                            "in your own GnuPG keyring. This uses no administrator rights.")
+        explanation.setWordWrap(True)
+        form = QFormLayout(self)
+        form.addRow(explanation)
+        form.addRow("Name", self.name)
+        form.addRow("Email", self.email)
+        form.addRow("Expiration", self.expire)
+        form.addRow("Passphrase", self.passphrase)
+        form.addRow("Confirm", self.confirm)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok |
+                                   QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+
+    def values(self):
+        name = self.name.text().strip()
+        email = self.email.text().strip()
+        expire = self.expire.text().strip()
+        passphrase = self.passphrase.text()
+        if passphrase != self.confirm.text():
+            raise ValueError("The passphrases do not match.")
+        name = gnupgsettings.validate_name(name)
+        email = gnupgsettings.validate_email(email)
+        expire = gnupgsettings.validate_expire(expire)
+        passphrase = gnupgsettings.validate_passphrase(passphrase)
+        return name, email, expire, passphrase
+
+    def accept(self):
+        try:
+            self.values()
+        except ValueError as error:
+            QMessageBox.warning(self, "Check key details", str(error))
+            return
+        super().accept()
 
 
 def wifi_choices(output, saved):
@@ -379,6 +434,7 @@ class Workstation(QMainWindow, NetworkPanel):
             ("Adamantium Control", "adamantium", self.control_page),
             ("Devices", "drive-removable-media-usb", self.devices_page),
             ("VPN && DNS", "network-vpn", self.vpn_page),
+            ("Encryption && Keys", "dialog-password", self.keys_page),
         )):
             section = title.replace("&&", "&")
             entry = QIcon.fromTheme(icon)
@@ -1246,6 +1302,215 @@ class Workstation(QMainWindow, NetworkPanel):
         status_row = bluetooth.getWidgetPosition(self.fields["ble"])[0]
         self.ble_rows = [i for i in range(bluetooth.rowCount()) if i not in (status_row, classic_row)]
 
+    def keys_page(self, body):
+        keys = self.group(body, "GnuPG keys")
+        group = keys.parentWidget()
+        for term in ("GPG", "PGP", "GnuPG", "Keys", "Encryption"):
+            self.destinations[term] = (PAGES.index("keys"), group)
+        self.data(keys, "GnuPG", "gpg_status")
+        self.data(keys, "Key storage", "gpg_storage")
+        self.gpg_keys = QListWidget()
+        self.gpg_keys.setAccessibleName("GnuPG keys")
+        self.gpg_keys.setMinimumHeight(140)
+        self.gpg_installed = False
+        self.gpg_keys.itemSelectionChanged.connect(self.gpg_selection)
+        keys.addRow(self.gpg_keys)
+        self.gpg_generate = self.button("Create key…", self.generate_gpg_key, "list-add")
+        self.gpg_import = self.button("Import public key…", self.import_gpg_key, "document-open")
+        self.gpg_export = self.button("Export public key…", self.export_gpg_key, "document-save")
+        self.gpg_delete = self.button("Delete public key…", self.delete_gpg_key, "user-trash")
+        self.gpg_refresh = self.button("Reload keys", self.refresh_gpg, "view-refresh")
+        self.actions(keys, self.gpg_generate, self.gpg_import, self.gpg_export,
+                     self.gpg_delete, self.gpg_refresh)
+        keys.addRow(note("Keys belong only to your user account. Secret key material and passphrases "
+                         "are never displayed, logged, or sent to privileged services."))
+        for control in (self.gpg_generate, self.gpg_import, self.gpg_export, self.gpg_delete):
+            control.setEnabled(False)
+
+    def selected_gpg_key(self):
+        items = self.gpg_keys.selectedItems()
+        if not items:
+            return None
+        value = items[0].data(Qt.ItemDataRole.UserRole)
+        return value if isinstance(value, dict) else None
+
+    def gpg_selection(self):
+        key = self.selected_gpg_key()
+        ready = bool(self.gnupg_installed())
+        self.gpg_export.setEnabled(ready and bool(key))
+        self.gpg_delete.setEnabled(ready and bool(key))
+        self.gpg_delete.setText("Delete key pair…" if key and key.get("secret") else "Delete public key…")
+
+    def gnupg_installed(self):
+        return bool(getattr(self, "gpg_installed", False))
+
+    def update_gpg_controls(self, info):
+        if not isinstance(info, dict):
+            info = {}
+        installed = bool(info.get("installed"))
+        modern = bool(info.get("modern", installed))
+        version = info.get("version") or ""
+        keys = info.get("keys") if installed and isinstance(info.get("keys"), list) else []
+        keys = [key for key in keys if isinstance(key, dict)]
+        error = info.get("error") or ""
+        if not installed:
+            status = error or "GnuPG is not installed"
+        else:
+            count = len(keys)
+            secret = int(info.get("secret_keys") or 0)
+            status = f"GnuPG {version}".strip()
+            status += f" · {count} key{'s' if count != 1 else ''}"
+            if secret:
+                status += f" · {secret} with private key{'s' if secret != 1 else ''}"
+            if error:
+                status += f" · {error}"
+        if not installed:
+            storage = "Unavailable"
+        elif not info.get("homedir_exists"):
+            storage = "Not created yet (created when you add a key)"
+        elif info.get("permissions_ok"):
+            storage = "Private keyring directory (0700)"
+        else:
+            storage = "Permissions need tightening (fixed when changing keys)"
+        self.set_fields({"gpg_status": status, "gpg_storage": storage})
+        previous = self.selected_gpg_key()
+        previous_fingerprint = previous.get("fingerprint") if previous else None
+        self.gpg_keys.blockSignals(True)
+        self.gpg_keys.clear()
+        selected_row = -1
+        for key in keys[:256]:
+            fingerprint = str(key.get("fingerprint") or "")
+            uid = str(key.get("uid") or "Unnamed key")
+            algorithm = str(key.get("algorithm") or "Unknown")
+            bits = key.get("bits")
+            detail = f"{algorithm} {bits}" if bits else algorithm
+            kind = "private key" if key.get("secret") else "public key"
+            text = f"{uid} — {detail} · {kind} · {fingerprint[:16]}…"
+            item = QListWidgetItem(text)
+            item.setData(Qt.ItemDataRole.UserRole, key)
+            tooltip = [uid, f"Fingerprint: {fingerprint}", f"Type: {kind}",
+                       f"Algorithm: {detail}"]
+            if key.get("created"):
+                tooltip.append(f"Created: {key['created']}")
+            if key.get("expires"):
+                tooltip.append(f"Expires: {key['expires']}")
+            if key.get("subkeys"):
+                tooltip.append(f"Subkeys: {len(key['subkeys'])}")
+            item.setToolTip("\n".join(tooltip))
+            self.gpg_keys.addItem(item)
+            if fingerprint and fingerprint == previous_fingerprint:
+                selected_row = self.gpg_keys.count() - 1
+        if selected_row >= 0:
+            self.gpg_keys.setCurrentRow(selected_row)
+            self.gpg_keys.item(selected_row).setSelected(True)
+        self.gpg_keys.blockSignals(False)
+        self.gpg_installed = installed
+        self.gpg_generate.setEnabled(installed and modern)
+        self.gpg_generate.setToolTip("" if installed and modern else
+                                     "Creating Ed25519 keys requires GnuPG 2.1 or newer.")
+        self.gpg_import.setEnabled(installed)
+        self.gpg_refresh.setEnabled(True)
+        self.gpg_selection()
+
+    def refresh_gpg(self):
+        try:
+            info = gnupgsettings.inventory()
+        except (OSError, ValueError) as error:
+            info = {"installed": False, "version": "", "modern": False,
+                    "homedir_exists": False, "permissions_ok": False,
+                    "keys": [], "secret_keys": 0, "error": str(error)}
+        self.update_gpg_controls(info)
+
+    def generate_gpg_key(self):
+        dialog = GenerateKeyDialog(self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            name, email, expire, passphrase = dialog.values()
+            fingerprint = gnupgsettings.generate_key(name, email, expire, passphrase)
+        except (ValueError, OSError) as error:
+            QMessageBox.warning(self, "Could not create key", str(error))
+            return
+        finally:
+            dialog.passphrase.clear()
+            dialog.confirm.clear()
+            dialog.deleteLater()
+        self.statusBar().showMessage(
+            f"Created GnuPG key {fingerprint[-16:] if fingerprint else ''}".strip())
+        self.refresh_gpg()
+
+    def import_gpg_key(self):
+        path, _selected = QFileDialog.getOpenFileName(
+            self, "Import public key", "",
+            "PGP public keys (*.asc *.pub *.pgp *.gpg);;All files (*)")
+        if not path:
+            return
+        try:
+            with open(path, "rb") as handle:
+                data = handle.read(gnupgsettings.MAX_IMPORT + 1)
+            if len(data) > gnupgsettings.MAX_IMPORT:
+                raise ValueError("The public key file is too large.")
+            result = gnupgsettings.import_key(data)
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "Could not import public key", str(error))
+            return
+        self.statusBar().showMessage(result or "Public key imported")
+        self.refresh_gpg()
+
+    def export_gpg_key(self):
+        key = self.selected_gpg_key()
+        if not key:
+            return
+        fingerprint = str(key.get("fingerprint") or "")
+        try:
+            data = gnupgsettings.export_key(fingerprint)
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "Could not export public key", str(error))
+            return
+        path, _selected = QFileDialog.getSaveFileName(
+            self, "Export public key", f"{fingerprint}.asc",
+            "PGP public keys (*.asc);;All files (*)")
+        if not path:
+            return
+        try:
+            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC |
+                                 getattr(os, "O_NOFOLLOW", 0), 0o600)
+            try:
+                os.fchmod(descriptor, 0o600)
+                handle = os.fdopen(descriptor, "w", encoding="ascii")
+            except Exception:
+                os.close(descriptor)
+                raise
+            with handle:
+                handle.write(data)
+        except OSError as error:
+            QMessageBox.warning(self, "Could not save public key", str(error))
+            return
+        self.statusBar().showMessage(f"Exported public key {fingerprint[-16:]}")
+
+    def delete_gpg_key(self):
+        key = self.selected_gpg_key()
+        if not key:
+            return
+        fingerprint = str(key.get("fingerprint") or "")
+        secret = bool(key.get("secret"))
+        what = "key pair including its private key" if secret else "public key"
+        uid = str(key.get("uid") or fingerprint)
+        if QMessageBox.question(
+                self, "Delete GnuPG key",
+                f"Permanently delete this {what}?\n\n{uid}\n{fingerprint}\n\n"
+                "This cannot be undone.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            result = gnupgsettings.delete_key(fingerprint, secret=secret, confirm=True)
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "Could not delete key", str(error))
+            return
+        self.statusBar().showMessage(result or "GnuPG key deleted")
+        self.refresh_gpg()
+
     def audio_page(self, body):
         form = self.group(body, "Session audio")
         self.data(form, "Audio server", "audio")
@@ -1389,6 +1654,7 @@ class Workstation(QMainWindow, NetworkPanel):
             self.choices(self.zfs_snapshot, [])
         self.zfs_details()
         self.update_controls()
+        self.update_gpg_controls(data.get("gnupg"))
 
     def wifi_details(self):
         current = next((row for row in self.inventory.get("wifi", []) if row["interface"] == self.wifi.currentText()), {})
@@ -1703,6 +1969,7 @@ class Workstation(QMainWindow, NetworkPanel):
         self.choices(self.zfs_snapshot, [])
         self.zfs_details()
         self.update_controls()
+        self.update_gpg_controls({})
         self.statusBar().showMessage(message)
 
     def run(self, program, *args, input_data=None):

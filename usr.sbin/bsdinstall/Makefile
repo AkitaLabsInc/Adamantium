@@ -23,6 +23,7 @@ DESKTOP=	desktop/setup.sh \
 		desktop/meshtastic.sh \
 		desktop/desktop-sleep.sh \
 		desktop/desktop-pressure.sh \
+		desktop/adamantium-tor.sh \
 		desktop/desktop-graphics.sh \
 		desktop/session.sh \
 		desktop/linuxbox.py \
@@ -75,6 +76,9 @@ DESKTOP=	desktop/setup.sh \
 		desktop/networksettings.py \
 		desktop/securedns.py \
 		desktop/vpnsettings.py \
+		desktop/torsettings.py \
+		desktop/mullvadsettings.py \
+		desktop/gnupgsettings.py \
 		desktop/devices.py \
 		desktop/systemmonitor.py \
 		desktop/ApplicationGroups.js \

@@ -70,6 +70,29 @@ class NetworkPanel:
         self.actions(privacy, self.button("DNS settings…", self.edit_dns, "preferences-system-network", True))
         privacy.addRow(note("Encrypted DNS uses a local resolver and tests the provider before switching. "
                             "Automatic restores the network’s DNS servers."))
+        tor = self.group(body, "Tor routing")
+        self.data(tor, "Routing", "tor_status")
+        self.data(tor, "Virtual machines", "tor_vms")
+        self.tor_toggle = self.button("Enable Tor routing", self.toggle_tor, "network-vpn", admin=True)
+        self.actions(tor, self.tor_toggle)
+        tor.addRow(note("Transparent Tor routes IPv4 traffic through the local Tor service. "
+                        "It conflicts with encrypted DNS and Mullvad VPN. Per-VM Tor routing "
+                        "is configured in VM Manager while the VM is stopped."))
+        mullvad = self.group(body, "Mullvad VPN")
+        self.data(mullvad, "Connection", "mullvad_status")
+        self.data(mullvad, "Account", "mullvad_account")
+        self.data(mullvad, "Software", "mullvad_version")
+        self.mullvad_daemon = self.button("Start daemon", self.toggle_mullvad_daemon, admin=True)
+        self.mullvad_connect = self.button("Connect", self.toggle_mullvad, "network-vpn", admin=True)
+        self.mullvad_login = self.button("Log in…", self.mullvad_login, admin=True)
+        self.mullvad_logout = self.button("Log out", self.mullvad_logout, admin=True)
+        self.actions(mullvad, self.mullvad_daemon, self.mullvad_connect,
+                     self.mullvad_login, self.mullvad_logout)
+        self.mullvad_lockdown = self.button("Lockdown: off", self.toggle_mullvad_lockdown, admin=True)
+        self.mullvad_auto = self.button("Auto-connect: off", self.toggle_mullvad_auto, admin=True)
+        self.actions(mullvad, self.mullvad_lockdown, self.mullvad_auto)
+        mullvad.addRow(note("Mullvad VPN is optional. The account number is requested in a hidden field "
+                            "and passed only over standard input. Install updates with the system package manager."))
         for title in ("WireGuard", "OpenVPN", "VPN", "Tunnel"):
             self.destinations[title] = (self.tabs.count(), group.parentWidget())
         for title in ("DoH", "DoT", "Encrypted DNS", "DNS over TLS", "DNS over HTTPS"):
@@ -97,6 +120,168 @@ class NetworkPanel:
                          "protocol": PROTOCOLS.get(kind, "No profile selected"),
                          "resolver": self.resolver_summary(net, provider=False),
                          "provider": SERVERS.get(net.get("provider"), "—")})
+        self.tor_controls()
+        self.mullvad_controls()
+
+    def tor_controls(self):
+        tor = self.inventory.get("connections", {}).get("tor", {})
+        if not isinstance(tor, dict):
+            tor = {}
+        installed = bool(tor.get("installed"))
+        enabled = bool(tor.get("enabled"))
+        running = bool(tor.get("running"))
+        custom = bool(tor.get("custom"))
+        managed = bool(tor.get("managed"))
+        vms = tor.get("vms") if isinstance(tor.get("vms"), dict) else {}
+        if custom and not managed:
+            status = "Administrator-managed configuration"
+        elif not installed and not enabled:
+            status = "Tor is not installed"
+        elif enabled and running:
+            status = "Enabled · running"
+        elif enabled:
+            status = "Enabled · Tor is not running"
+        elif vms and running:
+            status = "Per-VM routing · running"
+        elif vms:
+            status = "Per-VM routing · Tor is not running"
+        else:
+            status = "Off"
+        vm_text = ", ".join(sorted(vms)) if vms else "Off"
+        self.set_fields({"tor_status": status, "tor_vms": vm_text})
+        admin = self.admin_ready()
+        self.tor_toggle.setText("Disable Tor routing" if enabled else "Enable Tor routing")
+        self.tor_toggle.setEnabled(admin and (enabled or (installed and not custom)))
+        self.tor_toggle.setToolTip("An administrator manages the existing Tor configuration."
+                                   if custom and not tor.get("managed") else "")
+
+    def mullvad_controls(self):
+        mullvad = self.inventory.get("connections", {}).get("mullvad", {})
+        if not isinstance(mullvad, dict):
+            mullvad = {}
+        tor = self.inventory.get("connections", {}).get("tor", {})
+        tor_active = isinstance(tor, dict) and bool(tor.get("managed") or tor.get("enabled"))
+        installed = bool(mullvad.get("installed"))
+        daemon = bool(mullvad.get("daemon"))
+        service = bool(mullvad.get("service", daemon))
+        running = bool(mullvad.get("running"))
+        logged_in = bool(mullvad.get("logged_in"))
+        state = str(mullvad.get("state") or "Unknown")
+        connected = bool(mullvad.get("connected")) or state == "Connected"
+        lockdown = bool(mullvad.get("lockdown"))
+        auto_connect = bool(mullvad.get("auto_connect"))
+        location = mullvad.get("location") or ""
+        endpoint = mullvad.get("endpoint") or ""
+        error = mullvad.get("error") or ""
+        if not installed:
+            status = "Mullvad is not installed"
+        elif not daemon or not service:
+            status = "Mullvad daemon is unavailable"
+        elif not running:
+            status = "Daemon stopped"
+        else:
+            status = " · ".join(part for part in (state, location, endpoint) if part)
+            if error:
+                status += f" · {error}"
+        account = ("Logged in" if logged_in else "Not logged in") if installed else "Unavailable"
+        version = mullvad.get("version") or ""
+        repository = mullvad.get("repository") or ""
+        software = version or "Unknown"
+        if mullvad.get("update_available") and repository:
+            software = f"{software} · Update available ({repository})"
+        elif repository:
+            software += f" · Repository {repository}"
+        self.set_fields({"mullvad_status": status, "mullvad_account": account,
+                         "mullvad_version": software})
+        admin = self.admin_ready()
+        self.mullvad_daemon.setText("Stop daemon" if running else "Start daemon")
+        self.mullvad_daemon.setEnabled(admin and daemon and service)
+        self.mullvad_daemon.setToolTip("" if daemon and service else
+                                       "Install the Mullvad VPN package to manage its daemon.")
+        if connected or state in ("Connected", "Connecting"):
+            action = "Disconnect"
+        elif state in ("Error", "Disconnected") and mullvad.get("error"):
+            action = "Reconnect"
+        else:
+            action = "Disconnect" if state == "Disconnecting" else "Connect"
+        self.mullvad_connect.setText(action)
+        can_connect = admin and installed and daemon and service and running and logged_in
+        if tor_active and not connected:
+            can_connect = False
+        self.mullvad_connect.setEnabled(can_connect)
+        if tor_active and not connected:
+            self.mullvad_connect.setToolTip("Disable Tor routing before connecting Mullvad VPN.")
+        elif not installed or not running or not logged_in:
+            self.mullvad_connect.setToolTip("Start the daemon and log in to Mullvad first.")
+        else:
+            self.mullvad_connect.setToolTip("")
+        self.mullvad_login.setEnabled(admin and installed and not logged_in)
+        self.mullvad_logout.setEnabled(admin and installed and logged_in)
+        tor_block = tor_active and not lockdown
+        self.mullvad_lockdown.setText("Lockdown: on" if lockdown else "Lockdown: off")
+        self.mullvad_lockdown.setEnabled(admin and installed and running and not tor_block)
+        self.mullvad_lockdown.setToolTip("Disable Tor routing before enabling Mullvad lockdown mode."
+                                        if tor_block else "")
+        auto_block = tor_active and not auto_connect
+        self.mullvad_auto.setText("Auto-connect: on" if auto_connect else "Auto-connect: off")
+        self.mullvad_auto.setEnabled(admin and installed and running and not auto_block)
+        self.mullvad_auto.setToolTip("Disable Tor routing before enabling Mullvad auto-connect."
+                                     if auto_block else "")
+
+    def toggle_tor(self):
+        tor = self.inventory.get("connections", {}).get("tor", {})
+        if not isinstance(tor, dict):
+            return
+        self.privileged("network", "tor", "system", "off" if tor.get("enabled") else "on")
+
+    def toggle_mullvad(self):
+        mullvad = self.inventory.get("connections", {}).get("mullvad", {})
+        if not isinstance(mullvad, dict):
+            return
+        state = mullvad.get("state")
+        if mullvad.get("connected") or state in ("Connected", "Connecting", "Disconnecting"):
+            self.privileged("network", "mullvad", "disconnect")
+        elif state == "Error" and mullvad.get("error"):
+            self.privileged("network", "mullvad", "reconnect")
+        else:
+            self.privileged("network", "mullvad", "connect")
+
+    def toggle_mullvad_daemon(self):
+        mullvad = self.inventory.get("connections", {}).get("mullvad", {})
+        if not isinstance(mullvad, dict):
+            return
+        self.privileged("network", "mullvad", "daemon", "off" if mullvad.get("running") else "on")
+
+    def mullvad_login(self):
+        account, ok = QInputDialog.getText(
+            self, "Mullvad account", "Enter the 16-digit Mullvad account number:",
+            QLineEdit.EchoMode.Password)
+        if not ok:
+            return
+        account = account.strip()
+        if not re.fullmatch(r"[0-9]{16}", account):
+            QMessageBox.warning(self, "Check Mullvad account",
+                                "Enter the 16-digit account number without spaces.")
+            return
+        self.privileged("network", "mullvad", "login",
+                        input_data=(account + "\n").encode("ascii"))
+
+    def mullvad_logout(self):
+        self.privileged("network", "mullvad", "logout")
+
+    def toggle_mullvad_lockdown(self):
+        mullvad = self.inventory.get("connections", {}).get("mullvad", {})
+        if not isinstance(mullvad, dict):
+            return
+        self.privileged("network", "mullvad", "lockdown",
+                        "off" if mullvad.get("lockdown") else "on")
+
+    def toggle_mullvad_auto(self):
+        mullvad = self.inventory.get("connections", {}).get("mullvad", {})
+        if not isinstance(mullvad, dict):
+            return
+        self.privileged("network", "mullvad", "auto-connect",
+                        "off" if mullvad.get("auto_connect") else "on")
 
     def toggle_vpn(self):
         vpn = self.inventory.get("connections", {}).get("vpn", {})
