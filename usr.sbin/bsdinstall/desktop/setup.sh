@@ -98,12 +98,37 @@ install_packages()
 	ASSUME_ALWAYS_YES=yes in_target /usr/sbin/pkg install -y "$@"
 }
 
+# Older offline media may predate a package group. Inspect its local manifest
+# only after the native Python bootstrap has completed.
+media_package()
+{
+	in_target /usr/local/bin/python3 -I -c '
+import json, sys
+files = json.load(sys.stdin)["files"]
+print("yes" if any(item.get("name") == sys.argv[1] for item in files) else "no")
+' "$1" < "$repo_source/bundle.json"
+}
+
 # The administrator group policy is password-authenticated. Keep an existing
 # local policy and validate the complete sudoers configuration.
 install_sudo()
 {
 	install_packages sudo python3
 	in_target /etc/rc.d/ldconfig start
+	# Both editions provide Bash without changing login shells or /bin/sh.
+	bash_profile=yes
+	if [ -n "$repo_work" ]; then
+		bash_profile=$(media_package bash)
+	elif [ "$reuse_platform" = yes ] && ! in_target /usr/sbin/pkg info -e bash >/dev/null; then
+		bash_profile=no
+	fi
+	if [ "$bash_profile" = yes ]; then
+		install_packages bash
+		in_target /bin/test -x /usr/local/bin/bash || fail 'Bash is unavailable'
+	else
+		echo "This older installation or media lacks Bash. Use current Adamantium media to add it." >&2
+	fi
+	in_target /bin/test -x /usr/local/bin/sudo || fail 'sudo is unavailable'
 	sudoers="$target/usr/local/etc/sudoers"
 	dir="$target/usr/local/etc/sudoers.d"
 	install -d -m 0750 "$dir"
@@ -232,7 +257,7 @@ install_host_tools()
 	install -m 0555 "$assets/wifi-profiles.sh" "$localbase/libexec/freebsd-desktop/wifi-profiles"
 	install -m 0555 "$assets/desktop-sleep.sh" "$localbase/etc/rc.d/desktop_sleep"
 	install -m 0555 "$assets/desktop-pressure.sh" "$localbase/etc/rc.d/desktop_pressure"
-	for module in adamantium beupdate packageguard platformfiles portsapps releasecheck zfsmgr; do
+	for module in adamantium networksettings securedns vpnsettings beupdate packageguard platformfiles portsapps releasecheck zfsmgr; do
 		install -m 0555 "$assets/$module.py" "$localbase/libexec/freebsd-desktop/$module.py"
 	done
 	ln -sf ../libexec/freebsd-desktop/adamantium.py "$localbase/sbin/adamantiumctl"
@@ -414,19 +439,27 @@ fi
 # Earlier Workstation media has CUPS and bsdisks through Plasma but no
 # camera or FUSE stack. Never fall back to the Internet on these installs.
 devices_profile=yes
+connectivity_profile=yes
 if [ "$reuse_platform" = yes ]; then
 	devices_profile=no
+	connectivity_profile=no
 elif [ -n "$repo_work" ]; then
-	devices_profile=$(in_target /usr/local/bin/python3 -I -c '
-import json, sys
-files = json.load(sys.stdin)["files"]
-print("yes" if any(item.get("name") == "webcamd" for item in files) else "no")
-' < "$repo_source/bundle.json")
+	devices_profile=$(media_package webcamd)
+	connectivity_profile=$(media_package blocky)
 fi
 if [ "$devices_profile" = yes ]; then
 	set -- "$@" $(packages_for devices)
 else
 	echo "Using the device support already available on this system or media."
+fi
+if [ "$connectivity_profile" = yes ]; then
+	set -- "$@" $(packages_for connectivity)
+else
+	echo "Using the network tools already available on this system or media."
+fi
+set -- "$@" $(packages_for waypipe-libs)
+if [ -z "$repo_work" ] || [ ! -d "$repo_source/waypipe" ]; then
+	set -- "$@" $(packages_for waypipe)
 fi
 if ! in_target /usr/sbin/pkg info -e pipewire-spa-oss >/dev/null 2>&1; then
 	set -- "$@" $(packages_for oss)
@@ -466,6 +499,14 @@ if ! install_packages $required_packages $extra_packages; then
 		install_packages $required_packages "$package" || extra_failed=1
 	done
 fi
+# Keep the main desktop dependencies on their selected snapshot. Only the
+# Waypipe package can come from the separate signed repository.
+if [ -n "$repo_work" ] && [ -d "$repo_source/waypipe" ]; then
+	activate_offline_repo "$repo_source/waypipe" FreeBSD-waypipe
+	install_packages -r FreeBSD-waypipe waypipe || fail 'could not install signed Waypipe'
+fi
+in_target /usr/sbin/pkg info -e waypipe >/dev/null &&
+    in_target /usr/local/bin/waypipe --version || fail 'Waypipe is unavailable'
 # Some signed snapshots include the fixed portal but lack Plasma and
 # PySide6. Install the full desktop first, then update only the portal
 # from its own signed catalogue. Core never enters this path.
@@ -553,7 +594,7 @@ install -m 0555 "$assets/linuxbox-create.sh" "$localbase/libexec/freebsd-desktop
 install -m 0555 "$assets/linuxbox-net.sh" "$localbase/libexec/freebsd-desktop/linuxbox-net"
 install -m 0555 "$assets/disks.py" "$localbase/bin/desktop-disks"
 install -m 0555 "$assets/vmcenter.py" "$localbase/bin/vmcenter"
-for module in desktoptheme vmworkspace vmquick networksettings; do
+for module in desktoptheme networkpanel vmworkspace vmquick; do
 	install -m 0444 "$assets/$module.py" "$localbase/libexec/freebsd-desktop/$module.py"
 done
 install -m 0444 "$assets/rfbclient.py" "$localbase/libexec/freebsd-desktop/rfbclient.py"
@@ -564,7 +605,7 @@ install -m 0555 "$assets/hostsettings.py" "$localbase/bin/desktop-settings"
 # Plasma discovers external System Settings modules outside the application menu.
 modules="$localbase/share/plasma/systemsettings/externalmodules"
 install -d -m 0755 "$modules"
-for section in network devices workstation; do
+for section in network vpn devices workstation; do
 	install -m 0644 "$assets/adamantium-$section.desktop" "$modules/"
 done
 install -d -m 0700 "$target/etc/desktop-wifi"
@@ -590,6 +631,7 @@ sddm_rc="$localbase/etc/rc.conf.d/sddm"
 if [ ! -L "$sddm_rc" ] && { [ ! -e "$sddm_rc" ] || [ -d "$sddm_rc" ]; }; then
 	mkdir -p "$sddm_rc"
 	install -m 0444 "$assets/sddm-egl.sh" "$sddm_rc/90-adamantium-egl"
+	install -m 0444 "$assets/sddm-shutdown.sh" "$sddm_rc/91-adamantium-shutdown"
 fi
 for entry in disks bluetooth gaming vmcenter quick-launch appimage communications host-settings adamantium; do
 	install -m 0644 "$assets/$entry.desktop" "$localbase/share/applications/freebsd-$entry.desktop"
@@ -605,6 +647,13 @@ if [ -f "$legacy_entry" ]; then
 fi
 install -m 0644 "$assets/session.desktop" "$localbase/etc/xdg/autostart/freebsd-desktop.desktop"
 install -m 0555 "$assets/systemmonitor.py" "$localbase/libexec/freebsd-desktop/systemmonitor"
+face="$localbase/share/ksysguard/sensorfaces/org.adamantium.applications"
+install -d -m 0755 "$face/contents/ui"
+install -m 0644 "$assets/monitor-applications.json" "$face/metadata.json"
+install -m 0644 "$assets/monitor-applications.faceproperties" "$face/contents/faceproperties"
+install -m 0644 "$assets/Applications.qml" "$face/contents/ui/FullRepresentation.qml"
+install -m 0644 "$assets/ApplicationGroups.js" "$face/contents/ui/"
+ln -sfn FullRepresentation.qml "$face/contents/ui/CompactRepresentation.qml"
 install -m 0644 "$assets/systemmonitor.desktop" "$localbase/etc/xdg/autostart/adamantium-systemmonitor.desktop"
 install -m 0644 "$assets/pulse.conf" "$localbase/etc/pulse/client.conf.d/90-desktop.conf"
 sh "$assets/appearance/install.sh" "${target:-/}" || fail 'unable to install Adamantium desktop artwork and defaults'

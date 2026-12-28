@@ -70,9 +70,17 @@ DESKTOP=	desktop/setup.sh \
 		desktop/plasma-panel.js \
 		desktop/consolekit-power.sh \
 		desktop/org.freebsd.desktop.policy \
+		desktop/networkpanel.py \
+		desktop/adamantium-vpn.desktop \
 		desktop/networksettings.py \
+		desktop/securedns.py \
+		desktop/vpnsettings.py \
 		desktop/devices.py \
 		desktop/systemmonitor.py \
+		desktop/ApplicationGroups.js \
+		desktop/Applications.qml \
+		desktop/monitor-applications.faceproperties \
+		desktop/monitor-applications.json \
 		desktop/systemmonitor.desktop \
 		desktop/adamantium-network.desktop \
 		desktop/adamantium-devices.desktop \
@@ -84,6 +92,7 @@ DESKTOP=	desktop/setup.sh \
 		desktop/wifi-loader.conf \
 		desktop/pulse.conf \
 		desktop/sddm-egl.sh \
+		desktop/sddm-shutdown.sh \
 		desktop/sddm.conf \
 		desktop/kdeglobals \
 		desktop/gtk-settings.ini \

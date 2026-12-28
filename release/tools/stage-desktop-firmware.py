@@ -68,7 +68,7 @@ class Disc:
             log.writelines(self.pending)
 
 
-def stage_desktop(disc, source, abi, *, portal_update=False):
+def stage_desktop(disc, source, abi, *, supplement=None):
     manifest = source / "bundle.json"
     if not source.exists():
         return
@@ -77,12 +77,15 @@ def stage_desktop(disc, source, abi, *, portal_update=False):
         raise ValueError("Desktop package bundle uses a different ABI or format")
     seen = set()
     root = Path("usr/freebsd-desktop")
-    if portal_update:
-        root /= "portal-update"
+    if supplement:
+        root /= supplement
+        expected = {"portal-update": "xdg-desktop-portal", "waypipe": "waypipe"}[supplement]
         archives = [r.get("name") for r in bundle["files"] if r["file"].endswith(".pkg")
                     and r["file"].startswith("All/")]
-        if archives != ["xdg-desktop-portal"] or bundle.get("profile") != "portal-update":
-            raise ValueError("Expected only the desktop portal in the update repository")
+        if archives != [expected] or bundle.get("profile") != supplement:
+            raise ValueError(f"Expected only {expected} in the {supplement} repository")
+    elif (source / "waypipe").exists() != (bundle.get("waypipe") == "separate"):
+        raise ValueError("Unexpected or missing Waypipe supplement")
     for entry in bundle["files"]:
         name = entry["file"]
         if (name not in ("meta.conf", "data.pkg", "packagesite.pkg") and
@@ -99,8 +102,9 @@ def stage_desktop(disc, source, abi, *, portal_update=False):
         raise ValueError("Desktop package bundle is missing signed catalogue files")
     disc.copy(manifest, root / "bundle.json", 0o644)
     print(f"Staged {len(seen) - 3} desktop package archives on {disc.root}")
-    if not portal_update:
-        stage_desktop(disc, source / "portal-update", abi, portal_update=True)
+    if not supplement:
+        for name in ("waypipe", "portal-update"):
+            stage_desktop(disc, source / name, abi, supplement=name)
 
 
 PRIVATE_NVIDIA = "4d8ee3fbd969af22e6e547633bbc7f456b65bb82b0267907ec9d2439506d26a0"

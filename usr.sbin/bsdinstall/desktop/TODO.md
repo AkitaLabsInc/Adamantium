@@ -15,11 +15,28 @@ remain open until someone runs them on the target system.
   through the desktop storage service.
 - [x] Add Adamantium Dark and Light to Global Theme with matching icons.
   Adapt System Monitor pages to the sensors reported by the host.
-- [ ] Reproduce the Plasma LTS fault on direct power-off with an active
-  X11 session. Retain per-process cores, trace the first fault and compare
-  with logout to SDDM before shutdown.
-- [ ] Build and verify fresh offline media with both Plasma profiles
-  when a compatible package catalogue includes the complete package set.
+- [x] Group open windows and child processes in System Monitor. Verify
+  live readings, search, sorting, activation and History on Plasma LTS.
+- [x] Add a VPN and DNS panel and matching `adam network` operations.
+  Verify an MTU change, WireGuard handshake, OpenVPN certificate login,
+  six encrypted DNS configurations and automatic rollback in a guest.
+- [x] Add Alpine, Fedora Silverblue, Nobara and SteamOS to vm-bhyve.
+  Resolve the three online catalogues and boot Alpine media in QEMU.
+- [ ] Install all four guests on bhyve. Verify the SteamOS recovery drive,
+  target disk selection and first boot with supported graphics hardware.
+- [x] Verify the fresh offline package sets with a signed Waypipe
+  supplement. Install and check Bash and sudo on Core without a network.
+- [x] Verify Plasma shell exit before X11 teardown on two direct
+  power-offs. Check normal logout to the SDDM greeter separately.
+- [x] Include an active KDE configuration migration in the shutdown
+  grace period. Check for new cores after an early power-off.
+- [x] Stop the same-session KDE authorization agent before X teardown.
+  Verify the first-login shutdown log and check for per-process cores.
+- [ ] Repeat power-off under load on slow hardware. Check the shared
+  shutdown timeout and retain per-process cores for any recurring faults.
+- [ ] Build fresh offline media, install both Plasma profiles and verify
+  the Settings panels, application list and History on each. Qualify the
+  exact NVIDIA module before promoting the image.
 - [ ] Test USB and network printers, physical Wi-Fi, webcam capture,
   photo import, SD readers and read/write/eject on FAT, exFAT and NTFS
   removable media. Check recovery after reconnect and suspend.

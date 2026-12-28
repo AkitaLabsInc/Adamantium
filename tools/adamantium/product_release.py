@@ -106,7 +106,7 @@ def expand(row, directory):
     if not row.get("planned"):
         require(re.fullmatch(r"R[1-9][0-9]*", row["revision"]), "invalid build revision")
         bundles = row["bundles"]
-        require("base" in bundles and set(bundles) <= {"base", "portal-update"},
+        require("base" in bundles and set(bundles) <= {"base", "portal-update", "waypipe"},
                 "unexpected package bundles")
         for bundle in bundles.values():
             require(re.fullmatch("[0-9a-f]{64}", bundle["manifest"]) and bundle["ports_commits"]
@@ -304,9 +304,12 @@ def package_plan(root, directory, row):
     details = {}
     profiles = {}
     base = None
+    waypipe = None
     require((directory / "portal-update").exists() == ("portal-update" in row["bundles"]),
             "unexpected or missing portal supplement")
-    for key in ("base", "portal-update"):
+    require((directory / "waypipe").exists() == ("waypipe" in row["bundles"]),
+            "unexpected or missing Waypipe supplement")
+    for key in ("waypipe", "base", "portal-update"):
         if key not in row["bundles"]:
             continue
         location = directory if key == "base" else directory / key
@@ -331,11 +334,20 @@ def package_plan(root, directory, row):
         require(set(packages) == set(entries), f"{key} archives missing from catalogue")
         hashes = {check_package(row, entry, packages[name]) for name, entry in entries.items()}
         require(hashes == set(pin["ports_commits"]), f"{key} Ports revision drift")
-        if key == "base":
+        if key == "waypipe":
+            require(data.get("profile") == "waypipe" and set(entries) == {"waypipe"},
+                    "expected a single Waypipe archive")
+            waypipe = packages["waypipe"]
+            expected = {"waypipe"}
+        elif key == "base":
             base = data
-            profiles = resolver.desktop_profiles(packages, groups)
+            require((base.get("waypipe") == "separate") == (waypipe is not None),
+                    "Waypipe source does not match base manifest")
+            profiles = resolver.desktop_profiles(packages, groups, waypipe=waypipe)
             profiles["core"] = resolver.core_selection(packages, groups)
             expected = set().union(*profiles.values())
+            if waypipe is not None:
+                expected.remove("waypipe")
         else:
             expected = resolver.portal_selection(packages, base, row["abi"])
         require(expected == set(entries), f"{key} does not match installer profiles")

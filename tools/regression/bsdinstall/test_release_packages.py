@@ -389,6 +389,89 @@ class USBImage(unittest.TestCase):
 
 
 class ReleasePackages(unittest.TestCase):
+    def test_waypipe_and_connectivity_profiles(self):
+        groups = fetch.package_groups()
+        self.assertTrue({"bash", "sudo"} <= set(groups["bootstrap"]))
+        self.assertEqual(set(groups["connectivity"]), {"wireguard-tools", "openvpn", "blocky"})
+        abi = "FreeBSD:16:amd64"
+        packages = {name: {"name": name, "version": "1", "abi": abi, "origin": "test/" + name}
+                    for group, names in groups.items() for name in names if group != "waypipe"}
+        packages["python312"] = {"version": "1"}
+        packages["python3"]["deps"] = {"python312": {"version": "1"}}
+        for group in ("python", "python-extra"):
+            for name in groups[group]:
+                packages["py312-" + name] = packages.pop(name)
+        deps = {name: {"version": "1", "origin": packages[name]["origin"]}
+                for name in groups["waypipe-libs"]}
+        waypipe = {"name": "waypipe", "abi": abi, "origin": "net/waypipe", "deps": deps}
+        with self.assertRaisesRegex(ValueError, "waypipe"):
+            fetch.desktop_profiles(packages)
+        combined = fetch.desktop_profiles(packages | {"waypipe": waypipe})
+        self.assertEqual(combined, fetch.desktop_profiles(packages, waypipe=waypipe))
+        for selected in combined.values():
+            self.assertTrue({"bash", "sudo", "waypipe", *groups["connectivity"]} <= selected)
+        core = fetch.core_selection(packages)
+        self.assertTrue({"bash", "sudo"} <= core)
+        self.assertTrue(core.isdisjoint({"waypipe", *groups["connectivity"]}))
+        for change in ({"abi": "FreeBSD:15:amd64"}, {"origin": "test/waypipe"},
+                       {"deps": {}}, {"deps": deps | {"other": {"version": "1"}}},
+                       {"deps": deps | {"zstd": dict(deps["zstd"], version="2")}},
+                       {"deps": deps | {"zstd": dict(deps["zstd"], origin="test/other")}}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                fetch.desktop_profiles(packages, waypipe=waypipe | change)
+        with self.assertRaisesRegex(ValueError, "unnecessary"):
+            fetch.desktop_profiles(packages | {"waypipe": waypipe}, waypipe=waypipe)
+
+    def test_waypipe_supplement_is_checked_separately(self):
+        abi = "FreeBSD:16:amd64"
+        with tempfile.TemporaryDirectory() as folder:
+            repo = Path(folder) / "repo"
+            disc = Path(folder) / "disc"
+            disc.mkdir()
+            (disc / "METALOG").touch()
+            for profile, name in (("workstation", "zstd"), ("waypipe", "waypipe")):
+                directory = repo if profile == "workstation" else repo / "waypipe"
+                (directory / "All").mkdir(parents=True)
+                records = []
+                for item in ("packagesite.pkg", "data.pkg", "meta.conf"):
+                    path = directory / item
+                    path.write_text(profile)
+                    records.append({"file": item, "sha256": verify.digest(path)})
+                archive = directory / "All" / (name + ".pkg")
+                with tarfile.open(archive, "w") as tar:
+                    payload = json.dumps({"name": name, "version": "1", "origin": "net/waypipe",
+                                          "abi": abi, "deps": {"zstd": {"version": "1"}}}).encode()
+                    header = tarfile.TarInfo("+COMPACT_MANIFEST")
+                    header.size = len(payload)
+                    tar.addfile(header, io.BytesIO(payload))
+                records.append({"file": "All/" + archive.name, "name": name,
+                                "version": "1", "sha256": verify.digest(archive)})
+                bundle = {"version": 1, "abi": abi, "repository": "test", "profile": profile,
+                          "files": records}
+                if profile == "workstation":
+                    bundle["waypipe"] = "separate"
+                (directory / "bundle.json").write_text(json.dumps(bundle))
+                if profile == "workstation":
+                    with self.assertRaisesRegex(ValueError, "missing Waypipe supplement"):
+                        stage.stage_desktop(stage.Disc(disc), repo, abi)
+            staging = stage.Disc(disc)
+            stage.stage_desktop(staging, repo, abi)
+            staging.finish()
+            root = disc / "usr/freebsd-desktop"
+            self.assertIn("waypipe/All/waypipe.pkg", (disc / "METALOG").read_text())
+            components = verify.desktop_components
+            with patch.object(verify, "desktop_components",
+                              side_effect=lambda *args: components(*args) if len(args) == 3 else {}):
+                self.assertEqual(verify.verify_packages(root), (2, {"waypipe": "1"}))
+                data = json.loads((root / "bundle.json").read_text())
+                data["files"][-1]["version"] = "2"
+                (root / "bundle.json").write_text(json.dumps(data))
+                with self.assertRaisesRegex(ValueError, "Incompatible Waypipe dependencies"):
+                    verify.verify_packages(root)
+                (root / "waypipe/All/waypipe.pkg").write_text("broken")
+                with self.assertRaisesRegex(ValueError, "Desktop archive changed"):
+                    verify.verify_packages(root)
+
     def test_one_pass_verified_cache(self):
         data = b"package data" * 200000
         digest = hashlib.sha256(data).hexdigest()

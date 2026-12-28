@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -209,8 +210,21 @@ def firmware_selection(packages):
     return dependency_closure(packages, selected)
 
 
-def desktop_profiles(packages, groups=None):
+def desktop_profiles(packages, groups=None, *, waypipe=None):
     groups = package_groups() if groups is None else dict(groups)
+    if waypipe is not None:
+        # Only the executable is allowed to come from an earlier snapshot.
+        # Resolve every dependency against the primary catalogue, including
+        # the exact versions and origins used when that executable was built.
+        deps = waypipe.get("deps", {})
+        if ("waypipe" in packages or groups.get("waypipe") != ["waypipe"]
+                or waypipe.get("name") != "waypipe" or waypipe.get("origin") != "net/waypipe"
+                or waypipe.get("abi") != packages["pkg"]["abi"]
+                or not deps or set(deps) != set(groups["waypipe-libs"])
+                or any(dep not in packages or info["origin"] != packages[dep]["origin"]
+                       for dep, info in deps.items())):
+            raise ValueError("Incompatible or unnecessary Waypipe supplement")
+        packages = {**packages, "waypipe": waypipe}
     python = [name for name in packages["python3"].get("deps", {})
               if re.fullmatch(r"python\d+", name)]
     if len(python) != 1:
@@ -232,8 +246,8 @@ def desktop_profiles(packages, groups=None):
     return profiles
 
 
-def desktop_selection(packages):
-    return set().union(*desktop_profiles(packages).values())
+def desktop_selection(packages, *, waypipe=None):
+    return set().union(*desktop_profiles(packages, waypipe=waypipe).values())
 
 
 def package_path(entry):
@@ -263,14 +277,81 @@ def portal_selection(packages, bundle, abi):
     return {name}
 
 
+def waypipe_repository(source, root, repository, abi, packages):
+    """Copy one authenticated Waypipe archive and its original signed indexes."""
+    # Share the release-input verifier and the tree's pinned Ports keys.
+    tree = Path(__file__).resolve().parents[2]
+    sys.path.insert(0, str(tree / "tools/adamantium"))
+    try:
+        import release_inputs as signing
+    finally:
+        sys.path.pop(0)
+    trusted = signing.ports_fingerprints(tree, "HEAD")
+    bundle = json.loads(signing.safe_file(source, "bundle.json").read_text())
+    if (bundle["version"] != 1 or bundle["abi"] != abi
+            or bundle["repository"].lower() != repository.lower()):
+        raise ValueError("Waypipe source must use the same ABI and repository")
+    records = [e for e in bundle["files"] if e.get("name") == "waypipe"
+               or e["file"] in ("meta.conf", "data.pkg", "packagesite.pkg")]
+    if len(records) != 4 or len({e["file"] for e in records}) != 4:
+        raise ValueError("Missing or duplicate Waypipe source records")
+    with tempfile.TemporaryDirectory(dir=root) as temp:
+        stage = Path(temp) / "waypipe"
+        for entry in records:
+            name = entry["file"]
+            archive = signing.safe_file(source, name)
+            if entry.get("name") == "waypipe":
+                package_path({"path": name})
+            target = stage / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(archive, target)
+            with target.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != entry["sha256"]:
+                    raise ValueError(f"Changed Waypipe source file {name}")
+        rows, alternate, _, ambiguous = signing.catalogue(Path(temp), "waypipe", trusted)
+        pkg = rows.get("waypipe")
+        if not pkg or "waypipe" in ambiguous or any(
+                pkg[k] != alternate.get("waypipe", {}).get(k)
+                for k in ("name", "abi", "origin", "version", "sum", "path")):
+            raise ValueError("Waypipe missing or ambiguous in signed catalogues")
+        if (pkg["abi"] != abi or not any(
+                r.get("name") == "waypipe" and r["file"] == package_path(pkg)
+                and r["version"] == pkg["version"] for r in records)
+                or not archive_matches(stage / pkg["path"], pkg["sum"])):
+            raise ValueError("Waypipe archive does not match the signed catalogue")
+        desktop_profiles(packages, waypipe=pkg)
+        (stage / "bundle.json").write_text(json.dumps({
+            "version": 1, "profile": "waypipe", "repository": repository,
+            "abi": abi, "files": records}, indent=2) + "\n")
+        destination = root / "waypipe"
+        if destination.exists():
+            for name in ["bundle.json", *(r["file"] for r in records)]:
+                if signing.safe_file(root, "waypipe/" + name).read_bytes() != (stage / name).read_bytes():
+                    raise ValueError("Use a fresh destination for a different Waypipe supplement")
+        else:
+            stage.rename(destination)
+        print(f"Verified separate signed Waypipe {pkg['version']} repository", flush=True)
+        return pkg
+
+
 def fetch_desktop(args, repository, packages, metadata, profile="workstation"):
     root = args.directory / "desktop-ports"
+    root.mkdir(exist_ok=True)
+    waypipe = None
     if profile == "portal-update":
         selected = portal_selection(packages, json.loads((root / "bundle.json").read_text()), args.abi)
         root = root / profile
+        root.mkdir(exist_ok=True)
     else:
-        selected = core_selection(packages) if profile == "core" else desktop_selection(packages)
-    root.mkdir(exist_ok=True)
+        if profile == "workstation" and "waypipe" not in packages:
+            if not args.waypipe_source:
+                raise ValueError("Missing waypipe. Supply --waypipe-source with an earlier signed desktop-ports directory")
+            waypipe = waypipe_repository(args.waypipe_source, root, repository, args.abi, packages)
+        elif (root / "waypipe").exists():
+            raise ValueError("Unexpected Waypipe supplement. Use a fresh output directory")
+        selected = core_selection(packages) if profile == "core" else desktop_selection(packages, waypipe=waypipe)
+        if waypipe:
+            selected.remove("waypipe")
     # Preserve the original signed catalogues. pkg verifies their signatures
     # against the base system's trusted Ports fingerprints during installation.
     for name in ("meta.conf", "data.pkg"):
@@ -303,7 +384,8 @@ def fetch_desktop(args, repository, packages, metadata, profile="workstation"):
             records.append({"file": name, "sha256": hashlib.file_digest(file, "sha256").hexdigest()})
     (root / "bundle.json").write_text(json.dumps(
         {"version": 1, "repository": repository, "abi": args.abi,
-         "profile": profile, "files": records}, indent=2) + "\n")
+         "profile": profile, **({"waypipe": "separate"} if waypipe else {}),
+         "files": records}, indent=2) + "\n")
 
 
 def fetch(args):
@@ -353,6 +435,8 @@ def main():
     parser.add_argument("--cached-metadata", action="store_true")
     parser.add_argument("--archive-cache", type=Path,
                         help="reuse verified archives across builds in this separate directory")
+    parser.add_argument("--waypipe-source", type=Path,
+                        help="earlier signed desktop-ports directory if the current catalogue lacks Waypipe")
     profiles = parser.add_mutually_exclusive_group()
     profiles.add_argument("--desktop", action="store_true",
                           help="also download the full Plasma and desktop dependency sets")
@@ -361,6 +445,8 @@ def main():
     profiles.add_argument("--portal-update", action="store_true",
                           help="add a separate signed portal repository to an existing desktop bundle")
     args = parser.parse_args()
+    if args.waypipe_source and not args.desktop:
+        parser.error("--waypipe-source requires --desktop")
     if args.archive_cache and args.archive_cache.resolve().is_relative_to(args.directory.resolve()):
         parser.error("keep the shared archive cache outside the bundle directory")
     fetch(args)

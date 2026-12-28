@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """System Monitor default page, sensor discovery and migration tests."""
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -126,18 +127,100 @@ class SystemMonitorTests(unittest.TestCase):
         self.assertNotIn("/read", result)
 
     def test_process_tables_do_not_require_linux_app_scopes(self):
-        for chart, mode in ((monitor.APPLICATIONS, "0"), (monitor.PROCESSES, "3")):
+        for chart in (monitor.APPLICATIONS, monitor.PROCESSES):
             source = TEMPLATE.replace("Title=Applications", "chartFace=" + chart +
                                       "\nTitle=Applications\n[Face-4][" + chart +
                                       "][General]\nshowToolBar=true")
             result = monitor.adapt(source, CORE)
             self.assertNotIn(monitor.APPLICATIONS, result)
-            self.assertIn("chartFace=" + monitor.PROCESSES, result)
-            self.assertIn("showToolBar=true", result)
-            self.assertIn("userFilterMode=" + mode, result)
-            self.assertIn("sortedColumns=name,pid,usage,memory", result)
+            if chart == monitor.APPLICATIONS:
+                self.assertIn("chartFace=" + monitor.WINDOWS, result)
+                self.assertIn("Title=Applications", result)
+                self.assertNotIn("My Processes", result)
+                self.assertNotIn(monitor.PROCESSES, result)
+            else:
+                self.assertIn("chartFace=" + monitor.PROCESSES, result)
+                self.assertIn("showToolBar=true", result)
+                self.assertIn("userFilterMode=3", result)
+                self.assertIn("sortedColumns=name,pid,usage,memory", result)
             self.assertNotIn("netInbound", result)
             self.assertNotIn("netOutbound", result)
+
+    def test_applications_page_preserves_edited_legacy_defaults(self):
+        with tempfile.TemporaryDirectory() as dest:
+            stock = Path(dest) / "applications.page"
+            local = Path(dest) / "personal.page"
+            stock.write_text(TEMPLATE.replace("Title=Overview", "Title=Applications")
+                             .replace("Title=Applications\n\n[page]", "chartFace=" +
+                                      monitor.APPLICATIONS + "\n\n[page]"))
+            old = monitor.stamped(b"[page]\nversion=1\nTitle=My Processes\n")
+            local.write_bytes(old + b"priority=5\n")
+            monitor.refresh(stock, local, CORE)
+            self.assertEqual(local.read_bytes(), old + b"priority=5\n")
+            local.write_bytes(old)
+            monitor.refresh(stock, local, CORE)
+            self.assertIn("chartFace=" + monitor.WINDOWS, local.read_text())
+            self.assertIn("Title=Applications", local.read_text())
+
+    def test_concurrent_first_write_preserves_other_writer(self):
+        with tempfile.TemporaryDirectory() as dest:
+            stock = Path(dest) / "applications.page"
+            local = Path(dest) / "personal.page"
+            stock.write_text(TEMPLATE)
+
+            def publish_other_page(temp, path):
+                path.write_text("User's page")
+                raise FileExistsError()
+
+            with patch.object(monitor.os, "link", side_effect=publish_other_page):
+                monitor.refresh(stock, local, CORE)
+            self.assertEqual(local.read_text(), "User's page")
+            self.assertEqual(set(Path(dest).iterdir()), {stock, local})
+
+    def test_grouping_and_sorting(self):
+        # Execute the same JavaScript as the sensor face in Qt's engine.
+        try:
+            from PyQt6.QtQml import QJSEngine
+            from PyQt6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("Qt 6 required")
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        app = QApplication.instance() or QApplication([])
+        engine = QJSEngine(app)
+        code = Path(__file__).with_name("ApplicationGroups.js").read_text()
+        result = engine.evaluate(code + """
+            const tasks = [{pid: 10, id: "konsole", name: "Terminal"},
+                           {pid: 10, id: "konsole", name: "Terminal"},
+                           {pid: 12, id: "konsole", name: "Terminal"},
+                           {pid: 13, id: "editor", name: "Editor"},
+                           {pid: 99, id: "otherUser", name: "Other"}]
+            const data = new Map([
+                [15, {parent: 14, cpu: 10, memory: 2}],
+                [14, {parent: 11, cpu: 0, memory: 1}],
+                [10, {parent: 1, cpu: 2, memory: 20}],
+                [11, {parent: 10, cpu: 3, memory: 7}],
+                [12, {parent: 1, cpu: 4, memory: 10}],
+                [13, {parent: 11, cpu: 6, memory: 100}],
+                [20, {parent: 21, cpu: 1, memory: 10}],
+                [21, {parent: 20, cpu: 1, memory: 10}],
+                [22, {parent: 99, cpu: 1, memory: 10}],
+            ])
+            const apps = applications(tasks, data)
+            const byCpu = sorted(apps, "", "cpu", false)
+            const missing = applications([{pid: 5}], new Map([[5, {name: "App"}]]))
+            const fallback = programs(new Map([
+                [1, {name: "app", cpu: 12, memory: 4}],
+                [2, {name: "app", cpu: 8, memory: 3}],
+            ]))[0]
+            JSON.stringify([byCpu.map(item => [item.name, item.cpu, item.memory, item.count]),
+                            sorted(apps, "  ED ", "name", true).map(item => item.name),
+                            sorted(apps, "", "memory", false)[0].name, missing[0].memory,
+                            [fallback.name, fallback.count, fallback.cpu, fallback.memory]])
+        """)
+        self.assertFalse(result.isError(), result.toString())
+        self.assertEqual(json.loads(result.toString()),
+                         [[["Terminal", 19, 40, 5], ["Editor", 6, 100, 1]], ["Editor"], "Editor",
+                          None, ["app", 2, 20, 7]])
 
     def test_history_embeds_its_headings_in_the_matching_chart(self):
         source = TEMPLATE.replace("Title=Overview", "Title=History")

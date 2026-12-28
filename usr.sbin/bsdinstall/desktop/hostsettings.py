@@ -25,11 +25,14 @@ from PyQt6.QtWidgets import (QApplication, QComboBox, QCompleter, QDialog, QDial
                              QScrollArea, QSizePolicy, QSpinBox, QStyle, QTabWidget, QVBoxLayout, QWidget)
 
 
+sys.path.append("/usr/local/libexec/freebsd-desktop")
+from networkpanel import NetworkPanel
+
 CTL = "/usr/local/sbin/desktopctl"
 ADMIN = "/usr/local/libexec/freebsd-desktop/desktop-admin"
 PORTS = "/usr/local/libexec/freebsd-desktop/portsapps.py"
 CONTROL = "/usr/local/sbin/adamantiumctl"
-PAGES = ("system", "hardware", "network", "sound", "power", "control", "devices")
+PAGES = ("system", "hardware", "network", "sound", "power", "control", "devices", "vpn")
 WIFI_MODES = {"sae": "WPA3", "transition": "WPA2/WPA3", "psk": "WPA2",
               "enterprise": "WPA2/WPA3 Enterprise", "enterprise6": "6 GHz Enterprise",
               "owe": "Enhanced Open", "open": "Open"}
@@ -276,7 +279,7 @@ class EnterpriseNetwork(QDialog):
         return f"{secret}\n{identity}\n{self.method.currentData()}\n{domain}\n{trust}\n"
 
 
-class Workstation(QMainWindow):
+class Workstation(QMainWindow, NetworkPanel):
     def __init__(self, page="system", initial_refresh=True):
         super().__init__()
         self.setWindowTitle("Adamantium Workstation Settings")
@@ -375,6 +378,7 @@ class Workstation(QMainWindow):
             ("Power && Storage", "preferences-system-power-management", self.power_page),
             ("Adamantium Control", "adamantium", self.control_page),
             ("Devices", "drive-removable-media-usb", self.devices_page),
+            ("VPN && DNS", "network-vpn", self.vpn_page),
         )):
             section = title.replace("&&", "&")
             entry = QIcon.fromTheme(icon)
@@ -1098,11 +1102,18 @@ class Workstation(QMainWindow):
                 "no network": "Disconnected"}.get(state, state or "No Ethernet or Wi-Fi interface detected")
         if row.get("dhcp"):
             link += " · DHCP"
+        dns = ", ".join(net.get("dns", [])) or "No servers reported"
+        if net.get("mode") in ("dot", "doh"):
+            dns = self.resolver_summary(net)
+        if row.get("mtu"):
+            link += f" · MTU {row['mtu']}"
         self.set_fields({"link": link,
                          "ipv4": row.get("address") or "No address",
                          "router": gateway or "No default route on this interface",
-                         "dns": ", ".join(net.get("dns", [])) or "No servers reported"})
+                         "dns": dns})
         self.ip_button.setEnabled(self.admin_ready() and bool(row) and not row.get("multiple"))
+        self.mtu_button.setEnabled(self.ip_button.isEnabled() and bool(row.get("mtu")))
+        self.mtu_button.setToolTip("Change the maximum transmission unit (MTU)")
         self.ip_button.setToolTip("Manage multiple IPv4 addresses using the host configuration."
                                   if row.get("multiple") else "")
 
@@ -1157,21 +1168,6 @@ class Workstation(QMainWindow):
                 self.privileged("network", "ipv4", name, input_data=(" ".join(values) + "\n").encode())
             return
 
-    def edit_dns(self):
-        from networksettings import dns_values
-
-        previous = self.inventory.get("connections", {}).get("preferred", "")
-        text, ok = QInputDialog.getText(self, "Preferred DNS servers",
-            "Enter up to three IP addresses, separated by spaces.\nThis affects all connections. Leave empty to restore automatic DNS.",
-            text=previous)
-        if ok and self.admin_ready():
-            try:
-                servers = dns_values(text.replace(",", " ").split())
-            except ValueError as error:
-                QMessageBox.warning(self, "Check the DNS settings", str(error))
-                return
-            self.privileged("network", "dns", input_data=(" ".join(servers) + "\n").encode())
-
     def network_page(self, body):
         form = self.group(body, "Internet")
         self.ethernet = QComboBox()
@@ -1186,7 +1182,10 @@ class Workstation(QMainWindow):
         self.actions(form, self.ip_button, self.button("DNS settings…", self.edit_dns, admin=True),
                      self.button("Proxy settings", lambda: self.launch("kcmshell6", "kcm_proxy")))
         self.ethernet.currentIndexChanged.connect(self.connection_details)
-        for term in ("Ethernet", "DHCP", "IP address", "Wired network"):
+        self.mtu_button = self.button("Advanced…", self.edit_mtu, "configure", True)
+        self.actions(form, self.mtu_button,
+                     self.button("VPN && DNS", lambda: self.show_setting("VPN"), "network-vpn"))
+        for term in ("MTU", "Advanced network settings", "Ethernet", "DHCP", "IP address", "Wired network"):
             self.destinations[term] = (PAGES.index("network"), form.parentWidget())
         self.wifi_form = wifi = self.group(body, "Wi-Fi")
         self.radio_button = self.button("Enable Wi-Fi…", self.enable_radio, "network-wireless", True)
@@ -1303,6 +1302,7 @@ class Workstation(QMainWindow):
     def show_inventory(self, data):
         if data.get("version") != 1:
             raise ValueError("Unsupported workstation inventory")
+        previous_vpn = self.inventory.get("connections", {}).get("vpn", {}).get("active")
         self.inventory = data
         mem, power, graphics, audio = (data[key] for key in ("memory", "power", "graphics", "audio"))
         total = mem.get("total")
@@ -1327,6 +1327,10 @@ class Workstation(QMainWindow):
                          "writer": (f"Available ({power.get('storage_transport', 'PCI')})"
                                     if power.get("polled_writer") else
                                     f"Unavailable ({power.get('storage_transport', 'none')})")})
+        vpn = data.get("connections", {}).get("vpn", {})
+        self.choices(self.profiles, sorted(vpn.get("profiles", {})))
+        if vpn.get("active") and vpn["active"] != previous_vpn:
+            self.profiles.setCurrentText(vpn["active"])
         self.choices(self.ethernet, [row["interface"] for row in data.get("connections", {}).get("links", [])])
         self.ethernet.setEnabled(self.ethernet.count() > 0)
         self.choices(self.queues, data.get("devices", {}).get("queues", []))
@@ -1480,6 +1484,7 @@ class Workstation(QMainWindow):
             control.setEnabled(admin)
         self.radio_button.setVisible(bool(self.inventory.get("connections", {}).get("radios")))
         self.connection_details()
+        self.vpn_controls()
         for control in self.wifi_controls:
             control.setEnabled(admin and bool(self.wifi.currentText()))
         for control in self.ble_controls:
@@ -1689,6 +1694,7 @@ class Workstation(QMainWindow):
         self.set_fields(dict.fromkeys(self.fields))
         self.choices(self.queues, [])
         self.jobs.setEnabled(False)
+        self.choices(self.profiles, [])
         self.choices(self.ethernet, [])
         self.choices(self.wifi, [])
         self.choices(self.ble, [])
@@ -1717,7 +1723,9 @@ class Workstation(QMainWindow):
 
     def job_output(self):
         data = bytes(self.job.readAllStandardOutput()).decode("utf-8", "replace")
-        if self.wifi_query:
+        if self.vpn_query:
+            self.vpn_output += data
+        elif self.wifi_query:
             self.wifi_results += data
         elif data:
             self.details.appendPlainText(data.rstrip())
@@ -1730,6 +1738,14 @@ class Workstation(QMainWindow):
         self.wifi_query, self.wifi_results = None, ""
         self.update_controls()
         self.refresh()
+        if self.vpn_query:
+            name, output = self.vpn_query, self.vpn_output
+            self.vpn_query, self.vpn_output = None, ""
+            if success:
+                self.wireguard_dialog(name, output)
+            else:
+                self.details.appendPlainText(output.rstrip())
+            return
         if query and success:
             iface, action = query
             if action == "portal":
@@ -1744,6 +1760,7 @@ class Workstation(QMainWindow):
     def job_error(self, error):
         if error == QProcess.ProcessError.FailedToStart:
             self.wifi_query, self.wifi_results = None, ""
+            self.vpn_query, self.vpn_output = None, ""
             self.details.appendPlainText(self.job.errorString())
             self.update_controls()
 
@@ -1959,7 +1976,6 @@ class Workstation(QMainWindow):
 
 
 def settings_application():
-    sys.path.append("/usr/local/libexec/freebsd-desktop")
     from desktoptheme import plasma_fallback
 
     app = QApplication(["freebsd-host-settings", "-name", "freebsd-host-settings"])

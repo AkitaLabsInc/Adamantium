@@ -199,26 +199,61 @@ class WorkstationDevices(unittest.TestCase):
         setup = (HERE / "setup.sh").read_text()
         start = setup.index("devices_profile=yes")
         end = setup.index("if ! in_target /usr/sbin/pkg info -e pipewire", start)
+        helper = setup[setup.index("media_package()"):setup.index("# The administrator group policy")]
         script = """
             set -eu
             in_target() { shift; "$python" "$@"; }
             packages_for() { echo "$1"; }
             python=$1 repo_source=$2 reuse_platform=$3 repo_work=$4
             set -- desktop
-        """ + setup[start:end] + 'echo "$*"'
+        """ + helper + setup[start:end] + 'echo "$*"'
         bundle = devices.ETC / "bundle.json"
         for names, reuse, repo, expected in (
-            (["cups"], "no", "offline", "desktop"),
-            (["cups", "webcamd"], "no", "offline", "desktop devices"),
-            ([], "yes", "", "desktop"),
-            ([], "no", "", "desktop devices"),
+            (["cups"], "no", "offline", "desktop waypipe-libs waypipe"),
+            (["cups", "webcamd"], "no", "offline", "desktop devices waypipe-libs waypipe"),
+            ([], "yes", "", "desktop waypipe-libs waypipe"),
+            ([], "no", "", "desktop devices connectivity waypipe-libs waypipe"),
+            (["webcamd", "blocky"], "no", "offline", "desktop devices connectivity waypipe-libs"),
         ):
             with self.subTest(reuse=reuse, repo=repo, names=names):
+                if "blocky" in names:
+                    (devices.ETC / "waypipe").mkdir()
                 bundle.write_text(json.dumps({"files": [{"name": n} for n in names]}))
                 result = subprocess.check_output(
                     ["sh", "-c", script, "setup", sys.executable, devices.ETC, reuse, repo],
                     text=True)
                 self.assertEqual(result.splitlines()[-1], expected)
+
+    def test_shell_bootstrap_is_common_and_older_core_media_stays_offline(self):
+        setup = (HERE / "setup.sh").read_text()
+        main = setup[setup.index("\npublic_commands check\n"):]
+        self.assertLess(main.index("\ninstall_sudo\n"), main.index('if [ "$graphics" = core ]; then'))
+        functions = setup[setup.index("media_package()"):setup.index("# Build the manager")]
+        script = """
+            set -eu
+            python=$1 target=$2 assets=$3 repo_source=$2
+            repo_work=offline reuse_platform=no
+            install_packages() { echo "install $*"; }
+            fail() { exit 1; }
+            in_target() {
+                if [ "$1" = /usr/local/bin/python3 ]; then
+                    shift
+                    "$python" "$@"
+                else
+                    echo "check $*"
+                fi
+            }
+        """ + functions + "\ninstall_sudo\n"
+        self.put(devices.ETC / "usr/local/etc/sudoers", "@includedir /usr/local/etc/sudoers.d\n")
+        for names in (["sudo"], ["sudo", "bash"]):
+            with self.subTest(names=names):
+                self.put(devices.ETC / "bundle.json", json.dumps({"files": [{"name": n} for n in names]}))
+                result = subprocess.run(["sh", "-c", script, "setup", sys.executable, devices.ETC, HERE],
+                                        capture_output=True, text=True, check=True)
+                self.assertIn("install sudo python3", result.stdout)
+                self.assertIn("/usr/local/sbin/visudo -c", result.stdout)
+                self.assertEqual("install bash" in result.stdout, "bash" in names)
+                self.assertEqual("lacks Bash" in result.stderr, "bash" not in names)
 
 
 if __name__ == "__main__":

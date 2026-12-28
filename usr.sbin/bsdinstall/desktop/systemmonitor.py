@@ -18,6 +18,7 @@ PAGES = Path("/usr/local/share/plasma-systemmonitor")
 SERVICE = "org.kde.ksystemstats1"
 SENSOR_KEYS = ("highPrioritySensorIds", "lowPrioritySensorIds", "totalSensors")
 APPLICATIONS = "org.kde.ksysguard.applicationstable"
+WINDOWS = "org.adamantium.applications"
 PROCESSES = "org.kde.ksysguard.processtable"
 TEXT = "org.kde.ksysguard.textonly"
 
@@ -46,23 +47,21 @@ def process_tables(groups):
     changed = False
     for path, options in list(groups.items()):
         table = options.get("chartFace")
-        if table not in (APPLICATIONS, PROCESSES):
+        if table == APPLICATIONS:
+            options["chartFace"] = WINDOWS
+            groups.pop((path[0], table, "General"), None)
+            changed = True
             continue
-        # Use Plasma's ViewOwn on the personal page, ViewAll on Processes.
-        # Per-process network counters also require a Linux-specific provider.
-        options["chartFace"] = PROCESSES
-        settings = groups.pop((path[0], table, "General"), {})
+        if table != PROCESSES:
+            continue
+        # Per-process network counters require a Linux-specific provider.
+        settings = groups.setdefault((path[0], table, "General"), {})
         settings.update({
-            "userFilterMode": "0" if table == APPLICATIONS else "3",
+            "userFilterMode": "3",
             "sortedColumns": "name,pid,usage,memory",
             "columnWidths": "0.4,0.15,0.225,0.225",
             "columnDisplay": '{"name":"text","pid":"text","usage":"lineScaled","memory":"text"}',
         })
-        groups[(path[0], PROCESSES, "General")] = settings
-        if table == APPLICATIONS:
-            for title in (options, groups[("page",)]):
-                if title.get("Title") == "Applications":
-                    title["Title"] = "My Processes"
         changed = True
     return changed
 
@@ -201,7 +200,11 @@ def refresh(stock, destination, sensors):
         with os.fdopen(fd, "wb") as file:
             file.write(contents)
         if existing is None:
-            os.link(name, destination)
+            try:
+                os.link(name, destination)
+            except FileExistsError:
+                # A parallel login or the editor published this page first.
+                return
         elif destination.read_bytes() == existing:
             os.replace(name, destination)
     finally:

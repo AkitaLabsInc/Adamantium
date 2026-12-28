@@ -161,7 +161,7 @@ class Connections(unittest.TestCase):
             apply.assert_called_with("vtnet0", None, None)
 
     def test_systemsettings_entries(self):
-        for page, category in (("network", "networksettings"), ("devices", "hardware"),
+        for page, category in (("network", "networksettings"), ("vpn", "networksettings"), ("devices", "hardware"),
                                ("workstation", "system-administration")):
             entry = configparser.ConfigParser()
             entry.read(HERE / f"adamantium-{page}.desktop")

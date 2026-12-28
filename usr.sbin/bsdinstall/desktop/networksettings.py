@@ -4,6 +4,7 @@
 
 import fcntl
 import ipaddress
+import json
 import os
 from pathlib import Path
 import re
@@ -11,6 +12,10 @@ import subprocess
 import sys
 import tempfile
 import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import securedns
+import vpnsettings
 
 
 DEVICE = re.compile(r"[a-z][a-z0-9]{0,13}[0-9]")
@@ -45,12 +50,16 @@ def links(text):
             continue
         if re.search(r"(?m)^\s*media:.*[<,](?:hostap|adhoc|ibss|monitor|mesh)[,>]", body):
             continue
-        if not re.search(r"(?m)^\s+ether [0-9a-f:]{17}\b", body, re.I):
+        mac = re.search(r"(?m)^\s+ether ([0-9a-f:]{17})\b", body, re.I)
+        if not mac:
             continue
         if re.search(r"(?m)^\s+(?:vlan:|groups:.*\b(?:bridge|tap|epair|lagg)\b)", body):
             continue
         state = re.search(r"(?m)^\s*status:[ \t]+(.+)$", body)
         parent = re.search(r"(?m)^\s*parent interface: (\w+)", body)
+        mtu = re.search(r"\bmtu (\d+)", body.splitlines()[0])
+        media = re.search(r"(?m)^\s*media:[ \t]+(.+)$", body)
+        ipv6 = re.findall(r"(?m)^\s*inet6 (\S+) prefixlen (\d+)\b", body)
         addresses = re.findall(r"(?m)^\s*inet ([\d.]+) netmask (0x[\da-fA-F]+|[\d.]+)", body)
         cidr = ""
         if addresses:
@@ -61,7 +70,9 @@ def links(text):
                 cidr = str(ipaddress.IPv4Interface(f"{ip}/{mask}"))
             except ValueError:
                 continue
-        rows.append({"interface": name, "state": state[1] if state else "Unknown",
+        rows.append({"interface": name, "mtu": int(mtu[1]) if mtu else None, "state": state[1] if state else "Unknown",
+                     "mac": mac[1], "media": media[1] if media else "",
+                     "ipv6": [f"{ip}/{bits}" for ip, bits in ipv6],
                      "parent": parent[1] if parent else "", "address": cidr,
                      "multiple": len(addresses) > 1})
     return rows
@@ -95,7 +106,7 @@ def inventory(read):
         text = Path("/etc/resolv.conf").read_text(errors="replace")
     except OSError:
         text = ""
-    preferred = ""
+    preferred = config = ""
     try:
         if RESOLVER.is_file() and not RESOLVER.is_symlink():
             config = RESOLVER.read_text(errors="replace")
@@ -105,7 +116,12 @@ def inventory(read):
                     preferred = match[1]
     except OSError:
         pass
-    return {"links": rows, "default": interface, "gateway": gateway, "preferred": preferred,
+    mode, provider, running = securedns.inventory(read, preferred, config == securedns.EXCLUSIVE)
+    if RESOLVER.is_symlink() or (config and not preferred and config != securedns.EXCLUSIVE):
+        mode = "custom"
+    return {"mode": mode, "provider": provider, "running": running, "vpn": vpnsettings.inventory(read),
+            "encrypted": os.access(securedns.BLOCKY, os.X_OK), "links": rows,
+            "default": interface, "gateway": gateway, "preferred": preferred,
             "dns": re.findall(r"(?m)^\s*nameserver[ \t]+([0-9a-fA-F.:]+)", text)[:3],
             "radios": sorted(set(parents(read)) - attached(adapters))}
 
@@ -257,6 +273,35 @@ def apply_address(name, host, gateway):
     raise ValueError("The interface did not acquire the requested address.")
 
 
+def simple_link(setting):
+    match = re.fullmatch(r"((?:WPA )?(?:(?:SYNC)?DHCP|inet [0-9.]+(?:/[0-9]+| netmask [0-9.]+))?)( mtu [0-9]+)?", setting)
+    if not match:
+        raise ValueError("This interface has a custom configuration. Its settings were preserved.")
+    return match[1], match[2] or ""
+
+
+def configure_mtu(name, values):
+    if len(values) != 1 or not re.fullmatch(r"[0-9]{4}", values[0]) or not 1280 <= int(values[0]) <= 9000:
+        raise ValueError("Enter an MTU from 1280 to 9000 bytes.")
+    row = next((r for r in links(run(IFCONFIG, "-a")) if r["interface"] == name), None)
+    if not row or row["multiple"] or not row["mtu"]:
+        raise ValueError("Select a single-address host interface with a reported MTU.")
+    key = "ifconfig_" + name
+    original = rc(key)
+    base, _ = simple_link(original)
+    if not base:
+        raise ValueError("Set up this interface before changing its MTU.")
+    mtu = str(int(values[0]))
+    run(IFCONFIG, name, "mtu", mtu)
+    try:
+        if not any(r["interface"] == name and r["mtu"] == int(mtu) for r in links(run(IFCONFIG, name))):
+            raise ValueError("The interface did not accept this MTU.")
+        change(key, base + " mtu " + mtu)
+    except (ValueError, OSError, subprocess.TimeoutExpired):
+        run(IFCONFIG, name, "mtu", str(row["mtu"]))
+        raise
+
+
 def configure(name, values):
     host, gateway = parse_ipv4(values)
     row = next((r for r in links(run(IFCONFIG, "-a")) if r["interface"] == name), None)
@@ -269,18 +314,17 @@ def configure(name, values):
     if (primary and primary != name and host) or (
             router not in ("", "NO") and (primary != name or old_gateway != router)):
         raise ValueError("Another connection or routing policy owns the default gateway.")
-    if not re.fullmatch(r"(?:WPA )?(?:(?:SYNC)?DHCP|inet [0-9.]+(?:/[0-9]+| netmask [0-9.]+))?", old):
-        raise ValueError("This interface has a custom configuration. Its settings were preserved.")
+    base, suffix = simple_link(old)
     if not old and row["address"]:
         raise ValueError("This address is managed outside Workstation Settings.")
-    dhcp = old.endswith("DHCP")
+    dhcp = base.endswith("DHCP")
     if not dhcp and old and not row["address"]:
         raise ValueError("The configured address is not active. Check the link before changing it.")
     if dhcp and not host:
         apply_address(name, None, None)
         return
     prefix = "WPA " if WLAN.fullmatch(name) else ""
-    new = prefix + (f"inet {host.ip} netmask {host.netmask}" if host else "DHCP")
+    new = prefix + (f"inet {host.ip} netmask {host.netmask}" if host else "DHCP") + suffix
     new_router = str(gateway) if gateway else "NO"
     try:
         if dhcp:
@@ -324,25 +368,76 @@ def request():
     return data.decode("ascii").split()
 
 
-def main(args):
+def main(args, values=None):
     if os.geteuid() != 0 or os.uname().sysname != "FreeBSD":
-        raise ValueError("Requires local desktop authorization.")
+        raise ValueError("Run with sudo or use System Settings.")
     with open("/var/run/adamantium-network.lock", "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError("Another network change is in progress.") from error
         if args == ["dns"]:
-            configure_dns(request())
+            securedns.switch(sys.modules[__name__], request() if values is None else values)
             print("DNS preferences updated.")
+        elif args[:1] == ["vpn"] and len(args) in (3, 4):
+            action, name = args[1:3]
+            write = action in ("save", "replace")
+            if write != (len(args) == 4):
+                raise ValueError("Choose a profile name and type for the import.")
+            data = sys.stdin.buffer.read(vpnsettings.LIMIT + 1) if write else b""
+            print(vpnsettings.manage(action, name, args[3] if write else "", data))
         elif len(args) == 2 and DEVICE.fullmatch(args[1]):
             action, name = args
             if action == "enable-wifi":
                 print(f"{enable_wifi(name)} is ready. Choose Join network.")
             elif action == "ipv4":
-                configure(name, request())
+                configure(name, request() if values is None else values)
                 print(f"Applied IPv4 settings to {name}.")
+            elif action == "mtu":
+                configure_mtu(name, request() if values is None else values)
+                print(f"Updated the MTU on {name}.")
             else:
                 raise ValueError("Unsupported connection action.")
         else:
             raise ValueError("Invalid network request.")
+
+
+def cli(args, as_json):
+    if args in ([], ["status"], ["vpn", "list"]):
+        def read(*command, **options):
+            try:
+                return run(*command, **options)
+            except (ValueError, OSError, subprocess.TimeoutExpired):
+                return None
+        info = inventory(read)
+        vpn = info["vpn"]
+        if as_json:
+            print(json.dumps(vpn if args == ["vpn", "list"] else info))
+            return 0
+        if args != ["vpn", "list"]:
+            for row in info["links"]:
+                print(row["interface"], row["state"], row["address"] or "no IPv4", "MTU", row["mtu"])
+                print("  ", row["mac"], row["media"], *row["ipv6"])
+            print("Gateway", info["gateway"] or "none")
+            dns = [info["mode"], info["provider"], *info["dns"]]
+            if info["mode"] in ("doh", "dot") and not info["running"]:
+                dns.append("(service offline)")
+            print("DNS", *filter(None, dns))
+        print("VPN", *filter(None, (vpn["active"], vpn["state"])))
+        for name, kind in vpn["profiles"].items():
+            print(name, kind)
+        return 0
+    if as_json:
+        raise ValueError("Use --json with network status or vpn list.")
+    if args[0] in ("ipv4", "mtu") and len(args) >= 3:
+        main(args[:2], args[2:])
+    elif args[0] == "dns" and len(args) >= 2:
+        main(["dns"], args[1:])
+    elif args[0] in ("vpn", "enable-wifi"):
+        main(args)
+    else:
+        raise ValueError("See adam network --help for available operations.")
+    return 0
 
 
 if __name__ == "__main__":

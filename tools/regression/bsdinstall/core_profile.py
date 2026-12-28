@@ -135,7 +135,8 @@ adamantiumctl plan --guest core
 
 UPDATE_TOOLS = ("adamantium.py", "beupdate.py", "packageguard.py", "platformfiles.py",
                 "portsapps.py", "releasecheck.py")
-ASSETS = (*UPDATE_TOOLS, "setup.sh", "hostbroker.py", "vmpressure.py",
+ASSETS = (*UPDATE_TOOLS, "setup.sh", "desktop-packages", "hostbroker.py", "vmpressure.py",
+          "networksettings.py", "securedns.py", "vpnsettings.py",
           "install-package-policy.sh", "adamantium-packages.rules",
           "desktopctl.sh", "vmagent.py", "vmsleep.py", "hoststate.py", "monitor.py",
           "desktop-sleep.sh", "desktop-pressure.sh", "wifi-profiles.sh")

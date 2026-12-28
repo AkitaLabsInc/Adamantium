@@ -97,13 +97,19 @@ if [ -f /usr/share/bsdinstall/desktop/adamantium-network.desktop ]; then
     test -s /usr/local/share/icons/AdamantiumLight/index.theme
     test -s /usr/local/share/color-schemes/AdamantiumLight.colors
     test -x /usr/local/libexec/freebsd-desktop/systemmonitor
+    test -x /usr/local/bin/bash
+    test -x /usr/local/bin/sudo
+    test -s /usr/local/share/ksysguard/sensorfaces/org.adamantium.applications/contents/ui/FullRepresentation.qml
+    for guest in alpine fedora-silverblue nobara steamos; do
+        test -s "/usr/local/lib/vm-bhyve/os/$guest.conf"
+    done
     timeout 25 /usr/local/libexec/freebsd-desktop/systemmonitor
     for page in overview history applications processes; do
         grep -q '^# Adamantium sensor defaults ' \
             "${XDG_DATA_HOME:-$HOME/.local/share}/plasma-systemmonitor/$page.page"
     done
     timeout 25 systemsettings --list >"$HOME/settings-modules.log" 2>&1
-    for module in adamantium-network adamantium-devices adamantium-workstation \
+    for module in adamantium-network adamantium-vpn adamantium-devices adamantium-workstation \
         kcm_printer_manager kcm_device_automounter kcm_kamera kcm_proxy; do
         grep -E "^$module[[:space:]]" "$HOME/settings-modules.log"
     done
@@ -111,6 +117,8 @@ if [ -f /usr/share/bsdinstall/desktop/adamantium-network.desktop ]; then
 import json, sys
 data = json.load(sys.stdin)
 assert isinstance(data["connections"]["links"], list)
+assert set(data["connections"]["vpn"]["available"]) == {"wireguard", "openvpn"}
+assert data["connections"]["encrypted"]
 assert isinstance(data["devices"]["queues"], list)
 assert "Local printing available" in data["devices"]["printing"]
 '

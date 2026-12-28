@@ -54,6 +54,7 @@ _PROTECTED = {
     "usr/local/man/man8": "vm.8.gz vm-bhyve.8.gz",
     "usr/local/share": """
         iwmbt-firmware rtlbt-firmware
+        ksysguard/sensorfaces/org.adamantium.applications
         adamantium freebsd-desktop examples/vm-bhyve color-schemes/Adamantium.colors
         color-schemes/AdamantiumLight.colors icons/AdamantiumLight
         dbus-1/services/org.kde.kglobalaccel.service dbus-1/services/org.vm_bhyve.Plasma.service
@@ -77,7 +78,7 @@ _PROTECTED = {
         vm-bhyve.desktop
     """,
     "usr/local/share/plasma/systemsettings/externalmodules": """
-        adamantium-devices.desktop adamantium-network.desktop adamantium-workstation.desktop
+        adamantium-devices.desktop adamantium-network.desktop adamantium-vpn.desktop adamantium-workstation.desktop
     """,
     "usr/local/share/plasma": """
         look-and-feel/org.adamantium.desktop.light

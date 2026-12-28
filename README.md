@@ -109,6 +109,13 @@ returns to the previous default.
   graphics hardware, with Plasma LTS on X11 for generic framebuffers.
   New Workstation builds offer Adamantium Dark and Light, plus
   [System Settings for networking, printing, cameras and removable storage](usr.sbin/bsdinstall/desktop/README.md#devices-and-connections-in-system-settings).
+  [VPN & DNS](usr.sbin/bsdinstall/desktop/README.md#vpn-and-encrypted-dns)
+  manages WireGuard, certificate-based OpenVPN and encrypted DNS. The
+  same controls are available through `adam network`.
+  [System Monitor](docs/images/system-monitor.png) groups windows and
+  their child processes and charts [available sensors](docs/images/system-monitor-history.png).
+  The [VM installer catalogue](usr.sbin/bsdinstall/desktop/README.md#installing-linux-guests)
+  includes Alpine Linux, Fedora Silverblue, Nobara and experimental SteamOS recovery.
 - **Updated radios and hardware passthrough.** Modern Wi-Fi modes, enterprise
   authentication, Bluetooth/BLE firmware discovery and audio support are
   integrated. Qualified PCI GPUs and dedicated USB controllers can pass

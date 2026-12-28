@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=VPN & DNS
+Comment=Manage WireGuard and OpenVPN connections, DNS over HTTPS and DNS over TLS
+Icon=network-vpn
+Exec=/usr/local/bin/desktop-settings --page vpn
+Keywords=WireGuard;OpenVPN;VPN;DoH;DoT;DNS;Encrypted DNS;
+X-KDE-System-Settings-Parent-Category=networksettings
+X-KDE-Weight=6
+Terminal=false
+StartupNotify=true

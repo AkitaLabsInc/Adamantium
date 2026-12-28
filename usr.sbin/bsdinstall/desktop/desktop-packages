@@ -1,8 +1,9 @@
 # The installer and offline release builder use the same package groups.
-bootstrap pkg ca_root_nss sudo
+bootstrap pkg ca_root_nss sudo bash
 desktop konsole sddm xorg xwayland dbus pipewire wireplumber pulseaudio wifimgr vulkan-loader vulkan-tools mesa-dri python3 debootstrap xauth consolekit2 polkit xdg-desktop-portal
 # Keep the drivers in the signed offline repository for both Plasma profiles.
 devices cups cups-filters gutenprint avahi-app bsdisks fusefs-exfat fusefs-ntfs webcamd v4l-utils kamera kamoso
+connectivity wireguard-tools openvpn blocky
 # Dolphin depends on current Plasma's KDE CLI tools, which conflict with LTS.
 latest plasma6-plasma plasma6-ksshaskpass plasma6-polkit-kde-agent-1 plasma6-xdg-desktop-portal-kde plasma6-print-manager dolphin
 lts plasma6lts-plasma plasma6lts-ksshaskpass plasma6lts-polkit-kde-agent-1 plasma6lts-xdg-desktop-portal-kde plasma6lts-print-manager plasma6lts-kwin-x11 krusader
@@ -12,7 +13,10 @@ linux linux_base-rl9
 linux-x11 linux-rl9-xorg-libs linux-rl9-python39
 python qt6-pyqt pyside6
 python-extra pyserial meshcore_cli pipx
-extra e2fsprogs-core waypipe wl-clipboard xclip wireshark reticulum socat
+extra e2fsprogs-core wl-clipboard xclip wireshark reticulum socat
+# A separate signed waypipe catalogue must only supply the Waypipe executable.
+waypipe-libs liblz4 mesa-libs zstd
+waypipe waypipe
 guest bhyve-firmware
 amd64 moonlight-qt virglrenderer
 drm drm-kmod

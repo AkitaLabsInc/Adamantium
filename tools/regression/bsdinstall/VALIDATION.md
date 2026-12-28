@@ -20,7 +20,8 @@ See the [R26 candidate](#r26-private-workstation-candidate),
 These tests used disposable QEMU guests with the new desktop files
 installed over R26. The device tests also added packages from the signed
 ports catalogue. The R26 ISO and its offline package set are unchanged.
-The desktop, installer and release tooling suites passed 552 tests.
+The desktop, installer and release suites passed 579 tests. The separate
+vm-bhyve catalogue, Plasma UI and documentation checks also passed.
 
 | Check | Observed result |
 | --- | --- |
@@ -28,7 +29,7 @@ The desktop, installer and release tooling suites passed 552 tests.
 | Network | Switched VirtIO Ethernet from DHCP to a manual IPv4 address and back. Reached the gateway and restored DHCP DNS after removing the manual preference. A simulated wtap station scanned, joined, saved and forgot a WPA2 network. |
 | Printing | A desktop user submitted a PDF through CUPS to an IPP Everywhere simulator. Text extracted from the received PDF matched the source. The scheduler listened on loopback and its local socket. |
 | Storage and cameras | Mounted and unmounted a virtual FAT USB drive through the UDisks2 interface. Read a known file from the drive. Verified CUSE, FUSE and the desktop account's video group. No camera was attached. |
-| System Monitor | Inspected [Overview](../../../docs/images/system-monitor.png), History, My Processes and Processes in Plasma. The ZFS guest used disk activity in place of an unavailable capacity sensor. |
+| System Monitor | Inspected Overview, History, My Processes and Processes in Plasma. The ZFS guest used disk activity in place of an unavailable capacity sensor. |
 
 One of three direct `shutdown -p now` tests with Plasma LTS still
 signed in recorded a `plasmashell` segmentation fault. System Monitor
@@ -37,12 +38,95 @@ KCrash trying to restart Plasma. The remaining core showed a Qt abort
 during display initialization in that second process. It had replaced
 the first core. The desktop regression guest now uses a PID in each
 core filename for the test boot. A separate test using Plasma logout
-returned to SDDM and powered off cleanly. The first crash remains open.
+returned to SDDM and powered off cleanly.
 
-Physical printer output, webcam video, photo import, SD readers and real
-wireless hardware remain untested. The latest catalogue checked for a
-fresh offline build lacked `waypipe`. Verify both complete package
-profiles and a fresh installation before promoting new media.
+### Direct shutdown
+
+The new SDDM stop hook checks the X11 session tree, user, jail and
+executable paths. On system shutdown it asks the matching Plasma shell
+and KDE authorization agent to exit. Both share a four-second grace
+period with any active KDE configuration migration. The hook never
+signals the migration process.
+It leaves administrator stop hooks, service restarts and ordinary desktop
+logouts alone.
+
+Two traced direct power-offs with the Plasma LTS desktop fully loaded
+showed the shell exiting while both X and SDDM were still running.
+Neither left new cores. Normal KDE logout returned to the greeter
+and the subsequent power-off did not signal another process. These
+checks establish the shutdown order. The original intermittent fault
+was not reproduced with a first-process backtrace.
+
+During a separate shutdown partway through first login, two migration
+utilities dumped core when the hook waited only for the shell. The
+revised hook waited for both the shell and `kconf_update` to exit
+before X closed. The disk check found no new cores, though the X session
+log still recorded an unidentified KCrash event alongside an authorization
+agent warning. In the final first-login test the hook also stopped the
+verified KDE authorization agent. All three processes exited within the
+shared wait while X and SDDM were alive. A fresh overlay found no new
+cores and neither warning in the saved session log. Repeat under load
+and on slower systems where migrations could outlast the shared timeout.
+
+### System Monitor
+
+The follow-up test replaced My Processes with the new Applications
+view. In the [Overview capture](../../../docs/images/system-monitor.png),
+two Konsole windows and their shells appear together as four processes.
+The Applications page showed live CPU and resident memory, sorted by
+CPU, filtered by name and activated a Konsole window. The
+[History capture](../../../docs/images/system-monitor-history.png)
+shows CPU totals, individual cores, memory, swap and network rates.
+Neither page displayed a missing-sensor or unsupported-view warning.
+Plasma logged out to SDDM and powered off cleanly.
+
+### Network settings and guest media
+
+On a disposable Workstation guest, `adam network` changed the VirtIO MTU
+from 1500 to 1430 and back. The live interface and saved configuration
+agreed. A locally generated WireGuard peer completed a handshake. An
+OpenVPN client with inline certificates connected to a local test server
+and received a tunnel address. Both profiles disconnected and were
+removed. These checks used test peers inside the guest.
+
+DoH and DoT each resolved a query through the local Blocky service using
+Quad9, Cloudflare and Google. Removing the default route forced a failed
+switch and verified rollback. Automatic mode restored network DNS. Qt
+tests covered editing a WireGuard profile without displaying saved keys,
+profile selection, DNS controls and panel layout at two widths.
+
+In a second overlay, Plasma System Settings listed the four Adamantium
+entries. The installed Qt window ran offscreen as a regular desktop user
+with the guest's live inventory. All eight Workstation pages opened.
+VPN & DNS showed the WireGuard profile and Quad9 over TLS. The user
+could also read the active OpenVPN client status. After the administrator
+removed the profiles and restored automatic DNS through the CLI, reopening
+the window showed Automatic and no selected profile. These checks did
+not exercise an interactive Polkit password prompt for every change.
+
+The vm-bhyve catalogue resolved Alpine Linux, Fedora Silverblue and
+Nobara against their upstream metadata. The checksum-verified Alpine
+3.25.1 virtual ISO reached a login prompt in UEFI QEMU. SteamOS uses
+locally supplied recovery media. Installation on bhyve remains untested
+for all four entries.
+
+### Offline package refresh
+
+The primary catalogue lacked `waypipe`. The refresh used the individually
+verified archive from the previous signed catalogue with the current
+dependencies. Verification covered 1,111 primary packages, the Waypipe
+supplement and 53 firmware and bootstrap archives. Dependency checks
+covered 1,027 packages for Plasma, 1,049 for Plasma LTS and 14 for Core.
+An offline Core guest verified Bash, sudo and the sudoers policy. A
+separate installation verified the Waypipe origin, version, dependencies
+and linked libraries. The test harness unmounted the temporary test CD
+before shutdown after a lock-order warning with it mounted under `/tmp`.
+
+The refreshed bundle has no release approval. The stock NVIDIA module
+still carries its unload warning. Build and install both Workstation
+profiles from fresh media before promotion. Physical printer output,
+webcam video, photo import, SD readers and wireless hardware remain
+untested.
 
 ## R26 private Workstation candidate
 

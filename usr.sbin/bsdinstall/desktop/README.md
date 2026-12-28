@@ -59,7 +59,7 @@ and a native compiler. Set `export BSDINSTALL_DESKTOP_PROFILE=core` in
 the configuration section of an unattended install, or choose **Core**
 from the profile menu. Use a build containing the new installer.
 
-On a fresh installation Core adds sudo, Python, the manager's `install-core`
+On a fresh installation Core adds Bash, sudo, Python, the manager's `install-core`
 components and the shared host tools. On amd64 it installs bhyve firmware
 and enables VMM loading. It skips the desktop applications, Linux userland,
 graphics drivers and login manager. On a new ZFS system check that
@@ -130,6 +130,9 @@ for pending or failed checks.
 
 ### Workstation test installation media
 
+Fresh Workstation and Core installs include Bash and sudo. The installer
+keeps existing login shells and leaves `/bin/sh` in place for system scripts.
+
 An amd64 release can carry current wireless firmware, the package
 bootstrap, and both Plasma package sets for installation without a network
 connection. Fetch the package bundle from the matching official FreeBSD
@@ -153,6 +156,19 @@ GENERIC with the standard release prerequisites. The verifier compares files
 byte for byte. Use the exact source and manager revisions that produced the
 image, including any local modifications. The verification output alone
 does not establish trust in the origin of the image.
+
+When the Workstation catalogue omits Waypipe, supply a retained signed
+`desktop-ports` directory from the same repository and ABI. Start with
+a fresh output directory. The builder checks the original signatures,
+package origin and exact dependency versions, then stages only Waypipe
+with the earlier indexes. The current catalogue supplies its libraries.
+The installer checks the executable before it removes the temporary repositories.
+
+```sh
+python3 release/tools/fetch-desktop-firmware.py /path/to/fresh-output \
+    --abi FreeBSD:16:amd64 --branch latest --desktop \
+    --waypipe-source /path/to/previous/desktop-ports
+```
 
 Use `--qualification` before distributing a test candidate. It reads the
 actual package manifests, checks the portal version and hashes the NVIDIA
@@ -443,7 +459,8 @@ desktop authorization prompt.
 
 | Search for | What you can do |
 | --- | --- |
-| Wi-Fi & Ethernet | Check the interface, address, default gateway and DNS. Choose automatic or manual IPv4, edit preferred DNS servers or open Plasma proxy settings. |
+| Wi-Fi & Ethernet | Choose DHCP or manual IPv4, change DNS and open Plasma proxy settings. Advanced settings show link details and IPv6 addresses and let you adjust the MTU. |
+| VPN & DNS | Add, edit or import a WireGuard tunnel. Import OpenVPN client certificates and choose encrypted DNS. |
 | Printers, Cameras & Storage | Add printers, choose a print queue, preview a webcam, configure digital cameras and change automount preferences. |
 | Adamantium Workstation | Check the release, hardware, audio, Bluetooth, power, VM controls, updates and ZFS backups. |
 
@@ -457,10 +474,9 @@ A wireless host connection does not expose the physical radio to the guest.
 address with a prefix such as `192.168.1.20/24` and a gateway on the same
 subnet. Changes can interrupt traffic. Use the local console and check the
 connection after applying. VM bridge ports, multiple addresses and custom
-configurations require separate administration. **DNS settings** sets
-system-wide preferences for resolvconf. Clear the field to remove the
-Workstation preference. Existing administrator-managed resolver files
-are preserved.
+configurations require separate administration. **Advanced** shows the
+link type, hardware address and assigned addresses. The MTU control saves
+the selected packet size for this interface and checks it after applying.
 
 **Printing.** Connect the USB printer or join its network, then choose
 **Set up printers → Add Printer**. For a network printer that does not
@@ -481,16 +497,65 @@ bsdisks and FUSE support for exFAT and NTFS alongside native FAT support.
 An SD card reader must first be recognized by the host.
 
 **System Monitor.** At sign-in, Adamantium checks which sensors KSystemStats
-provides. Overview and History use available readings. When a ZFS disk
-reports only activity, Overview shows reads and writes. **My Processes**
-shows your processes and **Processes** shows all visible processes. The
+provides. Overview and [History](../../../docs/images/system-monitor-history.png)
+use available readings. When a ZFS disk
+reports only activity, Overview shows reads and writes. **Applications**
+groups your open windows with their child processes and shows CPU, memory
+and process count. Shared memory may appear in more than one process.
+Sessions that withhold window process IDs use a labeled program list.
+**Processes** includes background services. The
 desktop preserves edited pages and the packaged templates. After adding
 hardware, close System Monitor and sign in again, or run
 `/usr/local/libexec/freebsd-desktop/systemmonitor` as the desktop user
 and reopen it. If the warning appears only on a custom page, edit the
 chart and choose a sensor that the machine provides.
 
-[![System Monitor in the Workstation test VM with CPU, memory, disk activity, network and process readings](../../../docs/images/system-monitor.png)](../../../docs/images/system-monitor.png)
+[![System Monitor in the Workstation test VM with CPU, memory, disk activity, network and grouped applications](../../../docs/images/system-monitor.png)](../../../docs/images/system-monitor.png)
+
+### VPN and encrypted DNS
+
+On Workstation, open **System Settings → VPN & DNS** or select **VPN & DNS**
+from **Wi-Fi & Ethernet**. **New WireGuard** creates a single-peer client.
+Choose **Import profile** for multi-peer WireGuard or an OpenVPN client with
+an inline CA, certificate and unencrypted private key, a TUN device and server certificate checking.
+Script hooks, password prompts and references to external files are excluded.
+Use profiles from a trusted operator. A VPN can change routes and DNS.
+
+Profiles are shared across this computer. Administrators can connect one
+managed client at a time. Profile files are readable only by root.
+**Edit** keeps saved WireGuard keys when the password fields are empty.
+For a multi-peer tunnel, disconnect and import the replacement under its
+existing name. The interface or client status alone does not confirm
+that the peer is reachable. Connections start on demand.
+
+**DNS settings** applies to the whole computer. Choose Automatic, Manual,
+DNS over HTTPS (DoH) or DNS over TLS (DoT). Encrypted modes offer Quad9,
+Cloudflare and Google Public DNS. The local Blocky service must resolve a
+test query before the switch. Afterward the system resolver uses loopback
+only. If the provider goes offline, select another provider or choose
+Automatic to restore network DNS. Existing custom resolver configurations
+are preserved. To use a WireGuard profile with its own DNS servers,
+choose Automatic first.
+
+The same controls are available from a terminal. These examples are
+independent operations. Replace the sample device names and file paths.
+
+```sh
+adam network status
+adam --json network status
+sudo adam network mtu vtnet0 1500
+sudo adam network ipv4 vtnet0 dhcp
+sudo adam network dns doh quad9
+sudo adam network dns dot cloudflare
+sudo adam network dns automatic
+sudo adam network vpn save Office wireguard < office.conf
+sudo adam network vpn save Lab openvpn < lab.ovpn
+adam network vpn list
+sudo adam network vpn connect Office
+sudo adam network vpn disconnect Office
+sudo adam network vpn replace Office wireguard < updated.conf
+sudo adam network vpn remove Office
+```
 
 ### Session selection
 
@@ -535,6 +600,23 @@ vm-bhyve-plasma --profile gaming
 vm-bhyve-plasma --page devices
 desktop-settings --page power
 ```
+
+### Installing Linux guests
+
+In **Virtual Machines → Catalog**, select **alpine**, **fedora-silverblue**
+or **nobara**. Use **Show** to inspect the installer, then **Install** to
+choose memory, CPU and storage. The manager verifies each downloaded ISO
+against its published SHA-256. Review [Nobara's license and requirements](https://nobaraproject.org/download.html)
+before downloading its image.
+
+The **steamos** entry is experimental. Use **Fetch** to locate the ISO
+store. Obtain [Valve’s recovery image](https://store.steampowered.com/steamos/download/),
+verify it and decompress it there as `steamos.img`. Use an unused guest
+name and the stock SteamOS template. The manager attaches the GPT
+recovery image read-only. Recovery
+erases the selected target, so confirm it is the new guest NVMe disk.
+Keep physical storage disconnected. Guest graphics and recovery depend
+on compatible hardware.
 
 ## First boot
 

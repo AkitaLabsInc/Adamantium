@@ -25,6 +25,21 @@ def main():
         raise RuntimeError("Timed out waiting for the hardware page")
 
     wait(lambda: window.hardware and window.inventory, 20)
+    # Older test ISOs predate the network panels. Exercise the installed
+    # navigation and its live inventory without making privileged changes.
+    if "vpn" in settings.get("PAGES", ()):
+        pages = settings["PAGES"]
+        for index, name in enumerate(pages):
+            window.navigation.setCurrentRow(index)
+            app.processEvents()
+            if window.tabs.currentIndex() != index or not window.tabs.currentWidget().isVisible():
+                raise RuntimeError(f"Could not display the {name} settings page")
+        window.show_setting("WireGuard")
+        if (window.tabs.currentIndex() != pages.index("vpn") or
+                not window.add_wg.isEnabled() or not window.import_vpn.isEnabled()):
+            raise RuntimeError("The VPN controls are unavailable")
+        window.tabs.setCurrentIndex(pages.index("hardware"))
+        app.processEvents()
     for field, expected in (("platform", "UEFI"), ("ports", "xhci"), ("ports", "Tablet")):
         if expected not in fields[field].text():
             raise RuntimeError(f"Missing {expected} in {field}")

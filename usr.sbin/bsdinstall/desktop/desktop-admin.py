@@ -94,9 +94,14 @@ def operation(args):
             args[4] == "--memory-mib" and re.fullmatch(r"[1-9][0-9]{0,3}", args[3]) and
             re.fullmatch(r"[1-9][0-9]{0,9}", args[5])):
         return args
+    if (len(args) in (4, 5) and args[:2] == ["network", "vpn"]
+            and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}", args[3])
+            and ((len(args) == 4 and args[2] in ("connect", "disconnect", "remove", "edit"))
+                 or (len(args) == 5 and args[2] in ("save", "replace") and args[4] in ("wireguard", "openvpn")))):
+        return args
     if args == ["network", "dns"]:
         return args
-    if (len(args) == 3 and args[0] == "network" and args[1] in ("enable-wifi", "ipv4")
+    if (len(args) == 3 and args[0] == "network" and args[1] in ("enable-wifi", "ipv4", "mtu")
             and re.fullmatch(r"[a-z][a-z0-9]{0,13}[0-9]", args[2])):
         return args
     if args in (["sleep"], ["hibernate"]):

@@ -403,6 +403,16 @@ def main():
     plan.add_argument("--memory-mib", type=int)
     plan.add_argument("--reserve-mib", type=int)
     plan.add_argument("--pci", action="append", default=[], metavar="pci0:B:S:F")
+    network = commands.add_parser(
+        "network", help="configure networking and manage VPN clients",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""status | enable-wifi RADIO | mtu INTERFACE BYTES
+ipv4 INTERFACE dhcp | ipv4 INTERFACE manual ADDRESS/PREFIX GATEWAY
+dns automatic | dns manual SERVER [SERVER ...] | dns {doh,dot} {quad9,cloudflare,google}
+vpn list | vpn {save,replace} NAME {wireguard,openvpn} < PROFILE
+vpn {connect,disconnect,remove} NAME
+Use sudo for changes. Profiles are read from standard input.""")
+    network.add_argument("arguments", nargs="*", metavar="ARG")
     commands.add_parser("upgrade", help="show official Adamantium upgrade instructions")
     system = commands.add_parser("system", help="check the official Adamantium system channel")
     system.add_argument("operation", choices=("update", "upgrade"))
@@ -432,6 +442,9 @@ def main():
     try:
         if args.action in ("system", "upgrade") or (args.action == "update" and not getattr(args, "operation", None)):
             return system_release(args.operation if args.action == "system" else args.action, args.json)
+        if args.action == "network":
+            import networksettings
+            return networksettings.cli(args.arguments, args.json)
         if args.action == "apps":
             if args.json:
                 application.error("--json is unavailable for app commands")

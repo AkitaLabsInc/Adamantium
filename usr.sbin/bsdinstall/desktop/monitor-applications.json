@@ -1,0 +1,12 @@
+{
+    "KPackageStructure": "KSysguard/SensorFace",
+    "KPlugin": {
+        "Authors": [{"Name": "Adamantium"}],
+        "Icon": "applications-all-symbolic",
+        "Id": "org.adamantium.applications",
+        "License": "BSD-2-Clause",
+        "Name": "Adamantium Applications",
+        "Version": "1.0"
+    },
+    "X-KDE-ParentApp": "org.kde.plasmashell"
+}

@@ -37,7 +37,10 @@ DESKTOP_FILES = ("setup.sh", "desktop-packages", "plasma-select.sh", "plasma-log
                  "desktopctl.sh", "desktop-net.sh", "meshtastic.sh", "desktop-admin.py",
                  "install-discover.sh", "install-package-policy.sh", "adamantium-packages.rules",
                  "discover.py", "portsapps.py", "releasecheck.py", "org.adamantium.software.policy",
-                 "networksettings.py", "devices.py", "systemmonitor.py",
+                 "networkpanel.py", "adamantium-vpn.desktop",
+                 "networksettings.py", "securedns.py", "vpnsettings.py", "devices.py", "systemmonitor.py",
+                 "ApplicationGroups.js", "Applications.qml",
+                 "monitor-applications.faceproperties", "monitor-applications.json",
                  "systemmonitor.desktop", "adamantium-network.desktop", "adamantium-devices.desktop",
                  "adamantium-workstation.desktop",
                  "hostsettings.py", "desktoptheme.py", "adamantium.desktop", "host-settings.desktop",
@@ -45,7 +48,8 @@ DESKTOP_FILES = ("setup.sh", "desktop-packages", "plasma-select.sh", "plasma-log
                  "leaudio.py", "desktop-sleep.sh", "desktop-pressure.sh", "consolekit-power.sh",
                  "sudo-wheel.conf", "install-plasma-x11.sh", "plasma-x11.sh",
                  "plasma-agent-stop.sh", "README.md", "PERFORMANCE.md", "TODO.md",
-                 "session.sh", "sddm.conf", "sddm-egl.sh", "kdeglobals", "gtk-settings.ini",
+                 "session.sh", "sddm.conf", "sddm-egl.sh", "sddm-shutdown.sh",
+                 "kdeglobals", "gtk-settings.ini",
                  "nvidia.conf", "wifi-loader.conf", "pulse.conf", "org.freebsd.desktop.policy",
                  "desktop-graphics.sh", "vmcenter.desktop", "session.desktop", "disks.desktop",
                  "bluetooth.desktop", "communications.desktop", "gaming.desktop", "plasma-panel.js",
@@ -85,6 +89,9 @@ HOST_TOOLS = {"usr/share/examples/bhyve/" + name: "share/examples/bhyve/" + name
                            "vmcache.py", "gaming.profile", "README.profile",
                            "cachyos-guest-setup.sh", "cachyos-game.sh")}
 MANAGER_FILES = {"Makefile", "vm", "vm.8", "lib/vm-native", "lib/vm-perf", "rc.d/vm", "rc.d/vm_network",
+                 "lib/vm-os", "lib/vm-run",
+                 *(f"{directory}/{guest}.conf" for directory in ("os", "sample-templates")
+                   for guest in ("alpine", "fedora-silverblue", "nobara", "steamos")),
                  "src/vm-lockfd.c", "src/vm-waitchange.c", "src/vm-bhyve-inventory", "ui/plasma_window.py"}
 RELEASE_SOURCES = {
     *HOST_TOOLS.values(),
@@ -265,6 +272,25 @@ def verify_packages(root):
     manifest = verify_bundle(root)
     components = desktop_components(root, manifest["files"])
     count = len(manifest["files"]) - 3
+    waypipe = root / "waypipe"
+    require(waypipe.exists() == (manifest.get("waypipe") == "separate"),
+            "Unexpected or missing Waypipe supplement")
+    if waypipe.exists():
+        supplement = verify_bundle(waypipe)
+        versions = {e["name"]: e["version"] for e in manifest["files"] if "name" in e}
+        require(supplement.get("profile") == "waypipe" and "waypipe" not in versions
+                and supplement["abi"] == manifest["abi"] and len(supplement["files"]) == 4
+                and supplement["repository"] == manifest["repository"],
+                "Invalid Waypipe repository")
+        components.update(desktop_components(waypipe, supplement["files"], ("waypipe",)))
+        entry = next(e for e in supplement["files"] if e.get("name") == "waypipe")
+        metadata = json.loads(subprocess.check_output(
+            ["bsdtar", "-xOf", waypipe / entry["file"], "+COMPACT_MANIFEST"]))
+        require(metadata["abi"] == manifest["abi"] and metadata["origin"] == "net/waypipe"
+                and metadata.get("deps") and all(versions.get(name) == dep["version"]
+                                                  for name, dep in metadata["deps"].items()),
+                "Incompatible Waypipe dependencies")
+        count += 1
     update = root / "portal-update"
     if update.exists():
         supplement = verify_bundle(update)
