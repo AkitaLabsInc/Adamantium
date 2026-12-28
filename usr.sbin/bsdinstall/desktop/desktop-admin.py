@@ -9,6 +9,9 @@ import sys
 
 CTL = "/usr/local/sbin/desktopctl"
 CONTROL = "/usr/local/sbin/adamantiumctl"
+AKITALABS = "/usr/local/libexec/freebsd-desktop/akitalabs.py"
+WAIS_SETUP = "/usr/local/sbin/akita-wais-setup"
+HT150CTL = "/usr/local/sbin/ht150ctl"
 INTERFACE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}")
 NODE = re.compile(r"ubt[0-9]+hci")
 PROVIDER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
@@ -23,6 +26,18 @@ ZFS_POOL = re.compile(r"[A-Za-z][A-Za-z0-9_.: \-]{0,238}")
 ZFS_MAX_NAME = 256
 ZFS_MAX_DEPTH = 50
 ZFS_RESERVED_POOLS = frozenset(("mirror", "raidz", "draid", "anymirror", "anyraid"))
+AKITA_APPS = frozenset(("wais", "ospreyvr", "supermodem", "decepticon", "t150"))
+AKITA_WAIS_ACTIONS = frozenset(("enable", "disable", "start", "stop"))
+AKITA_T150_PRESETS = frozenset(("sim", "arcade", "street", "offroad", "rally", "drift", "truck"))
+AKITA_T150_SETTINGS = (
+    ("range", 270, 1080),
+    ("gain", 0, 65535),
+    ("autocenter", 0, 65535),
+    ("enable_autocenter", 0, 1),
+    ("spring_level", 0, 100),
+    ("damper_level", 0, 100),
+)
+AKITA_DECIMAL = re.compile(r"0|[1-9][0-9]{0,5}")
 
 
 def vm_name(value):
@@ -82,7 +97,37 @@ def zfs_operation(args):
     return False
 
 
+def akita_operation(args):
+    if not args or args[0] != "akita":
+        return False
+    if len(args) == 3 and args[1] == "wais" and args[2] in AKITA_WAIS_ACTIONS:
+        return args
+    if len(args) == 3 and args[1] == "uninstall" and args[2] in AKITA_APPS:
+        return args
+    if (len(args) == 4 and args[1] == "t150-test" and
+            re.fullmatch(r"[0-9]", args[2]) and args[3] in ("on", "off")):
+        return args
+    if (len(args) == 4 and args[1] == "t150-preset" and
+            re.fullmatch(r"[0-9]", args[2]) and args[3] in AKITA_T150_PRESETS):
+        return args
+    if len(args) != 3 + len(AKITA_T150_SETTINGS) or args[1] != "t150-apply":
+        return False
+    if re.fullmatch(r"[0-9]", args[2]) is None:
+        return False
+    for value, (name, low, high) in zip(args[3:], AKITA_T150_SETTINGS):
+        if AKITA_DECIMAL.fullmatch(value) is None:
+            return False
+        if not low <= int(value) <= high:
+            return False
+    return args
+
+
 def operation(args):
+    if args and args[0] == "akita":
+        allowed = akita_operation(args)
+        if allowed:
+            return allowed
+        raise ValueError("Unsupported desktop operation")
     if args in (["control", "inventory"], ["control", "update", "status"]):
         return args
     if zfs_operation(args):
@@ -174,6 +219,23 @@ def main():
     if args[0] == "control":
         program = CONTROL
         args = args[1:]
+    elif args[0] == "akita":
+        kind = args[1]
+        if kind == "wais":
+            program = WAIS_SETUP
+            args = args[2:]
+        elif kind == "uninstall":
+            program = "/usr/local/bin/python3"
+            args = ["-I", AKITALABS, "--root-helper", "uninstall", args[2]]
+        elif kind == "t150-test":
+            program = HT150CTL
+            args = [args[2], "test", args[3]]
+        elif kind == "t150-preset":
+            program = HT150CTL
+            args = [args[2], "preset", args[3]]
+        elif kind == "t150-apply":
+            program = "/usr/local/bin/python3"
+            args = ["-I", AKITALABS, "--root-helper", "t150-apply", *args[2:]]
     elif args[0] == "network":
         program = "/usr/local/bin/python3"
         args = ["-I", "/usr/local/libexec/freebsd-desktop/networksettings.py", *args[1:]]

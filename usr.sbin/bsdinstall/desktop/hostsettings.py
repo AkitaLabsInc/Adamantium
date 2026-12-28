@@ -22,7 +22,8 @@ from PyQt6.QtWidgets import (QApplication, QComboBox, QCompleter, QDialog, QDial
                              QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
                              QListWidgetItem, QMainWindow,
                              QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
-                             QScrollArea, QSizePolicy, QSpinBox, QStyle, QTabWidget, QVBoxLayout, QWidget)
+                             QScrollArea, QSizePolicy, QSpinBox, QStyle, QTabWidget, QVBoxLayout, QWidget,
+                             QCheckBox)
 
 
 sys.path.append("/usr/local/libexec/freebsd-desktop")
@@ -33,7 +34,47 @@ CTL = "/usr/local/sbin/desktopctl"
 ADMIN = "/usr/local/libexec/freebsd-desktop/desktop-admin"
 PORTS = "/usr/local/libexec/freebsd-desktop/portsapps.py"
 CONTROL = "/usr/local/sbin/adamantiumctl"
-PAGES = ("system", "hardware", "network", "sound", "power", "control", "devices", "vpn", "keys")
+AKITA = "/usr/local/libexec/freebsd-desktop/akitalabs.py"
+PAGES = ("system", "hardware", "network", "sound", "power", "control", "devices", "vpn", "keys", "akita")
+AKITA_ORDER = ("wais", "ospreyvr", "supermodem", "decepticon", "t150")
+AKITA_NAMES = {
+    "wais": "WAIS Catalog",
+    "ospreyvr": "OspreyVR",
+    "supermodem": "Akita Supermodem",
+    "decepticon": "Areios Decepticon",
+    "t150": "T150 Wheel Driver",
+}
+AKITA_NOTES = {
+    "wais": ("Install from the Akita-WAIS FreeBSD release or source. The service "
+             "and loopback web console remain local to this workstation."),
+    "ospreyvr": ("Native FreeBSD OspreyVR installation. Uninstalling removes the "
+                 "installed files and preserves your ~/.config/ospreyvr settings."),
+    "supermodem": ("Runs from a dedicated Python virtual environment. Uninstalling "
+                   "removes the environment and preserves user data and keys."),
+    "decepticon": ("Extract the native FreeBSD AreiosDecepticon bundle, keeping the "
+                   "executable and its _internal directory together."),
+    "t150": ("Native FreeBSD kernel module, devd configuration and ht150ctl helper. "
+             "Wheel changes are written only for the selected unit."),
+}
+AKITA_UNINSTALL_NOTES = {
+    "wais": "The catalog service is removed. Catalog data in /var/db/akita-wais is preserved.",
+    "ospreyvr": "Application files are removed. Your ~/.config/ospreyvr settings are preserved.",
+    "supermodem": "The dedicated virtual environment is removed. User data and keys are preserved.",
+    "decepticon": "The AreiosDecepticon application directory is removed.",
+    "t150": ("The kernel module is unloaded and ht150 is removed from kld_list. "
+             "The ht150 module, ht150ctl and devd configuration are removed."),
+}
+AKITA_T150_PRESETS = ("sim", "arcade", "street", "offroad", "rally", "drift", "truck")
+AKITA_T150_ORDER = ("range", "gain", "autocenter", "enable_autocenter",
+                    "spring_level", "damper_level")
+AKITA_T150_FIELDS = (
+    ("range", "Rotation range", 270, 1080, 1),
+    ("gain", "Overall gain", 0, 65535, 50),
+    ("autocenter", "Autocenter strength", 0, 65535, 50),
+    ("enable_autocenter", "Autocenter lock", 0, 1, 1),
+    ("spring_level", "Spring level", 0, 100, 1),
+    ("damper_level", "Damper level", 0, 100, 1),
+)
 WIFI_MODES = {"sae": "WPA3", "transition": "WPA2/WPA3", "psk": "WPA2",
               "enterprise": "WPA2/WPA3 Enterprise", "enterprise6": "6 GHz Enterprise",
               "owe": "Enhanced Open", "open": "Open"}
@@ -355,6 +396,21 @@ class Workstation(QMainWindow, NetworkPanel):
         self.ble_controls = []
         self.zfs_controls = []
         self.fields = {}
+        self.akita_apps = {}
+        self.akita_wais = {}
+        self.akita_t150 = {}
+        self.akita_status_fields = {}
+        self.akita_path_fields = {}
+        self.akita_launch_controls = {}
+        self.akita_uninstall_controls = {}
+        self.akita_wais_controls = []
+        self.akita_t150_controls = []
+        self.akita_t150_setting_boxes = {}
+        self.akita_t150_unit = None
+        self.akita_t150_preset = None
+        self.akita_t150_populating = False
+        self.akita_t150_dirty = False
+        self.akita_t150_pending = False
         self.status_process = QProcess(self)
         self.status_process.finished.connect(self.status_ready)
         self.status_process.errorOccurred.connect(self.status_error)
@@ -435,6 +491,7 @@ class Workstation(QMainWindow, NetworkPanel):
             ("Devices", "drive-removable-media-usb", self.devices_page),
             ("VPN && DNS", "network-vpn", self.vpn_page),
             ("Encryption && Keys", "dialog-password", self.keys_page),
+            ("Akita Labs", "applications-utilities", self.akita_page),
         )):
             section = title.replace("&&", "&")
             entry = QIcon.fromTheme(icon)
@@ -1327,6 +1384,338 @@ class Workstation(QMainWindow, NetworkPanel):
         for control in (self.gpg_generate, self.gpg_import, self.gpg_export, self.gpg_delete):
             control.setEnabled(False)
 
+
+    def akita_page(self, body):
+        hub = self.group(body, "Akita Labs")
+        hub_group = hub.parentWidget()
+        for term in ("Akita", "Akita Labs"):
+            self.destinations[term] = (PAGES.index("akita"), hub_group)
+        hub.addRow(note("Native FreeBSD Akita Labs applications. Discovered installations "
+                        "run natively without Linux compatibility or a virtual machine. "
+                        "MeshToShape is not included because its upstream build requires "
+                        "FreeBSD Linux compatibility."))
+        terms = {
+            "wais": ("WAIS", "WAIS Catalog"),
+            "ospreyvr": ("OspreyVR", "VR"),
+            "supermodem": ("Supermodem", "Akita Supermodem", "Modem"),
+            "decepticon": ("Decepticon", "Areios Decepticon"),
+            "t150": ("T150", "T150 Wheel Driver", "Thrustmaster", "Force feedback",
+                     "Wheel", "Driving wheel"),
+        }
+        for app_id in AKITA_ORDER:
+            form = self.group(body, AKITA_NAMES[app_id])
+            group = form.parentWidget()
+            for term in terms[app_id]:
+                self.destinations[term] = (PAGES.index("akita"), group)
+            self.akita_status_fields[app_id] = self.data(
+                form, "Status", f"akita_{app_id}_status")
+            self.akita_path_fields[app_id] = self.data(
+                form, "Location", f"akita_{app_id}_path")
+            if app_id == "wais":
+                self.akita_wais_service = self.data(
+                    form, "Service", "akita_wais_service")
+                controls = []
+                for text, action, icon in (
+                        ("Enable service", "enable", "media-playback-start"),
+                        ("Disable service", "disable", "media-playback-stop"),
+                        ("Start service", "start", "media-playback-start"),
+                        ("Stop service", "stop", "media-playback-stop")):
+                    controls.append(self.button(
+                        text, lambda action=action: self.akita_wais_action(action), icon))
+                self.akita_wais_controls = controls
+                uninstall = self.button(
+                    "Uninstall…", lambda: self.uninstall_akita("wais"), "user-trash")
+                self.akita_uninstall_controls["wais"] = uninstall
+                self.actions(form, *controls, uninstall)
+            elif app_id == "t150":
+                self.akita_t150_unit = QComboBox()
+                self.akita_t150_unit.setAccessibleName("T150 wheel unit")
+                self.akita_t150_unit.currentIndexChanged.connect(
+                    self.akita_t150_unit_changed)
+                form.addRow("Wheel unit", self.akita_t150_unit)
+                self.data(form, "Firmware", "akita_t150_firmware")
+                self.data(form, "Maximum rotation", "akita_t150_max_range")
+                self.akita_t150_preset = QComboBox()
+                self.akita_t150_preset.addItems(AKITA_T150_PRESETS)
+                self.akita_t150_preset.setAccessibleName("T150 preset")
+                form.addRow("Preset", self.akita_t150_preset)
+                for key, text, low, high, step in AKITA_T150_FIELDS:
+                    if key == "enable_autocenter":
+                        box = QCheckBox("Keep autocenter enabled while a game uses the wheel")
+                        box.toggled.connect(self.akita_t150_edited)
+                    else:
+                        box = QSpinBox()
+                        box.setRange(low, high)
+                        box.setSingleStep(step)
+                        box.setKeyboardTracking(False)
+                        box.valueChanged.connect(self.akita_t150_edited)
+                    box.setAccessibleName(text)
+                    self.akita_t150_setting_boxes[key] = box
+                    form.addRow(text, box)
+                self.akita_t150_controls = [
+                    self.button("Apply preset", self.akita_t150_apply_preset,
+                                "dialog-ok-apply"),
+                    self.button("Apply wheel settings", self.akita_t150_apply,
+                                "dialog-ok-apply"),
+                    self.button("Test force feedback",
+                                lambda: self.akita_t150_test("on"),
+                                "media-playback-start"),
+                    self.button("Stop test", lambda: self.akita_t150_test("off"),
+                                "media-playback-stop"),
+                ]
+                uninstall = self.button(
+                    "Uninstall…", lambda: self.uninstall_akita("t150"), "user-trash")
+                self.akita_uninstall_controls["t150"] = uninstall
+                self.actions(form, *self.akita_t150_controls, uninstall)
+                form.addRow(note("Test force feedback changes the wheel's test mode. "
+                                 "Uninstalling unloads the module and removes the driver files."))
+            else:
+                launch = self.button(
+                    f"Launch {AKITA_NAMES[app_id]}",
+                    lambda app_id=app_id: self.launch_akita(app_id),
+                    "media-playback-start")
+                self.akita_launch_controls[app_id] = launch
+                uninstall = self.button(
+                    "Uninstall…", lambda app_id=app_id: self.uninstall_akita(app_id),
+                    "user-trash")
+                self.akita_uninstall_controls[app_id] = uninstall
+                self.actions(form, launch, uninstall)
+            form.addRow(note(AKITA_NOTES[app_id]))
+
+    def akita_wais_action(self, action):
+        if action not in ("enable", "disable", "start", "stop"):
+            return
+        app = self.akita_apps.get("wais")
+        if not isinstance(app, dict) or not app.get("installed"):
+            return
+        if self.admin_ready():
+            self.privileged("akita", "wais", action)
+
+    def launch_akita(self, app_id):
+        if app_id not in ("ospreyvr", "supermodem", "decepticon"):
+            return
+        app = self.akita_apps.get(app_id)
+        if not isinstance(app, dict) or not app.get("launchable"):
+            return
+        if self.job.state() == QProcess.ProcessState.NotRunning:
+            self.launch("akita-labs-launch", "launch", app_id)
+
+    def uninstall_akita(self, app_id):
+        app = self.akita_apps.get(app_id)
+        if not isinstance(app, dict) or not app.get("uninstallable"):
+            return
+        name = app.get("name") or AKITA_NAMES.get(app_id, app_id)
+        message = f"Uninstall {name}?"
+        notes = AKITA_UNINSTALL_NOTES.get(app_id)
+        if notes:
+            message += "\n\n" + notes
+        if QMessageBox.question(
+                self, "Uninstall Akita Labs application", message,
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        if app.get("uninstall_admin"):
+            if self.admin_ready():
+                self.privileged("akita", "uninstall", app_id)
+        elif self.job.state() == QProcess.ProcessState.NotRunning:
+            self.run("/usr/local/bin/python3", "-I", AKITA, "uninstall", app_id)
+
+    def akita_t150_unit_values(self, unit):
+        values = self.akita_t150.get("values")
+        if isinstance(values, dict):
+            current = values.get(unit)
+            if isinstance(current, dict):
+                return current
+        return {}
+
+    def akita_t150_update_unit(self, load_values):
+        unit = self.akita_t150_unit.currentText()
+        values = self.akita_t150_unit_values(unit)
+        firmware = values.get("firmware_version")
+        maximum = values.get("max_range")
+        self.fields["akita_t150_firmware"].setText(
+            str(firmware) if isinstance(firmware, int) else "Unavailable")
+        self.fields["akita_t150_max_range"].setText(
+            f"{maximum}°" if isinstance(maximum, int) else "Unavailable")
+        if load_values:
+            self.akita_t150_load(values)
+
+    def akita_t150_load(self, values):
+        self.akita_t150_populating = True
+        try:
+            for key, _text, low, high, _step in AKITA_T150_FIELDS:
+                widget = self.akita_t150_setting_boxes[key]
+                raw = values.get(key)
+                if key == "enable_autocenter":
+                    widget.setChecked(raw == 1)
+                elif isinstance(raw, int) and low <= raw <= high:
+                    widget.setValue(raw)
+            preset = values.get("preset")
+            if isinstance(preset, str) and preset in AKITA_T150_PRESETS:
+                self.akita_t150_preset.setCurrentText(preset)
+        finally:
+            self.akita_t150_populating = False
+        self.akita_t150_dirty = False
+
+    def akita_t150_edited(self, *_args):
+        if not self.akita_t150_populating:
+            self.akita_t150_dirty = True
+
+    def akita_t150_unit_changed(self, *_args):
+        if self.akita_t150_populating:
+            return
+        self.akita_t150_dirty = False
+        self.akita_t150_update_unit(True)
+        self.update_controls()
+
+    def akita_t150_arguments(self):
+        unit = self.akita_t150_unit.currentText()
+        if re.fullmatch(r"[0-9]", unit) is None:
+            return None
+        values = {}
+        for key, _text, low, high, _step in AKITA_T150_FIELDS:
+            widget = self.akita_t150_setting_boxes[key]
+            if key == "enable_autocenter":
+                values[key] = "1" if widget.isChecked() else "0"
+            else:
+                number = widget.value()
+                if not low <= number <= high:
+                    return None
+                values[key] = str(number)
+        return [unit, *[values[key] for key in AKITA_T150_ORDER]]
+
+    def akita_t150_apply(self):
+        app = self.akita_apps.get("t150")
+        if not isinstance(app, dict) or not app.get("installed"):
+            return
+        if not self.admin_ready():
+            return
+        arguments = self.akita_t150_arguments()
+        if arguments is None:
+            return
+        self.akita_t150_pending = True
+        self.privileged("akita", "t150-apply", *arguments)
+
+    def akita_t150_apply_preset(self):
+        app = self.akita_apps.get("t150")
+        if not isinstance(app, dict) or not app.get("installed"):
+            return
+        if not self.admin_ready():
+            return
+        unit = self.akita_t150_unit.currentText()
+        preset = self.akita_t150_preset.currentText()
+        if re.fullmatch(r"[0-9]", unit) is None or preset not in AKITA_T150_PRESETS:
+            return
+        self.akita_t150_pending = True
+        self.privileged("akita", "t150-preset", unit, preset)
+
+    def akita_t150_test(self, state):
+        app = self.akita_apps.get("t150")
+        if not isinstance(app, dict) or not app.get("installed"):
+            return
+        if not self.admin_ready():
+            return
+        unit = self.akita_t150_unit.currentText()
+        if re.fullmatch(r"[0-9]", unit) is None or state not in ("on", "off"):
+            return
+        self.privileged("akita", "t150-test", unit, state)
+
+    def update_akita_inventory(self, data):
+        if not isinstance(data, dict) or data.get("version") != 1:
+            data = {}
+        raw_apps = data.get("apps")
+        if not isinstance(raw_apps, dict):
+            raw_apps = {}
+        self.akita_apps = {
+            app_id: row for app_id, row in raw_apps.items()
+            if app_id in AKITA_ORDER and isinstance(row, dict)
+        }
+        wais = data.get("wais")
+        self.akita_wais = wais if isinstance(wais, dict) else {}
+        t150 = data.get("t150")
+        self.akita_t150 = t150 if isinstance(t150, dict) else {}
+        for app_id in AKITA_ORDER:
+            row = self.akita_apps.get(app_id, {})
+            installed = bool(row.get("installed"))
+            self.akita_status_fields[app_id].setText(
+                "Installed" if installed else "Not installed")
+            detail = row.get("detail") or row.get("path") or "Not installed"
+            self.akita_path_fields[app_id].setText(str(detail))
+        wais = self.akita_apps.get("wais", {})
+        wais_installed = bool(wais.get("installed") or self.akita_wais.get("installed"))
+        if wais_installed:
+            running = bool(self.akita_wais.get("running"))
+            enabled = bool(self.akita_wais.get("enabled"))
+            state = ("Running" if running else
+                     "Stopped (enabled at boot)" if enabled else "Stopped (disabled)")
+            self.fields["akita_wais_status"].setText("Installed · service " + state.lower())
+            self.fields["akita_wais_service"].setText(state)
+        else:
+            self.fields["akita_wais_status"].setText("Not installed")
+            self.fields["akita_wais_service"].setText("Unavailable")
+        t150 = self.akita_apps.get("t150", {})
+        t150_installed = bool(t150.get("installed") or self.akita_t150.get("installed"))
+        raw_units = self.akita_t150.get("units")
+        units = [unit for unit in raw_units if isinstance(unit, str)
+                 and re.fullmatch(r"[0-9]", unit)] if isinstance(raw_units, list) else []
+        if t150_installed:
+            self.fields["akita_t150_status"].setText(
+                "Installed · " + (f"{len(units)} wheel unit{'s' if len(units) != 1 else ''} detected"
+                                  if units else "no wheel detected"))
+        else:
+            self.fields["akita_t150_status"].setText("Not installed")
+        previous = self.akita_t150_unit.currentText()
+        current = [self.akita_t150_unit.itemText(i)
+                   for i in range(self.akita_t150_unit.count())]
+        changed = False
+        if current != units:
+            self.akita_t150_populating = True
+            self.akita_t150_unit.blockSignals(True)
+            self.akita_t150_unit.clear()
+            self.akita_t150_unit.addItems(units)
+            if previous in units:
+                self.akita_t150_unit.setCurrentText(previous)
+            elif units:
+                self.akita_t150_unit.setCurrentIndex(0)
+            else:
+                self.akita_t150_unit.setCurrentIndex(-1)
+            self.akita_t150_unit.blockSignals(False)
+            self.akita_t150_populating = False
+            changed = self.akita_t150_unit.currentText() != previous
+        load_values = (not self.akita_t150_pending and
+                       (changed or not self.akita_t150_dirty))
+        self.akita_t150_update_unit(load_values)
+
+    def update_akita_controls(self, admin=None):
+        if admin is None:
+            admin = self.admin_ready()
+        idle = self.job.state() == QProcess.ProcessState.NotRunning
+        for app_id in AKITA_ORDER:
+            app = self.akita_apps.get(app_id)
+            if not isinstance(app, dict):
+                app = {}
+            launch = self.akita_launch_controls.get(app_id)
+            if launch is not None:
+                launch.setEnabled(bool(app.get("launchable")) and idle)
+            uninstall = self.akita_uninstall_controls.get(app_id)
+            if uninstall is not None:
+                needs_admin = bool(app.get("uninstall_admin"))
+                uninstall.setEnabled(bool(app.get("uninstallable")) and
+                                     (admin if needs_admin else idle))
+        wais = self.akita_apps.get("wais")
+        wais_installed = isinstance(wais, dict) and bool(wais.get("installed"))
+        for control in self.akita_wais_controls:
+            control.setEnabled(wais_installed and admin)
+        t150 = self.akita_apps.get("t150")
+        t150_installed = isinstance(t150, dict) and bool(t150.get("installed"))
+        unit_ok = re.fullmatch(r"[0-9]", self.akita_t150_unit.currentText()) is not None
+        for control in self.akita_t150_controls:
+            control.setEnabled(t150_installed and unit_ok and admin)
+        self.akita_t150_unit.setEnabled(t150_installed)
+        self.akita_t150_preset.setEnabled(t150_installed and unit_ok and idle)
+        for widget in self.akita_t150_setting_boxes.values():
+            widget.setEnabled(t150_installed and unit_ok and idle)
+
     def selected_gpg_key(self):
         items = self.gpg_keys.selectedItems()
         if not items:
@@ -1653,6 +2042,7 @@ class Workstation(QMainWindow, NetworkPanel):
             self.choices(self.zfs_dataset, [])
             self.choices(self.zfs_snapshot, [])
         self.zfs_details()
+        self.update_akita_inventory(data.get("akita"))
         self.update_controls()
         self.update_gpg_controls(data.get("gnupg"))
 
@@ -1811,6 +2201,7 @@ class Workstation(QMainWindow, NetworkPanel):
             not any(row.get("dataset") == name for row in snapshots) and
             not any((row.get("origin") or "").startswith(name + "@") for row in datasets))
         self.zfs_dataset_destroy.setEnabled(admin and root_verified and destroyable)
+        self.update_akita_controls(admin)
 
     def radio_summary(self):
         wifi = self.inventory.get("wifi", [])
@@ -1968,6 +2359,7 @@ class Workstation(QMainWindow, NetworkPanel):
         self.choices(self.zfs_dataset, [])
         self.choices(self.zfs_snapshot, [])
         self.zfs_details()
+        self.update_akita_inventory({})
         self.update_controls()
         self.update_gpg_controls({})
         self.statusBar().showMessage(message)
@@ -2000,6 +2392,10 @@ class Workstation(QMainWindow, NetworkPanel):
     def job_finished(self, code, status):
         self.job_output()
         success = code == 0 and status == QProcess.ExitStatus.NormalExit
+        if self.akita_t150_pending:
+            self.akita_t150_pending = False
+            if success:
+                self.akita_t150_dirty = False
         self.statusBar().showMessage("Completed" if success else "Operation failed or was cancelled")
         query, output = self.wifi_query, self.wifi_results
         self.wifi_query, self.wifi_results = None, ""
@@ -2028,6 +2424,7 @@ class Workstation(QMainWindow, NetworkPanel):
         if error == QProcess.ProcessError.FailedToStart:
             self.wifi_query, self.wifi_results = None, ""
             self.vpn_query, self.vpn_output = None, ""
+            self.akita_t150_pending = False
             self.details.appendPlainText(self.job.errorString())
             self.update_controls()
 

@@ -79,6 +79,7 @@ DESKTOP=	desktop/setup.sh \
 		desktop/torsettings.py \
 		desktop/mullvadsettings.py \
 		desktop/gnupgsettings.py \
+		desktop/akitalabs.py \
 		desktop/devices.py \
 		desktop/systemmonitor.py \
 		desktop/ApplicationGroups.js \
@@ -91,6 +92,14 @@ DESKTOP=	desktop/setup.sh \
 		desktop/adamantium-workstation.desktop \
 		desktop/host-settings.desktop \
 		desktop/adamantium.desktop \
+		desktop/akita-labs.menu \
+		desktop/akita-labs.directory \
+		desktop/akita-labs.desktop \
+		desktop/akita-wais.desktop \
+		desktop/akita-t150.desktop \
+		desktop/akita-ospreyvr.desktop \
+		desktop/akita-supermodem.desktop \
+		desktop/akita-decepticon.desktop \
 		desktop/sudo-wheel.conf \
 		desktop/nvidia.conf \
 		desktop/wifi-loader.conf \

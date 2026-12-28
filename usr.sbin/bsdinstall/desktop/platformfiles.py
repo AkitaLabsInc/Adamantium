@@ -24,8 +24,9 @@ _PROTECTED = {
         resolvconf.conf wpa_supplicant.conf zfs
     """,
     "usr/local/bin": """
-        adam adamantium adamantium-discover desktop-disks desktop-leaudio desktop-meshtastic
-        desktop-settings linuxbox meshtastic vmaccept vmbench vmcenter vm-bhyve-plasma
+        adam adamantium adamantium-discover akita-labs-launch desktop-disks
+        desktop-leaudio desktop-meshtastic desktop-settings linuxbox meshtastic
+        vmaccept vmbench vmcenter vm-bhyve-plasma
         krunner ksmserver ksplashqml kwin kwin_wayland kwin_wayland_wrapper kwin_x11
         plasma-discover plasma_session plasmashell sddm sddm-greeter-qt6
         startplasma-wayland startplasma-x11 systemsettings
@@ -45,6 +46,7 @@ _PROTECTED = {
         autostart/adamantium-systemmonitor.desktop
         autostart/freebsd-desktop.desktop autostart/org.kde.discover.notifier.desktop
         autostart/polkit-kde-authentication-agent-1.desktop autostart/vm-bhyve-tray.desktop
+        menus/applications-merged/akita-labs.menu
         plasma-workspace/env/adamantium-env.sh plasma-workspace/shutdown/adamantium-search.sh
     """,
     "usr/local/lib": """
@@ -71,12 +73,16 @@ _PROTECTED = {
     """,
     "usr/local/share/applications": """
         freebsd-adamanium.desktop freebsd-adamantium.desktop freebsd-appimage.desktop
+        freebsd-akita-decepticon.desktop freebsd-akita-labs.desktop
+        freebsd-akita-ospreyvr.desktop freebsd-akita-supermodem.desktop
+        freebsd-akita-t150.desktop freebsd-akita-wais.desktop
         freebsd-bluetooth.desktop freebsd-communications.desktop freebsd-disks.desktop
         freebsd-gaming.desktop freebsd-host-settings.desktop freebsd-quick-launch.desktop
         freebsd-updates.desktop freebsd-vmcenter.desktop org.adamantium.network.desktop
         org.adamantium.search.desktop org.kde.discover.desktop org.kde.discover.urlhandler.desktop
         vm-bhyve.desktop
     """,
+    "usr/local/share/desktop-directories": "akita-labs.directory",
     "usr/local/share/plasma/systemsettings/externalmodules": """
         adamantium-devices.desktop adamantium-network.desktop adamantium-vpn.desktop adamantium-workstation.desktop
     """,

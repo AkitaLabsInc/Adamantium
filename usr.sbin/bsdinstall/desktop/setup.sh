@@ -258,7 +258,7 @@ install_host_tools()
 	install -m 0555 "$assets/desktop-sleep.sh" "$localbase/etc/rc.d/desktop_sleep"
 	install -m 0555 "$assets/desktop-pressure.sh" "$localbase/etc/rc.d/desktop_pressure"
 	install -m 0555 "$assets/adamantium-tor.sh" "$localbase/etc/rc.d/adamantium_tor"
-	for module in adamantium networksettings securedns vpnsettings beupdate packageguard platformfiles portsapps releasecheck zfsmgr torsettings mullvadsettings gnupgsettings; do
+	for module in adamantium networksettings securedns vpnsettings beupdate packageguard platformfiles portsapps releasecheck zfsmgr torsettings mullvadsettings gnupgsettings akitalabs; do
 		install -m 0555 "$assets/$module.py" "$localbase/libexec/freebsd-desktop/$module.py"
 	done
 	ln -sf ../libexec/freebsd-desktop/adamantium.py "$localbase/sbin/adamantiumctl"
@@ -315,7 +315,8 @@ EOF
 # packages. Never replace a local executable or redirect an existing link.
 public_commands()
 {
-	local command_path name link=../libexec/freebsd-desktop/adamantium.py
+	local command_path name link
+	link=../libexec/freebsd-desktop/adamantium.py
 	for name in adam adamantium; do
 		command_path="$target/usr/local/bin/$name"
 		if [ -e "$command_path" ] || [ -L "$command_path" ]; then
@@ -323,11 +324,21 @@ public_commands()
 			    fail "preserved existing command at $command_path"
 		fi
 	done
+	link=../libexec/freebsd-desktop/akitalabs.py
+	command_path="$target/usr/local/bin/akita-labs-launch"
+	if [ -e "$command_path" ] || [ -L "$command_path" ]; then
+		[ -L "$command_path" ] && [ "$(readlink "$command_path")" = "$link" ] ||
+		    fail "preserved existing command at $command_path"
+	fi
 	[ "$1" = install ] || return 0
+	link=../libexec/freebsd-desktop/adamantium.py
 	for name in adam adamantium; do
 		command_path="$target/usr/local/bin/$name"
 		[ -L "$command_path" ] || ln -s "$link" "$command_path"
 	done
+	link=../libexec/freebsd-desktop/akitalabs.py
+	command_path="$target/usr/local/bin/akita-labs-launch"
+	[ -L "$command_path" ] || ln -s "$link" "$command_path"
 }
 
 public_commands check
@@ -581,6 +592,8 @@ install_host_tools
 install -d -m 0755 "$localbase/etc/xdg/autostart" \
     "$localbase/etc/xdg" "$localbase/etc/pulse/client.conf.d" \
     "$localbase/etc/sddm.conf.d" "$localbase/share/applications" \
+    "$localbase/share/desktop-directories" \
+    "$localbase/etc/xdg/menus/applications-merged" \
     "$localbase/share/polkit-1/actions"
 install -m 0555 "$assets/desktop-net.sh" "$localbase/sbin/desktop-net"
 install -m 0555 "$assets/meshtastic.sh" "$localbase/bin/desktop-meshtastic"
@@ -635,6 +648,11 @@ if [ ! -L "$sddm_rc" ] && { [ ! -e "$sddm_rc" ] || [ -d "$sddm_rc" ]; }; then
 	install -m 0444 "$assets/sddm-shutdown.sh" "$sddm_rc/91-adamantium-shutdown"
 fi
 for entry in disks bluetooth gaming vmcenter quick-launch appimage communications host-settings adamantium; do
+	install -m 0644 "$assets/$entry.desktop" "$localbase/share/applications/freebsd-$entry.desktop"
+done
+install -m 0644 "$assets/akita-labs.menu" "$localbase/etc/xdg/menus/applications-merged/akita-labs.menu"
+install -m 0644 "$assets/akita-labs.directory" "$localbase/share/desktop-directories/akita-labs.directory"
+for entry in akita-labs akita-wais akita-t150 akita-ospreyvr akita-supermodem akita-decepticon; do
 	install -m 0644 "$assets/$entry.desktop" "$localbase/share/applications/freebsd-$entry.desktop"
 done
 # Retain existing pinned launchers while presenting a single menu entry.

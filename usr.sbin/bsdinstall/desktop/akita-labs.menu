@@ -1,0 +1,12 @@
+<!DOCTYPE Menu PUBLIC "-//freedesktop//DTD Menu 1.0//EN"
+ "http://www.freedesktop.org/standards/menu-spec/menu-1.0.dtd">
+<Menu>
+  <Name>Applications</Name>
+  <Menu>
+    <Name>Akita Labs</Name>
+    <Directory>akita-labs.directory</Directory>
+    <Include>
+      <Category>X-Akita-Labs</Category>
+    </Include>
+  </Menu>
+</Menu>
