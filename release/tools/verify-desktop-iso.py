@@ -288,6 +288,22 @@ def verify_live(live, key, data, executable=False):
         require(path.stat().st_mode & 0o111, f"Live installer is not executable: {key}")
 
 
+UPSTREAM_UPDATERS = {"usr/sbin/freebsd-update", "usr/libexec/phttpget",
+                     "usr/local/etc/rc.d/firstboot_freebsd_update",
+                     "usr/local/etc/rc.d/firstboot_pkg_upgrade"}
+
+
+def verify_update_commands(iso):
+    paths = subprocess.check_output(
+        ["xorriso", "-indev", iso, "-find", "/", "-name", "freebsd-update",
+         "-or", "-name", "phttpget", "-or", "-name", "firstboot_freebsd_update",
+         "-or", "-name", "firstboot_pkg_upgrade", "-exec", "echo", "--"],
+        text=True, stderr=subprocess.DEVNULL)
+    for line in paths.splitlines():
+        path = line.strip("'").lstrip("/")
+        require(path not in UPSTREAM_UPDATERS, f"Upstream system updater on live media: {path}")
+
+
 def verify_distsets(root, source=None, manager=None, full=True, live=None):
     seen_distsets = {}
     for entry in (root / "MANIFEST").read_text().splitlines():
@@ -303,6 +319,7 @@ def verify_distsets(root, source=None, manager=None, full=True, live=None):
             for member in archive:
                 total += 1
                 key = member.name.removeprefix("./").rstrip("/")
+                require(key not in UPSTREAM_UPDATERS, f"Upstream system updater in {name}: {key}")
                 if key in expected:
                     require(key not in seen, f"Duplicate archive entry: {key}")
                     seen.add(key)
@@ -375,6 +392,7 @@ def main():
             "ISO lacks expected BIOS, UEFI or hybrid boot metadata")
     if not args.firmware_only:
         require("GPT backup problems:" not in boot, "Invalid hybrid backup GPT")
+        verify_update_commands(iso)
     with tempfile.TemporaryDirectory(prefix="verify-desktop-") as folder:
         root = Path(folder)
         sections = ["freebsd-dist", "freebsd-firmware"]

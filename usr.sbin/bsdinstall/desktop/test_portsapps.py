@@ -47,6 +47,15 @@ class PortsApps(unittest.TestCase):
         with patch.object(portsapps, "pkg", side_effect=[ROWS, "browser\n"]):
             return portsapps.catalog()
 
+    def test_pkg_dependency_annotation_must_match_checked_transaction(self):
+        apps = self.catalog()
+        plan = PLAN.replace("1 [FreeBSD-ports]", "1 (required by editor++)")
+        self.assertEqual(portsapps.check_plan(plan, "editor++", apps), {"editor++", "tool"})
+        for invalid in ("1 (required by other)", "2 (required by editor++)",
+                        "1 [other] (required by editor++)", "1 (unexpected)"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                portsapps.check_plan(PLAN.replace("1 [FreeBSD-ports]", invalid), "editor++", apps)
+
     def test_list_is_offline_and_filters_all_categories(self):
         output = io.StringIO()
         replies = [SimpleNamespace(stdout=ROWS), SimpleNamespace(stdout="browser\n")]

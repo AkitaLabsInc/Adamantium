@@ -716,7 +716,7 @@ class CleanCopy(QDialog):
         elif not os.access(self.converter, os.X_OK):
             self.setup_needed = True
             self.go.setText("Install cloud tools…")
-            self.status.setText("Cloud images need qemu-tools. Review the package changes "
+            self.status.setText("Cloud images need qemu-tools. Authorize the installation "
                                 "in Konsole, then return here. Internet access is required.")
 
     def event(self, event):
@@ -728,11 +728,12 @@ class CleanCopy(QDialog):
         return super().event(event)
 
     def install_tools(self):
-        # Leave pkg's interactive transaction review and sudo prompt intact.
+        # Keep the password prompt and any update policy messages visible.
+        command = ["/usr/local/bin/adamantium", "apps", "install", "qemu-tools"]
         started, _ = QProcess.startDetached("/usr/local/bin/konsole", [
-            "--hold", "-e", "/usr/local/bin/sudo", "/usr/sbin/pkg", "install", "qemu-tools"])
+            "--hold", "-e", "/usr/local/bin/sudo", *command])
         if not started:
-            self.status.setText("Could not open Konsole. Run sudo pkg install qemu-tools "
+            self.status.setText(f"Could not open Konsole. Run sudo {' '.join(command)} "
                                 "in a terminal, then return here.")
 
     def browse_key(self):

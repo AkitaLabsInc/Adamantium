@@ -1,15 +1,17 @@
 #!/usr/local/bin/python3 -I
 # SPDX-License-Identifier: BSD-2-Clause
-"""Read-only checks for published Adamantium Workstation releases."""
+"""Read-only checks for published Adamantium releases."""
 
 import http.client
 import json
+from pathlib import Path
 import platform
 import re
 import subprocess
 import sys
 from urllib.parse import quote
 
+EDITION = Path("/usr/local/etc/adamantium/edition")
 PROJECT = "AkitaLabsInc/Adamantium"
 VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(dev|rc)\.([1-9][0-9]*))?")
 CHANNEL = {"dev": "preview", "rc": "candidate", None: "stable"}
@@ -31,13 +33,16 @@ def installed():
     channel = info.get("ADAMANTIUM_CHANNEL")
     if not version or parse_version(version)[0] != channel:
         raise ValueError("Cannot identify this Adamantium installation")
-    return version, channel, platform.machine()
+    edition = EDITION.read_text().strip()
+    if edition not in ("core", "workstation") or info.get("VARIANT_ID", edition) != edition:
+        raise ValueError("Cannot identify the installed Adamantium edition")
+    return version, channel, platform.machine(), edition
 
 
-def latest(releases, version, channel, architecture):
-    """A source tag, draft, Core image or build on a different channel is not an update."""
+def latest(releases, version, channel, architecture, edition="workstation"):
+    """A source tag, draft, different edition or build on a different channel is not an update."""
     current_channel, best = parse_version(version)
-    if current_channel != channel or not isinstance(releases, list):
+    if current_channel != channel or edition not in ("workstation", "core") or not isinstance(releases, list):
         raise ValueError("Invalid Adamantium release information")
     result = None
     for row in releases:
@@ -50,9 +55,9 @@ def latest(releases, version, channel, architecture):
         if not VERSION.fullmatch(candidate):
             continue
         target_channel, number = parse_version(candidate)
-        if target_channel != channel or number <= best:
+        if target_channel != channel or number <= best or (channel == "stable" and row.get("prerelease")):
             continue
-        image = f"Adamantium-{candidate}-{architecture}-workstation.iso"
+        image = f"Adamantium-{candidate}-{architecture}-{edition}.iso"
         # The image itself may be hosted separately. Only link to the project
         # release page, never download or execute a URL from the response.
         if not any(isinstance(a, dict) and a.get("state") == "uploaded" and
@@ -83,8 +88,12 @@ def published():
 
 
 def check():
-    version, channel, arch = installed()
-    return dict(version=version, channel=channel, update=latest(published(), version, channel, arch))
+    version, channel, arch, edition = installed()
+    try:
+        update = latest(published(), version, channel, arch, edition)
+    except (http.client.HTTPException, TypeError, RecursionError) as exc:
+        raise ValueError("Invalid response from the Adamantium release service") from exc
+    return dict(version=version, channel=channel, edition=edition, architecture=arch, update=update)
 
 
 def main():

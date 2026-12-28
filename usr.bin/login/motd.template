@@ -1,16 +1,15 @@
 
 Welcome to Adamantium!
 
-Adamantium is a FreeBSD-derived hypervisor and workstation.
-The kernel still reports itself as FreeBSD so packages and ports match.
+Core and Workstation
+    adamantium version      Show your edition, version and build
+    adamantium update       Check for an official system release
+    adamantium apps list    List managed applications
 
-Project source:        https://github.com/AkitaLabsInc/Adamantium
-Handbook:              https://docs.freebsd.org/en/books/handbook/
-Security advisories:   https://www.freebsd.org/security/
+System releases and upgrade instructions
+    https://github.com/AkitaLabsInc/Adamantium/releases
 
-Show the running version:  freebsd-version ; uname -a
-Please include that output and any error messages when posting questions.
-Introduction to manual pages:  man man
-Directory layout:              man hier
+For support, include the output of adamantiumctl version and uname -a.
+The kernel uses the FreeBSD name for compatibility with packages and ports.
 
 To change this login announcement, see motd(5).

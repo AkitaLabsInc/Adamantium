@@ -2,17 +2,20 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Common Ports policy for application installs and boot-environment updates."""
 
+import json
 import os
 from pathlib import Path
 import re
 import select
 import subprocess
 import sys
+import tempfile
 import time
 
 ENV = {"PATH": "/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin", "LC_ALL": "C"}
 REPO = "FreeBSD-ports"
 PORTS = Path("/usr/local/etc/adamantium/ports")
+REGISTRY = PORTS.parent / "applications.json"
 STAMP = Path("/usr/share/misc/adamantium-release")
 OPTIONS = ("-o", "IGNORE_OSVERSION=no", "-o", "IGNORE_OSMAJOR=no",
            "-o", "ASSUME_ALWAYS_YES=no", "-o", "DEFAULT_ALWAYS_YES=no", "-o", "AUTOREMOVE=no")
@@ -27,6 +30,8 @@ CATEGORIES = {"base", "kld", "kde-plasma", "kde-plasma6lts", "kde-frameworks",
               "x11-drivers", "x11-servers"}
 PLATFORM = re.compile(
     r"^(?:adamantium|adamanium|freebsd|pkg|packagekit|polkit|dbus|consolekit2|sudo|"
+    r"wifimgr|linux_base|ca_root_nss|pulseaudio|waypipe|krusader|virglrenderer|"
+    r"py[0-9]+-(?:pyside6|qt6-pyqt)|firstboot-(?:freebsd-update|pkg-upgrade)|"
     r"plasma\d*(?:lts)?|kf\d+|kde\d*|qt\d+|sddm|kwin|kio|dolphin|konsole|"
     r"xdg-desktop-portal|xorg|xwayland|wayland|libinput|libdrm|mesa|pipewire|wireplumber|"
     r"nvidia|linux-nvidia|gpu-firmware|drm|wifi|wifibox|wpa_supplicant|hostapd|"
@@ -38,11 +43,62 @@ def allowed(name):
     return bool(NAME.fullmatch(name) and not PLATFORM.search(name))
 
 
+def linux_app(name, origin):
+    return name.startswith("linux-rl9-") and origin.partition("/")[2].startswith("linux-rl9-")
+
+
 def eligible(name, origin, prefix, categories):
     group, _, port = origin.partition("/")
     return (allowed(name) and group and group not in CATEGORIES and allowed(port) and
-            (prefix == "/usr/local" or prefix.startswith("/usr/local/")) and
+            (prefix == "/usr/local" or prefix.startswith("/usr/local/") or
+             (prefix == "/compat/linux" and linux_app(name, origin))) and
             ".." not in prefix.split("/") and categories and not CATEGORIES.intersection(categories))
+
+
+def registered():
+    """Only a successful, explicit app install can opt a port into updates."""
+    if REGISTRY.resolve() != REGISTRY or REGISTRY.is_symlink():
+        raise ValueError("Redirected application registry.")
+    if not REGISTRY.exists():
+        return {}
+    meta = REGISTRY.stat()
+    if (not REGISTRY.is_file() or meta.st_uid not in (0, os.geteuid()) or
+            meta.st_mode & 0o022):
+        raise ValueError("Unsafe application registry.")
+    records = json.loads(REGISTRY.read_text())
+    if not isinstance(records, dict) or not all(
+            NAME.fullmatch(name) and isinstance(origin, str) and
+            re.fullmatch(r"[A-Za-z0-9_+.-]+/[A-Za-z0-9_+.-]+", origin)
+            for name, origin in records.items()):
+        raise ValueError("Invalid application registry.")
+    return records
+
+
+def register(name, origin):
+    # Install and stage share beupdate's lock. Keep this file inside the
+    # verified boot environment so receipts and apps roll back together.
+    records = registered()
+    records[name] = origin
+    with tempfile.NamedTemporaryFile(mode="w", dir=REGISTRY.parent, delete=False) as output:
+        try:
+            json.dump(records, output, sort_keys=True)
+            output.write("\n")
+            output.flush()
+            os.fchmod(output.fileno(), 0o644)
+            os.fsync(output.fileno())
+            os.replace(output.name, REGISTRY)
+        finally:
+            Path(output.name).unlink(missing_ok=True)
+
+
+def independent_apps(flags, records):
+    selected = {}
+    for row in flags.splitlines():
+        name, origin, automatic, locked, consumers = row.split("\t")
+        if (records.get(name) == origin and (automatic, locked, consumers) == ("0", "0", "0")
+                and allowed(name)):
+            selected[name] = origin
+    return selected
 
 
 def verify_repository():
@@ -128,6 +184,7 @@ def check_upgrade(plan, installed, candidates, repository=REPO):
     if len(header) != 1 or "(vulnerable!)" in plan:
         raise ValueError("Cannot verify this upgrade. Review the package plan.")
     seen = set()
+    consumers = set()
     for title, action, upgrading in (("New packages to be INSTALLED", "installed", False),
                                      ("Installed packages to be UPGRADED", "upgraded", True)):
         section = re.findall(r"^" + title + r":\n((?:\t[^\n]+\n)+)", plan, re.M)
@@ -141,65 +198,97 @@ def check_upgrade(plan, installed, candidates, repository=REPO):
             if name not in candidates or name in seen or (name in installed) != upgrading:
                 raise ValueError(f"Update held for Adamantium review: {name}. No changes approved.")
             version = candidates[name][0]
+            # pkg may explain a new dependency in the plan. Only accept a
+            # reference to another checked package in this same transaction.
+            if not upgrading:
+                note = re.search(r" \(required by ([^()]+)\)$", detail)
+                if note:
+                    consumers.add(note[1])
+                    detail = detail[:note.start()]
             expected = f"{installed[name][0]} -> {version}" if upgrading else version
             source = re.escape(repository) if repository else r"[\w.-]+"
             if detail != expected and not re.fullmatch(re.escape(expected) + r" \[" + source + r"\]", detail):
                 raise ValueError(f"Unexpected package version or origin for {name}.")
             seen.add(name)
-    if not seen or len(seen) != int(header[0]):
+    if not seen or len(seen) != int(header[0]) or not consumers <= seen:
         raise ValueError("This update includes unapproved changes, removals or reinstalls.")
     return seen
+
+
+def app_source():
+    # A Core host can use a local signed application repository. Never
+    # inherit arbitrary repositories from pkg.conf or /etc/pkg.
+    offline = PORTS.parent / "offline"
+    if offline.exists() or offline.is_symlink():
+        config = offline / "Adamantium-apps.conf"
+        if ((PORTS.parent / "edition").read_text().strip() != "core" or
+                offline.resolve() != offline or list(offline.glob("*.conf")) != [config] or
+                config.is_symlink() or config.read_text() != (
+                    'Adamantium-apps: {\n  url: "file:///var/db/adamantium/apps",\n'
+                    '  signature_type: "pubkey",\n  pubkey: "/usr/local/etc/adamantium/apps.pub",\n'
+                    '  enabled: yes\n}\n')):
+            raise ValueError("Invalid Core offline application repository.")
+        return (PKG[0], "-R", str(offline), *OPTIONS), "Adamantium-apps"
+    verify_repository()
+    return PKG, REPO
 
 
 def updates(stage):
     if stage and query(("/sbin/sysctl",), "-n", "security.jail.jailed").strip() != "1":
         raise ValueError("Stage updates only in the boot environment jail.")
-    workstation = PORTS.exists() or PORTS.is_symlink() or (
-        STAMP.exists() and (Path("/usr/local/bin/desktop-settings").exists() or
-                            Path("/usr/local/bin/adamantium-discover").exists()))
-    if workstation:
-        verify_repository()
-    command = PKG if workstation else (PKG[0], *OPTIONS)
-    repo = ("-r", REPO) if workstation else ()
-    print(query(command, "update", *(("-f",) if stage else ()), *repo, timeout=300), flush=True)
+    records = registered()
+    if not records:
+        print("No managed apps installed. Use adamantium update to check for system releases.")
+        return False
+    command, repository = app_source()
+    repo = ("-r", repository)
+    flags = query(command, "query", "-a", "%n\t%o\t%a\t%k\t%#r")
+    selected = independent_apps(flags, records)
+    if not selected:
+        print("No independent apps eligible for updates.")
+        return False
+    print(query(command, "update", *repo, timeout=300), flush=True)
     installed, held = inventory(query(command, "query", "-a", FIELDS))
     remote, blocked = inventory(query(command, "rquery", "-U", *repo, "-a", FIELDS))
-    held |= blocked
-    candidates = {name: item for name, item in remote.items() if name not in held and
-                  (name not in installed or installed[name][1] == item[1])}
-    names = sorted(installed.keys() & candidates.keys())
-    protected = installed.keys() - candidates.keys()
-    print(f"Keeping {len(protected)} platform or unmatched packages at their installed versions.", flush=True)
-    pending = sorted(n for n in protected if n in remote and installed[n] != remote[n])
-    if pending:
-        print("Held for Adamantium review: " + ", ".join(pending), flush=True)
-    if names:
-        args = ("upgrade", "-U", "-C", "--no-remove", *repo, "--", *names)
-        if not stage:
-            plan = query(command, *args[:1], "-n", *args[1:])
-            print(plan, flush=True)
-            if not plan.rstrip().endswith("Your packages are up to date."):
-                check_upgrade(plan, installed, candidates, REPO if workstation else None)
-            return
-        expected = dict(installed)
+    # No transitive upgrade, even if pkg tries to self-update or upgrade a
+    # library as a side effect of a legitimate application change.
+    candidates = {name: remote[name] for name, origin in selected.items()
+                  if name in installed and name in remote and name not in held and name not in blocked and
+                  origin == installed[name][1] == remote[name][1]}
+    names = sorted(name for name in candidates if installed[name] != candidates[name])
+    if not names:
+        print("No app updates available. System components follow Adamantium releases.")
+        return False
+    args = ("upgrade", "-U", "-C", "--no-remove", *repo, "--", *names)
+    if not stage:
+        plan = query(command, "upgrade", "-n", *args[1:])
+        if plan.rstrip().endswith("Your packages are up to date."):
+            print("No app updates available.")
+            return False
+        check_upgrade(plan, installed, candidates, repository)
+        print(plan, flush=True)
+        return True
+    expected = dict(installed)
 
-        def approve(plan):
-            for name in check_upgrade(plan, installed, candidates, REPO if workstation else None):
-                expected[name] = candidates[name]
+    def approve(plan):
+        for name in check_upgrade(plan, installed, candidates, repository):
+            expected[name] = candidates[name]
 
-        transact([*command, *args], approve, allow_current=True)
-        after, now_held = inventory(query(command, "query", "-a", FIELDS))
-        if after != expected or now_held - held:
-            raise ValueError("Package inventory changed outside the approved update.")
-    if stage:
-        print(query(command, "check", "-dna", timeout=300), flush=True)
+    transact([*command, *args], approve, allow_current=True)
+    after, now_held = inventory(query(command, "query", "-a", FIELDS))
+    if after != expected or now_held - held:
+        raise ValueError("Package inventory changed outside the approved app update.")
+    print(query(command, "check", "-dna", timeout=300), flush=True)
+    return expected != installed
 
 
 if __name__ == "__main__":
     try:
         if sys.argv[1:] not in (["preview"], ["stage"]) or os.geteuid() or not sys.platform.startswith("freebsd"):
             raise ValueError("Use desktopctl updates or adamantiumctl update stage on Adamantium.")
-        updates(sys.argv[1] == "stage")
+        stage = sys.argv[1] == "stage"
+        if not updates(stage) and stage:
+            raise ValueError("There are no app updates to stage.")
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(error, file=sys.stderr)
         sys.exit(1)

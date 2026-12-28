@@ -287,7 +287,8 @@ class DesktopAuthorization(unittest.TestCase):
             self.assertEqual(window.navigation.currentRow(), gui.PAGES.index("network"))
             with patch.object(window, "privileged") as auth, patch.object(window, "boot_action") as boot:
                 for query, section in (("zfs", "control"), ("PipeWire", "sound"),
-                                       ("stage update", "control"), ("bluetooth", "network")):
+                                       ("stage app updates", "control"), ("bluetooth", "network"),
+                                       ("release channel", "system"), ("version", "system")):
                     window.search.setText(query)
                     window.find_setting()
                     app.processEvents()
@@ -692,6 +693,59 @@ class DesktopAuthorization(unittest.TestCase):
         self.assertTrue(on("transition", "02:00:00:00:00:02", sae))
         self.assertFalse(on("psk", "02:00:00:00:00:02", sae))
         self.assertFalse(on("transition", "02:00:00:00:00:01", sae))
+
+    def test_about_uses_product_version_and_separates_app_actions(self):
+        try:
+            from PyQt6.QtWidgets import QApplication, QGroupBox, QLabel
+        except ImportError:
+            self.skipTest("PyQt6 unavailable")
+        gui = load("hostsettings", "hostsettings.py")
+        app = QApplication.instance() or QApplication([])
+        info = dict(NAME="Adamantium", ID="freebsd", VERSION_ID="16.0", VARIANT_ID="workstation",
+                    ADAMANTIUM_VERSION="0.1.0-dev.23", ADAMANTIUM_CHANNEL="preview", BUILD_ID="R23")
+        with patch.object(gui.platform, "freedesktop_os_release", return_value=info), \
+                patch.object(gui.shutil, "which", return_value="/usr/local/bin/adamantium-discover"), \
+                patch.object(gui.os, "access", return_value=True):
+            window = gui.Workstation(initial_refresh=False)
+            window.timer.stop()
+            try:
+                window.resize(640, 480)
+                window.show()
+                app.processEvents()
+                self.assertEqual(window.tabs.currentWidget().horizontalScrollBar().maximum(), 0)
+                groups = {group.title(): group for group in window.findChildren(QGroupBox)}
+                about = [item.text() for item in groups["About"].findChildren(QLabel)]
+                self.assertIn("Adamantium Workstation", about)
+                self.assertIn("Version 0.1.0-dev.23  ·  Preview channel  ·  Build R23", about)
+                self.assertNotIn("16.0", " ".join(about))
+                release = window.destinations["Adamantium Updates"][1]
+                review = window.destinations["Review app updates"][1]
+                stage = window.destinations["Update apps"][1]
+                self.assertTrue(groups["About"].isAncestorOf(release))
+                for button in (review, stage):
+                    self.assertTrue(groups["Applications"].isAncestorOf(button))
+                with patch.object(window, "launch") as launch, patch.object(window, "run") as run, \
+                        patch.object(gui, "QStorageInfo") as storage, patch.object(window, "boot_action") as boot:
+                    release.click()
+                    launch.assert_called_once_with("adamantium-discover", "--updates")
+                    run.assert_not_called()
+                    boot.assert_not_called()
+                    review.click()
+                    run.assert_called_once_with("pkexec", "--disable-internal-agent", gui.PORTS, "preview")
+                    storage.root.return_value.fileSystemType.return_value = b"zfs"
+                    stage.click()
+                    boot.assert_called_once_with("stage")
+                    window.destinations["About This System"][1].click()
+                    launch.assert_called_with("systemsettings", "kcm_about-distro")
+            finally:
+                window.hide()
+                window.deleteLater()
+                app.processEvents()
+
+        with patch.object(gui.platform, "freedesktop_os_release", return_value={"VERSION_ID": "16.0"}):
+            self.assertEqual(gui.system_identity(), ("Adamantium", "Release information unavailable"))
+        with patch.object(gui.platform, "freedesktop_os_release", side_effect=OSError):
+            self.assertEqual(gui.system_identity(), ("Adamantium", "Release information unavailable"))
 
     def test_gui_updates(self):
         try:
@@ -1370,6 +1424,14 @@ class ZfsDesktop(unittest.TestCase):
 
 class DesktopAppearance(unittest.TestCase):
     appearance = ROOT / "appearance"
+
+    def test_kde_about_uses_os_release_product_and_build(self):
+        config = (self.appearance / "kcm-about-distrorc").read_text().splitlines()
+        self.assertIn("Name=Adamantium", config)
+        self.assertIn("UseOSReleaseVersion=true", config)
+        self.assertIn("ShowBuild=true", config)
+        self.assertIn("LogoPath=/usr/local/share/icons/hicolor/scalable/apps/adamantium.svg", config)
+        self.assertFalse(any(line.startswith(("Version=", "Variant=")) for line in config))
 
     def test_notification_defaults(self):
         values = {}

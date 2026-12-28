@@ -142,7 +142,6 @@ SUBDIR.${MK_FLOPPY}+=	fdcontrol
 SUBDIR.${MK_FLOPPY}+=	fdformat
 SUBDIR.${MK_FLOPPY}+=	fdread
 SUBDIR.${MK_FLOPPY}+=	fdwrite
-SUBDIR.${MK_FREEBSD_UPDATE}+=	freebsd-update
 SUBDIR.${MK_KERBEROS_SUPPORT}+=	gssd
 SUBDIR.${MK_GPIO}+=	gpioctl
 SUBDIR.${MK_HYPERV}+=	hyperv
@@ -226,6 +225,11 @@ SUBDIR.${MK_TESTS}+=	tests
 .include <bsd.arch.inc.mk>
 
 SUBDIR_PARALLEL=
+
+# An install over a previous image must not leave an upstream updater.
+beforeinstall:
+	@sh ${SRCTOP}/tools/build/retire-freebsd-update.sh "${DESTDIR}/" \
+	    ${.CURDIR}/freebsd-update/freebsd-update.sh
 
 # Add architecture-specific manpages
 # to be included anyway

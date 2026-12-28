@@ -7,6 +7,7 @@ import base64
 from datetime import datetime, timezone
 import json
 import os
+import platform
 import re
 import shutil
 import ssl
@@ -104,6 +105,25 @@ def label(text=""):
     result.setWordWrap(True)
     result.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
     return result
+
+
+def system_identity():
+    # rc.d/os-release omits the product stamp on a partial upgrade.
+    # VERSION_ID and the kernel release describe the compatibility base.
+    try:
+        info = platform.freedesktop_os_release()
+    except (OSError, ValueError):
+        info = {}
+    edition = {"core": "Core", "workstation": "Workstation"}.get(info.get("VARIANT_ID"))
+    name = f"Adamantium {edition}" if edition else "Adamantium"
+    version = info.get("ADAMANTIUM_VERSION")
+    channel = info.get("ADAMANTIUM_CHANNEL")
+    if not version or channel not in ("preview", "candidate", "stable"):
+        return name, "Release information unavailable"
+    details = [f"Version {version}", f"{channel.title()} channel"]
+    if info.get("BUILD_ID"):
+        details.append(f'Build {info["BUILD_ID"]}')
+    return name, "  ·  ".join(details)
 
 
 def read_wifi_ca(path):
@@ -393,7 +413,32 @@ class Workstation(QMainWindow):
         form.addRow(row)
 
     def system_page(self, body):
-        form = self.group(body, "System information")
+        form = self.group(body, "About")
+        for term in ("About Adamantium", "System information", "Version", "Release channel"):
+            self.destinations[term] = (PAGES.index("system"), form.parentWidget())
+        name, details = system_identity()
+        identity = QHBoxLayout()
+        if not self.windowIcon().isNull():
+            mark = QLabel()
+            mark.setPixmap(self.windowIcon().pixmap(46, 46))
+            identity.addWidget(mark)
+        description = QVBoxLayout()
+        description.setSpacing(2)
+        title = label(name)
+        font = title.font()
+        font.setBold(True)
+        font.setPointSizeF(max(14, font.pointSizeF() + 5))
+        title.setFont(font)
+        description.addWidget(title)
+        description.addWidget(label(details))
+        identity.addLayout(description, 1)
+        discover = shutil.which("adamantium-discover")
+        if discover:
+            releases = self.button("Adamantium Updates", lambda: self.launch("adamantium-discover", "--updates"),
+                                   "system-software-update")
+            releases.setToolTip("Check for official Adamantium releases on this channel")
+            identity.addWidget(releases)
+        form.addRow(identity)
         self.data(form, "Kernel release", "release")
         self.data(form, "Processor", "cpu")
         self.data(form, "Logical CPUs", "cpus")
@@ -402,6 +447,13 @@ class Workstation(QMainWindow):
                      self.button("About This System", lambda: self.launch("systemsettings", "kcm_about-distro"), "help-about"),
                      self.button("System Settings", lambda: self.launch("systemsettings"), "preferences-system"),
                      self.button("System Monitor", lambda: self.launch("plasma-systemmonitor"), "utilities-system-monitor"))
+        apps = self.group(body, "Applications")
+        buttons = []
+        if discover:
+            buttons.append(self.button("Discover", lambda: self.launch("adamantium-discover"), "plasmadiscover"))
+        self.actions(apps, *buttons,
+                     self.button("Review app updates", self.review_packages, "system-software-update", True),
+                     self.button("Update apps…", self.upgrade, "system-software-update"))
         memory = self.group(body, "Memory")
         self.memory_bar = QProgressBar()
         self.memory_bar.setTextVisible(True)
@@ -415,15 +467,6 @@ class Workstation(QMainWindow):
         self.actions(vm,
                      self.button("Virtual Machines", lambda: self.launch("vmcenter", "--manager"), "computer"),
                      self.button("Gaming workspace", lambda: self.launch("vmcenter", "--gaming"), "applications-games"))
-        updates = self.group(body, "Software")
-        if shutil.which("adamantium-discover"):
-            self.actions(updates,
-                         self.button("Adamantium Updates", lambda: self.launch("adamantium-discover", "--updates"),
-                                     "system-software-update"),
-                         self.button("Discover", lambda: self.launch("adamantium-discover"), "plasmadiscover"))
-        self.actions(updates,
-                     self.button("Review package updates", self.review_packages, "system-software-update", True),
-                     self.button("Update packages…", self.upgrade, "system-software-update"))
 
     def control_page(self, body):
         vm = self.group(body, "Host and guest placement")
@@ -449,7 +492,7 @@ class Workstation(QMainWindow):
         vm.addRow("Guest memory", self.plan_memory)
         self.actions(vm, self.button("Preview placement", self.preview, "view-preview", True))
         updates = self.group(body, "ZFS boot environments")
-        updates.addRow(label("Stage packages in a clone. Try it for one boot, then confirm from the new "
+        updates.addRow(label("Stage app updates in a clone. Try it for one boot, then confirm from the new "
                              "environment after checking login, networking and guest access."))
         self.boot_name = QLineEdit(self.settings.value("lastUpdateName", "", type=str))
         self.boot_name.setMaxLength(63)
@@ -457,7 +500,7 @@ class Workstation(QMainWindow):
         updates.addRow("Update name", self.boot_name)
         self.actions(updates, self.button("List environments", lambda: self.privileged("control", "update", "status"),
                                           "view-list-details", True),
-                     self.button("Stage update…", lambda: self.boot_action("stage"), "system-software-update"))
+                     self.button("Stage app updates…", lambda: self.boot_action("stage"), "system-software-update"))
         self.actions(updates, self.button("Try once…", lambda: self.boot_action("trial")),
                      self.button("Confirm…", lambda: self.boot_action("confirm")),
                      self.button("Roll back…", lambda: self.boot_action("rollback")))
@@ -536,7 +579,7 @@ class Workstation(QMainWindow):
         if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}", name):
             QMessageBox.warning(self, "Boot environment", "Enter a valid boot environment name.")
             return
-        message = {"stage": f"Create {name} and upgrade its packages?",
+        message = {"stage": f"Create {name} and stage app updates there?",
                    "trial": f"Boot {name} once at the next restart?",
                    "confirm": f"Make {name} the permanent default?",
                    "rollback": f"Return to the boot default from before {name}?"}[action]
@@ -1315,9 +1358,9 @@ class Workstation(QMainWindow):
             self.tabs.setCurrentIndex(PAGES.index("control"))
             self.boot_action("stage")
             return
-        if QMessageBox.question(self, "Review package updates",
-                                "A ZFS boot environment is required to stage upgrades. "
-                                "Review available packages without changing the running system?",
+        if QMessageBox.question(self, "Review app updates",
+                                "App updates require a ZFS boot environment. "
+                                "Review available app updates without changing the running system?",
                                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                 QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
             self.review_packages()

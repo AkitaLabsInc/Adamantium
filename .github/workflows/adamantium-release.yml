@@ -23,7 +23,7 @@ jobs:
       - name: Check package plans and boot environment safeguards
         working-directory: usr.sbin/bsdinstall/desktop
         run: |
-          QT_QPA_PLATFORM=offscreen python3 -B -m unittest test_package_policy test_portsapps test_platformfiles test_adamantium
+          QT_QPA_PLATFORM=offscreen python3 -B -m unittest test_package_policy test_portsapps test_platformfiles test_adamantium test_channels test_discover
 
   upstream:
     if: github.event_name != 'pull_request'

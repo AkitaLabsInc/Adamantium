@@ -105,13 +105,13 @@ class Discover(QMainWindow):
         title = QHBoxLayout()
         title.addWidget(label("Applications", 16))
         title.addStretch()
-        title.addWidget(button("Package updates", "system-software-update", self.settings))
+        title.addWidget(button("App updates", "system-software-update", self.settings))
         title.addWidget(button("Plasma add-ons", "preferences-desktop", self.addons))
         self.refresh = button("Refresh catalog", "view-refresh", lambda: self.run("refresh"))
         title.addWidget(self.refresh)
         body.addLayout(title)
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Search applications, tools and Ports")
+        self.search.setPlaceholderText("Search applications and tools")
         self.search.setClearButtonEnabled(True)
         self.filter_timer = QTimer(self, singleShot=True, interval=135)
         self.filter_timer.timeout.connect(self.filter)
@@ -177,7 +177,7 @@ class Discover(QMainWindow):
             self.message.setText(f'Adamantium {self.release["version"]} is available.')
             self.review.show()
         else:
-            self.message.setText("No newer Workstation release on this channel.")
+            self.message.setText("No newer Adamantium release on this channel.")
 
     def show_release(self):
         if self.release:
@@ -232,7 +232,7 @@ class Discover(QMainWindow):
             self.detail.setText("Opening the application catalog…")
             self.job.start(PORTS, ["list"])
         else:
-            self.detail.setText("Refreshing signed packages…" if action == "refresh" else f"Installing {name}…")
+            self.detail.setText("Refreshing the signed app catalog…" if action == "refresh" else f"Installing {name}…")
             args = ["--disable-internal-agent", PORTS, action] + ([name] if name else [])
             self.job.start("/usr/local/bin/pkexec", args)
 
@@ -250,7 +250,7 @@ class Discover(QMainWindow):
         self.selection()
         if code or status != QProcess.ExitStatus.NormalExit:
             if action == "list":
-                self.detail.setText("Select Refresh catalog to load signed FreeBSD Ports for this system.")
+                self.detail.setText("Select Refresh catalog to load the signed app catalog.")
                 self.empty.setVisible(not self.catalog)
                 self.listing.setVisible(bool(self.catalog))
             elif code == 126:

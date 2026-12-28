@@ -44,6 +44,8 @@ class PlatformFiles(unittest.TestCase):
     def test_protected_package_files(self):
         # File ownership must also hold on Core and before a file exists.
         for path in ("/usr/local/sbin/vm", "/usr/local/lib/vm-bhyve",
+                     "/compat/linux/dev/shm/file", "/compat/linux/proc/file", "/compat/linux/sys/file",
+                     "/etc/motd.template", "/usr/local/bin/adamantium",
                      "/usr/local/lib/vm-bhyve/os/new", "/usr/local/etc/adamantium/ports/test.conf",
                      "/usr/local/libexec/freebsd-desktop/__pycache__/new.pyc", "/boot/efi/new",
                      "/usr/local/share/plasma/plasmoids/org.adamantium.workspace/metadata.json",
@@ -97,6 +99,7 @@ class PlatformFiles(unittest.TestCase):
         self.put("usr/local/libexec/freebsd-desktop/hoststate")
         before = platform.snapshot(self.root)
         for name in ("boot/efi/EFI/BOOT/BOOTX64.EFI", "boot/entropy", "boot/nextboot.conf",
+                     "compat/linux/proc/1/status", "compat/linux/sys/devices/info", "compat/linux/dev/shm/cache",
                      "boot/zfs/zpool.cache", "var/db/pkg/local.sqlite", "etc/group", "var/vm/disk",
                      "usr/local/libexec/freebsd-desktop/__pycache__/hoststate.pyc",
                      "usr/local/bin/editor", "usr/local/share/applications/editor.desktop"):

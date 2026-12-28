@@ -83,6 +83,18 @@ packages_for()
 
 install_packages()
 {
+	# A reapplication without matching media may reuse installed packages.
+	# Do not reopen an upstream source to repair a platform installation.
+	if [ "$reuse_platform" = yes ]; then
+		local package
+		for package in "$@"; do
+			in_target /usr/sbin/pkg info -e "$package" >/dev/null || {
+				echo "Missing $package. Use matching Adamantium installation media." >&2
+				return 1
+			}
+		done
+		return 0
+	fi
 	ASSUME_ALWAYS_YES=yes in_target /usr/sbin/pkg install -y "$@"
 }
 
@@ -187,7 +199,7 @@ install_host_tools()
 		trap - EXIT HUP INT TERM
 	fi
 	# An installed system has no separate firmware selection step.
-	if [ -z "$target" ]; then
+	if [ -z "$target" ] && [ "$reuse_platform" != yes ]; then
 		if [ "$repo_source" = online ] || [ ! -f "$repo_source/bundle.json" ]; then
 			in_target /usr/sbin/fwget -q pci usb || extra_failed=1
 		else
@@ -220,10 +232,13 @@ install_host_tools()
 	install -m 0555 "$assets/wifi-profiles.sh" "$localbase/libexec/freebsd-desktop/wifi-profiles"
 	install -m 0555 "$assets/desktop-sleep.sh" "$localbase/etc/rc.d/desktop_sleep"
 	install -m 0555 "$assets/desktop-pressure.sh" "$localbase/etc/rc.d/desktop_pressure"
-	for module in adamantium beupdate packageguard platformfiles zfsmgr; do
+	for module in adamantium beupdate packageguard platformfiles portsapps releasecheck zfsmgr; do
 		install -m 0555 "$assets/$module.py" "$localbase/libexec/freebsd-desktop/$module.py"
 	done
 	ln -sf ../libexec/freebsd-desktop/adamantium.py "$localbase/sbin/adamantiumctl"
+	if [ ! -L "$localbase/bin/adamantium" ]; then
+		ln -s ../libexec/freebsd-desktop/adamantium.py "$localbase/bin/adamantium"
+	fi
 	# Preserve scripts using the previous command name with one backend.
 	ln -sf adamantiumctl "$localbase/sbin/adamaniumctl"
 	install -m 0555 "$assets/vmsleep.py" "$localbase/libexec/freebsd-desktop/vmsleep.py"
@@ -272,6 +287,12 @@ EOF
 	    fail "offline $name repository signature or catalogue verification failed"
 }
 
+command_path="$target/usr/local/bin/adamantium"
+if [ -e "$command_path" ] || [ -L "$command_path" ]; then
+	[ -L "$command_path" ] && [ "$(readlink "$command_path")" = ../libexec/freebsd-desktop/adamantium.py ] ||
+	    fail "preserved existing command at $command_path"
+fi
+reuse_platform=no
 repo_source=${BSDINSTALL_DESKTOP_REPOSITORY:-/usr/freebsd-desktop}
 if [ "$repo_source" != online ] && { [ -e "$repo_source" ] ||
     [ -n "${BSDINSTALL_DESKTOP_REPOSITORY:-}" ]; }; then
@@ -294,6 +315,8 @@ if [ "$repo_source" != online ] && { [ -e "$repo_source" ] ||
 	mkdir "$repo_work/conf"
 	repo_config="${repo_work#"$target"}/conf"
 	activate_offline_repo "$repo_source" FreeBSD-desktop
+elif [ -e "$target/usr/local/etc/adamantium/edition" ]; then
+	reuse_platform=yes
 elif ! in_target /usr/sbin/pkg -N >/dev/null 2>&1; then
 	ASSUME_ALWAYS_YES=yes in_target /usr/sbin/pkg bootstrap -y
 fi
@@ -306,6 +329,9 @@ if [ "$graphics" = core ]; then
 		install_packages $(packages_for guest)
 	fi
 	install_host_tools
+	if [ -f "$target/usr/share/misc/adamantium-release" ]; then
+		sh "$assets/install-package-policy.sh" "${target:-/}" core || fail 'unable to install Core package policy'
+	fi
 	[ "$extra_failed" -eq 0 ] || fail 'Core installed with incomplete firmware'
 	echo "Adamantium Core installed. Use adamantiumctl inventory and vm list after boot."
 	exit 0

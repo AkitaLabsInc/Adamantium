@@ -16,6 +16,10 @@ import platformfiles
 from packageguard import ENV, PKG, REPO, allowed
 
 
+class MissingCatalog(ValueError):
+    pass
+
+
 def pkg(*args, timeout=90):
     return guard.query(PKG, *args, timeout=timeout)
 
@@ -24,7 +28,7 @@ def catalog():
     try:
         rows = pkg("rquery", "-U", "-r", REPO, "-a", guard.FIELDS + "\t%c")
     except subprocess.CalledProcessError as exc:
-        raise ValueError("Refresh the Ports catalog to browse applications.") from exc
+        raise MissingCatalog("Refresh the app catalog to browse applications.") from exc
     installed = set(pkg("query", "-a", "%n").splitlines())
     applications = {}
     blocked = set()
@@ -34,7 +38,8 @@ def catalog():
         if len(fields) != 6:
             raise ValueError("Invalid Ports catalog. Refresh the catalog and try again.")
         name, version, origin, prefix, categories, comment = fields
-        if not version or not guard.eligible(name, origin, prefix, categories.split()):
+        if (not version or not guard.eligible(name, origin, prefix, categories.split()) or
+                (guard.linux_app(name, origin) and "linux_base-rl9" not in installed)):
             blocked.add(name)
         elif name in applications:
             previous = applications[name]
@@ -46,7 +51,7 @@ def catalog():
     for name in blocked:
         applications.pop(name, None)
     if not applications:
-        raise ValueError("Refresh the Ports catalog to browse applications.")
+        raise MissingCatalog("Refresh the app catalog to browse applications.")
     return applications
 
 
@@ -54,7 +59,7 @@ def check_plan(plan, name, apps):
     # An empty installed set forbids upgrades and reinstalls in this plan.
     candidates = {key: (app["version"], app["origin"]) for key, app in apps.items()
                   if not app["installed"]}
-    packages = guard.check_upgrade(plan, {}, candidates)
+    packages = guard.check_upgrade(plan, {}, candidates, REPO)
     if name not in packages:
         raise ValueError("The proposed transaction does not include the requested application.")
     return packages
@@ -74,8 +79,9 @@ def check_files(cache, apps):
         if (not app or app["installed"] or name in verified or
                 (version, origin) != (app["version"], app["origin"])):
             raise ValueError(f"Unapproved package in download: {name}.")
+        prefix = "/compat/linux/" if guard.linux_app(name, origin) else "/usr/local/"
         for filename in pkg("query", "-F", str(archive), "%Fp").splitlines():
-            if (not filename.startswith("/usr/local/") or platformfiles.protected(filename) or
+            if (not filename.startswith(prefix) or platformfiles.protected(filename) or
                     os.path.lexists(filename)):
                 raise ValueError(f"Installation would replace an existing or protected file: {filename}")
             parent = Path(filename).parent
@@ -119,8 +125,11 @@ def install(name, apps):
 
 
 def main(args):
+    # Resolve one isolated app source for this invocation, including both
+    # solver passes. An offline Core catalog never falls back to the network.
+    global PKG, REPO
     if args == ["list"]:
-        guard.verify_repository()
+        PKG, REPO = guard.app_source()
         print(json.dumps(list(catalog().values()), separators=(",", ":")))
         return
     if args not in (["refresh"], ["preview"]) and not (
@@ -131,13 +140,22 @@ def main(args):
     if args == ["preview"]:
         ctl = "/usr/local/sbin/desktopctl"
         return os.execve(ctl, [ctl, "updates"], dict(ENV, HOME="/root", USER="root", LOGNAME="root"))
-    guard.verify_repository()
+    PKG, REPO = guard.app_source()
     if args == ["refresh"]:
-        print("Refreshing the signed Ports catalog…", flush=True)
+        print("Refreshing the signed app catalog…", flush=True)
         print(pkg("update", "-r", REPO, timeout=300))
     else:
         with beupdate.live_install():
-            install(args[1], catalog())
+            guard.registered()  # Refuse a damaged registry before installing.
+            try:
+                apps = catalog()
+            except MissingCatalog:
+                # The CLI and cloud-image wizard can run before Discover
+                # has ever populated this installation's signed catalog.
+                print(pkg("update", "-r", REPO, timeout=300), flush=True)
+                apps = catalog()
+            install(args[1], apps)
+            guard.register(args[1], apps[args[1]]["origin"])
 
 
 if __name__ == "__main__":

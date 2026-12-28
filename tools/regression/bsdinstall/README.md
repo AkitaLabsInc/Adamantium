@@ -221,8 +221,10 @@ python3 -B tools/regression/bsdinstall/core_profile.py \
 ```
 
 The runner selects `BSDINSTALL_DESKTOP_PROFILE=core`, signs in on the serial
-console after a normal boot, verifies the manager, VMM, ZFS datastore and
-sudo configuration, and checks for unwanted graphical packages. It tests
+console after a normal boot, verifies the edition, managed app list, VM
+manager, VMM, ZFS datastore and sudo configuration, and checks for unwanted
+graphical packages. Expose hardware virtualization to the VM even without
+a Linux guest image so that the VM manager can initialize. The runner tests
 inventory and placement and requires the hardware qualification probe to
 reject the virtual host. For a nested guest run, build the
 [Linux test image](../vmm/linux-smoke/README.md) and add
@@ -231,17 +233,20 @@ the [nested VMX options](../vmm/linux-smoke/README.md#nested-vmx) as the
 value of `--cpu`. The guest test uses a four-CPU virtual host with one
 shared L3, reserves CPU 0, pins vCPUs to 1 and 2 and places I/O on 3.
 
-When a repository is unreachable, Control must refuse to select the failed
-clone for a trial boot. The next test builds a local, signed
-repository inside the VM and upgrades a disposable package in a new ZFS
-clone. It cancels a pending trial and requests another. Verify the package
+The first staging attempt has no registered apps and must leave the boot
+environments unchanged. The runner installs a disposable package, registers
+it and signs a local repository with its replacement. It temporarily hides
+the repository. Staging must fail before cloning and a trial must be refused.
+After restoring the repository, the runner upgrades the test app in a new
+ZFS clone. It cancels a pending trial and requests another. Verify the package
 version and database on the one-shot boot, the unconfirmed fallback, the
 second trial, permanent activation and rollback.
 The runner checks the VM list after each boot and preserves each serial log.
 
 For development with an older full test image, `--source-overlay` replaces
-the selected live installer scripts and host tools with files from the
-checkout. Keep those results separate. Release qualification requires an
+the selected live installer scripts, host tools and OS identity script with
+files from the checkout. On a resumed test it refreshes the update tools
+in the child disk. Keep those results separate. Release qualification requires an
 unmodified, verified image and a separate physical run.
 
 If a run stops after installation and before the guest checks, keep the

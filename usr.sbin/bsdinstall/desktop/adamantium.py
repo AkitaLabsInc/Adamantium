@@ -19,6 +19,8 @@ import xml.etree.ElementTree as ET
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import beupdate
 import hostbroker as broker
+import packageguard
+import releasecheck
 import vmpressure as pressure
 import zfsmgr
 from hostbroker import require
@@ -344,6 +346,46 @@ def display(action, data):
             print(f"{name}  {entry['flags']}  {entry['mount']}")
 
 
+def system_release(operation, as_json):
+    # The official channel currently publishes release media and notes.
+    # Never treat a notice or a checksum link as an installable system.
+    result = releasecheck.check()
+    update = result["update"]
+    if as_json:
+        print(json.dumps(dict(kind="system", operation=operation,
+                              manual_upgrade=bool(update), **result)))
+    else:
+        print(f'Adamantium {result["edition"].title()} {result["version"]}  ·  '
+              f'{result["channel"].title()} channel  ·  {result["architecture"]}')
+        if update:
+            print(f'Adamantium {update["version"]} is available.')
+            print("Follow the official release instructions to upgrade.")
+            print(update["url"])
+        else:
+            print("No newer Adamantium release on this channel.")
+        if operation == "upgrade":
+            print("System upgrades require verified Adamantium release media. No changes made.")
+    return 0
+
+
+def apps(operation, names):
+    if operation == "list":
+        for name, origin in sorted(packageguard.registered().items()):
+            print(f"{name}\t{origin}")
+        return 0
+    require(os.geteuid() == 0 and sys.platform.startswith("freebsd"), "use sudo on Adamantium")
+    if operation in ("update", "upgrade"):
+        return subprocess.call(["/usr/local/sbin/desktopctl", "updates" if operation == "update" else "upgrade"])
+    helper = "/usr/local/libexec/freebsd-desktop/portsapps.py"
+    if operation == "refresh":
+        return subprocess.call([helper, "refresh"])
+    require(all(packageguard.allowed(name) for name in names), "choose compatible application names")
+    for name in names:
+        if subprocess.call([helper, "install", name]):
+            return 1
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", action="store_true", help="emit the versioned local report")
@@ -359,9 +401,18 @@ def main():
     plan.add_argument("--memory-mib", type=int)
     plan.add_argument("--reserve-mib", type=int)
     plan.add_argument("--pci", action="append", default=[], metavar="pci0:B:S:F")
-    update = commands.add_parser("update", help="manage a staged Ports upgrade")
-    update.add_argument("operation", choices=("status", "stage", "trial", "confirm", "rollback"))
-    update.add_argument("name", nargs="?")
+    commands.add_parser("upgrade", help="show official Adamantium upgrade instructions")
+    system = commands.add_parser("system", help="check the official Adamantium system channel")
+    system.add_argument("operation", choices=("update", "upgrade"))
+    update = commands.add_parser("update", help="check for an official Adamantium release")
+    # Preserve existing adamantiumctl update stage/trial/... automation. The
+    # public adamantium command reserves update for the OS channel alone.
+    if Path(sys.argv[0]).name != "adamantium":
+        update.add_argument("operation", nargs="?", choices=("status", "stage", "trial", "confirm", "rollback"))
+        update.add_argument("name", nargs="?")
+    application = commands.add_parser("apps", help="manage applications separately from system releases")
+    application.add_argument("operation", choices=("list", "install", "refresh", "update", "upgrade"))
+    application.add_argument("names", nargs="*", metavar="APP")
     zfs = commands.add_parser("zfs", help="inspect and manage ZFS pools, datasets and snapshots")
     zfs.add_argument("--json", action="store_true", default=argparse.SUPPRESS,
                      help="emit the versioned local report")
@@ -371,8 +422,19 @@ def main():
     check.add_argument("--manifest", type=Path, required=True)
     args = parser.parse_args()
     try:
+        if args.action in ("system", "upgrade") or (args.action == "update" and not getattr(args, "operation", None)):
+            return system_release(args.operation if args.action == "system" else args.action, args.json)
+        if args.action == "apps":
+            if args.json or (args.operation == "install") != bool(args.names):
+                parser.error("usage: adamantium apps list | install APP ... | refresh | update | upgrade")
+            return apps(args.operation, args.names)
         if args.action == "version":
             result = product_version()
+            if not args.json and Path(sys.argv[0]).name == "adamantium":
+                edition = releasecheck.installed()[3]
+                print(f'Adamantium {edition.title()} {result["product"]}  ·  '
+                      f'{result["channel"].title()} channel  ·  Build {result["build"]}')
+                return 0
         elif args.action == "inventory":
             result = inventory()
         elif args.action == "vm":
@@ -396,7 +458,7 @@ def main():
             if args.action == "update" and args.operation == "stage":
                 print(f"Staged {args.name}. To try once, run sudo adamantiumctl update trial {args.name}")
     except (OSError, ValueError, ET.ParseError, subprocess.SubprocessError) as error:
-        print(f"adamantiumctl: {error}", file=sys.stderr)
+        print(f"{parser.prog}: {error}", file=sys.stderr)
         return 1
     return 0
 

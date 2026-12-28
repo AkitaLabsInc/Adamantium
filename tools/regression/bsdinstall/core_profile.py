@@ -25,6 +25,8 @@ set -eu
 sysrc hostname=core-profile-test
 sysrc dumpdev=NO
 test -x /usr/local/sbin/adamantiumctl
+test -x /usr/local/bin/adamantium
+test "$(cat /usr/local/etc/adamantium/edition)" = core
 test /usr/local/sbin/adamaniumctl -ef /usr/local/sbin/adamantiumctl
 test -x /usr/local/sbin/desktopctl
 test -x /usr/local/sbin/vm
@@ -41,7 +43,7 @@ test "$(sysctl -n kern.vm_guest)" = kvm
 """
 
 FIXTURE = GUARD + r"""cd /root
-mkdir -p pkgroot/usr/local/share/core-fixture repo /usr/local/etc/pkg/repos
+mkdir -p pkgroot/usr/local/share/core-fixture repo /usr/local/etc/adamantium/offline /var/db/adamantium
 for version in 1 2; do
     echo "$version" >pkgroot/usr/local/share/core-fixture/version
     cat >manifest <<EOF
@@ -65,17 +67,17 @@ mv repo/core-fixture-1.pkg .
 openssl genrsa -out key.pem 2048 >/dev/null 2>&1
 openssl rsa -in key.pem -pubout -out pub.pem
 pkg-static repo /root/repo /root/key.pem
-cat > /usr/local/etc/pkg/repos/core.conf <<'EOF'
-FreeBSD-ports: { enabled: no }
-FreeBSD-ports-kmods: { enabled: no }
-FreeBSD-base: { enabled: no }
-CoreTest: {
-    enabled: yes,
-    url: "file:///root/repo",
-    signature_type: "pubkey",
-    pubkey: "/root/pub.pem"
+mv repo /var/db/adamantium/apps
+install -m 0644 pub.pem /usr/local/etc/adamantium/apps.pub
+cat > /usr/local/etc/adamantium/offline/Adamantium-apps.conf <<'EOF'
+Adamantium-apps: {
+  url: "file:///var/db/adamantium/apps",
+  signature_type: "pubkey",
+  pubkey: "/usr/local/etc/adamantium/apps.pub",
+  enabled: yes
 }
 EOF
+echo '{"core-fixture":"misc/core-fixture"}' > /usr/local/etc/adamantium/applications.json
 pkg-static info core-fixture
 """
 
@@ -130,8 +132,10 @@ ifconfig tap0 destroy
 adamantiumctl plan --guest core
 """
 
-ASSETS = ("setup.sh", "adamantium.py", "beupdate.py", "packageguard.py", "platformfiles.py",
-          "hostbroker.py", "vmpressure.py",
+UPDATE_TOOLS = ("adamantium.py", "beupdate.py", "packageguard.py", "platformfiles.py",
+                "portsapps.py", "releasecheck.py")
+ASSETS = (*UPDATE_TOOLS, "setup.sh", "hostbroker.py", "vmpressure.py",
+          "install-package-policy.sh", "adamantium-packages.rules",
           "desktopctl.sh", "vmagent.py", "vmsleep.py", "hoststate.py", "monitor.py",
           "desktop-sleep.sh", "desktop-pressure.sh", "wifi-profiles.sh")
 SCRIPTS = ("script", "desktop", "auto", "config")
@@ -149,6 +153,7 @@ def payload(args, password):
         shutil.copyfile(args.linux_image, stage / "linux.raw")
         (stage / "guest.sh").write_text(LINUX)
     if args.source_overlay:
+        shutil.copyfile(ROOT / "libexec/rc/rc.d/os-release", stage / "os-release")
         for folder, files in (("scripts", SCRIPTS), ("desktop", ASSETS)):
             for file in files:
                 shutil.copyfile(ROOT / "usr.sbin/bsdinstall" / folder / file, stage / file)
@@ -178,8 +183,14 @@ def check_core(args, c, password):
     c.command("test -f /root/core-iso-test && test ! -e /root/repo && mount -uw / && zfs mount -a && "
               "mount -t cd9660 /dev/iso9660/CORE_TEST /mnt && pw usermod root -H 0 </mnt/password")
     if args.source_overlay:
-        c.command("install -m 555 /mnt/vmaccept.py /usr/local/bin/vmaccept && "
+        c.command("install -m 555 /mnt/os-release /etc/rc.d/os-release && "
+                  "install -m 555 /mnt/vmaccept.py /usr/local/bin/vmaccept && "
                   "install -m 444 /mnt/acceptance.json /usr/share/examples/bhyve/acceptance.json")
+        if args.installed_disk:
+            # Refresh only the disposable child. Fresh installs must test
+            # the tools as shipped by the overlaid installer.
+            c.command(f"for f in {' '.join(UPDATE_TOOLS)}; do "
+                      "install -m 555 /mnt/$f /usr/local/libexec/freebsd-desktop/$f || exit 1; done")
     c.command("umount /mnt")
     c.send("sync; reboot")
     c.expect(rb"login: ", 300)
@@ -190,6 +201,8 @@ def check_core(args, c, password):
     c.command("mount -t cd9660 /dev/iso9660/CORE_TEST /mnt && test -f /root/core-iso-test && "
               'test "$(sysrc -n vm_dir)" = zfs:zroot/vm-bhyve && test "$(sysrc -n vm_enable)" = YES && '
               'test -z "$(find /var/tmp -name desktop-ports.\\*)" && visudo -c && kldstat -q -n vmm.ko')
+    c.command("grep -x 'VARIANT_ID=core' /etc/os-release && adamantium version | grep '^Adamantium Core ' && "
+              "test -z \"$(adamantium apps list)\" && adamantium apps update")
     c.command("pkg query '%n' >/tmp/packages && cat /tmp/packages && "
               "! grep -E '^(qt6-|plasma|sddm|xorg)' /tmp/packages && vm init && adamantiumctl --json vm list")
     c.command("test /usr/local/sbin/adamaniumctl -ef /usr/local/sbin/adamantiumctl && "
@@ -201,11 +214,14 @@ def check_core(args, c, password):
               "grep 'Wi-Fi and host  pending' /tmp/report")
     if args.linux_image:
         c.command("sh /mnt/guest.sh", 300)
-    # The update jail cannot reach a package server. No failed clone may be booted.
+    # No managed apps, then an unreachable catalog. Neither may publish a clone.
     c.command("! adamantiumctl update stage failed >/tmp/failed.log 2>&1 && "
-              "tail -20 /tmp/failed.log && grep -i 'Error updating repositories' /tmp/failed.log && "
-              "! adamantiumctl update trial failed && test \"$(zfs get -H -o value mounted zroot/ROOT/failed)\" = no")
-    c.command("sh /mnt/fixture.sh && adamantiumctl update stage candidate && "
+              "grep 'no eligible applications' /tmp/failed.log && ! zfs list zroot/ROOT/failed && "
+              "sh /mnt/fixture.sh && mv /var/db/adamantium/apps /root/hidden && "
+              "! adamantiumctl update stage failed >/tmp/failed.log 2>&1 && "
+              "! adamantiumctl update trial failed && ! zfs list zroot/ROOT/failed && "
+              "mv /root/hidden /var/db/adamantium/apps")
+    c.command("adamantiumctl update stage candidate && "
               "test \"$(cat /usr/local/share/core-fixture/version)\" = 1 && "
               "! adamantiumctl update confirm candidate && adamantiumctl update trial candidate", 240)
     c.command("adamantiumctl update rollback candidate && adamantiumctl --json update status "

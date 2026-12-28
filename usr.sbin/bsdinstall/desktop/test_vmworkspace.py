@@ -221,7 +221,7 @@ esac
         self.assertEqual(js.evaluate("writes").toInt(), 1)
         self.assertEqual(js.evaluate("result").toString(), "")
 
-    def test_clean_copy_first_run_requires_review_before_deploy(self):
+    def test_clean_copy_first_run_requires_managed_install_before_deploy(self):
         with patch("vmquick.os.access", side_effect=lambda path, mode: path != CleanCopy.converter):
             dialog = CleanCopy()
         self.addCleanup(dialog.close)
@@ -230,11 +230,22 @@ esac
                 patch.object(dialog.process, "start") as deploy:
             dialog.start()
             launch.assert_called_once_with("/usr/local/bin/konsole", [
-                "--hold", "-e", "/usr/local/bin/sudo", "/usr/sbin/pkg", "install", "qemu-tools"])
+                "--hold", "-e", "/usr/local/bin/sudo", "/usr/local/bin/adamantium",
+                "apps", "install", "qemu-tools"])
             with patch("vmquick.os.access", return_value=True):
                 dialog.event(QEvent(QEvent.Type.WindowActivate))
             self.assertEqual(dialog.go.text(), "Create and start")
             deploy.assert_not_called()
+
+    def test_clean_copy_terminal_error_still_uses_managed_install(self):
+        with patch("vmquick.os.access", side_effect=lambda path, mode: path != CleanCopy.converter):
+            dialog = CleanCopy()
+        self.addCleanup(dialog.close)
+        with patch.object(QProcess, "startDetached", return_value=(False, 0)) as launch:
+            dialog.start()
+            launch.assert_called_once()
+        self.assertIn("sudo /usr/local/bin/adamantium apps install qemu-tools", dialog.status.text())
+        self.assertTrue(dialog.setup_needed)
 
     @patch("vmquick.os.access", return_value=True)
     def test_clean_copy_uses_manager_and_public_key(self, access):

@@ -5,12 +5,55 @@ or spare hardware. Disconnect unrelated storage. Keep a tested backup
 before installing. The [checklist](../../../usr.sbin/bsdinstall/desktop/TODO.md)
 records the remaining release work.
 
-See the [R23 update checks](#r23-workstation-update-checks),
+See the [release channel checks](#adamantium-release-channels),
+[earlier R23 update checks](#r23-workstation-update-checks),
 [R20 results](#r20-private-workstation-preview),
 [R19 results](#r19-private-workstation-preview) and
 [R18 Debian test instructions](#r18-private-workstation-preview).
 
+## Adamantium release channels
+
+On December 27 the updated tools ran on the existing R22 Plasma preview
+and on a fresh R23 Workstation VM under QEMU/KVM. Both received the source
+changes after installation. The original images retain the upstream
+updater and fail the new media check.
+
+| Check | Observed result |
+| --- | --- |
+| Release and identity | Both VMs reported their installed build and Preview channel. The official release service returned no newer matching release. The upgrade command left the running system unchanged. Tests with sample release data exercised newer, wrong-edition and cross-channel releases. |
+| Upstream commands | Both VMs had no `freebsd-update` or `phttpget`. The default `pkg-static upgrade -n` found no enabled repositories. R22 had no managed applications. |
+| Desktop | [KDE About](../../../docs/images/about.png) showed the R23 build. **App updates** in [Discover](../../../docs/images/discover.png) opened [Workstation Settings](../../../docs/images/workstation-settings.png). |
+| App installs | R23 installed `sl`, `qemu-tools` and `linux-rl9-strace` from the isolated catalog. The last two ran and reported versions 11.2.0 and 6.12. The registry contained those three requests and omitted the two new Linux dependencies. A Plasma install request was refused. |
+| App preview | The catalog offered Wireshark 5.0.1 while the unregistered installation had 5.0.0_1. No app update was offered. With Linux virtual filesystems mounted, staging found no eligible apps and left only the original default ZFS boot environment. |
+
+These checks cover the [managed update paths](../../../usr.sbin/bsdinstall/desktop/README.md#system-releases).
+No in-place system upgrade or physical driver update was attempted.
+
+### Core app recovery on R23
+
+The [Core runner](README.md#headless-core-and-zfs-recovery) installed
+the profile offline from R23 with the source overlay. The virtual DVD
+retried three reads during installation. With VMX disabled the VM manager
+could not initialize. Testing resumed with nested VMX on a disposable
+child of the installed disk, using the updated OS identity script and
+update helpers. This run tests the source changes separately from media
+qualification.
+
+The guest identified itself as Adamantium Core R23 on Preview. The VM
+manager, inventory and placement checks passed. Staging with an empty app
+registry or an unreachable repository left no clone. A signed local
+repository then supplied version 2 of the registered test app. The running
+root retained version 1. Cancelling and reselecting the trial worked.
+The trial boot reached version 2 and an unconfirmed restart returned to
+version 1. Confirming a second trial made version 2 the default. A manual
+rollback and restart restored version 1. The runner checked both the
+installed file and package database and listed VMs at each of the five
+boots. No nested guest workload ran during these recovery checks.
+
 ## R23 Workstation update checks
+
+The results below predate explicit registration of individual apps.
+The current policy holds unregistered packages for Adamantium releases.
 
 On December 27 a fresh installation of the private R23 Workstation ISO
 booted under QEMU/KVM with a 48 GiB ZFS disk. The update tools were

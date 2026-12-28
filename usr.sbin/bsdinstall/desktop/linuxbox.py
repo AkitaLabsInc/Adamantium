@@ -381,7 +381,14 @@ def package_command(manager, items, local=False):
         return ["/usr/bin/dnf", "install", "--", *items]
     if manager == "pacman":
         return ["/usr/bin/pacman", "-U" if local else "-S", "--", *items]
-    return ["/usr/sbin/pkg", "install", "--", *items]
+    if manager != "pkg" or local:
+        raise ValueError("Unsupported package manager or archive")
+    # Validate the entire batch before prompting for host privileges. The
+    # managed installer verifies the catalog and dependencies for each item.
+    if not items or any(not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9+_.-]{0,254}", item)
+                        for item in items):
+        raise ValueError("Specify exact package names for native installation")
+    return ["/usr/local/bin/adamantium", "apps", "install", *items]
 
 
 def local_type(path):

@@ -100,34 +100,92 @@ class Mapping(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "integrated upstream"):
                 release.check_integration(release.ROOT, self.row, "upstream/main")
 
-    def test_installed_identity_and_partial_upgrade(self):
+    def os_release(self, edition=None, *, stamp=None, userland=None, override=None):
         script = (release.ROOT / "libexec/rc/rc.d/os-release").read_text()
-        function = script[script.index("osrelease_start()"):script.index("# doesn't make sense")]
-        function = function.replace("/usr/share/misc/adamantium-release", "$1")
+        function = script[script.index(": ${osrelease_file"):script.index("# doesn't make sense")]
+        function = function.replace("/usr/share/misc/adamantium-release", "stamp")
+        function = function.replace("/usr/local/etc/adamantium/edition", "edition")
+        defaults = (release.ROOT / "libexec/rc/rc.conf").read_text()
+        settings = [line for line in defaults.splitlines() if line.startswith("osrelease_")]
+        if override:
+            settings.append('osrelease_home_url="$OVERRIDE"')
         shell = """
 set -e
 startmsg() { :; }
 uname() { case "$1" in -U) echo "$USERLAND";; -p) echo amd64;; esac; }
 install() { cat "$t"; }
 mktemp() { command mktemp; }
-osrelease_start "$1"
+osrelease_start
 """
         with tempfile.TemporaryDirectory() as folder:
             p = Path(folder)
-            (p / "stamp").write_text(release.stamp(self.row))
+            if edition is not None:
+                (p / "edition").write_text(edition + "\n")
+            (p / "stamp").write_text(release.stamp(self.row) if stamp is None else stamp)
             version = p / "freebsd-version"
             version.write_text("#!/bin/sh\necho " + self.row["upstream"] + "\n")
             version.chmod(0o755)
-            for matched in (True, False):
-                userland = self.row["osreldate"] if matched else 0
-                result = subprocess.check_output(
-                    ["sh", "-c", function + shell, "test", "stamp"], cwd=p, text=True,
-                    env={"PATH": str(p) + ":/bin:/usr/bin", "USERLAND": str(userland)})
-                self.assertIn("ID=freebsd\n", result)
-                self.assertIn('FREEBSD_VERSION="' + self.row["upstream"] + '"', result)
-                self.assertEqual("ADAMANTIUM_VERSION=" in result, matched)
-                visible = self.row["version"] if matched else self.row["upstream"]
-                self.assertIn('PRETTY_NAME="Adamantium ' + visible + '"', result)
+            if userland is None:
+                userland = self.row["osreldate"]
+            result = subprocess.check_output(
+                ["sh", "-c", "\n".join(settings + [function, shell])], cwd=p, text=True,
+                env={"PATH": str(p) + ":/bin:/usr/bin", "USERLAND": str(userland),
+                     "OVERRIDE": override or ""})
+        return {key: value.strip('"') for key, value in
+                (line.split("=", 1) for line in result.splitlines())}
+
+    def test_installed_identity_and_partial_upgrade(self):
+        for edition in ("workstation", "core", None, "invalid"):
+            with self.subTest(edition=edition):
+                info = self.os_release(edition)
+                self.assertEqual(info["ID"], "freebsd")
+                self.assertEqual(info["FREEBSD_VERSION"], self.row["upstream"])
+                abi_version = self.row["upstream"].split("-")[0]
+                self.assertEqual(info["VERSION_ID"], abi_version)
+                self.assertEqual(info["CPE_NAME"], "cpe:/o:freebsd:freebsd:" + abi_version)
+                self.assertEqual(info["VERSION"], self.row["version"])
+                self.assertEqual(info["ADAMANTIUM_VERSION"], self.row["version"])
+                self.assertEqual(info["PRETTY_NAME"], "Adamantium " + self.row["version"])
+                self.assertEqual(info["BUILD_ID"], self.row["revision"])
+                self.assertEqual(info["ADAMANTIUM_CHANNEL"], self.row["channel"])
+                channel = self.row["channel"].title() + " channel"
+                if edition in ("workstation", "core"):
+                    self.assertEqual(info["VARIANT_ID"], edition)
+                    self.assertEqual(info["VARIANT"], edition.title() + " · " + channel)
+                else:
+                    self.assertNotIn("VARIANT_ID", info)
+                    self.assertEqual(info["VARIANT"], channel)
+
+        stamp = release.stamp(self.row)
+        for options in (dict(userland=0), dict(stamp=""),
+                        dict(stamp=stamp.replace(self.row["channel"], "other")),
+                        dict(stamp=stamp.replace(self.row["revision"], 'R1"'))):
+            with self.subTest(options=options):
+                info = self.os_release("workstation", **options)
+                self.assertEqual(info["PRETTY_NAME"], "Adamantium")
+                self.assertEqual(info["FREEBSD_VERSION"], self.row["upstream"])
+                self.assertEqual(info["VARIANT"], "Workstation")
+                for key in ("VERSION", "BUILD_ID", "ADAMANTIUM_VERSION", "ADAMANTIUM_CHANNEL"):
+                    self.assertNotIn(key, info)
+
+    def test_product_links_and_local_override(self):
+        info = self.os_release()
+        for key in ("HOME_URL", "DOCUMENTATION_URL", "SUPPORT_URL", "BUG_REPORT_URL"):
+            self.assertIn("/Adamantium/", info[key])
+        local = "https://example.org/desktop"
+        self.assertEqual(self.os_release(override=local)["HOME_URL"], local)
+
+    def test_candidate_and_stable_identity(self):
+        candidate, = release.lookup(self.rows, "0.1.0-rc.1")
+        for version, channel in (("0.1.0-rc.1", "candidate"), ("0.1.0", "stable")):
+            with self.subTest(channel=channel):
+                self.row = dict(candidate, revision="R1", channel=channel, version=version)
+                info = self.os_release("core")
+                self.assertEqual(info["VERSION"], version)
+                self.assertEqual(info["VARIANT"], f"Core · {channel.title()} channel")
+                wrong_ports = dict(self.row, ports="main", packages="latest")
+                info = self.os_release("core", stamp=release.stamp(wrong_ports))
+                self.assertNotIn("ADAMANTIUM_VERSION", info)
 
 
 class UpstreamReview(unittest.TestCase):

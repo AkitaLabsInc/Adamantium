@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause
-# Configure an installed Adamantium Workstation after package installation.
+# Configure an installed Adamantium system after package installation.
 set -eu
 umask 022
 
@@ -10,7 +10,9 @@ fail()
 	exit 1
 }
 
-[ "$#" -eq 1 ] || fail 'usage: install-package-policy.sh /target/root'
+[ "$#" -ge 1 ] && [ "$#" -le 2 ] || fail 'usage: install-package-policy.sh /target/root [workstation|core]'
+profile=${2-workstation}
+case "$profile" in workstation|core) ;; *) fail 'unknown edition' ;; esac
 case "$1" in
 /*) target=${1%/} ;;
 *) fail 'target must be an absolute path' ;;
@@ -25,6 +27,7 @@ latest|quarterly) ;;
 esac
 
 etc="$target/usr/local/etc"
+edition=adamantium/edition
 override=pkg/repos/zz-Adamantium.conf
 catalog=adamantium/ports/FreeBSD.conf
 rule=polkit-1/rules.d/10-adamantium-packages.rules
@@ -35,11 +38,14 @@ trap 'exit 1' HUP INT TERM
 # Keep the vendor file and the administrator's other repositories intact.
 cat > "$tmp/${override##*/}" <<'EOF'
 # Adamantium supplies the base system and matching kernel modules.
+FreeBSD-ports: { enabled: no }
 FreeBSD-base: { enabled: no }
 FreeBSD-ports-kmods: { enabled: no }
 EOF
 
-# Use pkg -R with this directory to isolate Workstation transactions from
+printf '%s\n' "$profile" > "$tmp/edition"
+
+# Use pkg -R with this directory to isolate app transactions from
 # other repositories configured for the administrator's command line.
 cat > "$tmp/${catalog##*/}" <<EOF
 FreeBSD-ports: {
@@ -62,28 +68,31 @@ for file in "$etc/adamantium/ports/"*.conf; do
 	[ "$file" = "$etc/$catalog" ] || { [ ! -e "$file" ] && [ ! -L "$file" ]; } ||
 	    fail "unexpected repository configuration in the Workstation directory at $file"
 done
-# Only migrate an unmodified R22/R23 rule. Preserve administrator edits.
+# Only migrate known R22/R23 defaults. Preserve administrator edits.
 previous=222b061c9031ef9a7353965fa176799bb2b48e43a8dd9dfcbbae4f627b34f9d7
-migrate=no
-for path in "$override" "$catalog" "$rule"; do
+sed '/^FreeBSD-ports:/d' "$tmp/${override##*/}" > "$tmp/old-override"
+for path in "$edition" "$override" "$catalog" "$rule"; do
 	file="$etc/$path"
 	[ ! -L "$file" ] || fail "refusing symbolic link $file"
 	if [ -e "$file" ]; then
-		if [ "$path" = "$rule" ] && [ -f "$file" ] &&
-		    [ "$(sha256sum < "$file" | awk '{print $1}')" = "$previous" ]; then
-			migrate=yes
+		if [ -f "$file" ] && {
+		    { [ "$path" = "$rule" ] && [ "$(sha256sum < "$file" | awk '{print $1}')" = "$previous" ]; } ||
+		    { [ "$path" = "$override" ] && cmp -s "$tmp/old-override" "$file"; }
+		}; then
+			: > "$tmp/migrate-${path##*/}"
 			continue
 		fi
 		[ -f "$file" ] && cmp -s "$tmp/${path##*/}" "$file" ||
 		    fail "preserved local configuration at $file, review it before reinstalling"
 	fi
 done
-for path in "$override" "$catalog" "$rule"; do
+for path in "$edition" "$override" "$catalog" "$rule"; do
 	mkdir -p "$etc/${path%/*}"
-	[ -e "$etc/$path" ] || install -m 0644 "$tmp/${path##*/}" "$etc/$path"
+	if [ -f "$tmp/migrate-${path##*/}" ]; then
+		new=$(mktemp "$etc/${path%/*}/.adamantium.XXXXXXXX")
+		install -m 0644 "$tmp/${path##*/}" "$new"
+		mv -f "$new" "$etc/$path"
+	elif [ ! -e "$etc/$path" ]; then
+		install -m 0644 "$tmp/${path##*/}" "$etc/$path"
+	fi
 done
-if [ "$migrate" = yes ]; then
-	new=$(mktemp "$etc/${rule%/*}/.adamantium.XXXXXXXX")
-	install -m 0644 "$tmp/${rule##*/}" "$new"
-	mv -f "$new" "$etc/$rule"
-fi

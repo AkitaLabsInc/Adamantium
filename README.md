@@ -23,7 +23,7 @@ Source is at [AkitaLabsInc/Adamantium](https://github.com/AkitaLabsInc/Adamantiu
 [![Adamantium Workstation with the application launcher open above the floating dock](docs/images/workstation.png)](docs/images/workstation.png)
 
 [Sign-in screen](docs/images/login.png) ·
-[Workstation Settings and Control Center](docs/images/control-center.png)
+[Control Center](docs/images/control-center.png)
 
 ### A window for each guest
 
@@ -56,20 +56,36 @@ locally as the desktop user. Tide keeps its Flatpak sandbox inside Debian.
 
 ### Applications and updates
 
-Open [Discover](usr.sbin/bsdinstall/desktop/README.md#discover-and-adamantium-updates)
-in the development build to check for Adamantium releases and browse
-applications from the signed FreeBSD Ports catalog. The release check
-is read-only. Discover checks new dependencies and downloaded files before
-installing an app. It refuses to replace existing files or packages.
-Adamantium holds platform components such as Plasma, KDE Frameworks,
-Wi-Fi drivers, bhyve and ZFS for [separate review](tools/adamantium/RELEASING.md#bring-in-upstream-changes).
+**System releases.** Open [Workstation Settings](docs/images/workstation-settings.png)
+and choose **System → Adamantium Updates**. The [About this System](docs/images/about.png)
+page shows your edition, version, build and [release channel](tools/adamantium/RELEASING.md#system-release-notices).
+On Workstation and Core, `adamantium update` checks for official releases
+matching your edition, architecture and channel (Preview, Candidate or
+Stable). `adamantium upgrade` shows the upgrade instructions.
+Both commands leave the system unchanged. Follow the release instructions
+and use verified Adamantium media to upgrade.
 
-[![Discover showing the Adamantium release check above the searchable Ports catalog](docs/images/discover.png)](docs/images/discover.png)
+[![Discover showing the Preview channel release check, App updates and the application catalog](docs/images/discover.png)](docs/images/discover.png)
 
-On supported ZFS installations, you can
-[stage a Ports update](usr.sbin/bsdinstall/desktop/README.md#transactional-ports-updates)
-in a separate boot environment. Adamantium checks protected files before
-and after updating the clone and again before a trial. Boot it once and check the desktop,
+These views come from an R23 Workstation VM running updated source.
+The original R23 image predates these changes.
+
+**App installs.** Installed hosts disable the general FreeBSD package
+repositories by default. [Discover](usr.sbin/bsdinstall/desktop/README.md#discover-and-adamantium-updates)
+uses an isolated, signed FreeBSD Ports catalog. Install a new app in Discover
+or run `sudo adamantium apps install APP` with its package name. The installer
+checks the files and dependencies, then registers only the app you selected.
+Run `adamantium apps list` to see registered apps.
+
+**App updates.** Choose **Review app updates** in Workstation Settings
+or run `sudo adamantium apps update`. Only newly registered, independent
+apps qualify. Bundled software, dependencies and older unregistered apps
+wait for [reviewed Adamantium releases](tools/adamantium/RELEASING.md#bring-in-upstream-changes)
+alongside Plasma, KDE Frameworks, Wi-Fi drivers, bhyve and ZFS.
+
+On supported ZFS installations, choose **Update apps…** or run
+`sudo adamantium apps upgrade` to [stage eligible updates](usr.sbin/bsdinstall/desktop/README.md#transactional-ports-updates)
+in a separate boot environment. Try it for one boot and check the desktop,
 network and guests before confirming. Restarting an unconfirmed trial
 returns to the previous default.
 
@@ -175,7 +191,7 @@ and the
 
 | You want | Read |
 | --- | --- |
-| A headless host, or a package update you can undo | [Core](usr.sbin/bsdinstall/desktop/README.md#headless-core) and [ZFS boot environments](usr.sbin/bsdinstall/desktop/README.md#transactional-ports-updates) |
+| A headless host, or an app update you can undo | [Core](usr.sbin/bsdinstall/desktop/README.md#headless-core) and [ZFS boot environments](usr.sbin/bsdinstall/desktop/README.md#transactional-ports-updates) |
 | Guests from the desktop | [VM Center](usr.sbin/bsdinstall/desktop/README.md#vm-center-and-guest-display) and [vm-bhyve](https://github.com/sh4un-dot-com/vm-bhyve) |
 | Where the CPUs and the RAM go | [Placement](usr.sbin/bsdinstall/desktop/README.md#high-performance-guests-and-resource-placement) and [guest memory](usr.sbin/bsdinstall/desktop/README.md#automatic-guest-memory-management) |
 | Wi-Fi, Bluetooth and radios | [Wireless](usr.sbin/bsdinstall/desktop/README.md#wireless-and-mesh-communications) |

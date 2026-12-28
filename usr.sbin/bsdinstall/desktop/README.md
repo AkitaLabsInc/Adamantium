@@ -15,7 +15,7 @@ source distribution for links to the build and test tools.
 
 | Goal | Guide |
 | --- | --- |
-| Manage Workstation and Core | [Headless installation](#headless-core) · [Adamantium Control](#adamantium-control) · [ZFS package updates](#transactional-ports-updates) |
+| Manage Workstation and Core | [Headless installation](#headless-core) · [Adamantium Control](#adamantium-control) · [System releases](#system-releases) · [Install apps](#discover-and-adamantium-updates) · [ZFS app updates](#transactional-ports-updates) |
 | Install and verify the machine | [Media](#workstation-test-installation-media) · [First boot](#first-boot) · [Audio and updates](#audio-graphics-and-updates) |
 | Run a guest | [Profiles](#native-and-virtual-desktops) · [VM Center](#vm-center-and-guest-display) · [Monitor switching](#switching-a-physical-monitor) |
 | Plan capacity | [Admission](#shared-workload-admission) · [Memory management](#automatic-guest-memory-management) · [Performance](PERFORMANCE.md) |
@@ -60,9 +60,10 @@ and enables VMM loading. It skips the desktop applications, Linux userland,
 graphics drivers and login manager. On a new ZFS system check that
 `/var/vm` is a separate dataset. An existing `vm_dir` is preserved.
 
-To add the tools to an existing base installation as root, use
-`bsdinstall desktop --installed core`. This leaves any existing desktop
-and services in place. At first boot, sign in locally as an administrator.
+To add the tools to a base installation without an edition marker, run
+`bsdinstall desktop --installed core` as root. An existing Workstation
+edition marker prevents a switch to Core. At first boot, sign in locally
+as an administrator.
 
 ```sh
 sysrc vm_dir vm_enable
@@ -80,9 +81,11 @@ and ZFS storage use a fixed list of PolicyKit operations through the typed
 desktop helper. Boot environment changes open a terminal for sudo. No
 browser listener or remote administration service is enabled.
 
-The previous command name remains a compatibility alias to the same
-installed executable. Existing boot environment names and update
-receipts remain usable. See the [identity and migration record](../../../tools/adamantium/NAMING.md).
+The `adamantium` and `adamantiumctl` commands share the same executable.
+The earlier `adamaniumctl` spelling remains available for existing scripts.
+Use `adamantium update` for [system releases](#system-releases) and
+`adamantiumctl update status` for ZFS boot environments. See the
+[identity and migration record](../../../tools/adamantium/NAMING.md).
 
 ```sh
 sudo adamantiumctl inventory
@@ -239,16 +242,19 @@ administrator.
 bsdinstall desktop --installed
 ```
 
-To install from a mounted workstation ISO on an existing machine, supply
-its desktop repository location. The normal FreeBSD Ports repositories
-remain selected for later upgrades.
+To install from a mounted Workstation ISO, supply its desktop repository
+location. Choose media matching the installed base, architecture and
+profile. The installer uses the media repository during setup.
 
 ```sh
 BSDINSTALL_DESKTOP_REPOSITORY=/mnt/usr/freebsd-desktop bsdinstall desktop --installed
 ```
 
-Use `BSDINSTALL_DESKTOP_REPOSITORY=online` to select the configured online
-repositories explicitly. Scripted installations can select the same profile
+On a fresh base, `BSDINSTALL_DESKTOP_REPOSITORY=online` selects the
+configured online repositories. With an existing edition marker, setup
+reuses installed platform packages and requests matching media for missing
+packages. It preserves conflicting local policy files for review.
+Scripted installations can select the same profile
 with `BSDINSTALL_DESKTOP_PROFILE=desktop` or `desktop-lts` and
 `BSDINSTALL_DESKTOP_GRAPHICS` in the installation preamble.
 
@@ -389,15 +395,16 @@ Boot warnings, login prompts and diagnostic output may still appear.
 
 The installer leaves existing local KDE, lock-screen and SDDM preferences
 in place. Choose **Adamantium** under **System Settings → Colors & Themes →
-Global Theme** to reapply its defaults. Use **About this System** to see the
-distribution name and kernel version. The kernel and package ABI continue
-to identify as FreeBSD. Core installs no graphical theme.
+Global Theme** to reapply its defaults. In **Workstation Settings → System**,
+check the edition, product version, channel and build. Select
+[**About This System**](../../../docs/images/about.png) to see the Plasma
+and kernel versions. The kernel and package ABI continue to identify as
+FreeBSD. Core installs no graphical theme.
 
-On mapped builds, `adamantiumctl version` reports the product release,
-upstream userland, running kernel, Ports branch and package ABI. Use
-`adamantiumctl --json version` for a machine-readable report. An
-unmatched release stamp is a reason to check the installed userland
-before changing the package repository.
+[![Workstation Settings with Adamantium release details and application controls](../../../docs/images/workstation-settings.png)](../../../docs/images/workstation-settings.png)
+
+The Settings, About and Discover screenshots show an R23 Workstation VM
+with updated source. The original R23 ISO predates these changes.
 
 ### Session selection
 
@@ -505,7 +512,7 @@ cause of each past login crash could not be established from the logs.
 
 For historical R11 images, review the candidate and selected Plasma flavor
 on an isolated test system. Check for version 1.22.2 or later. Current
-Adamantium images reserve desktop portals for the reviewed platform bundle.
+Adamantium source reserves desktop portals for the reviewed platform bundle.
 
 ```sh
 pkg query '%n-%v' xdg-desktop-portal
@@ -563,86 +570,125 @@ handles partial I/O, and cancels outstanding I/O when a guest stream stops.
 Suitable periods depend on the device and workload.
 
 The installer selects graphics, virtualization and communications packages
-from the configured ABI-compatible repositories. Install the gaming runtime,
-NVIDIA guest driver, Steam, Vulkan and Proton inside CachyOS. CURRENT
-uses the Latest ports branch by default. `sudo desktopctl updates` refreshes
-catalogs and previews eligible Ports upgrades. It lists pending changes held
-for Adamantium review. `sudo desktopctl upgrade` stages the upgrade on
-supported ZFS installations. UFS supports previews and new app installs.
-Managed upgrades require a ZFS boot environment so an interrupted or
-rejected update leaves the running installation intact.
+for the host ABI. Install the gaming runtime, NVIDIA guest driver, Steam,
+Vulkan and Proton inside CachyOS. Linux guests and Steam manage their own
+updates.
 
-Keep the source-built base, kernel, modules and host tools together. Use
-the [reviewed release workflow](../../../tools/adamantium/RELEASING.md#bring-in-upstream-changes)
-for platform changes, including security fixes. Steam's own
-Linux/Proton downloads and the software repositories inside Linux guests have
-independent update schedules.
+### System releases
+
+**These instructions apply to installations built from this source.**
+Earlier ISOs keep their original commands and update policies. Check your
+installed build before using this guide. On Workstation, choose
+**Workstation Settings → System → Adamantium Updates**. On Workstation or
+Core, run these read-only commands without administrator privileges.
+
+| Command | What it shows |
+| --- | --- |
+| `adamantium version` | Installed edition, version, channel and build |
+| `adamantiumctl version` | Upstream userland, running kernel, Ports branch and package ABI |
+| `adamantium update` | A newer official release for this edition, architecture and channel, if available |
+| `adamantium upgrade` | The release page and instructions for a manual upgrade when available |
+
+`adamantium system update` and `adamantium system upgrade` are the explicit
+forms. Use `adamantium --json update` for automation. A failed check leaves
+release availability unknown. If the installed edition or version cannot be
+identified, check the [release stamp and edition](../../../tools/adamantium/NAMING.md#installed-identity-and-update-commands).
+
+Preview, Candidate and Stable each follow their own release sequence.
+**View release** opens the official release page. Verify the Adamantium
+media and follow the instructions for that build. The checker never
+downloads an image, runs a package transaction or writes an in-place
+system upgrade. See the [publication rules](../../../tools/adamantium/RELEASING.md#system-release-notices).
 
 ### Discover and Adamantium Updates
 
-Open **Discover** from the dock or launcher. The Workstation view checks
-published Adamantium releases in the background and searches the local
-FreeBSD Ports package catalog. **Adamantium Updates** opens the same view.
-Neither action installs anything or asks for administrator privileges.
-An offline release check reports an error separately from the application list.
+Open **Discover** from the dock or launcher. It checks the Adamantium
+system channel and opens the cached application catalog independently.
+You can search cached entries even if the release service is unreachable.
+**Adamantium Updates** opens the same view. Opening either view requires
+no authorization.
 
 [![Adamantium release check and FreeBSD Ports catalog in Discover](../../../docs/images/discover.png)](../../../docs/images/discover.png)
 
-1. Select **Refresh catalog** on first use or to get current package listings.
-   Authorize the signed catalog refresh when prompted.
-2. Search by package name, description or port origin such as `www/firefox`.
-   Select **Install…** to install a binary package and new dependencies.
-   The installer checks the download plan, the files in each package and
-   the final install plan. It refuses changes to existing packages, existing
-   files, protected paths and files outside `/usr/local`. Some apps need
-   newer platform libraries and must wait for a compatible release.
-3. Use **Package updates** to review upgrades in Workstation Settings.
-   **Plasma add-ons** opens KDE Discover with its installed add-ons. Select
-   **Plasma Addons** or **Application Addons** in its sidebar to browse.
+1. Select **Refresh catalog** to load the signed catalog. Authorize the
+   refresh when prompted.
+2. Search by package name, description or Ports origin such as `www/firefox`.
+   Select **Install…** to add the app and any eligible new dependencies.
+3. Select **App updates** to open Workstation Settings. Choose
+   **Review app updates** to preview eligible changes. **Plasma add-ons**
+   opens KDE Discover for add-ons.
 
-The Adamantium view uses the existing KDE desktop IDs so pinned launchers
-follow the change at sign-in. The vendor files remain in place. PackageKit
-can refresh metadata. Its authorization requests omit the full dependency
-plan, so Workstation blocks its install, remove, repair and upgrade actions.
-Use Discover for new apps. Workstation disables `FreeBSD-base` and `FreeBSD-ports-kmods` by default.
-Its managed Ports operations use a separate signed `FreeBSD-ports`
-configuration in `/usr/local/etc/adamantium/ports`. A changed, missing or
-redirected catalog configuration stops the operation. Preserve local edits
-and reconcile them with the release stamp before retrying.
+On either edition, use the package name shown in the catalog. For example,
+to install the cloud image tools and list your registered apps, run
 
-Both the app installer and managed updates reserve the base, drivers,
-firmware, Wi-Fi stack, bhyve tools, OpenZFS, Plasma, KDE Frameworks,
-Qt and desktop integration components. Ordinary KDE applications can
-still install when the required libraries are present. The policy is in
-[`packageguard.py`](packageguard.py). Direct administrator commands such as
-`pkg`, Ports builds, `bectl` and profile reinstalls bypass these checks.
-Install only trusted packages. Package scripts run with privileges and
-can have effects beyond an archive's file list.
+```sh
+sudo adamantium apps refresh
+sudo adamantium apps install qemu-tools
+adamantium apps list
+```
 
-**View release** opens the [Adamantium release page](https://github.com/AkitaLabsInc/Adamantium/releases)
-for a newer Workstation build on the installed channel and architecture.
-Follow its release instructions. This check does not install an OS image
-or switch to an upstream base. See the [publication rules](../../../tools/adamantium/RELEASING.md#workstation-update-notices).
+**New installs change the running system.** The helper checks the download
+plan, archive file lists and final install plan. It rejects replacements of
+existing packages or files, protected paths and redirected directories.
+Native files must be under `/usr/local`. Eligible `linux-rl9-*` packages
+require an installed `linux_base-rl9` and use `/compat/linux`. Install only
+trusted packages. Privileged package scripts can have effects beyond the
+archive file list. When you supply several names, each install runs
+separately. An earlier successful install remains if a later one fails.
+
+After each successful install, Adamantium registers the requested app's
+name and origin in `/usr/local/etc/adamantium/applications.json`. Only that
+app enters the registry. Dependencies, bundled packages and applications
+from older installations receive no automatic registration.
+`adamantium apps list` reports registry entries. Discover's **Installed**
+label also covers unregistered packages.
+
+On stamped Workstation and Core installs, the default pkg override disables
+`FreeBSD-ports`, `FreeBSD-base` and `FreeBSD-ports-kmods`. The app helper
+uses a separate signed Ports catalog in `/usr/local/etc/adamantium/ports`.
+Core can instead use a signed local `Adamantium-apps` repository with no
+network fallback. An unexpected repository configuration stops the
+operation. Preserve local edits and reconcile them with the release stamp.
+PackageKit can refresh metadata. Workstation blocks its install, remove,
+repair and upgrade operations. Direct administrator commands and Ports
+builds bypass the managed app checks.
 
 ### Transactional Ports updates
 
-On a source-built ZFS system, record the active root and default boot
-environment and arrange independent console access. Review the available
-updates and verify backups first. Staging validates the actual dependency
-plan and runs an eligible Ports upgrade
-inside a temporary jail on an inactive clone. Workstation uses its dedicated
-Ports configuration. Core uses the administrator's configured repositories.
-The updater verifies the resulting package inventory and checks dependencies
-without installing any missing packages. The host compares protected
-files before and after the upgrade, including their contents, permissions,
-ownership and symlink targets. See [the protected paths and exclusions](platformfiles.py).
-The example uses a new name. Omitting it generates a UTC timestamp.
+Run `sudo adamantium apps update` to preview eligible updates. A registered
+app must still be marked as explicitly installed, unlocked and unused
+by other installed packages. Its installed and catalog origins must match
+the registry. The [policy](packageguard.py) rejects plans requiring a new
+dependency, changes to an unregistered package, removals or reinstalls.
+An empty preview covers eligible apps only.
+
+Adamantium releases carry the source-built base, kernel, drivers,
+firmware, Wi-Fi stack, bhyve, OpenZFS, Plasma, KDE Frameworks, Qt and
+desktop integration. If an app needs a newer platform library, wait for
+a [reviewed release](../../../tools/adamantium/RELEASING.md#bring-in-upstream-changes).
+
+UFS supports new installs and previews. Staging requires a source-built
+system with a shallow ZFS boot environment. Verify backups and arrange
+independent console access first. Select **Update apps…** or run
+`sudo adamantium apps upgrade` to stage in a new clone with a generated
+name. Use the name printed by the command for the trial. The older
+`sudo desktopctl updates` and `sudo desktopctl upgrade` commands still
+preview and stage app updates.
+
+Alternatively, choose an unused name such as `candidate` and stage it
+explicitly. Record the active and default environments before staging.
 
 ```sh
 sudo adamantiumctl update status
 sudo adamantiumctl update stage candidate
 sudo adamantiumctl update trial candidate
 ```
+
+Staging checks the plan before creating a clone. A temporary jail in the
+clone rechecks the catalog and final transaction, applies eligible app
+upgrades, verifies the package inventory and checks dependencies. The
+host compares [protected files](platformfiles.py) before and after the
+transaction, including contents, permissions, ownership and symlink targets.
 
 Before scheduling a trial, Adamantium checks the clone against its recorded
 digest and compares it to the running platform. If protected files or the
@@ -682,9 +728,9 @@ in the old root after cloning do not follow the trial.
 2. Stop guests and release assigned hardware before changing the host kernel
    or drivers. Review [UPDATING](../../../UPDATING) in the source revision
    you plan to install. Keep kernel, modules, userland and bhyve in sync.
-3. For changes to desktop assets, use the installed version of
-   `bsdinstall desktop --installed` after updating the base system. This
-   reapplies the profile and can change packages and service settings.
+3. Follow the release instructions for verified media. If they call for
+   `bsdinstall desktop --installed`, use the matching installer and
+   profile. Reapplying the profile can change assets and service settings.
    For just the [R11 logout issue](#plasma-lts-logout-on-r11), use the
    narrower procedure above.
 4. After reboot, repeat the [first login checks](#first-boot). Confirm
@@ -1038,7 +1084,7 @@ assigned hardware or jails open for review.
   Neither restore path starts guests, assigns devices or closes other windows.
 * **Open a Clean Copy** or `vmcenter --clean` deploys a new Debian, Ubuntu
   or FreeBSD cloud guest. If `qemu-img` is missing, choose **Install cloud
-  tools**. Review `sudo pkg install qemu-tools` in Konsole and return to
+  tools**. Review `sudo adamantium apps install qemu-tools` in Konsole and return to
   the dialog after the install. Choose an unused name and a public SSH key.
   Authorize the deployment and allow time for the first download. The
   manager verifies the image and requests a linked ZFS base with

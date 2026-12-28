@@ -29,10 +29,9 @@
 # Install a boot environment using the current FreeBSD source tree.
 # Requires a fully built world & kernel.
 #
-# Non-base tools required: pkg
-#
-# In a sandbox for the new boot environment, this script also runs etcupdate
-# and pkg upgrade automatically in the sandbox.  Upon successful completion,
+# In a sandbox for the new boot environment, this script also runs etcupdate.
+# Review Ports separately through Adamantium's managed updater.
+# Upon successful completion,
 # the system will be ready to boot into the new boot environment.  Upon
 # failure, the target boot environment will be destroyed.  In all cases, the
 # running system is left untouched.
@@ -43,8 +42,6 @@
 ## User modifiable variables - set these in the environment if desired.
 # Utility to manage ZFS boot environments.
 BE_UTILITY="${BE_UTILITY:-"bectl"}"
-# If not empty, 'pkg upgrade' will be skipped.
-NO_PKG_UPGRADE="${NO_PKG_UPGRADE:-""}"
 # Config updater - 'etcupdate' is supported.  Set to an empty string to skip.
 CONFIG_UPDATER="${CONFIG_UPDATER:-"etcupdate"}"
 # Flags for etcupdate if used.
@@ -74,14 +71,6 @@ rmdir_be() {
 
 unmount_be() {
 	mount | grep " on ${BE_MNTPT}" | awk '{print $3}' | sort -r | xargs -t umount -f
-}
-
-copy_pkgs() {
-	# Before cleaning up, try to save progress in pkg(8) updates, to
-	# speed up future updates.  This is only called on the error path;
-	# no need to run on success.
-	echo "Rsyncing back newly saved packages..."
-	rsync -av --progress ${BE_MNTPT}/var/cache/pkg/. /var/cache/pkg/.
 }
 
 cleanup_be() {
@@ -221,16 +210,6 @@ make "$@" DESTDIR=${BE_MNTPT} -DDB_FROM_SRC installworld || \
 if [ -n "${CONFIG_UPDATER}" ]; then
 	"update_${CONFIG_UPDATER}"
 	[ $? -ne 0 ] && errx "${CONFIG_UPDATER} (post-world) failed!"
-fi
-
-if which rsync >/dev/null 2>&1; then
-	cleanup_commands="copy_pkgs ${cleanup_commands}"
-fi
-
-BE_PKG="chroot ${BE_MNTPT} env ASSUME_ALWAYS_YES=true pkg"
-if [ -z "${NO_PKG_UPGRADE}" ]; then
-	${BE_PKG} update || errx "Unable to update pkg"
-	${BE_PKG} upgrade || errx "Unable to upgrade pkgs"
 fi
 
 if [ -n "$NO_CLEANUP_BE" ]; then

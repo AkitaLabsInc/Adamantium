@@ -148,6 +148,12 @@ These items track the shared platform work.
 - [x] Stage [Workstation application updates](../../../tools/regression/bsdinstall/VALIDATION.md#r23-workstation-update-checks)
   on the R23 test VM. Reject file conflicts and changed clones, verify
   fallback after a trial and keep platform packages out of the transaction.
+- [x] Separate [Adamantium system notices and managed app updates](../../../tools/regression/bsdinstall/VALIDATION.md#adamantium-release-channels).
+  Check the installed edition, channel and architecture, retire the stock
+  upstream updater and require explicit app registration.
+- [ ] Verify the next image with the upstream updater exclusion check.
+  Install both profiles from unmodified media and repeat the release and
+  application checks before publication.
 - [ ] Qualify reviewed kernel and matching module updates on hardware.
   Add a separately verified base system upgrade path.
 - [x] Require secure Wi-Fi delivery, matching FreeBSD host evidence, an

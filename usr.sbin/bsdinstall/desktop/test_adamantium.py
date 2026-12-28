@@ -134,9 +134,16 @@ class BootEnvironment(unittest.TestCase):
 
     def test_root_protection(self):
         mounts = {"/": ("zroot/ROOT/default", "zfs"), "/var/vm": ("zroot/vm-bhyve", "zfs"),
-                  "/boot/efi": ("/dev/gpt/efiboot0", "msdosfs")}
+                  "/boot/efi": ("/dev/gpt/efiboot0", "msdosfs"),
+                  "/compat/linux/proc": ("linprocfs", "linprocfs"),
+                  "/compat/linux/sys": ("linsysfs", "linsysfs"),
+                  "/compat/linux/dev": ("devfs", "devfs"),
+                  "/compat/linux/dev/fd": ("fdescfs", "fdescfs"),
+                  "/compat/linux/dev/shm": ("tmpfs", "tmpfs")}
         self.assertEqual(be.root_dataset(self.state(), mounts), "zroot/ROOT/default")
-        for path in ("/usr", "/usr/local/bin", "/etc", "/boot", "/boot/efi", "/var/db", "/var/db/pkg", "/var/cache"):
+        for path in ("/usr", "/usr/local/bin", "/etc", "/boot", "/boot/efi", "/var/db", "/var/db/pkg", "/var/cache",
+                     "/compat", "/compat/linux", "/compat/linux/dev", "/compat/linux/proc",
+                     "/compat/linux/dev/shm", "/compat/linux/dev/unrelated"):
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, "shared system"):
                 be.root_dataset(self.state(), dict(mounts, **{path: ("shared", "zfs")}))
         mounts["/usr/local"] = ("other", "zfs")
@@ -246,7 +253,18 @@ class BootEnvironment(unittest.TestCase):
             with be.live_install():
                 status.assert_not_called()
 
-    def test_stage_publishes_only_unchanged_platform(self):
+    @patch.object(be.packageguard, "updates", return_value=False)
+    @patch.object(be, "run")
+    def test_empty_app_selection_creates_no_clone(self, run, preview):
+        root = "zroot/ROOT/default"
+        run.side_effect = [root, "pkg\npython3\n"]
+        with self.assertRaisesRegex(ValueError, "no eligible"):
+            be.stage("new", self.state(), root)
+        preview.assert_called_once_with(False)
+        self.assertEqual(run.call_count, 2)
+
+    @patch.object(be.packageguard, "updates", return_value=True)
+    def test_stage_publishes_only_unchanged_platform(self, preview):
         root = "zroot/ROOT/default"
         initial = self.state()
         del initial["entries"]["test"]
@@ -294,7 +312,8 @@ class BootEnvironment(unittest.TestCase):
     @patch.object(be.platformfiles, "snapshot", return_value={})
     @patch.object(be, "mounted", return_value=nullcontext(Path("/tmp/clone")))
     @patch.object(be, "run")
-    def test_failed_upgrade_never_sets_receipt_or_activates(self, run, mounted, snapshot):
+    @patch.object(be.packageguard, "updates", return_value=True)
+    def test_failed_upgrade_never_sets_receipt_or_activates(self, preview, run, mounted, snapshot):
         root = "zroot/ROOT/default"
         run.side_effect = [root, "pkg\npython3\n", "42", "", "99",
                            subprocess.CalledProcessError(1, "jail")]

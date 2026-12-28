@@ -27,6 +27,23 @@ NOTE TO PEOPLE WHO THINK THAT FreeBSD 16.x IS SLOW:
 	world, or to merely disable the most expensive debugging functionality
 	at runtime, run "ln -s 'abort:false,junk:false' /etc/malloc.conf".)
 
+20261227:
+	Adamantium supplies its own base updates.  Source installs retire
+	the unmodified /usr/sbin/freebsd-update from earlier images.
+	If the file differs or is a link, installation stops for review.
+	Save local changes and move the file aside before retrying.
+	Keep /etc/freebsd-update.conf and /var/db/freebsd-update for
+	reference.  Review obsolete manual pages and the old download
+	helper with make check-old and make delete-old.
+
+	New images disable the FreeBSD-base repository.  On existing
+	systems, review /etc/pkg/FreeBSD.conf and local overrides with
+	pkg -vv before using pkg.  Preserve administrator settings when
+	merging configuration.  Disable any previous firstboot_pkg_upgrade
+	or firstboot_freebsd_update service and remove old freebsd-update
+	cron entries after reviewing local schedules.  Review Ports changes
+	separately from source installs, including tools/build/beinstall.sh.
+
 20261127:
 	acpi_iicbus(4) now stores slave I2C address in 8-bit format to match
 	iicbus(4) and ofw_iicbus(4). __FreeBSD_version was bumped to 1600032

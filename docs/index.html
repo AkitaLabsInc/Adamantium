@@ -27,7 +27,9 @@
     "screenshot": [
       "https://akitalabsinc.github.io/Adamantium/images/virtual-machines.png",
       "https://akitalabsinc.github.io/Adamantium/images/workstation.png",
-      "https://akitalabsinc.github.io/Adamantium/images/discover.png"
+      "https://akitalabsinc.github.io/Adamantium/images/discover.png",
+      "https://akitalabsinc.github.io/Adamantium/images/workstation-settings.png",
+      "https://akitalabsinc.github.io/Adamantium/images/about.png"
     ],
     "featureList": [
       "Plasma 6 workstation on the metal",
@@ -36,7 +38,8 @@
       "CachyOS guest for Steam, Proton and the NVIDIA driver",
       "CPU, NUMA, cache and IRQ placement",
       "Multiqueue VirtIO network and disk",
-      "Adamantium release checks and FreeBSD Ports applications in Discover",
+      "Official Adamantium release checks by edition, architecture and channel",
+      "Separate updates for registered applications from an isolated Ports catalog",
       "ZFS trial boot environments",
       "Jails and LinuxBox beside full guests"
     ],
@@ -92,9 +95,9 @@
             <a href="./images/virtual-machines.png" data-caption="Atlas and Boreal" data-alt="Two CachyOS guests with separate terminals tiled on the Adamantium desktop" aria-current="true">Guest windows</a>
             <a href="./images/quick-launch.png" data-caption="Quick Launch" data-alt="Quick Launch lists two running VMs and a Linux app">Quick Launch</a>
             <a href="./images/workstation.png" data-caption="Plasma desktop" data-alt="The application launcher and dock on the Adamantium desktop">Launcher</a>
-            <a href="./images/discover.png" data-caption="Discover" data-alt="Discover shows the Adamantium release check above a searchable list of FreeBSD Ports applications">Discover</a>
-            <a href="./images/control-center.png" data-caption="Workstation Settings" data-alt="Control Center with sound, display and network controls above Workstation Settings">Settings</a>
-            <a href="./images/login.png" data-caption="Workstation sign-in" data-alt="Adamantium sign-in screen with a password prompt, Plasma session selector and power controls">Sign in</a>
+            <a href="./images/discover.png" data-caption="Discover · R23 with updated source" data-alt="Discover shows the Preview channel release check, App updates and a searchable application catalog">Discover</a>
+            <a href="./images/workstation-settings.png" data-caption="Workstation Settings · R23 with updated source" data-alt="Workstation Settings shows Adamantium Updates in About and separate controls to review and stage app updates">Settings</a>
+            <a href="./images/about.png" data-caption="About this System · R23 with updated source" data-alt="KDE System Settings shows Adamantium Workstation 0.1.0-dev.23 on the Preview channel with build R23">About</a>
           </nav>
           <img src="./images/virtual-machines.png" alt="Two CachyOS guests with separate terminals tiled on the Adamantium desktop" width="2560" height="1440" fetchpriority="high">
           <figcaption>
@@ -108,7 +111,7 @@
     <section class="wrap section operations" id="features" aria-labelledby="features-title">
       <div class="section-lead">
         <h2 id="features-title">A host with the hardware to back it up.</h2>
-        <p>Run your desktop and guests together. Try package updates in a separate ZFS boot environment.</p>
+        <p>Run your desktop and guests together. Try app updates in a separate ZFS boot environment.</p>
       </div>
       <dl class="operations-list">
         <div>
@@ -128,8 +131,12 @@
           <dd>Gaming, development, Fedora, Debian, Windows, OpenBSD. Each profile keeps its own disks, PCI reservations, and lock. Virtual devices for light work. Physical devices when the workload deserves them.</dd>
         </div>
         <div>
-          <dt>Applications and updates</dt>
-          <dd>Discover checks for Adamantium releases and offers apps from the signed FreeBSD Ports catalog. On supported ZFS installations, you can stage a Ports update for one trial boot. Restart before confirming to return to the previous environment.</dd>
+          <dt>Official system releases</dt>
+          <dd>Discover and <code>adamantium update</code> check for official releases matching your edition, architecture and channel. Run <code>adamantium upgrade</code> for instructions. Both commands leave the system unchanged.</dd>
+        </div>
+        <div>
+          <dt>Separate app updates</dt>
+          <dd>Discover and <code>sudo adamantium apps install APP</code> use an isolated, signed catalog. Installed hosts disable the general FreeBSD repositories by default. Only newly registered, independent apps qualify for separate updates. Bundled software, dependencies and older unregistered apps wait for reviewed Adamantium releases.</dd>
         </div>
         <div>
           <dt>The same host with no screen</dt>
@@ -149,7 +156,7 @@
             <dt>Workstation</dt>
             <dd>
               <strong>The desk you actually use</strong>
-              <p>Plasma, audio, the network, VM Center, and a gaming workspace. Start the guest from the screen you are sitting at. Wayland when the host GPU has earned it.</p>
+              <p>From the <a href="./images/login.png">sign-in screen</a>, enter a Plasma desktop with audio, networking, VM Center and a gaming workspace. Start a guest from the desktop and keep its display in a window.</p>
             </dd>
           </div>
           <div>

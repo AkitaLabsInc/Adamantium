@@ -14,16 +14,17 @@ import stat
 # and the actual installed overlays under /usr/local separately.
 _PROTECTED = {
     "": "bin boot lib libexec rescue sbin",
+    "compat/linux": "dev proc sys",
     "usr": "bin lib lib32 libdata libexec sbin",
     "usr/share": "examples/bhyve keys/pkg misc/adamantium-release zoneinfo",
     "etc": """
         X11 bhyve bluetooth defaults desktop-wifi devd.conf devd fstab hostapd.conf
-        jail.conf jail.conf.d login.conf os-release pam.d pkg rc rc.conf rc.conf.d
+        jail.conf jail.conf.d login.conf motd.template os-release pam.d pkg rc rc.conf rc.conf.d
         rc.conf.local rc.d rc.subr sysctl.conf sysctl.conf.d ttys
         wpa_supplicant.conf zfs
     """,
     "usr/local/bin": """
-        adamantium-discover desktop-disks desktop-leaudio desktop-meshtastic
+        adamantium adamantium-discover desktop-disks desktop-leaudio desktop-meshtastic
         desktop-settings linuxbox meshtastic vmaccept vmbench vmcenter vm-bhyve-plasma
         krunner ksmserver ksplashqml kwin kwin_wayland kwin_wayland_wrapper kwin_x11
         plasma-discover plasma_session plasmashell sddm sddm-greeter-qt6
@@ -80,9 +81,11 @@ _PROTECTED = {
     """,
 }
 
-# The EFI partition isn't mounted in the clone. Exclude one-boot state,
-# generated caches and optional debug symbols, which can dwarf the base.
+# The EFI partition and Linux runtime mounts are absent from the clone.
+# Reject package files there without walking the live device or process
+# trees during a trial. Skip one-boot state, caches and debug symbols.
 _SKIP = {
+    "/compat/linux/dev", "/compat/linux/proc", "/compat/linux/sys",
     "/boot/efi", "/boot/entropy", "/boot/nextboot.conf", "/boot/zfs/zpool.cache",
     "/usr/lib/debug", "/usr/lib32/debug",
 }

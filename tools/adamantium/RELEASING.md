@@ -39,34 +39,53 @@ python3 -B tools/adamantium/product_release.py lookup FreeBSD:15:amd64
 python3 -B tools/adamantium/product_release.py lookup 1600033
 ```
 
-On an installed host use `adamantiumctl version` or `adamantiumctl --json version`.
-Compare `freebsd-version -kru`, `uname -KU` and `pkg -vv` before choosing a
-package set. The runtime report describes the intended repository branch.
-Local overrides can change the repositories that pkg actually uses.
+On a host installed from this source, `adamantium version` shows the edition,
+version, channel and build. Use `adamantiumctl version` or `adamantium --json version`
+for upstream, kernel, Ports and ABI details. Compare `freebsd-version -kru`,
+`uname -KU` and `pkg -vv` before choosing a package set. The release stamp
+records the intended branch. Local overrides can change what pkg uses.
 
 The [generated stamp](../../share/misc/adamantium-release) supplies the product
 version, channel, build, upstream release, OSVERSION, architecture, Ports
 branch, package branch and integrated upstream commit, in that order.
-`os-release` displays the product version when the userland matches the stamp.
-It keeps `ID=freebsd`, upstream `VERSION_ID`, CPE and `FREEBSD_VERSION` for
-compatibility. A mismatch disables the product stamp. Investigate an incomplete
-upgrade before proceeding.
+The installer records `core` or `workstation` in
+`/usr/local/etc/adamantium/edition`. At boot, `os-release` checks the userland,
+OSVERSION, architecture and channel against the stamp before advertising
+the product version. It keeps `ID=freebsd`, upstream `VERSION_ID`, CPE and
+`FREEBSD_VERSION` for compatibility. Investigate a missing or inconsistent
+stamp or edition before proceeding.
 
-## Workstation update notices
+## System release notices
 
-Discover reads the public GitHub Releases list for `AkitaLabsInc/Adamantium`
-over HTTPS when opened. Private builds and edits to `releases.json` do not
-announce a release. After qualification, use the reviewed tag
-`adamantium/vVERSION` and attach the matching
-`Adamantium-VERSION-ARCH-workstation.iso.sha256` or `.iso.sha512` checksum
-to the release. The ISO itself also qualifies if hosted there. Finish
-uploading the assets before publishing the draft.
+These commands describe the current source. Previously built ISOs keep
+their original tools and policies. On Core and Workstation, `adamantium update`
+checks for a release and `adamantium upgrade` shows the manual upgrade
+instructions. The explicit forms are `adamantium system update` and
+`adamantium system upgrade`. All four are read-only. Discover checks the
+same channel when opened on Workstation.
 
-The check compares numeric versions on the installed channel and requires
-an exact architecture match. It only links to the project's release page.
-The notice does not authenticate installation media or authorize an upgrade.
-Keep verification and any required reinstall instructions in the release
-notes. Core images and a different channel need separate review.
+| System channel | Version suffix | Base | App catalog |
+| --- | --- | --- | --- |
+| Preview | `-dev.N` | CURRENT | `latest` |
+| Candidate | `-rc.N` | RELEASE | `quarterly` |
+| Stable | None | RELEASE | `quarterly` |
+
+The [checker](../../usr.sbin/bsdinstall/desktop/releasecheck.py) requests
+up to 100 public GitHub releases from `AkitaLabsInc/Adamantium` over HTTPS.
+It selects the highest newer numeric version on the installed channel for
+the same edition and architecture. It skips drafts, and Stable also skips
+prereleases. A successful `adamantium --json update` reports the matching
+version and project URL in `update`, or `null` if none qualified. Treat a
+failed check as an unknown result.
+
+After qualification, use the tag `adamantium/vVERSION`. Upload
+`Adamantium-VERSION-ARCH-EDITION.iso` or its `.sha256` or `.sha512` file
+before publishing the draft. Use lowercase `workstation` or `core` for
+`EDITION`. A shared Workstation ISO alone cannot announce a Core release.
+Private builds, bare tags and edits to `releases.json` do not publish a
+notice. The checker only links to the project release page. Include media
+verification, installation and recovery instructions in the release notes.
+System upgrades require verified media and follow the release instructions.
 
 ## Proposed cadence
 
@@ -199,19 +218,37 @@ an old release to a moving catalogue. Use the [input verifier](RELEASE_BASE.md)
 for the authenticated Core lock. Keep base and KMOD builds tied to the
 selected kernel and retest load, unload and graphics recovery.
 
-Use [Discover](../../usr.sbin/bsdinstall/desktop/README.md#discover-and-adamantium-updates)
-for ordinary Workstation applications. Direct administrator commands bypass
-the plan and file checks. Use `sudo desktopctl updates` to list pending
-changes held for review. Triage held security fixes promptly. Rebuild a
-candidate with the matching versions in the pinned bundle and reapply the
-Adamantium overlays. Compare login, Plasma panels and shortcuts, Discover,
-Wi-Fi association, graphics, VM start and stop, and storage access with the
-previous image. Record the checks and refresh screenshots for changed screens.
-Do not relax the installed package policy to push through a dependency.
-For fleet or host updates use the [inactive boot environment workflow](../../usr.sbin/bsdinstall/desktop/README.md#transactional-ports-updates).
-Keep the previous environment until a one-boot trial passes. Treat a base,
-kernel, KMOD or ABI change as a separate migration with matching media
-and tested recovery. The existing Ports updater does not implement that migration.
+### Installed application policy
+
+New base builds omit `freebsd-update` and disable the upstream base repository.
+The installer can still use dedicated installation repositories. After
+provisioning a stamped Core or Workstation profile, it disables the general
+`FreeBSD-ports`, `FreeBSD-base` and `FreeBSD-ports-kmods` repositories through
+`/usr/local/etc/pkg/repos/zz-Adamantium.conf`. See [UPDATING](../../UPDATING)
+for older installations. Review local changes before migrating a profile.
+
+[Discover](../../usr.sbin/bsdinstall/desktop/README.md#discover-and-adamantium-updates)
+and `sudo adamantium apps install APP` use an isolated signed catalog. Only
+the requested package and its origin enter the registry after a successful
+install. Dependencies, bundled software and older unregistered packages
+stay outside the managed update set. A registered app must be manually
+installed, unlocked, unused by other packages and still eligible at the
+same origin. Reject any plan that also needs a dependency change.
+
+`sudo adamantium apps update` previews eligible app changes.
+`sudo adamantium apps upgrade` stages them in an
+[inactive ZFS boot environment](../../usr.sbin/bsdinstall/desktop/README.md#transactional-ports-updates).
+Keep the previous environment until a one-boot trial passes. An empty
+preview says nothing about outstanding platform fixes. Check advisories
+and audit the entire pinned bundle separately.
+
+For platform fixes, rebuild a candidate with the matching package versions
+and reapply the Adamantium overlays. Compare login, Plasma panels and
+shortcuts, Discover, Wi-Fi association, graphics, VM start and stop, and
+storage access with the previous image. Record the checks and refresh
+screenshots for changed screens. Qualify base, kernel, KMOD and ABI changes
+with matching media and tested recovery. Direct administrator commands can
+bypass the managed checks.
 
 ## Build and qualify
 

@@ -474,6 +474,39 @@ class LinuxBoxTests(unittest.TestCase):
             command = linuxbox.command(profile, ["/usr/bin/apt-get", "update"], root=True)
             self.assertEqual(command[-3:], ["debian", "/usr/bin/apt-get", "update"])
 
+    def test_native_install_uses_managed_host_packages(self):
+        packages = ["linux-rl9-curl", "linux-rl9-alsa-lib"]
+        command = ["/usr/local/bin/adamantium", "apps", "install", *packages]
+        with patch.object(os, "geteuid", return_value=1001), patch.object(os, "isatty", return_value=True), \
+                patch.object(subprocess, "run") as run:
+            linuxbox.install("native", packages)
+            run.assert_called_once_with([linuxbox.SUDO, "--", *command], check=True)
+        with patch.object(os, "geteuid", return_value=0), \
+                patch.object(subprocess, "run", side_effect=subprocess.CalledProcessError(1, command)) as run:
+            with self.assertRaises(subprocess.CalledProcessError):
+                linuxbox.install("native", packages)
+            run.assert_called_once_with(command, check=True)
+
+    def test_native_install_rejects_invalid_batches_before_authorization(self):
+        archive = self.directory / "local.rpm"
+        archive.write_bytes(b"test package")
+        with patch.object(linuxbox, "privileged") as authorize, patch.object(subprocess, "run") as run:
+            for bad in ("--force", "linux-*", "ftp/linux-rl9-curl", "two names", str(archive)):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    linuxbox.install("native", ["linux-rl9-curl", bad])
+            authorize.assert_not_called()
+            run.assert_not_called()
+
+    def test_jail_install_uses_guest_manager(self):
+        linuxbox.save_profile("debian", {"backend": "jail", "target": "debian",
+                                         "manager": "apt", "user": "developer"})
+        with patch.object(linuxbox, "ensure_jail"), patch.object(os, "geteuid", return_value=0), \
+                patch.object(subprocess, "run") as run:
+            linuxbox.install("debian", ["htop"])
+            command = run.call_args.args[0]
+            self.assertEqual(command[0], linuxbox.JEXEC)
+            self.assertEqual(command[-5:], ["debian", "/usr/bin/apt-get", "install", "--", "htop"])
+
     def test_local_install_cleanup(self):
         archive = self.directory / "application with spaces.rpm"
         archive.write_bytes(b"test package")

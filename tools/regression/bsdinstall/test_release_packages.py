@@ -689,6 +689,23 @@ class ReleasePackages(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Plasma lts profile"):
                 fetch.desktop_selection(catalogue)
 
+    def test_reject_upstream_updaters_in_media_and_installation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "base.txz"
+            for command in verify.UPSTREAM_UPDATERS:
+                with self.subTest(command=command), patch.object(verify.subprocess, "check_output",
+                                                                  return_value=f"'/{command}'\n"):
+                    with self.assertRaisesRegex(ValueError, "Upstream system updater"):
+                        verify.verify_update_commands(root)
+                with tarfile.open(path, "w:xz") as archive:
+                    archive.addfile(tarfile.TarInfo("./" + command))
+                (root / "MANIFEST").write_text(f"base.txz {verify.digest(path)} 1\n")
+                with self.assertRaisesRegex(ValueError, "Upstream system updater"):
+                    verify.verify_distsets(root)
+            with patch.object(verify.subprocess, "check_output", return_value="'/var/db/freebsd-update'\n"):
+                verify.verify_update_commands(root)
+
     def test_installer_command_cannot_be_a_directory(self):
         command = "usr/libexec/bsdinstall/desktop"
         with tempfile.TemporaryDirectory() as folder:

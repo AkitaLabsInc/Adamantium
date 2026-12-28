@@ -1,5 +1,6 @@
 [General]
 Name=Adamantium
 UseOSReleaseVersion=true
+ShowBuild=true
 LogoPath=/usr/local/share/icons/hicolor/scalable/apps/adamantium.svg
 Website=https://akitalabsinc.github.io/Adamantium/

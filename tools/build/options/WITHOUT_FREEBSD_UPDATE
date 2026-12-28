@@ -1,2 +1,1 @@
-Do not build
-.Xr freebsd-update 8 .
+Adamantium always omits the FreeBSD binary updater and its download helper.

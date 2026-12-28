@@ -387,7 +387,14 @@ BROKEN_OPTIONS+=BHYVE_SNAPSHOT
 
 .-include <site.src.opts.mk>
 
+# Upstream binary patches are incompatible with the Adamantium base.
+BROKEN_OPTIONS+=FREEBSD_UPDATE
+
 .include <bsd.mkopt.mk>
+
+.if ${MK_FREEBSD_UPDATE} != "no"
+.error Adamantium does not support MK_FREEBSD_UPDATE=yes
+.endif
 
 #
 # Force some options off if their dependencies are off.

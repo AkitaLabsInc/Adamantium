@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Stage Ports updates on a shallow ZFS boot environment, with a one-boot trial."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
 import fcntl
 import os
 from pathlib import Path
@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 
+import packageguard
 import platformfiles
 
 BECTL = "/sbin/bectl"
@@ -84,14 +85,18 @@ def root_dataset(state, mounts, recovery=False):
             "running root is not the active ZFS boot environment")
     if recovery:
         return dataset
+    # These runtime mounts exist only on the live system. Neither the EFI
+    # partition nor Linux's virtual filesystems are mounted in the clone.
+    runtime = {"/boot/efi": "msdosfs", "/compat/linux/proc": "linprocfs",
+               "/compat/linux/sys": "linsysfs", "/compat/linux/dev": "devfs",
+               "/compat/linux/dev/fd": "fdescfs", "/compat/linux/dev/shm": "tmpfs"}
     # A shallow BE must own the package DB, boot files and software tree.
     for path, (_, fs) in mounts.items():
-        # The installer's EFI system partition is mounted during multi-user
-        # startup. It is deliberately absent from the package jail.
-        if path == "/" or (path == "/boot/efi" and fs == "msdosfs"):
+        if path == "/" or runtime.get(path) == fs:
             continue
         for required in ("/boot", "/etc", "/usr/local", "/var/db/pkg", "/var/cache/pkg",
-                         "/bin", "/sbin", "/lib", "/libexec", "/usr/bin", "/usr/sbin", "/usr/lib"):
+                         "/bin", "/sbin", "/lib", "/libexec", "/usr/bin", "/usr/sbin", "/usr/lib",
+                         "/compat/linux"):
             if (path == required or path.startswith(required + "/") or required.startswith(path + "/")):
                 raise ValueError(f"shared system mount {path} cannot be updated transactionally")
     return dataset
@@ -167,6 +172,10 @@ def stage(name, state, root):
     packages = installed_packages()
     require(packages and not any(pkg.startswith("FreeBSD-") for pkg in packages),
             "staging requires a source-built base and a Ports package database")
+    # Check before creating an empty clone. The jail independently checks
+    # its own catalog, installed inventory and final solver prompt again.
+    with redirect_stdout(sys.stderr):
+        require(packageguard.updates(False), "no eligible applications to stage")
     dataset = root.rsplit("/", 1)[0] + "/" + name
     source = guid(root)
     run(BECTL, "create", name)
