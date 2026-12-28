@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=Adamantium Updates
-Comment=Check and update installed desktop packages
-Exec=/usr/local/bin/konsole --hold -e /usr/local/bin/sudo /usr/local/sbin/desktopctl upgrade
+Comment=Check for Adamantium releases and browse compatible applications
+Exec=/usr/local/bin/adamantium-discover --updates
 Icon=system-software-update
 Categories=System;
 Terminal=false

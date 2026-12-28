@@ -24,13 +24,37 @@ ENV = {"PATH": "/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin",
 
 # Run package scripts inside a transient jail with a restricted devfs. The
 # installed system supplies the repository definitions, CA roots and keys.
-UPGRADE = """set -eu
+UPGRADE = r"""set -efu
 pkg=/usr/local/sbin/pkg-static
 test -s /var/db/pkg/local.sqlite
 test -x "$pkg"
-"$pkg" update -f
-"$pkg" upgrade -U -y
-"$pkg" check -da
+ports=/usr/local/etc/adamantium/ports
+if [ -d "$ports" ] || { [ -e /usr/local/bin/desktop-settings ] &&
+    [ -e /usr/share/misc/adamantium-release ]; }; then
+    test -s "$ports/FreeBSD.conf" || { echo 'Missing Workstation Ports configuration' >&2; exit 1; }
+    set -- "$pkg" -R "$ports" -o IGNORE_OSVERSION=no -o IGNORE_OSMAJOR=no
+    "$@" update -f -r FreeBSD-ports
+    # The Ports catalogue also contains some kernel modules. Do not publish
+    # the clone if dependency resolution changes those or the base system.
+    before=$("$@" query -a '%n %v %C%{%Cn%| %}')
+    packages=$(printf '%s\n' "$before" |
+        awk '!/^FreeBSD-/ && $1 !~ /(^|-)kmod(-|$)/ && !/ kld( |$)/ { print $1 }')
+    test -n "$packages"
+    "$@" upgrade -U -y -r FreeBSD-ports -- $packages
+    "$@" check -da
+    after=$("$@" query -a '%n %v %C%{%Cn%| %}')
+    protected() {
+        printf '%s\n' "$1" |
+            awk '/^FreeBSD-/ || $1 ~ /(^|-)kmod(-|$)/ || / kld( |$)/ { print $1, $2 }' | sort
+    }
+    test "$(protected "$before")" = "$(protected "$after")" ||
+        { echo 'A package dependency changed the base system or kernel modules' >&2; exit 1; }
+else
+    # Core can use a dedicated signed repository, including offline installs.
+    "$pkg" update -f
+    "$pkg" upgrade -U -y
+    "$pkg" check -da
+fi
 test -x /usr/local/sbin/adamantiumctl
 test -x /usr/local/bin/python3
 """

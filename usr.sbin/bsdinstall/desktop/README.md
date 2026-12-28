@@ -575,13 +575,46 @@ or reboot after graphics kernel-module upgrades as appropriate. Steam's own
 Linux/Proton downloads and the software repositories inside Linux guests have
 independent update schedules.
 
+### Discover and Adamantium Updates
+
+Open **Discover** from the dock or launcher. The Workstation view checks
+published Adamantium releases in the background and searches the local
+FreeBSD Ports package catalog. **Adamantium Updates** opens the same view.
+Neither action installs anything or asks for administrator privileges.
+An offline release check reports an error separately from the application list.
+
+1. Select **Refresh catalog** on first use or to get current package listings.
+   Authorize the signed catalog refresh when prompted.
+2. Search by package name, description or port origin such as `www/firefox`.
+   Select **Install…** to install a binary package and new dependencies.
+   The installer rejects base packages, kernel modules, removals and changes
+   to existing packages. A listing alone does not guarantee an app can run
+   with your installed libraries and hardware.
+3. Use **Package updates** to review upgrades in Workstation Settings.
+   **Plasma add-ons** opens KDE Discover with its installed add-ons. Select
+   **Plasma Addons** or **Application Addons** in its sidebar to browse.
+
+The Adamantium view uses the existing KDE desktop IDs so pinned launchers
+follow the change at sign-in. The vendor files remain in place. PackageKit
+cannot trigger direct or offline system upgrades through the default desktop
+policy. Workstation disables `FreeBSD-base` and `FreeBSD-ports-kmods` by default.
+Its managed Ports operations use a separate signed `FreeBSD-ports`
+configuration in `/usr/local/etc/adamantium/ports`. This policy does not
+restrict an administrator explicitly selecting a repository with `pkg -r`.
+
+**View release** opens the [Adamantium release page](https://github.com/AkitaLabsInc/Adamantium/releases)
+for a newer Workstation build on the installed channel and architecture.
+Follow its release instructions. This check does not install an OS image
+or switch to an upstream base. See the [publication rules](../../../tools/adamantium/RELEASING.md#workstation-update-notices).
+
 ### Transactional Ports updates
 
 On a source-built ZFS system, record the active root and default boot
 environment and arrange independent console access. Review the available
 updates and verify backups first. Staging runs an unattended Ports upgrade
-using the configured repositories inside a temporary jail on an inactive
-clone. The example uses a new name. Omitting it generates a UTC timestamp.
+inside a temporary jail on an inactive clone. Workstation uses its dedicated
+Ports configuration. Core uses the administrator's configured repositories.
+The example uses a new name. Omitting it generates a UTC timestamp.
 
 ```sh
 sudo adamantiumctl update status

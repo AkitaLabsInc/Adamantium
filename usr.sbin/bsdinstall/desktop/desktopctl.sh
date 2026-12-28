@@ -378,6 +378,7 @@ ble-scan)
 	exec hccontrol -n "$node" le_scan -v -n 0 -t 10 -i "$interval" -w "$window" "$@"
 	;;
 updates|upgrade)
+	[ "$#" -eq 1 ] || usage
 	root_required
 	if [ "$1" = upgrade ]; then
 		fs=$(mount -p | awk '$2 == "/" { print $3 }')
@@ -387,17 +388,34 @@ updates|upgrade)
 		*) fail 'cannot identify a supported root filesystem' ;;
 		esac
 	fi
-	pkg update
-	# Explicitly target ports packages, retaining the source-built base system.
-	packages=$(pkg query -a '%n' | awk '!/^FreeBSD-/ { print }')
+	# An installed Workstation must never fall back to the administrator's
+	# repository list if its isolated Ports configuration disappears.
+	ports=/usr/local/etc/adamantium/ports
+	if [ -d "$ports" ] || { [ -e /usr/local/bin/desktop-settings ] &&
+	    [ -e /usr/share/misc/adamantium-release ]; }; then
+		[ -s "$ports/FreeBSD.conf" ] || fail 'missing Workstation Ports configuration'
+		pkg() {
+			/usr/local/sbin/pkg-static -R "$ports" -o IGNORE_OSVERSION=no \
+			    -o IGNORE_OSMAJOR=no "$@"
+		}
+		pkg update -r FreeBSD-ports
+		installed=$(pkg query -a '%n %C%{%Cn%| %}')
+		packages=$(printf '%s\n' "$installed" |
+		    awk '!/^FreeBSD-/ && $1 !~ /(^|-)kmod(-|$)/ && !/ kld( |$)/ { print $1 }')
+		set -- "$1" -r FreeBSD-ports
+	else
+		pkg update
+		installed=$(pkg query -a '%n')
+		packages=$(printf '%s\n' "$installed" | awk '!/^FreeBSD-/')
+	fi
 	[ -n "$packages" ] || fail 'no ports packages are installed'
-	set -- "$1" $packages
+	set -- "$@" -- $packages
 	if [ "$1" = updates ]; then
 		shift
-		pkg upgrade -n "$@"
+		pkg upgrade -U -n "$@"
 	else
 		shift
-		pkg upgrade "$@"
+		pkg upgrade -U "$@"
 	fi
 	;;
 sleep|hibernate)

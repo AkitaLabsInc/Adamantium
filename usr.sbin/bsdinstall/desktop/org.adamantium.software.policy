@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN" "http://www.freedesktop.org/standards/PolicyKit/1.0/policyconfig.dtd">
+<policyconfig>
+  <vendor>Adamantium</vendor>
+  <action id="org.adamantium.software.manage">
+    <description>Refresh the application catalog or install a Ports application</description>
+    <message>Authenticate to refresh signed packages or install an application.</message>
+    <icon_name>plasmadiscover</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <!-- ConsoleKit can mark the local X11 framebuffer session inactive. -->
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/libexec/freebsd-desktop/portsapps.py</annotate>
+  </action>
+</policyconfig>

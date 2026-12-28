@@ -36,6 +36,7 @@ guest running. Restoring the workspace opens only guests already running.
 [![Atlas and Boreal running CachyOS side by side on Adamantium](docs/images/virtual-machines.png)](docs/images/virtual-machines.png)
 
 [See the desktop](docs/images/workstation.png) ·
+[See Discover](docs/images/discover.png) ·
 [See Quick Launch](docs/images/quick-launch.png) ·
 [Set up guest displays](usr.sbin/bsdinstall/desktop/README.md#using-several-displays) ·
 [Read the measurements](usr.sbin/bsdinstall/desktop/PERFORMANCE.md#two-tiled-displays)
@@ -58,7 +59,11 @@ locally as the desktop user. Tide keeps its Flatpak sandbox inside Debian.
 - **A host-first hybrid architecture.** The host keeps the display,
   keyboard, network and recovery path while a guest takes a qualified GPU
   and USB controller.
-- **Recoverable system updates.** Package updates install into an inactive
+- **[Discover](usr.sbin/bsdinstall/desktop/README.md#discover-and-adamantium-updates).**
+  Check for Adamantium releases and install applications from signed
+  FreeBSD Ports packages. Workstation keeps upstream base and kernel
+  updates out of the application catalog.
+- **Recoverable package updates.** On supported ZFS installations, updates install into an inactive
   ZFS clone, boot once as a trial, and leave the running environment
   available for rollback.
 - **Hardware-aware guest placement.** Adamantium plans around physical

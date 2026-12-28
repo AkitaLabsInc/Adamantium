@@ -52,6 +52,13 @@ DESKTOP=	desktop/setup.sh \
 		desktop/wifi-profiles.sh \
 		desktop/leaudio.py \
 		desktop/desktop-admin.py \
+		desktop/install-discover.sh \
+		desktop/install-package-policy.sh \
+		desktop/adamantium-packages.rules \
+		desktop/org.adamantium.software.policy \
+		desktop/discover.py \
+		desktop/portsapps.py \
+		desktop/releasecheck.py \
 		desktop/plasma-login.py \
 		desktop/plasma-select.sh \
 		desktop/install-plasma-x11.sh \

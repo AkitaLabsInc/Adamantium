@@ -26,6 +26,7 @@ from PyQt6.QtWidgets import (QApplication, QComboBox, QCompleter, QDialog, QDial
 
 CTL = "/usr/local/sbin/desktopctl"
 ADMIN = "/usr/local/libexec/freebsd-desktop/desktop-admin"
+PORTS = "/usr/local/libexec/freebsd-desktop/portsapps.py"
 CONTROL = "/usr/local/sbin/adamantiumctl"
 PAGES = ("system", "network", "sound", "power", "control")
 WIFI_MODES = {"sae": "WPA3", "transition": "WPA2/WPA3", "psk": "WPA2",
@@ -415,8 +416,13 @@ class Workstation(QMainWindow):
                      self.button("Virtual Machines", lambda: self.launch("vmcenter", "--manager"), "computer"),
                      self.button("Gaming workspace", lambda: self.launch("vmcenter", "--gaming"), "applications-games"))
         updates = self.group(body, "Software")
+        if shutil.which("adamantium-discover"):
+            self.actions(updates,
+                         self.button("Adamantium Updates", lambda: self.launch("adamantium-discover", "--updates"),
+                                     "system-software-update"),
+                         self.button("Discover", lambda: self.launch("adamantium-discover"), "plasmadiscover"))
         self.actions(updates,
-                     self.button("Check for updates", lambda: self.privileged("updates"), "system-software-update", True),
+                     self.button("Review package updates", self.review_packages, "system-software-update", True),
                      self.button("Update packages…", self.upgrade, "system-software-update"))
 
     def control_page(self, body):
@@ -1295,6 +1301,12 @@ class Workstation(QMainWindow):
         if method.startswith("Just Works"):
             args.append("-j")
         self.launch("konsole", "--hold", "-e", "/usr/local/bin/sudo", "/usr/sbin/btgatt", *args, address, operation)
+
+    def review_packages(self):
+        if os.access(PORTS, os.X_OK):
+            self.run("pkexec", "--disable-internal-agent", PORTS, "preview")
+        else:
+            self.privileged("updates")
 
     def upgrade(self):
         # Use the same confirmation and remember the trial name whichever

@@ -1,0 +1,108 @@
+#!/usr/local/bin/python3 -I
+# SPDX-License-Identifier: BSD-2-Clause
+"""Read-only checks for published Adamantium Workstation releases."""
+
+import http.client
+import json
+import platform
+import re
+import subprocess
+import sys
+from urllib.parse import quote
+
+PROJECT = "AkitaLabsInc/Adamantium"
+VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(dev|rc)\.([1-9][0-9]*))?")
+CHANNEL = {"dev": "preview", "rc": "candidate", None: "stable"}
+LIMIT = 4 * 1024 * 1024
+
+
+def parse_version(value):
+    match = VERSION.fullmatch(value)
+    if not match:
+        raise ValueError("Invalid Adamantium version")
+    major, minor, patch, suffix, sequence = match.groups()
+    return CHANNEL[suffix], tuple(map(int, (major, minor, patch, sequence or 0)))
+
+
+def installed():
+    # rc.d/os-release checks the stamp against the actual userland and architecture.
+    info = platform.freedesktop_os_release()
+    version = info.get("ADAMANTIUM_VERSION", "")
+    channel = info.get("ADAMANTIUM_CHANNEL")
+    if not version or parse_version(version)[0] != channel:
+        raise ValueError("Cannot identify this Adamantium installation")
+    return version, channel, platform.machine()
+
+
+def latest(releases, version, channel, architecture):
+    """A source tag, draft, Core image or build on a different channel is not an update."""
+    current_channel, best = parse_version(version)
+    if current_channel != channel or not isinstance(releases, list):
+        raise ValueError("Invalid Adamantium release information")
+    result = None
+    for row in releases:
+        if not isinstance(row, dict) or not isinstance(row.get("tag_name"), str):
+            raise ValueError("Invalid release entry")
+        tag = row["tag_name"]
+        if not tag.startswith("adamantium/v") or row.get("draft") is not False:
+            continue
+        candidate = tag.removeprefix("adamantium/v")
+        if not VERSION.fullmatch(candidate):
+            continue
+        target_channel, number = parse_version(candidate)
+        if target_channel != channel or number <= best:
+            continue
+        image = f"Adamantium-{candidate}-{architecture}-workstation.iso"
+        # The image itself may be hosted separately. Only link to the project
+        # release page, never download or execute a URL from the response.
+        if not any(isinstance(a, dict) and a.get("state") == "uploaded" and
+                   a.get("name") in (image, image + ".sha256", image + ".sha512")
+                   for a in row.get("assets", [])):
+            continue
+        best = number
+        result = dict(version=candidate,
+                      url=f"https://github.com/{PROJECT}/releases/tag/{quote(tag, safe='')}")
+    return result
+
+
+def published():
+    # A fixed TLS origin. Do not follow redirects to mirrors or other projects.
+    client = http.client.HTTPSConnection("api.github.com", timeout=8)
+    try:
+        client.request("GET", f"/repos/{PROJECT}/releases?per_page=100",
+                       headers={"Accept": "application/vnd.github+json", "User-Agent": "Adamantium-Discover"})
+        response = client.getresponse()
+        if response.status != 200:
+            raise ValueError(f"Release service returned HTTP {response.status}")
+        data = response.read(LIMIT + 1)
+        if len(data) > LIMIT:
+            raise ValueError("Release list is too large")
+        return json.loads(data)
+    finally:
+        client.close()
+
+
+def check():
+    version, channel, arch = installed()
+    return dict(version=version, channel=channel, update=latest(published(), version, channel, arch))
+
+
+def main():
+    try:
+        result = check()
+    except (OSError, http.client.HTTPException, ValueError, TypeError, RecursionError) as exc:
+        print(f"Unable to check Adamantium releases. {exc}", file=sys.stderr)
+        return 1
+    if sys.argv[1:] == ["--notify"]:
+        if result["update"]:
+            subprocess.run(["/usr/local/bin/notify-send", "--app-name=Discover",
+                            "--icon=system-software-update", "Adamantium update available",
+                            f'Open Adamantium Updates to review {result["update"]["version"]}.'],
+                           check=False)
+    else:
+        print(json.dumps(result))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

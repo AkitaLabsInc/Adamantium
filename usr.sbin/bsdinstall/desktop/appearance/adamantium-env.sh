@@ -5,6 +5,12 @@ case ":${XDG_CONFIG_DIRS:-}:" in
 *) export XDG_CONFIG_DIRS="/usr/local/share/adamantium/xdg:${XDG_CONFIG_DIRS:-/usr/local/etc/xdg:/etc/xdg}" ;;
 esac
 
+# Use the Workstation launchers ahead of the packaged Discover entries.
+case ":${XDG_DATA_DIRS:-}:" in
+*:/usr/local/share/adamantium:*) ;;
+*) export XDG_DATA_DIRS="/usr/local/share/adamantium:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}" ;;
+esac
+
 # The X11 firmware framebuffer has no hardware refresh clock. Avoid the GL
 # window-thumbnail path on this display. Respect an explicit Qt backend.
 if [ "${XDG_SESSION_TYPE:-}" = x11 ] &&

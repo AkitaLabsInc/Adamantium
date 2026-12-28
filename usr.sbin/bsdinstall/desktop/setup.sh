@@ -523,7 +523,7 @@ if [ ! -L "$sddm_rc" ] && { [ ! -e "$sddm_rc" ] || [ -d "$sddm_rc" ]; }; then
 	mkdir -p "$sddm_rc"
 	install -m 0444 "$assets/sddm-egl.sh" "$sddm_rc/90-adamantium-egl"
 fi
-for entry in disks bluetooth gaming vmcenter quick-launch appimage updates communications host-settings adamantium; do
+for entry in disks bluetooth gaming vmcenter quick-launch appimage communications host-settings adamantium; do
 	install -m 0644 "$assets/$entry.desktop" "$localbase/share/applications/freebsd-$entry.desktop"
 done
 # Retain existing pinned launchers while presenting a single menu entry.
@@ -538,6 +538,9 @@ fi
 install -m 0644 "$assets/session.desktop" "$localbase/etc/xdg/autostart/freebsd-desktop.desktop"
 install -m 0644 "$assets/pulse.conf" "$localbase/etc/pulse/client.conf.d/90-desktop.conf"
 sh "$assets/appearance/install.sh" "${target:-/}" || fail 'unable to install Adamantium desktop artwork and defaults'
+if [ -f "$target/usr/share/misc/adamantium-release" ]; then
+	sh "$assets/install-discover.sh" "${target:-/}" || fail 'unable to install Adamantium Discover and package policy'
+fi
 
 # ConsoleKit authenticates the standard Plasma power menu. Preserve local
 # overrides; unmanaged or active VMs require the explicit managed sleep UI.

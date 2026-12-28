@@ -52,6 +52,22 @@ It keeps `ID=freebsd`, upstream `VERSION_ID`, CPE and `FREEBSD_VERSION` for
 compatibility. A mismatch disables the product stamp. Investigate an incomplete
 upgrade before proceeding.
 
+## Workstation update notices
+
+Discover reads the public GitHub Releases list for `AkitaLabsInc/Adamantium`
+over HTTPS when opened. Private builds and edits to `releases.json` do not
+announce a release. After qualification, use the reviewed tag
+`adamantium/vVERSION` and attach the matching
+`Adamantium-VERSION-ARCH-workstation.iso.sha256` or `.iso.sha512` checksum
+to the release. The ISO itself also qualifies if hosted there. Finish
+uploading the assets before publishing the draft.
+
+The check compares numeric versions on the installed channel and requires
+an exact architecture match. It only links to the project's release page.
+The notice does not authenticate installation media or authorize an upgrade.
+Keep verification and any required reinstall instructions in the release
+notes. Core images and a different channel need separate review.
+
 ## Proposed cadence
 
 | Window | Owner and decision |
