@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Exercise forward/reverse mapping, package boundaries and installed identity."""
 
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import date
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -85,10 +87,12 @@ class Mapping(unittest.TestCase):
     def test_upstream_pin_and_changed_paths(self):
         values = ["a" * 40, "", 'REVISION="16.1"\nBRANCH="CURRENT"\n',
                   "#define __FreeBSD_version 1601000\n",
-                  "stand/a.lua\0sys/sys/param.h\0etc/pkg/p.conf\0", "stand/a.lua\0", "2"]
+                  "stand/a.lua\0sys/sys/param.h\0etc/pkg/p.conf\0", "stand/a.lua\0", "", "2"]
         with patch.object(release, "git", side_effect=values):
             report = release.review(release.ROOT, self.row, "upstream/main")
         self.assertTrue(report["remap_required"])
+        self.assertTrue(report["requires_review"])
+        self.assertEqual(report["protected_paths"], 3)
         self.assertEqual(report["review"]["local_changes"], ["stand/a.lua"])
         self.assertIn("stand/a.lua", report["review"]["public"])
         self.assertIn("etc/pkg/p.conf", report["review"]["packages"])
@@ -124,3 +128,121 @@ osrelease_start "$1"
                 self.assertEqual("ADAMANTIUM_VERSION=" in result, matched)
                 visible = self.row["version"] if matched else self.row["upstream"]
                 self.assertIn('PRETTY_NAME="Adamantium ' + visible + '"', result)
+
+
+class UpstreamReview(unittest.TestCase):
+    """Exercise the gate against real commits, index entries and worktree files."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.git("init", "-q")
+        self.write("sys/conf/newvers.sh", 'REVISION="16.0"\nBRANCH="CURRENT"\n')
+        self.write("sys/sys/param.h", "#define __FreeBSD_version 1600033\n")
+        self.write("tools/adamantium/public_name.json", release.public_name.POLICY_PATH.read_text())
+        self.write(".gitignore", "ignored/\n")
+        self.write("stand/old.lua")
+        self.write("examples/edited")
+        self.write("examples/staged")
+        self.write("examples/deleted")
+        self.commit()
+        self.row = {"commit": self.git("rev-parse", "HEAD"), "upstream": "16.0-CURRENT",
+                    "osreldate": 1600033}
+        self.git("checkout", "-qb", "incoming")
+
+    def git(self, *args):
+        return release.git(self.root, "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                           "-c", "commit.gpgsign=false", *args).strip()
+
+    def write(self, name, text="base\n"):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def commit(self):
+        self.git("add", "-f", ".")
+        self.git("commit", "-qm", "fixture")
+
+    def checkout_downstream(self):
+        self.commit()
+        self.git("checkout", "-qb", "downstream", self.row["commit"])
+
+    def run_review(self, strict):
+        argv = ["product_release.py", "review", "--to", "incoming"]
+        if strict:
+            argv.append("--fail-on-protected")
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(release, "ROOT", self.root), patch("sys.argv", argv), \
+                patch.object(release, "catalogue", return_value=(self.row, [])), \
+                redirect_stdout(out), redirect_stderr(err):
+            status = release.main()
+        if status:
+            self.assertIn("manual review", err.getvalue())
+        return status, json.loads(out.getvalue())
+
+    def test_new_protected_files_and_rename_out_of_boot(self):
+        selected = {
+            "desktop": "usr.sbin/bsdinstall/desktop/appearance/new plasma.qml",
+            "wifi": "sys/compat/linuxkpi/common/src/linux_80211.c",
+            "bhyve": "sys/amd64/vmm/io/new.c",
+            "zfs": "sys/contrib/openzfs/module/zfs/new.c",
+            "kernel": "sys/kern/new.c",
+            "base": "lib/libc/new.c",
+            "packages": "packages/new/Makefile",
+            "installer": "usr.sbin/bsdinstall/scripts/new",
+            "identity": "tools/adamantium/new.json",
+        }
+        for path in selected.values():
+            self.write(path)
+        self.git("mv", "stand/old.lua", "examples/moved.lua")
+        self.checkout_downstream()
+        status, report = self.run_review(strict=True)
+        self.assertEqual(status, 1)
+        self.assertTrue(report["requires_review"])
+        self.assertEqual(report["protected_paths"], len(selected) + 1)
+        groups = report["review"]
+        for group, path in selected.items():
+            self.assertIn(path, groups[group])
+        self.assertIn("stand/old.lua", groups["boot"])
+        self.assertEqual(groups["other"], ["examples/moved.lua"])
+        self.assertEqual(self.run_review(strict=False), (0, report))
+
+    def test_overlap_with_private_files_and_directory_replacements(self):
+        committed = ["examples/custom", "examples/parent/child", "examples/replaced"]
+        working = ["examples/staged", "examples/edited", "examples/deleted",
+                   "examples/untracked\r\nfile", "ignored/new"]
+        for path in committed + working:
+            self.write(path, "incoming\n")
+        self.checkout_downstream()
+        self.write("examples/custom")
+        self.write("examples/parent")
+        self.write("examples/replaced/local")
+        self.commit()
+        self.write("examples/staged", "staged\n")
+        self.git("add", "examples/staged")
+        self.write("examples/staged")
+        self.write("examples/edited", "edited\n")
+        (self.root / "examples/deleted").unlink()
+        self.write("examples/untracked\r\nfile")
+        self.write("ignored/new")
+        head = self.git("rev-parse", "HEAD")
+        index = (self.root / ".git/index").read_bytes()
+        status, report = self.run_review(strict=True)
+        self.assertEqual(status, 1)
+        self.assertCountEqual(report["review"]["local_changes"], committed)
+        self.assertCountEqual(report["review"]["working_changes"], working)
+        self.assertEqual(report["review"]["other"], [])
+        self.assertEqual(head, self.git("rev-parse", "HEAD"))
+        self.assertEqual(index, (self.root / ".git/index").read_bytes())
+        self.assertEqual((self.root / "examples/edited").read_text(), "edited\n")
+
+    def test_non_overlapping_example_and_similar_prefix_are_report_only(self):
+        self.write("standalone/example")
+        self.write("examples/new")
+        self.checkout_downstream()
+        self.write("examples/newer")
+        status, report = self.run_review(strict=True)
+        self.assertEqual(status, 0)
+        self.assertFalse(report["requires_review"])
+        self.assertEqual(report["review"]["other"], ["examples/new", "standalone/example"])

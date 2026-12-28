@@ -20,6 +20,40 @@ NUMBER = r"(?:0|[1-9][0-9]*)"
 VERSION = re.compile(rf"{NUMBER}\.{NUMBER}\.{NUMBER}(?:-(dev|rc)\.[1-9][0-9]*)?")
 UPSTREAM = re.compile(r"([1-9][0-9]*)\.([0-9]+)-(CURRENT|STABLE|RELEASE)(?:-p[0-9]+)?")
 
+# Match whole paths and subtrees so a newly added file gets the same review as
+# an existing one. Keep the legacy public, compatibility and packages groups.
+REVIEW_TREES = {
+    "compatibility": ("sys", "stand", "libexec/rc", "tools/boot"),
+    "packages": ("release", "usr.sbin/bsdinstall", "usr.sbin/pkg", "share/mk",
+                 "etc/pkg", "packages", "tools/pkgbase"),
+    "desktop": ("usr.sbin/bsdinstall/desktop", "usr.sbin/bsdinstall/scripts/desktop",
+                "share/skel", "etc/xdg", "share/plasma", "share/kde", "share/kwin",
+                "release/tools/fetch-desktop-firmware.py",
+                "release/tools/stage-desktop-firmware.py", "release/tools/verify-desktop-iso.py"),
+    "wifi": ("sys/net80211", "sys/dev/usb/wlan", "lib/lib80211", "contrib/wpa",
+             "usr.sbin/wpa", "sbin/ifconfig/ifieee80211.c", "packages/wpa",
+             "libexec/rc/rc.d/wpa_supplicant", "libexec/rc/rc.d/hostapd",
+             "usr.sbin/bsdinstall/scripts/wlanconfig", "usr.sbin/bsdinstall/scripts/wlanconfig.subr",
+             "usr.sbin/bsdinstall/desktop/wifi-profiles.sh", "usr.sbin/bsdinstall/desktop/wifi-loader.conf"),
+    "bhyve": ("usr.sbin/bhyve", "usr.sbin/bhyvectl", "usr.sbin/bhyveload",
+              "lib/libvmmapi", "contrib/lib9p", "share/examples/bhyve", "packages/bhyve",
+              "sys/dev/virtio", "sys/dev/iommu"),
+    "zfs": ("sys/contrib/openzfs", "sys/modules/zfs", "sys/cddl/boot/zfs", "lib/libbe",
+            "sbin/bectl", "sbin/zfsbootcfg", "stand/libsa/zfs", "packages/zfs", "cddl/sbin",
+            "cddl/share/zfs", "cddl/lib/pam_zfs_key", "cddl/usr.sbin/zfsd"),
+    "kernel": ("sys",),
+    "base": ("bin", "sbin", "usr.bin", "usr.sbin", "lib", "libexec", "include", "etc",
+             "cddl", "contrib", "rescue", "secure", "crypto", "kerberos5", "krb5",
+             "targets", "tools/build", "UPDATING",
+             "Makefile", "Makefile.inc1", "Makefile.libcompat", "Makefile.sys.inc",
+             "ObsoleteFiles.inc"),
+    "boot": ("stand", "logos/loader", "tools/boot", "libexec/rc"),
+    "installer": ("usr.sbin/bsdinstall", "usr.sbin/bsdconfig", "release",
+                  "tools/regression/bsdinstall"),
+    "identity": ("tools/adamantium", "logos", STAMP, "libexec/rc/rc.d/os-release",
+                 "sys/conf/newvers.sh", "sys/sys/param.h", ".github/workflows/adamantium-release.yml"),
+}
+
 
 def require(ok, message):
     if not ok:
@@ -156,7 +190,60 @@ def schedule(start, days):
 
 
 def git(root, *args):
-    return subprocess.check_output(["git", "-C", str(root), *args], text=True)
+    # Git's NUL-delimited names may include carriage returns or non-UTF-8 bytes.
+    return subprocess.check_output(["git", "-C", str(root), *args]).decode("utf-8", "surrogateescape")
+
+
+def overlaps(incoming, local):
+    """Include file/directory replacements in both directions, but not siblings."""
+    def parents(path):
+        while "/" in path:
+            path = path.rsplit("/", 1)[0]
+            yield path
+
+    directories = {parent for path in local for parent in parents(path)}
+    return {path for path in incoming if path in local or path in directories
+            or any(parent in local for parent in parents(path))}
+
+
+def review_groups(root, before, changed, policy):
+    public = {item["path"] for item in policy["replacements"] + policy["require"]}
+    protected = {item["path"] for item in policy["protect"]}
+    trees = REVIEW_TREES | {"public": tuple(policy["scan"])}
+    groups = {key: [] for key in (*trees, "local_changes", "working_changes", "other")}
+    if not changed:
+        return groups
+    committed = git(root, "diff", "--name-only", "--no-renames", "-z", before, "HEAD")
+    # Include both index and worktree changes. An ignored directory can also
+    # contain local files that a checkout would silently replace.
+    status = git(root, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--no-renames",
+                 "--untracked-files=all", "--ignored=matching")
+    local = overlaps(changed, set(committed.split("\0")[:-1]))
+    working = overlaps(changed, {item[3:].rstrip("/") for item in status.split("\0")[:-1]})
+    for path in changed:
+        tags = {tag for tag, roots in trees.items()
+                if any(path == p or path.startswith(p + "/") for p in roots)}
+        if path in public:
+            tags.add("public")
+        if path in protected:
+            tags.add("compatibility")
+        if re.search(r"^sys/(?:dev|contrib/dev|modules)/(?:ath|bwi|bwn|ipw|iw[lminx]|"
+                     r"mwl|otus|ral|rtw|wlan|wpi|wtap|linuxkpi_wlan)", path) or (
+                path.startswith("sys/compat/linuxkpi/") and "80211" in path):
+            tags.add("wifi")
+        if re.search(r"^sys/[^/]+/(?:include/)?vmm(?:[./_]|$)", path):
+            tags.add("bhyve")
+        if path.startswith(("cddl/lib/libz", "cddl/usr.libexec/z", "libexec/rc/rc.d/zfs",
+                            "usr.sbin/bsdinstall/scripts/zfsboot",
+                            "usr.sbin/bsdinstall/desktop/zfs")):
+            tags.add("zfs")
+        if path in local:
+            tags.add("local_changes")
+        if path in working:
+            tags.add("working_changes")
+        for tag in tags or ["other"]:
+            groups[tag].append(path)
+    return groups
 
 
 def check_integration(root, row, ref):
@@ -175,25 +262,13 @@ def review(root, row, target):
     version = base_version(*(git(root, "show", after + ":" + path)
                              for path in ("sys/conf/newvers.sh", "sys/sys/param.h")))
     policy = public_name.load_policy(root / "tools/adamantium/public_name.json")
-    public = {item["path"] for item in policy["replacements"] + policy["require"]}
-    protected = {item["path"] for item in policy["protect"]}
     changed = git(root, "diff", "--name-only", "--no-renames", "-z", before, after).split("\0")[:-1]
-    ours = set(git(root, "diff", "--name-only", "--no-renames", "-z", before, "HEAD").split("\0"))
-    groups = {"public": [], "compatibility": [], "packages": [], "local_changes": [], "other": []}
-    for path in changed:
-        tags = []
-        if path in public or any(path == p or path.startswith(p + "/") for p in policy["scan"]):
-            tags.append("public")
-        if path in protected or path.startswith(("sys/", "stand/", "libexec/rc/", "tools/boot/")):
-            tags.append("compatibility")
-        if path.startswith(("release/", "usr.sbin/bsdinstall/", "usr.sbin/pkg/", "share/mk/", "etc/pkg/")):
-            tags.append("packages")
-        if path in ours:
-            tags.append("local_changes")
-        for tag in tags or ["other"]:
-            groups[tag].append(path)
+    groups = review_groups(root, before, changed, policy)
+    protected = len(changed) - len(groups["other"])
+    remap = version != (row["upstream"], row["osreldate"])
     return {"from": before, "to": after, "upstream": version[0], "osreldate": version[1],
-            "remap_required": version != (row["upstream"], row["osreldate"]),
+            "remap_required": remap, "protected_paths": protected,
+            "requires_review": remap or protected > 0,
             "commits": int(git(root, "rev-list", "--count", before + ".." + after)),
             "paths": len(changed), "review": groups}
 
@@ -286,6 +361,8 @@ def main():
     compare = sub.add_parser("review", help="inventory incoming upstream changes without merging")
     compare.add_argument("--to", help="upstream Git ref, defaults to the selected branch")
     compare.add_argument("--release", help="select a mapped version or revision")
+    compare.add_argument("--fail-on-protected", action="store_true",
+                         help="exit 1 after reporting protected changes or a version remap")
     packages = sub.add_parser("packages", help="resolve the pinned offline installation profiles")
     packages.add_argument("directory", type=Path, help="extracted usr/freebsd-desktop")
     args = parser.parse_args()
@@ -310,9 +387,13 @@ def main():
             result = {"version": current["version"], "image": current["image"],
                       "abi": current["abi"], "label": current["label"], "status": "matched"}
         print(json.dumps(result, indent=2, sort_keys=True))
+        if args.action == "review" and args.fail_on_protected and result["requires_review"]:
+            print("Upstream changes require manual review. See the JSON report.", file=sys.stderr)
+            return 1
+        return 0
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

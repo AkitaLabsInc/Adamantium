@@ -145,8 +145,11 @@ These items track the shared platform work.
   Reject a failed clone, cancel a pending trial, verify automatic fallback
   after an unconfirmed boot, confirm a second trial and roll back on a
   [KVM disk](../../../tools/regression/bsdinstall/VALIDATION.md#core-and-adamantium-control-on-december-22).
-- [ ] Qualify the update path with actual workstation packages and
-  kernel modules. Add a separately verified base system upgrade path.
+- [x] Stage [Workstation application updates](../../../tools/regression/bsdinstall/VALIDATION.md#r23-workstation-update-checks)
+  on the R23 test VM. Reject file conflicts and changed clones, verify
+  fallback after a trial and keep platform packages out of the transaction.
+- [ ] Qualify reviewed kernel and matching module updates on hardware.
+  Add a separately verified base system upgrade path.
 - [x] Require secure Wi-Fi delivery, matching FreeBSD host evidence, an
   NVIDIA GPU and xHCI recovery, guest USB checks and strict timer results
   in the Workstation acceptance matrix. Reject a virtual host as evidence.

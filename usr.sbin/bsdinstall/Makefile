@@ -45,6 +45,8 @@ DESKTOP=	desktop/setup.sh \
 		desktop/hostbroker.py \
 		desktop/adamantium.py \
 		desktop/beupdate.py \
+		desktop/packageguard.py \
+		desktop/platformfiles.py \
 		desktop/zfsmgr.py \
 		desktop/vmsleep.py \
 		desktop/hoststate.py \

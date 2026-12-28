@@ -14,14 +14,16 @@ a guest crash.
 Run CachyOS in the guest for the NVIDIA driver, Steam and Proton. The
 desk you are sitting at stays on the host.
 
-The kernel reports FreeBSD. The package ABI is FreeBSD, so the ports
-collection and FreeBSD packages install as they do upstream. Adamantium
-is the loader, the installer, the login and the host tools around that
-base. The project page is
+The kernel reports FreeBSD. Adamantium uses the FreeBSD package ABI and
+provides its own loader, installer, login screen and host tools. Workstation
+keeps application installs separate from system updates. The project page is
 [akitalabsinc.github.io/Adamantium](https://akitalabsinc.github.io/Adamantium/).
 Source is at [AkitaLabsInc/Adamantium](https://github.com/AkitaLabsInc/Adamantium).
 
-[![Adamantium Workstation Settings and Control Center on Plasma](docs/images/control-center.png)](docs/images/control-center.png)
+[![Adamantium Workstation with the application launcher open above the floating dock](docs/images/workstation.png)](docs/images/workstation.png)
+
+[Sign-in screen](docs/images/login.png) ·
+[Workstation Settings and Control Center](docs/images/control-center.png)
 
 ### A window for each guest
 
@@ -35,8 +37,6 @@ guest running. Restoring the workspace opens only guests already running.
 
 [![Atlas and Boreal running CachyOS side by side on Adamantium](docs/images/virtual-machines.png)](docs/images/virtual-machines.png)
 
-[See the desktop](docs/images/workstation.png) ·
-[See Discover](docs/images/discover.png) ·
 [See Quick Launch](docs/images/quick-launch.png) ·
 [Set up guest displays](usr.sbin/bsdinstall/desktop/README.md#using-several-displays) ·
 [Read the measurements](usr.sbin/bsdinstall/desktop/PERFORMANCE.md#two-tiled-displays)
@@ -54,18 +54,30 @@ before opening a file.
 Ember and Tide are two test applications running side by side. Ember runs
 locally as the desktop user. Tide keeps its Flatpak sandbox inside Debian.
 
+### Applications and updates
+
+Open [Discover](usr.sbin/bsdinstall/desktop/README.md#discover-and-adamantium-updates)
+in the development build to check for Adamantium releases and browse
+applications from the signed FreeBSD Ports catalog. The release check
+is read-only. Discover checks new dependencies and downloaded files before
+installing an app. It refuses to replace existing files or packages.
+Adamantium holds platform components such as Plasma, KDE Frameworks,
+Wi-Fi drivers, bhyve and ZFS for [separate review](tools/adamantium/RELEASING.md#bring-in-upstream-changes).
+
+[![Discover showing the Adamantium release check above the searchable Ports catalog](docs/images/discover.png)](docs/images/discover.png)
+
+On supported ZFS installations, you can
+[stage a Ports update](usr.sbin/bsdinstall/desktop/README.md#transactional-ports-updates)
+in a separate boot environment. Adamantium checks protected files before
+and after updating the clone and again before a trial. Boot it once and check the desktop,
+network and guests before confirming. Restarting an unconfirmed trial
+returns to the previous default.
+
 ## Notable features
 
 - **A host-first hybrid architecture.** The host keeps the display,
   keyboard, network and recovery path while a guest takes a qualified GPU
   and USB controller.
-- **[Discover](usr.sbin/bsdinstall/desktop/README.md#discover-and-adamantium-updates).**
-  Check for Adamantium releases and install applications from signed
-  FreeBSD Ports packages. Workstation keeps upstream base and kernel
-  updates out of the application catalog.
-- **Recoverable package updates.** On supported ZFS installations, updates install into an inactive
-  ZFS clone, boot once as a trial, and leave the running environment
-  available for rollback.
 - **Hardware-aware guest placement.** Adamantium plans around physical
   cores, IRQ masks, cache groups, NUMA memory, PCI locality and available
   ZFS ARC headroom.
@@ -111,9 +123,6 @@ cores, IRQ masks, cache groups, NUMA, which PCI devices sit next to
 which CPUs, and how much RAM ZFS is allowed to keep. Plasma and
 `adamantiumctl` call the same local commands. Administration stays on
 the machine. There is no network service for it.
-
-Package updates install into an inactive ZFS clone and boot once as a
-trial. The environment you were running is still on disk.
 
 Give a PCI device to a guest after the host can reach a screen, an
 input device and the network without that device.

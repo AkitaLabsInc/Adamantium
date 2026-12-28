@@ -5,9 +5,36 @@ or spare hardware. Disconnect unrelated storage. Keep a tested backup
 before installing. The [checklist](../../../usr.sbin/bsdinstall/desktop/TODO.md)
 records the remaining release work.
 
-See the [R20 results](#r20-private-workstation-preview),
+See the [R23 update checks](#r23-workstation-update-checks),
+[R20 results](#r20-private-workstation-preview),
 [R19 results](#r19-private-workstation-preview) and
 [R18 Debian test instructions](#r18-private-workstation-preview).
+
+## R23 Workstation update checks
+
+On December 27 a fresh installation of the private R23 Workstation ISO
+booted under QEMU/KVM with a 48 GiB ZFS disk. The update tools were
+installed separately after first boot. These results cover the patched
+installation. The ISO itself is unchanged.
+
+| Check | Observed result |
+| --- | --- |
+| Ordinary apps | The helper installed `games/sl` and `converters/dos2unix` from the signed Ports repository. It refused requests for KWin, vm-bhyve, OpenZFS, wpa_supplicant, Bluetooth firmware and the NVIDIA driver. |
+| File conflict | A test file at `/usr/local/bin/figlet` was absent from the package database. The download passed pkg's conflict check. Discover's helper rejected the file list and the test file retained its contents. |
+| Busy update jail | The first clone stayed mounted after the jail entered DYING state. It received no completion record and the trial was refused. After the jail released its files, the clone unmounted normally. |
+| Staged upgrade | With bounded unmount retries, a new clone completed 30 upgrades and dependency verification. Qt image formats, PDF, WebEngine and Xorg documentation stayed at their installed versions. The updater verified protected files before issuing the receipt. |
+| One-boot trial | Selecting and cancelling a trial worked. During the next pending trial the helper refused an install. The trial boot reached SDDM with xterm 415. A second restart without confirmation reached SDDM on the original default with xterm 414. Both roots retained `sl`. |
+| Stale clone | After fallback, adding a test file below the clone's `/usr/local/share/adamantium` blocked another trial. The original root remained the default. |
+
+On the existing R22 Plasma preview, the previous stock PackageKit rule
+migrated successfully. Polkit rejected both direct package installation
+and system updates. The filtered catalog contained 37,431 packages at the
+time of testing. Preview left the installed packages unchanged.
+
+These tests did not exercise a kernel upgrade, physical Wi-Fi or GPU
+hardware, a base migration, or a UFS upgrade. See the
+[update instructions](../../../usr.sbin/bsdinstall/desktop/README.md#transactional-ports-updates)
+for the supported scope and recovery steps.
 
 ## Workstation changes after R19
 

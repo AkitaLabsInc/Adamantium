@@ -90,18 +90,40 @@ Plan a replacement base at least 90 days before upstream support ends.
 
 ## Bring in upstream changes
 
-1. Fetch the chosen upstream branch. Run the read-only comparison before
-   merging. The report groups every changed path, including overlaps with
-   committed downstream changes. A file can appear in several groups.
+1. Fetch the chosen upstream branch. Pin the fetched commit for the
+   comparison and any subsequent integration. Keep the JSON report outside
+   the checkout and run this read-only check before merging.
 
    ```sh
    git fetch --no-tags upstream main
-   python3 -B tools/adamantium/product_release.py review --to FETCH_HEAD > ../upstream-review.json
-   python3 -B tools/adamantium/product_release.py check --upstream FETCH_HEAD
+   target=$(git rev-parse --verify 'FETCH_HEAD^{commit}')
+   python3 -B tools/adamantium/product_release.py check --upstream "$target"
+   python3 -B tools/adamantium/product_release.py review --to "$target" \
+       --fail-on-protected > ../upstream-review.json
    ```
 
-2. Review each overlap and assign a disposition in the integration PR.
+   Stop on any error. `check --upstream` verifies the integrated baseline.
+   The guarded `review` exits 1 after writing JSON if `requires_review` is
+   true. Exit 2 means the comparison failed. Exit 0 means no protected path
+   or version change was detected. The scheduled CI inventory omits
+   `--fail-on-protected` so it can collect reports and posts a warning
+   when review is required. Neither command applies changes or intercepts direct Git merges.
+
+   Read `review` in the report. `protected_paths` counts each incoming path
+   once across all groups except `other`. Groups cover the KDE and Plasma
+   desktop defaults, Wi-Fi, bhyve, ZFS, kernel, base system, boot, installer,
+   packaging and product identity. The check includes new files and
+   deletions, treating a rename as two paths. `local_changes` flags overlaps
+   with committed downstream edits. `working_changes` flags overlaps with
+   staged, unstaged, untracked or ignored paths, including file and directory
+   replacements. Save local work separately before integration. An ignored
+   directory can flag any incoming file beneath it.
+
+2. Review each flagged path and assign a disposition in the integration PR.
    Record the upstream commit, affected path, action, rationale and test.
+   Inspect `other` for indirect effects and review any `remap_required`
+   change before updating the release map. Repeat the comparison if the
+   target or downstream checkout changes.
    Accept upstream behaviour where possible. Reapply product labels only
    to visible text. Rework adapters when APIs or behaviour change. Preserve
    licence notices, credits, firmware paths, Polkit IDs, package origins,
@@ -177,8 +199,15 @@ an old release to a moving catalogue. Use the [input verifier](RELEASE_BASE.md)
 for the authenticated Core lock. Keep base and KMOD builds tied to the
 selected kernel and retest load, unload and graphics recovery.
 
-For an ordinary app, inspect `pkg -vv`, `pkg search -o PACKAGE` and
-`pkg install -n PACKAGE` before approving `pkg install PACKAGE`.
+Use [Discover](../../usr.sbin/bsdinstall/desktop/README.md#discover-and-adamantium-updates)
+for ordinary Workstation applications. Direct administrator commands bypass
+the plan and file checks. Use `sudo desktopctl updates` to list pending
+changes held for review. Triage held security fixes promptly. Rebuild a
+candidate with the matching versions in the pinned bundle and reapply the
+Adamantium overlays. Compare login, Plasma panels and shortcuts, Discover,
+Wi-Fi association, graphics, VM start and stop, and storage access with the
+previous image. Record the checks and refresh screenshots for changed screens.
+Do not relax the installed package policy to push through a dependency.
 For fleet or host updates use the [inactive boot environment workflow](../../usr.sbin/bsdinstall/desktop/README.md#transactional-ports-updates).
 Keep the previous environment until a one-boot trial passes. Treat a base,
 kernel, KMOD or ABI change as a separate migration with matching media

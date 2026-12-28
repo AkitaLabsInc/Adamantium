@@ -1315,12 +1315,12 @@ class Workstation(QMainWindow):
             self.tabs.setCurrentIndex(PAGES.index("control"))
             self.boot_action("stage")
             return
-        if QMessageBox.question(self, "Update packages",
-                                "Continue to package updates? UFS updates the running system. "
-                                "ZFS stages packages in a separate boot environment.",
+        if QMessageBox.question(self, "Review package updates",
+                                "A ZFS boot environment is required to stage upgrades. "
+                                "Review available packages without changing the running system?",
                                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                 QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
-            self.launch("konsole", "--hold", "-e", "/usr/local/bin/sudo", CTL, "upgrade")
+            self.review_packages()
 
     def closeEvent(self, event):
         if self.job.state() != QProcess.ProcessState.NotRunning:

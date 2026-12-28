@@ -220,7 +220,7 @@ install_host_tools()
 	install -m 0555 "$assets/wifi-profiles.sh" "$localbase/libexec/freebsd-desktop/wifi-profiles"
 	install -m 0555 "$assets/desktop-sleep.sh" "$localbase/etc/rc.d/desktop_sleep"
 	install -m 0555 "$assets/desktop-pressure.sh" "$localbase/etc/rc.d/desktop_pressure"
-	for module in adamantium beupdate zfsmgr; do
+	for module in adamantium beupdate packageguard platformfiles zfsmgr; do
 		install -m 0555 "$assets/$module.py" "$localbase/libexec/freebsd-desktop/$module.py"
 	done
 	ln -sf ../libexec/freebsd-desktop/adamantium.py "$localbase/sbin/adamantiumctl"

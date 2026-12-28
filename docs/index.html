@@ -24,7 +24,11 @@
     "applicationCategory": "OperatingSystem",
     "operatingSystem": "FreeBSD",
     "url": "https://akitalabsinc.github.io/Adamantium/",
-    "screenshot": "https://akitalabsinc.github.io/Adamantium/images/virtual-machines.png",
+    "screenshot": [
+      "https://akitalabsinc.github.io/Adamantium/images/virtual-machines.png",
+      "https://akitalabsinc.github.io/Adamantium/images/workstation.png",
+      "https://akitalabsinc.github.io/Adamantium/images/discover.png"
+    ],
     "featureList": [
       "Plasma 6 workstation on the metal",
       "Headless Core host",
@@ -32,6 +36,7 @@
       "CachyOS guest for Steam, Proton and the NVIDIA driver",
       "CPU, NUMA, cache and IRQ placement",
       "Multiqueue VirtIO network and disk",
+      "Adamantium release checks and FreeBSD Ports applications in Discover",
       "ZFS trial boot environments",
       "Jails and LinuxBox beside full guests"
     ],
@@ -85,9 +90,11 @@
         <figure class="console-preview">
           <nav aria-label="Workstation screenshots" class="preview-choices">
             <a href="./images/virtual-machines.png" data-caption="Atlas and Boreal" data-alt="Two CachyOS guests with separate terminals tiled on the Adamantium desktop" aria-current="true">Guest windows</a>
-            <a href="./images/quick-launch.png" data-caption="Quick Launch" data-alt="Quick Launch shows two running VMs and a Linux app, with the pinned shortcuts on the dock">Quick Launch</a>
-            <a href="./images/control-center.png" data-caption="Workstation Settings" data-alt="Sound, display and network controls above Workstation Settings">Control Center</a>
+            <a href="./images/quick-launch.png" data-caption="Quick Launch" data-alt="Quick Launch lists two running VMs and a Linux app">Quick Launch</a>
             <a href="./images/workstation.png" data-caption="Plasma desktop" data-alt="The application launcher and dock on the Adamantium desktop">Launcher</a>
+            <a href="./images/discover.png" data-caption="Discover" data-alt="Discover shows the Adamantium release check above a searchable list of FreeBSD Ports applications">Discover</a>
+            <a href="./images/control-center.png" data-caption="Workstation Settings" data-alt="Control Center with sound, display and network controls above Workstation Settings">Settings</a>
+            <a href="./images/login.png" data-caption="Workstation sign-in" data-alt="Adamantium sign-in screen with a password prompt, Plasma session selector and power controls">Sign in</a>
           </nav>
           <img src="./images/virtual-machines.png" alt="Two CachyOS guests with separate terminals tiled on the Adamantium desktop" width="2560" height="1440" fetchpriority="high">
           <figcaption>
@@ -101,7 +108,7 @@
     <section class="wrap section operations" id="features" aria-labelledby="features-title">
       <div class="section-lead">
         <h2 id="features-title">A host with the hardware to back it up.</h2>
-        <p>One boot gives you the desk, the guests, and a storage stack that can undo itself.</p>
+        <p>Run your desktop and guests together. Try package updates in a separate ZFS boot environment.</p>
       </div>
       <dl class="operations-list">
         <div>
@@ -121,8 +128,8 @@
           <dd>Gaming, development, Fedora, Debian, Windows, OpenBSD. Each profile keeps its own disks, PCI reservations, and lock. Virtual devices for light work. Physical devices when the workload deserves them.</dd>
         </div>
         <div>
-          <dt>ZFS you can abandon</dt>
-          <dd>Package updates install onto an inactive clone and boot once as a trial. The loader still offers the environment you were using. A bad update is a reboot.</dd>
+          <dt>Applications and updates</dt>
+          <dd>Discover checks for Adamantium releases and offers apps from the signed FreeBSD Ports catalog. On supported ZFS installations, you can stage a Ports update for one trial boot. Restart before confirming to return to the previous environment.</dd>
         </div>
         <div>
           <dt>The same host with no screen</dt>

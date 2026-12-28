@@ -149,7 +149,7 @@ class BootEnvironment(unittest.TestCase):
     @patch.object(be, "run")
     def test_activation_requires_correct_active_and_previous_default(self, run):
         for operation, source, target, options in (
-            ("trial", "NR", "-", ("-t", "test")), ("confirm", "R", "N", ("test",)),
+            ("confirm", "R", "N", ("test",)),
             ("rollback", "NR", "T", ("-T",)), ("rollback", "-", "NR", ("default",)),
         ):
             run.side_effect = [self.receipts(), "42", "99", ""]
@@ -171,21 +171,136 @@ class BootEnvironment(unittest.TestCase):
             with self.assertRaises(ValueError):
                 be.transition("trial", "test", self.state(), "zroot/ROOT/default")
 
+    @patch.object(be, "mounted")
     @patch.object(be, "run")
-    def test_legacy_receipt_still_selects_original_environment(self, run):
+    def test_missing_platform_record_blocks_trial_but_allows_rollback(self, run, mounted):
         for current, legacy in ((False, True), (True, False), (True, True)):
-            run.side_effect = [self.receipts(current, legacy), "42", "99", ""]
-            be.transition("trial", "test", self.state(), "zroot/ROOT/default")
-            run.assert_called_with(be.BECTL, "activate", "-t", "test")
+            record = self.receipts(current, legacy)
+            for invalid in ("-\t-", "abcd\tlocal", "1" * 64 + "\tinherited from zroot"):
+                run.reset_mock()
+                run.side_effect = [record, "42", "99", invalid]
+                with self.subTest(current=current, legacy=legacy, invalid=invalid), \
+                        self.assertRaisesRegex(ValueError, "stage a new update"):
+                    be.transition("trial", "test", self.state(), "zroot/ROOT/default")
+                run.assert_called_with(be.ZFS, "get", "-H", "-o", "value,source",
+                                       be.PLATFORM, "zroot/ROOT/test")
+            run.side_effect = [record, "42", "99", ""]
+            be.transition("rollback", "test", self.state("-", "NR"), "zroot/ROOT/test")
+            run.assert_called_with(be.BECTL, "activate", "default")
+        mounted.assert_not_called()
+
+    @patch.object(be, "status")
+    @patch.object(be, "mounted", return_value=nullcontext(Path("/tmp/clone")))
+    @patch.object(be.platformfiles, "snapshot")
+    @patch.object(be, "run")
+    def test_trial_rechecks_candidate_and_running_platform(self, run, snapshot, mounted, status):
+        saved = {"/usr/sbin/bhyve": "original"}
+        changed = {"/usr/sbin/bhyve": "changed"}
+        receipt = be.platformfiles.digest((saved, ["pkg"])) + "\tlocal\n"
+        for candidate, running, target, state, error in (
+                (saved, saved, "99", self.state(), None),
+                (changed, saved, "99", self.state(), "changed since staging"),
+                (saved, changed, "99", self.state(), "/usr/sbin/bhyve"),
+                (saved, saved, "100", self.state(), "boot environments changed"),
+                (saved, saved, "99", self.state("NR", "T"), "boot environments changed")):
+            with self.subTest(error=error, target=target):
+                run.reset_mock()
+                snapshot.reset_mock()
+                mounted.reset_mock()
+                run.side_effect = [self.receipts(), "42", "99", receipt, "pkg", target, "42", ""]
+                status.return_value = state
+                snapshot.side_effect = [candidate, running]
+                if error:
+                    with self.assertRaisesRegex(ValueError, error):
+                        be.transition("trial", "test", self.state(), "zroot/ROOT/default")
+                    self.assertFalse(any(c.args[:2] == (be.BECTL, "activate") for c in run.call_args_list))
+                else:
+                    be.transition("trial", "test", self.state(), "zroot/ROOT/default")
+                    run.assert_called_with(be.BECTL, "activate", "-t", "test")
+                    self.assertEqual(snapshot.call_args_list, [call(Path("/tmp/clone")), call(Path("/"))])
+                mounted.assert_called_once_with("test", "zroot/ROOT/test")
 
     @patch.object(be, "mounted", return_value=nullcontext(Path("/tmp/clone")))
+    @patch.object(be.platformfiles, "snapshot", return_value={})
     @patch.object(be, "run")
-    def test_failed_upgrade_never_sets_receipt_or_activates(self, run, mounted):
+    def test_app_installed_after_staging_requires_fresh_clone(self, run, snapshot, mounted):
+        receipt = be.platformfiles.digest(({}, ["pkg"])) + "\tlocal"
+        run.side_effect = [self.receipts(), "42", "99", receipt, "pkg\neditor\n"]
+        with self.assertRaisesRegex(ValueError, "installed packages changed"):
+            be.transition("trial", "test", self.state(), "zroot/ROOT/default")
+        self.assertFalse(any(c.args[:2] == (be.BECTL, "activate") for c in run.call_args_list))
+
+    @patch.object(be, "filesystems", return_value={"/": ("zroot/ROOT/default", "zfs")})
+    @patch.object(be, "status")
+    def test_installs_share_update_lock_and_wait_for_trial(self, status, mounts):
+        with tempfile.TemporaryDirectory() as temp, patch.object(be, "UPDATE_LOCK", temp + "/lock"):
+            for state in (self.state("NR", "T"), self.state("R", "N")):
+                status.return_value = state
+                with self.assertRaisesRegex(ValueError, "resolve the current boot"), be.live_install():
+                    self.fail()
+            status.return_value = self.state()
+            with be.live_install(), self.assertRaisesRegex(ValueError, "in progress"), be.update_lock():
+                self.fail()
+            mounts.return_value = {"/": ("disk", "ufs")}
+            status.reset_mock()
+            with be.live_install():
+                status.assert_not_called()
+
+    def test_stage_publishes_only_unchanged_platform(self):
+        root = "zroot/ROOT/default"
+        initial = self.state()
+        del initial["entries"]["test"]
+        for change in (False, True):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as temp:
+                clone = Path(temp).resolve()
+                kernel = clone / "boot/kernel/kernel"
+                kernel.parent.mkdir(parents=True)
+                kernel.write_text("original")
+                expected = be.platformfiles.digest((be.platformfiles.snapshot(clone), ["pkg", "python3"]))
+
+                def command(*args, **kwargs):
+                    if args[:2] == (be.ZFS, "list"):
+                        return root
+                    if args[0] == "/usr/local/sbin/pkg-static":
+                        return "pkg\npython3\n"
+                    if args[:2] == (be.ZFS, "get"):
+                        return "42" if args[-1] == root else "99"
+                    if args[0] == "/usr/sbin/jail":
+                        self.assertIn(f"path={clone}", args)
+                        if change:
+                            kernel.write_text("modified")
+                        else:
+                            app = clone / "usr/local/bin/editor"
+                            app.parent.mkdir(parents=True)
+                            app.write_text("new")
+                    return ""
+
+                with patch.object(be, "run", side_effect=command) as run, \
+                        patch.object(be, "mounted", return_value=nullcontext(clone)), \
+                        patch.object(be, "status", return_value=self.state()), redirect_stderr(io.StringIO()):
+                    if change:
+                        with self.assertRaisesRegex(ValueError, "/boot/kernel/kernel"):
+                            be.stage("test", initial, root)
+                        self.assertFalse(any(c.args[1] == "set" for c in run.call_args_list))
+                    else:
+                        be.stage("test", initial, root)
+                        self.assertTrue((clone / "usr/local/bin/editor").is_file())
+                        record = "1:default:42:test:99"
+                        run.assert_called_with(be.ZFS, "set", f"{be.RECEIPT}={record}",
+                                               f"{be.LEGACY_RECEIPT}={record}",
+                                               f"{be.PLATFORM}={expected}", "zroot/ROOT/test")
+                    self.assertFalse(any(c.args[1] in ("activate", "destroy") for c in run.call_args_list))
+
+    @patch.object(be.platformfiles, "snapshot", return_value={})
+    @patch.object(be, "mounted", return_value=nullcontext(Path("/tmp/clone")))
+    @patch.object(be, "run")
+    def test_failed_upgrade_never_sets_receipt_or_activates(self, run, mounted, snapshot):
         root = "zroot/ROOT/default"
         run.side_effect = [root, "pkg\npython3\n", "42", "", "99",
                            subprocess.CalledProcessError(1, "jail")]
-        with self.assertRaises(subprocess.CalledProcessError):
+        with self.assertRaises(subprocess.CalledProcessError), redirect_stderr(io.StringIO()):
             be.stage("new", self.state(), root)
+        snapshot.assert_called_once_with(Path("/tmp/clone"))
         self.assertEqual(run.call_args.args[:3], ("/usr/sbin/jail", "-c", "path=/tmp/clone"))
         self.assertFalse(any(c.args[1] in ("set", "activate", "destroy") for c in run.call_args_list))
 
@@ -196,13 +311,32 @@ class BootEnvironment(unittest.TestCase):
         root = {"/test": ("z/ROOT/test", "zfs")}
         mounts.side_effect = [dict(root, **{"/test/dev": ("devfs", "devfs")}), root, root]
         run.side_effect = ["", subprocess.CalledProcessError(8, "bectl"), ""]
-        be.unmount("test", Path("/test"), "z/ROOT/test")
+        with redirect_stderr(io.StringIO()):
+            be.unmount("test", Path("/test"), "z/ROOT/test")
         self.assertEqual(run.call_args_list[0], call("/sbin/umount", "/test/dev"))
         self.assertEqual(run.call_args_list[1:], [call(be.BECTL, "unmount", "test", quiet=True)] * 2)
         sleep.assert_called_once()
         mounts.side_effect = [dict(root, **{"/test/dev": ("other", "zfs")})]
         with self.assertRaisesRegex(ValueError, "unexpected mount"):
             be.unmount("test", Path("/test"), "z/ROOT/test")
+
+    @patch.object(be.time, "sleep")
+    @patch.object(be, "run")
+    @patch.object(be, "filesystems")
+    def test_busy_mount_timeout_and_replacement_never_force(self, mounts, run, sleep):
+        root = {"/test": ("z/ROOT/test", "zfs")}
+        run.side_effect = subprocess.CalledProcessError(8, "bectl", stderr="busy")
+        mounts.return_value = root
+        with patch.object(be.time, "monotonic", side_effect=[0, 1, 3, 60, 91]), \
+                redirect_stderr(io.StringIO()), self.assertRaisesRegex(ValueError, "cannot unmount"):
+            be.unmount("test", Path("/test"), "z/ROOT/test")
+        self.assertEqual(run.call_args_list, [call(be.BECTL, "unmount", "test", quiet=True)] * 4)
+        for changed in ({"/test": ("other", "zfs")}, dict(root, **{"/test/etc": ("other", "ufs")})):
+            run.reset_mock()
+            mounts.side_effect = [root, root, changed]
+            with redirect_stderr(io.StringIO()), self.assertRaisesRegex(ValueError, "mount changed"):
+                be.unmount("test", Path("/test"), "z/ROOT/test")
+            run.assert_called_once_with(be.BECTL, "unmount", "test", quiet=True)
 
 
 class ZfsManagement(unittest.TestCase):

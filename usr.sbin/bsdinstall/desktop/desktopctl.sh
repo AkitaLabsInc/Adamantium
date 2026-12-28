@@ -384,39 +384,11 @@ updates|upgrade)
 		fs=$(mount -p | awk '$2 == "/" { print $3 }')
 		case "$fs" in
 		zfs) exec /usr/local/sbin/adamantiumctl update stage ;;
-		ufs) ;;
+		ufs) fail 'managed upgrades require a ZFS boot environment. Use desktopctl updates to review packages.' ;;
 		*) fail 'cannot identify a supported root filesystem' ;;
 		esac
 	fi
-	# An installed Workstation must never fall back to the administrator's
-	# repository list if its isolated Ports configuration disappears.
-	ports=/usr/local/etc/adamantium/ports
-	if [ -d "$ports" ] || { [ -e /usr/local/bin/desktop-settings ] &&
-	    [ -e /usr/share/misc/adamantium-release ]; }; then
-		[ -s "$ports/FreeBSD.conf" ] || fail 'missing Workstation Ports configuration'
-		pkg() {
-			/usr/local/sbin/pkg-static -R "$ports" -o IGNORE_OSVERSION=no \
-			    -o IGNORE_OSMAJOR=no "$@"
-		}
-		pkg update -r FreeBSD-ports
-		installed=$(pkg query -a '%n %C%{%Cn%| %}')
-		packages=$(printf '%s\n' "$installed" |
-		    awk '!/^FreeBSD-/ && $1 !~ /(^|-)kmod(-|$)/ && !/ kld( |$)/ { print $1 }')
-		set -- "$1" -r FreeBSD-ports
-	else
-		pkg update
-		installed=$(pkg query -a '%n')
-		packages=$(printf '%s\n' "$installed" | awk '!/^FreeBSD-/')
-	fi
-	[ -n "$packages" ] || fail 'no ports packages are installed'
-	set -- "$@" -- $packages
-	if [ "$1" = updates ]; then
-		shift
-		pkg upgrade -U -n "$@"
-	else
-		shift
-		pkg upgrade -U "$@"
-	fi
+	exec /usr/local/bin/python3 -BI /usr/local/libexec/freebsd-desktop/packageguard.py preview
 	;;
 sleep|hibernate)
 	root_required

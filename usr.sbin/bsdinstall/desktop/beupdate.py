@@ -11,9 +11,12 @@ import sys
 import tempfile
 import time
 
+import platformfiles
+
 BECTL = "/sbin/bectl"
 ZFS = "/sbin/zfs"
 RECEIPT = "org.adamantium:update"
+PLATFORM = "org.adamantium:platform"
 # A prior version can still select a completed environment after a
 # rollback. Both versions also serialize updates using the same lock.
 LEGACY_RECEIPT = "org.adamanium:update"
@@ -25,36 +28,8 @@ ENV = {"PATH": "/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin",
 # Run package scripts inside a transient jail with a restricted devfs. The
 # installed system supplies the repository definitions, CA roots and keys.
 UPGRADE = r"""set -efu
-pkg=/usr/local/sbin/pkg-static
 test -s /var/db/pkg/local.sqlite
-test -x "$pkg"
-ports=/usr/local/etc/adamantium/ports
-if [ -d "$ports" ] || { [ -e /usr/local/bin/desktop-settings ] &&
-    [ -e /usr/share/misc/adamantium-release ]; }; then
-    test -s "$ports/FreeBSD.conf" || { echo 'Missing Workstation Ports configuration' >&2; exit 1; }
-    set -- "$pkg" -R "$ports" -o IGNORE_OSVERSION=no -o IGNORE_OSMAJOR=no
-    "$@" update -f -r FreeBSD-ports
-    # The Ports catalogue also contains some kernel modules. Do not publish
-    # the clone if dependency resolution changes those or the base system.
-    before=$("$@" query -a '%n %v %C%{%Cn%| %}')
-    packages=$(printf '%s\n' "$before" |
-        awk '!/^FreeBSD-/ && $1 !~ /(^|-)kmod(-|$)/ && !/ kld( |$)/ { print $1 }')
-    test -n "$packages"
-    "$@" upgrade -U -y -r FreeBSD-ports -- $packages
-    "$@" check -da
-    after=$("$@" query -a '%n %v %C%{%Cn%| %}')
-    protected() {
-        printf '%s\n' "$1" |
-            awk '/^FreeBSD-/ || $1 ~ /(^|-)kmod(-|$)/ || / kld( |$)/ { print $1, $2 }' | sort
-    }
-    test "$(protected "$before")" = "$(protected "$after")" ||
-        { echo 'A package dependency changed the base system or kernel modules' >&2; exit 1; }
-else
-    # Core can use a dedicated signed repository, including offline installs.
-    "$pkg" update -f
-    "$pkg" upgrade -U -y
-    "$pkg" check -da
-fi
+/usr/local/bin/python3 -BI /usr/local/libexec/freebsd-desktop/packageguard.py stage
 test -x /usr/local/sbin/adamantiumctl
 test -x /usr/local/bin/python3
 """
@@ -138,18 +113,26 @@ def unmount(name, directory, dataset):
     if dev in mounts:
         require(mounts[dev] == ("devfs", "devfs"), "unexpected mount in the update jail")
         run("/sbin/umount", dev)
-    # A dying jail can retain a vnode briefly. Retry BE_ERR_PATHBUSY from
-    # libbe only while our original mount is still there. Never force it.
-    for attempt in range(3):
-        require(filesystems().get(str(directory)) == (dataset, "zfs"),
+    # A networked package jail can remain DYING while sockets drain.
+    # Retry BE_ERR_PATHBUSY for up to 90 seconds on this mount only.
+    deadline = time.monotonic() + 90
+    delay = 0.25
+    while True:
+        mounts = filesystems()
+        require(mounts.get(str(directory)) == (dataset, "zfs") and
+                not any(p.startswith(str(directory) + "/") for p in mounts),
                 f"mount changed during update, inspect {name} manually")
         try:
             run(BECTL, "unmount", name, quiet=True)
             return
         except subprocess.CalledProcessError as error:
-            if error.returncode != 8 or attempt == 2:
+            remaining = deadline - time.monotonic()
+            if error.returncode != 8 or remaining <= 0:
                 raise ValueError(f"cannot unmount {name} at {directory}: {error.stderr}") from error
-            time.sleep(0.25)
+            if delay == 0.25:
+                print("Waiting for the update jail to release its files…", file=sys.stderr, flush=True)
+            time.sleep(min(delay, remaining))
+            delay = min(2, delay * 2)
 
 
 @contextmanager
@@ -171,13 +154,17 @@ def mounted(name, dataset):
             directory.rmdir()
 
 
+def installed_packages():
+    return sorted(run("/usr/local/sbin/pkg-static", "query", "-a", "%n\t%v\t%o").splitlines())
+
+
 def stage(name, state, root):
     old = state["active"]
     require(old == state["default"] and not state["trial"], "resolve the current boot change first")
     require(name not in state["entries"], "boot environment already exists")
     require(run(ZFS, "list", "-Hr", "-t", "filesystem", "-o", "name", root).splitlines() == [root],
             "only shallow boot environments are supported")
-    packages = run("/usr/local/sbin/pkg-static", "query", "-a", "%n").splitlines()
+    packages = installed_packages()
     require(packages and not any(pkg.startswith("FreeBSD-") for pkg in packages),
             "staging requires a source-built base and a Ports package database")
     dataset = root.rsplit("/", 1)[0] + "/" + name
@@ -186,9 +173,13 @@ def stage(name, state, root):
     target = guid(dataset)
     require(source != target, "the update target must be a clone")
     with mounted(name, dataset) as directory:
+        # Run both passes from the host, outside the package scripts' jail.
+        print("Checking protected platform files…", file=sys.stderr, flush=True)
+        before = platformfiles.snapshot(directory)
         run("/usr/sbin/jail", "-c", f"path={directory}", "host.hostname=adamantium-update",
             "ip4=inherit", "ip6=inherit", "mount.devfs", "devfs_ruleset=4",
             "command=/bin/sh", "-c", UPGRADE, progress=True)
+        platformfiles.verify(before, platformfiles.snapshot(directory))
     current = status()
     require(current["active"] == current["default"] == old and not current["trial"] and
             current["entries"].get(name, {}).get("mount") == "-" and
@@ -197,7 +188,8 @@ def stage(name, state, root):
     # Publish only after every command and the unmount succeeded. Snapshots
     # or renamed/replaced BEs cannot reuse another target's receipt.
     record = f"1:{old}:{source}:{name}:{target}"
-    run(ZFS, "set", f"{RECEIPT}={record}", f"{LEGACY_RECEIPT}={record}", dataset)
+    run(ZFS, "set", f"{RECEIPT}={record}", f"{LEGACY_RECEIPT}={record}",
+        f"{PLATFORM}={platformfiles.digest((before, packages))}", dataset)
 
 
 def update_receipt(dataset):
@@ -230,6 +222,18 @@ def transition(action, name, state, root):
     if action == "trial":
         require(active == default == old and not trial and state["entries"][name]["mount"] == "-",
                 "trial requires the original default and an unmounted update")
+        # Keep legacy receipts usable for recovery. New trials need proof
+        # that neither the clone nor the original platform has drifted.
+        receipt = run(ZFS, "get", "-H", "-o", "value,source", PLATFORM, dataset).strip()
+        require(re.fullmatch(r"[0-9a-f]{64}\tlocal", receipt),
+                "no verified platform record, stage a new update before trial")
+        with mounted(name, dataset) as directory:
+            candidate = platformfiles.snapshot(directory)
+            require(platformfiles.digest((candidate, installed_packages())) == receipt.split("\t")[0],
+                    "protected files or installed packages changed since staging, create a fresh update")
+            platformfiles.verify(candidate, platformfiles.snapshot(Path("/")))
+        require(guid(dataset) == target and guid(root) == source and status() == state,
+                "boot environments changed during verification")
         run(BECTL, "activate", "-t", name)
     elif action == "confirm":
         require(active == name and default == old and not trial, "boot the staged trial before confirming")
@@ -246,15 +250,35 @@ def transition(action, name, state, root):
         raise ValueError("unknown update action")
 
 
+@contextmanager
+def update_lock():
+    with os.fdopen(os.open(UPDATE_LOCK, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ValueError("Another package or boot environment operation is in progress.") from exc
+        yield
+
+
+@contextmanager
+def live_install():
+    # Do not let an app disappear on the next boot or invalidate a package
+    # inventory between verification and activation of a trial.
+    with update_lock():
+        if filesystems()["/"][1] == "zfs":
+            state = status()
+            require(state["active"] == state["default"] and not state["trial"],
+                    "resolve the current boot change before installing applications")
+        yield
+
+
 def update(action, name=None):
     require(os.geteuid() == 0 and sys.platform.startswith("freebsd"), "requires root on Adamantium")
     require(run("/sbin/sysctl", "-n", "security.jail.jailed").strip() == "0", "requires a host session")
     if action == "status":
         return status()
     require(name and NAME.fullmatch(name), "invalid boot environment name")
-    with os.fdopen(os.open(UPDATE_LOCK, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW,
-                           0o600), "r+") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with update_lock():
         state = status()
         require(NAME.fullmatch(state["active"]), "unsupported source boot environment name")
         root = root_dataset(state, filesystems(), recovery=action == "rollback")

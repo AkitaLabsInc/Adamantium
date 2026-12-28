@@ -292,6 +292,7 @@ nav {
 }
 
 .console-preview {
+  container-type: inline-size;
   min-width: 0;
   margin: 0;
   border: 1px solid var(--border);
@@ -302,21 +303,37 @@ nav {
 }
 
 .preview-choices {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: .25rem;
-  flex-wrap: wrap;
   padding: .5rem;
   background: var(--surface);
   border-bottom: 1px solid var(--rule);
 }
 
 .preview-choices a {
-  padding: .6rem .75rem;
+  display: grid;
+  place-items: center;
+  min-height: 2.75rem;
+  padding: .35rem .25rem;
   border-radius: .4rem;
   color: var(--muted);
   font-size: .84rem;
   font-weight: 600;
+  text-align: center;
   text-decoration: none;
+}
+
+@container (min-width: 22rem) {
+  .preview-choices {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@container (min-width: 43rem) {
+  .preview-choices {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
 }
 
 .preview-choices a:hover, .preview-choices [aria-current] {

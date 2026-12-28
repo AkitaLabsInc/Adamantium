@@ -503,9 +503,9 @@ frontend explicitly for both Plasma profiles and warns about older builds.
 fixes a crash when a caller disconnects while a method is running. The
 cause of each past login crash could not be established from the logs.
 
-Use the configured trusted repository. Review the planned package
-transaction, including the selected Plasma flavor. Check for version
-1.22.2 or later before proceeding.
+For historical R11 images, review the candidate and selected Plasma flavor
+on an isolated test system. Check for version 1.22.2 or later. Current
+Adamantium images reserve desktop portals for the reviewed platform bundle.
 
 ```sh
 pkg query '%n-%v' xdg-desktop-portal
@@ -514,8 +514,7 @@ pkg rquery '%n-%v' xdg-desktop-portal
 sudo pkg upgrade -n xdg-desktop-portal
 ```
 
-With graphical users logged out, run `sudo pkg upgrade xdg-desktop-portal`
-from a console if the candidate is suitable. If the ABI repository still
+Validate a new bundle with the selected frontend. If the ABI repository still
 offers the older build, use a matching signed build from
 [deskutils/xdg-desktop-portal](https://github.com/freebsd/freebsd-ports/tree/main/deskutils/xdg-desktop-portal)
 or keep that image in isolated testing. Start a new session, check
@@ -567,11 +566,15 @@ The installer selects graphics, virtualization and communications packages
 from the configured ABI-compatible repositories. Install the gaming runtime,
 NVIDIA guest driver, Steam, Vulkan and Proton inside CachyOS. CURRENT
 uses the Latest ports branch by default. `sudo desktopctl updates` refreshes
-package catalogues and previews ports upgrades. `sudo desktopctl upgrade`
-stages the upgrade on supported ZFS installations and runs the interactive
-live upgrade on UFS. The source-built base system can be
-updated from this tree using the usual FreeBSD workflow. Restart the desktop
-or reboot after graphics kernel-module upgrades as appropriate. Steam's own
+catalogs and previews eligible Ports upgrades. It lists pending changes held
+for Adamantium review. `sudo desktopctl upgrade` stages the upgrade on
+supported ZFS installations. UFS supports previews and new app installs.
+Managed upgrades require a ZFS boot environment so an interrupted or
+rejected update leaves the running installation intact.
+
+Keep the source-built base, kernel, modules and host tools together. Use
+the [reviewed release workflow](../../../tools/adamantium/RELEASING.md#bring-in-upstream-changes)
+for platform changes, including security fixes. Steam's own
 Linux/Proton downloads and the software repositories inside Linux guests have
 independent update schedules.
 
@@ -583,24 +586,38 @@ FreeBSD Ports package catalog. **Adamantium Updates** opens the same view.
 Neither action installs anything or asks for administrator privileges.
 An offline release check reports an error separately from the application list.
 
+[![Adamantium release check and FreeBSD Ports catalog in Discover](../../../docs/images/discover.png)](../../../docs/images/discover.png)
+
 1. Select **Refresh catalog** on first use or to get current package listings.
    Authorize the signed catalog refresh when prompted.
 2. Search by package name, description or port origin such as `www/firefox`.
    Select **Install…** to install a binary package and new dependencies.
-   The installer rejects base packages, kernel modules, removals and changes
-   to existing packages. A listing alone does not guarantee an app can run
-   with your installed libraries and hardware.
+   The installer checks the download plan, the files in each package and
+   the final install plan. It refuses changes to existing packages, existing
+   files, protected paths and files outside `/usr/local`. Some apps need
+   newer platform libraries and must wait for a compatible release.
 3. Use **Package updates** to review upgrades in Workstation Settings.
    **Plasma add-ons** opens KDE Discover with its installed add-ons. Select
    **Plasma Addons** or **Application Addons** in its sidebar to browse.
 
 The Adamantium view uses the existing KDE desktop IDs so pinned launchers
 follow the change at sign-in. The vendor files remain in place. PackageKit
-cannot trigger direct or offline system upgrades through the default desktop
-policy. Workstation disables `FreeBSD-base` and `FreeBSD-ports-kmods` by default.
+can refresh metadata. Its authorization requests omit the full dependency
+plan, so Workstation blocks its install, remove, repair and upgrade actions.
+Use Discover for new apps. Workstation disables `FreeBSD-base` and `FreeBSD-ports-kmods` by default.
 Its managed Ports operations use a separate signed `FreeBSD-ports`
-configuration in `/usr/local/etc/adamantium/ports`. This policy does not
-restrict an administrator explicitly selecting a repository with `pkg -r`.
+configuration in `/usr/local/etc/adamantium/ports`. A changed, missing or
+redirected catalog configuration stops the operation. Preserve local edits
+and reconcile them with the release stamp before retrying.
+
+Both the app installer and managed updates reserve the base, drivers,
+firmware, Wi-Fi stack, bhyve tools, OpenZFS, Plasma, KDE Frameworks,
+Qt and desktop integration components. Ordinary KDE applications can
+still install when the required libraries are present. The policy is in
+[`packageguard.py`](packageguard.py). Direct administrator commands such as
+`pkg`, Ports builds, `bectl` and profile reinstalls bypass these checks.
+Install only trusted packages. Package scripts run with privileges and
+can have effects beyond an archive's file list.
 
 **View release** opens the [Adamantium release page](https://github.com/AkitaLabsInc/Adamantium/releases)
 for a newer Workstation build on the installed channel and architecture.
@@ -611,9 +628,14 @@ or switch to an upstream base. See the [publication rules](../../../tools/adaman
 
 On a source-built ZFS system, record the active root and default boot
 environment and arrange independent console access. Review the available
-updates and verify backups first. Staging runs an unattended Ports upgrade
+updates and verify backups first. Staging validates the actual dependency
+plan and runs an eligible Ports upgrade
 inside a temporary jail on an inactive clone. Workstation uses its dedicated
 Ports configuration. Core uses the administrator's configured repositories.
+The updater verifies the resulting package inventory and checks dependencies
+without installing any missing packages. The host compares protected
+files before and after the upgrade, including their contents, permissions,
+ownership and symlink targets. See [the protected paths and exclusions](platformfiles.py).
 The example uses a new name. Omitting it generates a UTC timestamp.
 
 ```sh
@@ -621,6 +643,12 @@ sudo adamantiumctl update status
 sudo adamantiumctl update stage candidate
 sudo adamantiumctl update trial candidate
 ```
+
+Before scheduling a trial, Adamantium checks the clone against its recorded
+digest and compares it to the running platform. If protected files or the
+original system's package list changed, or the record predates file verification,
+stage a fresh clone. Existing rollback records still work. Resolve a pending
+or active trial before installing more applications in Discover.
 
 Restart manually after stopping guests. **Trial lasts one boot.** Check
 login, networking, drivers, `sudo vm list` and guest access. From that
@@ -633,7 +661,9 @@ select the original root.
 selects the recorded original default when running the updated system.
 Restart manually to return. Rollback requires both original dataset GUIDs.
 No command destroys either environment. A failed staging operation can
-leave a diagnostic clone. Inspect `bectl list`, `jls` and `mount -p` before
+leave a diagnostic clone. An update jail can take time to release a mount
+after network traffic. The updater retries a busy unmount for up to 90
+seconds and never forces it. Inspect `bectl list`, `jls -d` and `mount -p` before
 removing it. Only a completed, unmounted clone receives an update record.
 
 Use the default shallow boot environment layout. A separate package

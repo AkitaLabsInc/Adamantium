@@ -32,7 +32,8 @@ INSTALLER.update({
                  "script", "umount", "zfsboot", "zfsboot.subr")
 })
 DESKTOP_FILES = ("setup.sh", "desktop-packages", "plasma-select.sh", "plasma-login.py",
-                 "adamantium.py", "beupdate.py", "zfsmgr.py", "hostbroker.py", "vmpressure.py",
+                 "adamantium.py", "beupdate.py", "packageguard.py", "platformfiles.py",
+                 "zfsmgr.py", "hostbroker.py", "vmpressure.py",
                  "desktopctl.sh", "desktop-net.sh", "meshtastic.sh", "desktop-admin.py",
                  "install-discover.sh", "install-package-policy.sh", "adamantium-packages.rules",
                  "discover.py", "portsapps.py", "releasecheck.py", "org.adamantium.software.policy",

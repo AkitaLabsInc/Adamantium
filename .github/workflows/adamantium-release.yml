@@ -20,6 +20,10 @@ jobs:
           python3 -B tools/adamantium/product_release.py check
           python3 -B -m unittest discover -s tools/adamantium
           python3 -B -m unittest discover -s tools/regression/bsdinstall -p test_release_packages.py
+      - name: Check package plans and boot environment safeguards
+        working-directory: usr.sbin/bsdinstall/desktop
+        run: |
+          QT_QPA_PLATFORM=offscreen python3 -B -m unittest test_package_policy test_portsapps test_platformfiles test_adamantium
 
   upstream:
     if: github.event_name != 'pull_request'
@@ -36,6 +40,9 @@ jobs:
           python3 -B tools/adamantium/product_release.py review --to FETCH_HEAD > upstream.json
           python3 -B tools/adamantium/product_release.py calendar > calendar.json
           cat upstream.json
+          if jq -e '.requires_review' upstream.json > /dev/null; then
+            echo "::warning::Upstream changes require manual review. Inspect upstream.json before integration."
+          fi
           python3 -B tools/adamantium/product_release.py check --upstream FETCH_HEAD
       - uses: actions/upload-artifact@v4
         if: always()

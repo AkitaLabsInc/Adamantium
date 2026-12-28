@@ -47,6 +47,7 @@ for version in 1 2; do
     cat >manifest <<EOF
 name: core-fixture
 origin: misc/core-fixture
+categories: [ "misc" ]
 version: "$version"
 comment: "Test payload"
 desc: "Disposable boot-environment update"
@@ -129,7 +130,8 @@ ifconfig tap0 destroy
 adamantiumctl plan --guest core
 """
 
-ASSETS = ("setup.sh", "adamantium.py", "beupdate.py", "hostbroker.py", "vmpressure.py",
+ASSETS = ("setup.sh", "adamantium.py", "beupdate.py", "packageguard.py", "platformfiles.py",
+          "hostbroker.py", "vmpressure.py",
           "desktopctl.sh", "vmagent.py", "vmsleep.py", "hoststate.py", "monitor.py",
           "desktop-sleep.sh", "desktop-pressure.sh", "wifi-profiles.sh")
 SCRIPTS = ("script", "desktop", "auto", "config")

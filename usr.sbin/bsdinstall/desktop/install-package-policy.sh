@@ -62,10 +62,18 @@ for file in "$etc/adamantium/ports/"*.conf; do
 	[ "$file" = "$etc/$catalog" ] || { [ ! -e "$file" ] && [ ! -L "$file" ]; } ||
 	    fail "unexpected repository configuration in the Workstation directory at $file"
 done
+# Only migrate an unmodified R22/R23 rule. Preserve administrator edits.
+previous=222b061c9031ef9a7353965fa176799bb2b48e43a8dd9dfcbbae4f627b34f9d7
+migrate=no
 for path in "$override" "$catalog" "$rule"; do
 	file="$etc/$path"
 	[ ! -L "$file" ] || fail "refusing symbolic link $file"
 	if [ -e "$file" ]; then
+		if [ "$path" = "$rule" ] && [ -f "$file" ] &&
+		    [ "$(sha256sum < "$file" | awk '{print $1}')" = "$previous" ]; then
+			migrate=yes
+			continue
+		fi
 		[ -f "$file" ] && cmp -s "$tmp/${path##*/}" "$file" ||
 		    fail "preserved local configuration at $file, review it before reinstalling"
 	fi
@@ -74,3 +82,8 @@ for path in "$override" "$catalog" "$rule"; do
 	mkdir -p "$etc/${path%/*}"
 	[ -e "$etc/$path" ] || install -m 0644 "$tmp/${path##*/}" "$etc/$path"
 done
+if [ "$migrate" = yes ]; then
+	new=$(mktemp "$etc/${rule%/*}/.adamantium.XXXXXXXX")
+	install -m 0644 "$tmp/${rule##*/}" "$new"
+	mv -f "$new" "$etc/$rule"
+fi

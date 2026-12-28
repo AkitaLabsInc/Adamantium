@@ -5,40 +5,9 @@ polkit.addRule(function(action, subject) {
     if (action.id.indexOf(prefix) !== 0)
         return;
 
-    var operation = action.id.substring(prefix.length);
-    switch (operation) {
-    // PackageKit's UpdatePackages writes to the running root. Use the
-    // Workstation package updater so ZFS installations keep the trial boot.
-    case "system-update":
-    case "upgrade-system":
-    case "repair-system":
-    case "trigger-offline-upgrade":
-    case "trigger-offline-update":
-    case "schedule-offline-upgrade":
-    case "schedule-offline-update":
-    case "system-sources-configure":
-    case "system-trust-signing-key":
-    case "package-downgrade":
-    case "package-install-untrusted":
-    case "package-file-install-untrusted":
-    case "package-file-install":
+    // PackageKit only exposes requested IDs, not the solver's full set
+    // of dependencies. Let it refresh metadata. Route every mutation
+    // through Discover or the boot-environment updater.
+    if (action.id !== prefix + "system-sources-refresh")
         return polkit.Result.NO;
-
-    case "package-install":
-    case "package-reinstall":
-    case "package-remove":
-        // PackageKit includes the requested IDs on real package operations.
-        // Let stock policy answer capability queries without transaction data.
-        var requested = action.lookup("package_ids");
-        if (!requested)
-            return;
-        var ids = requested.split("&");
-        for (var i = 0; i < ids.length; i++) {
-            var fields = ids[i].split(";");
-            if (fields.length !== 4 || !fields[0] || /^FreeBSD-/.test(fields[0]) ||
-                /(^|-)kmod(-|$)/.test(fields[0]) ||
-                (operation !== "package-remove" && fields[3] !== "FreeBSD-ports"))
-                return polkit.Result.NO;
-        }
-    }
 });
