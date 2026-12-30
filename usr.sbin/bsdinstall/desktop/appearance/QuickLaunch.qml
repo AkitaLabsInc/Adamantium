@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: BSD-2-Clause
+import QtQuick
+import QtQuick.Layouts
+import QtQuick.Controls as QQC
+import org.kde.kirigami as Kirigami
+import org.kde.plasma.plasmoid
+import org.kde.plasma.private.kicker as Kicker
+
+PlasmoidItem {
+    id: root
+
+    Kicker.SimpleFavoritesModel {
+        id: search
+        favorites: ["org.adamantium.search.desktop"]
+    }
+    Kicker.SimpleFavoritesModel {
+        id: settings
+        favorites: ["systemsettings.desktop"]
+    }
+    Kicker.SimpleFavoritesModel {
+        id: monitor
+        favorites: ["org.kde.plasma-systemmonitor.desktop"]
+    }
+
+    readonly property int buttonWidth: Math.round(Kirigami.Units.gridUnit * 1.8)
+    readonly property int buttonHeight: buttonWidth
+
+    Layout.minimumWidth: buttonWidth * 3
+    Layout.preferredWidth: buttonWidth * 3
+
+    component LaunchButton: QQC.AbstractButton {
+        id: button
+        required property var launcher
+        required property string glyph
+        required property string caption
+        required property string hint
+
+        implicitWidth: root.buttonWidth
+        implicitHeight: root.buttonHeight
+        hoverEnabled: true
+
+        Accessible.name: caption
+        QQC.ToolTip.text: hint
+        QQC.ToolTip.visible: hovered
+        QQC.ToolTip.delay: Kirigami.Units.toolTipDelay
+
+        background: Rectangle {
+            radius: 8
+            color: Qt.alpha(Kirigami.Theme.textColor,
+                button.down ? 0.20 : (button.hovered || button.visualFocus ? 0.11 : 0))
+        }
+
+        Kirigami.Icon {
+            anchors.centerIn: parent
+            width: Kirigami.Units.iconSizes.smallMedium
+            height: width
+            source: button.glyph
+        }
+
+        onClicked: {
+            if (button.launcher.count > 0)
+                button.launcher.trigger(0, "", null)
+        }
+    }
+
+    preferredRepresentation: compactRepresentation
+    toolTipMainText: i18n("Quick Launch")
+    toolTipSubText: i18n("Search, settings and system monitor")
+
+    // Plasma treats an applet without a full representation as permanently expanded;
+    // the empty full representation keeps this applet in its compact top-bar form.
+    fullRepresentation: Item {}
+
+    compactRepresentation: Row {
+        spacing: 0
+        Layout.minimumWidth: root.buttonWidth * 3
+        Layout.preferredWidth: root.buttonWidth * 3
+        Layout.minimumHeight: root.buttonHeight
+
+        LaunchButton {
+            launcher: search
+            glyph: "adamantium-search"
+            caption: i18n("Search")
+            hint: i18n("Search applications and files")
+        }
+        LaunchButton {
+            launcher: settings
+            glyph: "preferences-system"
+            caption: i18n("System Settings")
+            hint: i18n("Configure your workstation")
+        }
+        LaunchButton {
+            launcher: monitor
+            glyph: "utilities-system-monitor"
+            caption: i18n("System Monitor")
+            hint: i18n("Monitor system resources")
+        }
+    }
+}

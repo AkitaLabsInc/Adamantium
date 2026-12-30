@@ -85,9 +85,10 @@ class Appearance(unittest.TestCase):
             index = settings(self.share / "icons" / name / "index.theme")
             self.assertEqual(index["Icon Theme"]["Inherits"].split(",")[0], fallback)
             QIcon.setThemeName(name)
-            for icon in ("adamantium", "printer", "cupsprinter", "camera-web", "camera-photo",
-                         "media-flash-sd-mmc", "drive-removable-media-usb", "user-trash",
-                         "user-trash-full", "preferences-system-network"):
+            for icon in ("adamantium", "adamantium-search", "printer", "cupsprinter",
+                         "camera-web", "camera-photo", "media-flash-sd-mmc",
+                         "drive-removable-media-usb", "user-trash", "user-trash-full",
+                         "preferences-system-network"):
                 with self.subTest(theme=name, icon=icon):
                     for size in (16, 64):
                         self.assertFalse(QIcon.fromTheme(icon).pixmap(size, size).isNull())

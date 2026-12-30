@@ -47,6 +47,7 @@ class GuestConsoleTest(unittest.TestCase):
                 self.assertEqual(result.returncode == 0, accepted)
 
     def test_installer_welcome_wrap(self):
+        self.assertRegex(b"Welcome to Adamantium! Install offline from this image.", INSTALLER_WELCOME)
         self.assertRegex(b"Welcome to Adamantium! Would you like   \x1b[0m\r\n"
                          b"to begin an installation", INSTALLER_WELCOME)
         self.assertRegex(b"Welcome to FreeBSD! Would you like to", INSTALLER_WELCOME)
@@ -324,7 +325,7 @@ nc() {
             root = Path(tmp)
             variables = root / "template.fd"
             variables.touch()
-            for flags in ([], ["--cdrom", "virtio-scsi"]):
+            for flags in ([], ["--cdrom", "virtio-scsi"], ["--cdrom", "ide"]):
                 args = parser.parse_args([str(root / "host.qcow2"), str(root / "guest.raw"),
                                           tmp, "--bhyve-uefi", "bhyve.fd", "--vars", str(variables),
                                           *flags])
@@ -337,7 +338,7 @@ nc() {
                 drives = [item for item in command if "media=cdrom" in item]
                 self.assertEqual(len(drives), 1)
                 self.assertIn(f"file={root}/payload.iso,format=raw,media=cdrom,readonly=on", drives[0])
-                self.assertEqual("scsi-cd,bus=scsi.0,drive=iso" in command, bool(flags))
+                self.assertEqual("scsi-cd,bus=scsi.0,drive=iso" in command, "ide" not in flags)
 
     def test_cycles_stop_on_failure(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(nested_guest, "make_iso") as make_iso, \
@@ -390,6 +391,29 @@ nc() {
         console.expect.return_value = (b"set boot_single\x00YES\r\nOK ",)
         Console.loader_prompt(console, "set boot_single=YES")
         console.send.assert_not_called()
+
+    def test_boot_line_lost_return(self):
+        for echo in (b"boot", b"boot\x00", b"boo\x00", b"boot\x00other", b""):
+            with self.subTest(echo=echo):
+                console = Mock(buffer=echo)
+                console.process.poll.return_value = None
+                console.expect.side_effect = RuntimeError("no newline")
+                if echo in (b"boot", b"boot\x00"):
+                    Console.start_kernel(console)
+                    self.assertEqual(console.send.call_count, 2)
+                    console.send.assert_called_with("", loader=True)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "no newline"):
+                        Console.start_kernel(console)
+                    console.send.assert_called_once_with("boot", loader=True)
+
+    def test_boot_line_leaves_prompt_intact(self):
+        process = SimpleNamespace(stdout=io.BytesIO(b"boot\r\nOK "), stdin=io.BytesIO())
+        console = Console(process, Mock(), io.BytesIO())
+        with patch("workstation_iso.time.sleep"):
+            console.start_kernel()
+        self.assertEqual(process.stdin.getvalue(), b"boot\r")
+        self.assertEqual(console.buffer, b"\r\nOK ")
 
     def test_loader_retries_lost_boot_character(self):
         for install in (False, True):

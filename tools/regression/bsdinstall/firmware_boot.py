@@ -8,20 +8,7 @@ import selectors
 import shutil
 import subprocess
 
-from workstation_iso import Console, check_console
-
-
-def optical_drive(iso, machine, firmware, drive):
-    # The i440FX firmware can stall even with USB entirely absent. Keep
-    # xHCI and its tablet present from reset and move the CD off PIIX IDE.
-    if drive == "auto":
-        drive = "virtio-scsi" if (machine, firmware) == ("pc", "UEFI") else "ide"
-    media = f"file={iso},format=raw,media=cdrom,readonly=on"
-    if drive == "virtio-scsi":
-        return ["-drive", f"if=none,id=iso,{media}",
-                "-device", "virtio-scsi-pci,id=scsi",
-                "-device", "scsi-cd,bus=scsi.0,drive=iso"]
-    return ["-drive", media]
+from workstation_iso import Console, check_console, optical_drive
 
 
 def boot(args, machine, firmware):
@@ -74,7 +61,7 @@ def main():
     parser.add_argument("--firmware", choices=("BIOS", "UEFI"))
     parser.add_argument("--controller", choices=("ehci", "xhci"), default="xhci")
     parser.add_argument("--cdrom", choices=("auto", "ide", "virtio-scsi"), default="auto",
-                        help="default to VirtIO SCSI on i440FX UEFI and the chipset drive elsewhere")
+                        help="use VirtIO SCSI for UEFI, chipset IDE/SATA for BIOS")
     parser.add_argument("--code", type=Path, default=Path("/usr/share/OVMF/x64/OVMF_CODE.4m.fd"))
     parser.add_argument("--vars", type=Path, default=Path("/usr/share/OVMF/x64/OVMF_VARS.4m.fd"))
     args = parser.parse_args()

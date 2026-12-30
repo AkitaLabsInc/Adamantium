@@ -60,7 +60,20 @@ if [ -f /etc/installerconfig ]; then
 	exit 
 fi
 
-bsddialog --backtitle "${OSNAME} Installer" --title "Welcome" --extra-button --extra-label "Shell" --ok-label "Install" --cancel-label "Live System" --yesno "Welcome to ${OSNAME}! Would you like to begin an installation or use the live system?" 0 0
+installer="${OSNAME} Installer"
+welcome="Welcome to ${OSNAME}! Would you like to begin an installation or use the live system?"
+complete="Installation of ${OSNAME} complete! Would you like to reboot into the installed system now?"
+if [ -r /usr/freebsd-desktop/bundle.json ] && [ -r /usr/share/misc/adamantium-release ] &&
+    read -r version channel revision rest < /usr/share/misc/adamantium-release &&
+    [ -n "$revision" ]; then
+	installer="${OSNAME} Installer  |  $revision  |  $version ($channel)"
+	welcome="Welcome to ${OSNAME}! Install offline from this image.\n\nWorkstation includes KDE Plasma and VM tools.\nCore runs virtual machines without a desktop.\n\nUse the shell or live console for recovery."
+	complete="${OSNAME} $revision is installed.\n\nRemove the installation media when the system restarts, then boot from the installed disk."
+fi
+
+bsddialog --backtitle "$installer" --title "Welcome" \
+    --extra-button --extra-label "Shell" --ok-label "Install" \
+    --cancel-label "Live System" --yesno "$welcome" 0 0
 
 case $? in
 $BSDDIALOG_OK)	# Install
@@ -73,7 +86,9 @@ $BSDDIALOG_OK)	# Install
 	trap true SIGINT	# Ignore cntrl-C here
 	bsdinstall
 	if [ $? -eq 0 ]; then
-		bsddialog --backtitle "${OSNAME} Installer" --title "Complete" --ok-label "Reboot" --extra-button --extra-label "Shutdown" --cancel-label "Live System" --yesno "Installation of ${OSNAME} complete! Would you like to reboot into the installed system now?" 0 0
+		bsddialog --backtitle "$installer" --title "Complete" \
+		    --ok-label "Reboot" --extra-button --extra-label "Shutdown" \
+		    --cancel-label "Live System" --yesno "$complete" 0 0
 
 		case $? in
 		$BSDDIALOG_OK)		# Reboot

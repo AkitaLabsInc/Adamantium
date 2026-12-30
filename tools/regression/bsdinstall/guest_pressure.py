@@ -9,7 +9,7 @@ import selectors
 import shutil
 import subprocess
 
-from workstation_iso import Console, check_console, numa_topology
+from workstation_iso import Console, check_console, numa_topology, optical_drive
 
 
 # The guest stays below its floor for several controller intervals. Use a
@@ -263,7 +263,7 @@ def main():
                "-drive", f"if=pflash,format=raw,file={variables}"]
     for path, fmt in ((args.freebsd, "qcow2"), (args.debian, "raw"), (args.fedora, "raw")):
         command += ["-drive", f"if=virtio,format={fmt},file={path.absolute()},snapshot=on"]
-    command += ["-drive", f"file={args.output}/payload.iso,media=cdrom,format=raw,readonly=on"]
+    command += optical_drive(args.output / "payload.iso", "q35", "UEFI")
     with (selectors.DefaultSelector() as selector, (args.output / "pressure.log").open("wb") as log,
           subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, bufsize=0) as process):

@@ -10,7 +10,8 @@ and install a full guest for a Linux kernel, GPU driver or gaming runtime.
 Reserve a separate host display and input path before assigning hardware
 to a guest. The kernel and package ABI remain FreeBSD.
 
-**R11 is for isolated tests. Do not install R9 or R10.** Read the
+**R28 is a private amd64 preview for isolated testing.** Keep the image
+local because it includes a private NVIDIA package. Read the
 [validation record](../../../tools/regression/bsdinstall/VALIDATION.md)
 for the image revisions, known failures and the scope of the results.
 If you are reading the installed copy in `/usr/share/bsdinstall/desktop`,
@@ -40,7 +41,7 @@ source distribution for links to the build and test tools.
    also offers **Base system** and, on builds with the manager sources,
    **Adamantium Core** for headless hosts.
 3. Choose a disk layout. For ZFS, use a pool name distinct from existing
-   pools. On R11 allow about 3.2 GiB of additional working space under
+   pools. Allow about 3.2 GiB of additional working space under
    `/var/tmp` for the temporary package repository.
 4. Create a non-root account. Add it to `video` and `audio` for local devices
    and to `wheel` only if it should have administrative access. Choose
@@ -388,11 +389,18 @@ under **Power**. Click the screen icon beside the logo for **Window Overview**.
 When an app is active, its name replaces the icon and opens the same overview.
 Applications that export their menus show them next to their name. Shorter
 or narrower displays use a compact layout. The dock
-uses Krusader on Plasma LTS and Dolphin on Plasma. Click the Trash icon
-to view deleted files from the dock. Drop files onto the icon to move
+uses Krusader on Plasma LTS and Dolphin on Plasma. Use the top-bar
+shortcuts for Search, System Settings and System Monitor. Click the Trash
+icon on the top bar to view deleted files. Drop files onto the icon to move
 them to Trash. To recover a file, right-click it and choose **Restore
 to Former Location**. Other icons inherit Breeze Dark or Breeze to match
 the selected theme.
+
+On X11, Plasma can load the wallpaper without attaching the two saved
+panels to the only screen. At login, the session checks for the same two
+unassigned panels six seconds apart. If both checks match, it asks
+Plasma to reload once. It leaves the saved layout in place. The action
+is recorded in `~/.local/state/freebsd-desktop/session.log`.
 
 Click the switches next to the clock for **Control Center**. Focus silences
 notifications for one hour and can be turned off early. The sound slider

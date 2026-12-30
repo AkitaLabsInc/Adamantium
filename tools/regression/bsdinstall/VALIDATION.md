@@ -1,11 +1,13 @@
 # Workstation release validation
 
-**December 28, 2026. Use isolated test systems only.** Use a blank VM
+**December 29, 2026. Use isolated test systems only.** Use a blank VM
 or spare hardware. Disconnect unrelated storage. Keep a tested backup
 before installing. The [checklist](../../../usr.sbin/bsdinstall/desktop/TODO.md)
 records the remaining release work.
 
-See the [R26 candidate](#r26-private-workstation-candidate),
+See the [R28 checks](#r28-private-workstation-preview),
+[R27 preview](#r27-private-workstation-preview),
+[R26 candidate](#r26-private-workstation-candidate),
 [post-R25 stability checks](#post-r25-stability-checks),
 [R25 preview](#r25-private-workstation-preview),
 [withdrawn R24](#r24-private-workstation-preview),
@@ -14,6 +16,115 @@ See the [R26 candidate](#r26-private-workstation-candidate),
 [R20 results](#r20-private-workstation-preview),
 [R19 results](#r19-private-workstation-preview) and
 [R18 Debian test instructions](#r18-private-workstation-preview).
+
+## R28 private Workstation preview
+
+R28 reuses the verified R27 kernel and package catalogues. It updates
+the installer, desktop and source sets. Keep this preview local because
+it includes the private NVIDIA package.
+
+Before assembly, a disposable R27 overlay reproduced the missing panels.
+In a separate test the image wallpaper was held in the loading state
+until Plasma replaced its shell. The desktop remained on screen 0 and
+both panels reported screen -1. A single shell reload restored the
+original panel IDs to screen 0 and both dock windows became visible.
+The test change to the KDE wallpaper was confined to the guest overlay.
+Two forced stalls recovered. An account migrated from R27 completed
+five consecutive logins and logouts with the updated panel layout.
+
+On the first R28 build, two serial test runs stopped at the complete
+`boot` command followed by NUL. Sending one carriage return resumed
+both immediately. The runner now completes only that exact input or a
+complete `boot` without a terminator. This occurred after entering the
+loader on both BIOS and UEFI, separately from the OVMF optical stall.
+
+Use the [firmware matrix](README.md#firmware-and-chipset-boot-checks)
+and the offline Core and Workstation tests on the finished image. Keep
+the results with the ISO and its checksums. QEMU's chipset CD path can
+still stall in OVMF before any code from the image runs. Use VirtIO
+SCSI with OVMF on Q35 and i440FX.
+
+## R27 private Workstation preview
+
+On December 29, both installed editions reported `0.1.0-dev.27` (R27)
+from the December 28 amd64 Workstation ISO. The image includes a private
+NVIDIA package. Keep it local. Physical graphics, GPU reset, wireless,
+audio and suspend qualification remain open.
+
+Use preview source `ce14e0bf0cc831c50c59a2521725bfe019467449` and
+vm-bhyve `ec83421686005d4bd4171879151cfdc3a175a24f` to reproduce
+the [ISO verification](../../../release/tools/verify-desktop-iso.py).
+Both SHA-256 and SHA-512 matched the build record. The verifier reproduced
+the five distribution sets, 1,150 desktop archives, 53 firmware archives
+and all 129 bundled manager files. The offline plans selected 1,064
+Desktop, 1,086 Desktop LTS and 14 Core packages.
+
+Both profiles installed offline on separate 48 GiB ZFS disks in QEMU/KVM.
+The installer rejected a missing distribution, a repeated disk and a
+conflicting imported pool. The unrelated pool, GELI device and EFI
+partition survived the installation.
+
+- **Workstation** completed two Plasma LTS sign-ins and logouts at
+  1920 × 1080. The checks covered PipeWire, desktop portals, sudo, the
+  VM manager session bus, the Hardware page and KRunner. A longer run
+  exposed a [repeat login failure](#r27-repeat-logins).
+- **Core** booted the nested Linux smoke image and passed the VirtIO
+  multiqueue check. The signed test package advanced from version 1 to 2
+  for a trial, fell back to 1, then passed confirmation and rollback.
+  The restored boot environment reported version 1.
+- **Boot media** reached the installer with a USB tablet on i440FX and
+  Q35 under BIOS and UEFI. An emulated 8 GiB USB drive passed discovery,
+  explicit boot priority and GPT checks. The installed EFI loader also
+  booted with its theme enabled, disabled and removed.
+
+The first Q35 UEFI boot on SATA timed out after 120 seconds. OVMF
+emitted only 73 bytes of terminal setup, as in the
+[R26 test](#debian-and-zfs-on-r26). Fresh runs on SATA and VirtIO SCSI
+both reached the installer. In a separate cold boot test with fresh
+OVMF variables for each attempt, 4 of 6 SATA boots and 6 of 6 VirtIO
+SCSI boots reached the loader prompt. Both SATA timeouts produced the
+same 73 bytes. These checks used QEMU 11.2.0 and edk2-ovmf 202611-1.
+The intermittent stall remains open. To repeat the installer check
+with the alternate optical drive, use the [firmware test](README.md#firmware-and-chipset-boot-checks)
+with `--machine q35 --firmware UEFI --cdrom virtio-scsi`.
+
+### R27 repeat logins
+
+On a fresh overlay of the installed R27 disk, the first two X11 sessions
+showed both the top panel and dock. The third rapid sign-in showed only
+the desktop window. Both panels were still absent across 15 checks at
+one-second intervals after the splash screen closed and the five-second
+settling period elapsed. The run stopped before the fourth login. The
+same failure occurred on a second overlay with the pending desktop
+changes. Saved applet settings alone missed this problem.
+
+After rebooting an overlay of the affected R27 disk, Plasma still listed
+the top panel and dock with eight and four widgets. Both reported screen
+`-1` and neither was visible. A separate boot from the same disk showed
+both panels without intervention. A further three sign-ins and logouts
+passed with both panels already on screen 0. With an extra 15 seconds at the greeter
+between logins, all four sign-ins showed both panels. The test process
+stopped before the final logout could be verified. The cause remains open.
+
+To repeat, run [desktop_profile.py](desktop_profile.py) on its disposable
+Workstation test disk with `--installed-disk`, `--resolution 1920x1080`
+and `--login-cycles 4`. The settled X11 test now counts mapped dock
+windows and logs the Plasma window tree if it finds fewer than two.
+
+### Desktop changes after R27
+
+Testing the pending Quick Launch changes on a disposable R27 installation
+exposed a separate first-login issue. Removing Trash or its separator in
+a Plasma startup script left the dock hidden until the next login. Running
+the migration from the desktop session after the splash screen closed
+kept both panels visible. The dock retained Krusader, Konsole, the VM
+manager and Discover. On both new and migrated layouts the three top
+bar shortcuts opened KRunner, System Settings and System Monitor.
+
+System Monitor saved Overview and History without their original header
+comments. The four saved pages retained identical checksums across a
+subsequent refresh. The session test now checks the live pages and
+verifies the default headers in a fresh data directory.
 
 ## Workstation settings after R26
 

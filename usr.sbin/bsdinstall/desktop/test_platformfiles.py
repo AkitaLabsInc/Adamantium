@@ -49,6 +49,7 @@ class PlatformFiles(unittest.TestCase):
                      "/usr/local/lib/vm-bhyve/os/new", "/usr/local/etc/adamantium/ports/test.conf",
                      "/usr/local/libexec/freebsd-desktop/__pycache__/new.pyc", "/boot/efi/new",
                      "/usr/local/share/plasma/plasmoids/org.adamantium.workspace/metadata.json",
+                     "/usr/local/share/plasma/plasmoids/org.adamantium.quicklaunch/metadata.json",
                      "usr/local/sbin/vm", "/usr/local/x/../sbin/vm", "//usr/local/sbin/vm",
                      "/usr/./local/sbin/vm", "/usr/local/bin/app\0"):
             with self.subTest(path=path):

@@ -14,7 +14,7 @@ import shutil
 import subprocess
 import time
 
-from workstation_iso import AUTOBOOT_PROMPT, Console, GuestCommandError, check_console
+from workstation_iso import AUTOBOOT_PROMPT, Console, GuestCommandError, check_console, optical_drive
 from rfbclient import ConsoleSession
 
 
@@ -104,9 +104,14 @@ if [ -f /usr/share/bsdinstall/desktop/adamantium-network.desktop ]; then
         test -s "/usr/local/lib/vm-bhyve/os/$guest.conf"
     done
     timeout 25 /usr/local/libexec/freebsd-desktop/systemmonitor
+    # System Monitor rewrites pages without comments when it saves them.
+    # Check the live layout and verify the generator's stamp on fresh files.
+    defaults=$(mktemp -d "$XDG_RUNTIME_DIR/monitor-test.XXXXXXXX")
+    XDG_DATA_HOME="$defaults" timeout 25 /usr/local/libexec/freebsd-desktop/systemmonitor
     for page in overview history applications processes; do
-        grep -q '^# Adamantium sensor defaults ' \
+        grep -Fxq '[page]' \
             "${XDG_DATA_HOME:-$HOME/.local/share}/plasma-systemmonitor/$page.page"
+        grep -q '^# Adamantium sensor defaults ' "$defaults/plasma-systemmonitor/$page.page"
     done
     timeout 25 systemsettings --list >"$HOME/settings-modules.log" 2>&1
     for module in adamantium-network adamantium-vpn adamantium-devices adamantium-workstation \
@@ -149,7 +154,21 @@ if [ -f /usr/share/bsdinstall/desktop/appearance/Controls.qml ]; then
     for plugin in org.adamantium.controls org.kde.plasma.icontasks org.kde.plasma.kickoff; do
         grep -Fx "plugin=$plugin" "$applets"
     done
-    grep -F 'applications:org.adamantium.search.desktop' "$applets"
+    if [ -f /usr/share/bsdinstall/desktop/appearance/QuickLaunch.qml ]; then
+        # The session migrates an existing dock after the splash screen closes.
+        for attempt in $(jot 60); do
+            grep -qsx 'plugin=org.adamantium.quicklaunch' "$applets" && break
+            sleep 1
+        done
+        grep -Fx 'plugin=org.adamantium.quicklaunch' "$applets"
+        if grep -F 'applications:org.adamantium.search.desktop' "$applets"; then
+            echo 'Search remains pinned in the dock' >&2
+            exit 1
+        fi
+        grep -F 'url=trash:/' "$applets"
+    else
+        grep -F 'applications:org.adamantium.search.desktop' "$applets"
+    fi
     kreadconfig6 --file kwinrc --group org.kde.kdecoration2 --key theme | grep -Fx org.adamantium.window
     kreadconfig6 --file krunnerrc --group General --key FreeFloating | grep -Fx true
     if [ -f /usr/share/bsdinstall/desktop/appearance/stop-search.sh ]; then
@@ -180,6 +199,12 @@ for portal in FileChooser Settings OpenURI; do
 done
 # An autostart entry can finish before the first usable desktop frame.
 # Check both the running shell and the same portal instance after startup.
+session_log=${XDG_STATE_HOME:-$HOME/.local/state}/freebsd-desktop/session.log
+offset=0
+if [ -f "$session_log" ]; then
+    offset=$(stat -f %z "$session_log")
+fi
+shell_owner=$(bus_owner org.kde.plasmashell | tr -d '[:space:]')
 shell=$(pgrep -U "$(id -u)" -x plasmashell)
 if [ "$1" = settled ]; then
     for attempt in $(jot 60); do
@@ -187,7 +212,34 @@ if [ "$1" = settled ]; then
         sleep 1
     done
     ! pgrep -U "$(id -u)" -x ksplashqml >/dev/null || exit 1
+    # A deliberate startup recovery must be logged for this exact shell.
+    # A second replacement, a crash or a portal change still fails the run.
+    current=$(pgrep -U "$(id -u)" -x plasmashell)
+    if [ "$current" != "$shell" ]; then
+        tail -c "+$((offset + 1))" "$session_log" | grep -Fx \\
+            "Reloading Plasma shell $shell_owner after two unassigned panel checks"
+        shell=$current
+    fi
     sleep 5
+    # Saved applet settings can look correct while a panel is still hidden.
+    if [ "${XDG_SESSION_TYPE:-}" = x11 ] && [ -f /usr/share/bsdinstall/desktop/appearance/Controls.qml ]; then
+        for attempt in $(jot 15); do
+            panels=0
+            for window in $(xprop -root _NET_CLIENT_LIST | grep -oE '0x[[:xdigit:]]+'); do
+                if xprop -id "$window" _NET_WM_WINDOW_TYPE | grep -qw _NET_WM_WINDOW_TYPE_DOCK &&
+                    LC_ALL=C xwininfo -id "$window" | grep -q 'Map State: IsViewable'; then
+                    panels=$((panels + 1))
+                fi
+            done
+            [ "$panels" -ge 2 ] && break
+            sleep 1
+        done
+        if [ "$panels" -lt 2 ]; then
+            echo "Expected the top panel and dock, found $panels visible panels" >&2
+            xwininfo -root -tree | grep plasmashell >&2
+            exit 1
+        fi
+    fi
 fi
 test "$(pgrep -U "$(id -u)" -x plasmashell)" = "$shell"
 test "$(bus_owner org.freedesktop.portal.Desktop)" = "$owner"
@@ -339,17 +391,18 @@ def machine(args, disk, install=False, boot_handler=None, *, headless=False):
         cmd += ["-device", "qemu-xhci", "-device", "usb-tablet",
                 "-device", "ich9-intel-hda", "-device", "hda-duplex,audiodev=noaudio",
                 "-audiodev", "none,id=noaudio"]
+    payload = out / "payload.iso"
     if install:
-        cmd += ["-drive", f"file={args.iso},format=raw,media=cdrom,readonly=on",
-                "-boot", "order=d"]
-    elif not headless:
+        cmd += optical_drive(args.iso, "q35", "UEFI", payload=payload) + ["-boot", "order=d"]
+    else:
+        cmd += optical_drive(payload, "q35", "UEFI")
+    if not install and not headless:
         cmd += ["-vnc", f"unix:{out / 'vnc.sock'}"]
     if not install and getattr(args, "display_pair", None):
         cmd[cmd.index("-smp") + 1] = "8"
         cmd[cmd.index("-m") + 1] = "16384"
         for _ in range(2):
             cmd += ["-drive", f"if=virtio,format=raw,snapshot=on,file={args.display_pair[0].absolute()}"]
-    cmd += ["-drive", f"file={out / 'payload.iso'},format=raw,media=cdrom,readonly=on"]
     with (selectors.DefaultSelector() as selector,
           (out / (stage + ".log")).open("wb") as log,
           subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -654,7 +707,7 @@ def set_resolution(c, resolution):
     c.send("gop get", loader=True)
     c.expect(resolution.encode() + rb"x32", 30)
     c.expect(rb"OK ", 30)
-    c.send("boot", loader=True)
+    c.start_kernel()
 
 
 def check_login(args, disk, password):

@@ -95,6 +95,10 @@ class DesktopAppearance(unittest.TestCase):
         for name in ("adamantium", "org.kde.dolphin", "krusader_user", "utilities-terminal",
                      "adamantium-vm", "utilities-system-monitor", "plasmadiscover", "preferences-system"):
             self.assertEqual(ET.parse(apps / (name + ".svg")).getroot().get("viewBox"), "0 0 64 64")
+        search = "appearance/adamantium-search.svg"
+        for path in (apps / "adamantium-search.svg",
+                     share / "icons/hicolor/scalable/apps/adamantium-search.svg"):
+            self.assertEqual(path.read_bytes(), (self.desktop / search).read_bytes())
 
     def test_shared_signature_and_native_unlock(self):
         self.install()
@@ -115,16 +119,26 @@ class DesktopAppearance(unittest.TestCase):
         share = self.local / "share"
         update = share / "plasma/shells/org.kde.plasma.desktop/contents/updates/adamantium-trash-panel.js"
         self.assertEqual(update.read_bytes(), (self.desktop / "appearance/trash-panel.js").read_bytes())
+        self.assertFalse(update.with_name("adamantium-topbar-launchers.js").exists())
+        topbar = share / "adamantium/topbar-launchers.js"
+        self.assertEqual(topbar.read_bytes(), (self.desktop / "appearance/topbar-launchers.js").read_bytes())
+        self.assertEqual((share / "adamantium/panel-state.js").read_bytes(),
+                         (self.desktop / "appearance/panel-state.js").read_bytes())
         start = update.with_name("adamantium-start-menu-v2.js")
         self.assertEqual(start.read_bytes(), (self.desktop / "appearance/start-menu.js").read_bytes())
         self.assertFalse(update.with_name("adamantium-start-menu.js").exists())
-        for name in ("controls", "workspace", "window"):
+        for name, source_name in (("controls", "Controls"), ("quicklaunch", "QuickLaunch"),
+                                  ("workspace", "Workspace"), ("window", "Window")):
             folder = "kwin/decorations" if name == "window" else "plasma/plasmoids"
             plugin = share / folder / ("org.adamantium." + name)
             metadata = json.loads((plugin / "metadata.json").read_text())
             self.assertEqual(metadata["KPlugin"]["Id"], plugin.name)
-            source = self.desktop / "appearance" / (name.capitalize() + ".qml")
+            source = self.desktop / "appearance" / (source_name + ".qml")
             self.assertEqual((plugin / "contents/ui/main.qml").read_bytes(), source.read_bytes())
+        quicklaunch = share / "plasma/plasmoids/org.adamantium.quicklaunch/contents/ui/main.qml"
+        self.assertIn("org.adamantium.search.desktop", quicklaunch.read_text())
+        self.assertIn("systemsettings.desktop", quicklaunch.read_text())
+        self.assertIn("org.kde.plasma-systemmonitor.desktop", quicklaunch.read_text())
         workspace = share / "plasma/plasmoids/org.adamantium.workspace/contents/ui"
         self.assertEqual((workspace / "display.svg").read_bytes(),
                          (self.desktop / "appearance/display.svg").read_bytes())

@@ -7,8 +7,7 @@ import selectors
 import shutil
 import subprocess
 
-from firmware_boot import optical_drive
-from workstation_iso import Console, check_console
+from workstation_iso import Console, check_console, optical_drive
 
 
 def make_iso(source, target, label):
@@ -26,8 +25,8 @@ def options(description, *, linux=True):
     parser.add_argument("output", type=Path, help="new output directory")
     parser.add_argument("--bhyve-uefi", type=Path, required=True)
     parser.add_argument("--cpu", default="host")
-    parser.add_argument("--cdrom", choices=("auto", "virtio-scsi"), default="auto",
-                        help="test payload drive on the outer Q35 VM (default chipset SATA)")
+    parser.add_argument("--cdrom", choices=("auto", "ide", "virtio-scsi"), default="auto",
+                        help="test payload drive on the outer Q35 VM (default VirtIO SCSI)")
     parser.add_argument("--code", type=Path, default=Path("/usr/share/OVMF/x64/OVMF_CODE.4m.fd"))
     parser.add_argument("--vars", type=Path, default=Path("/usr/share/OVMF/x64/OVMF_VARS.4m.fd"))
     return parser

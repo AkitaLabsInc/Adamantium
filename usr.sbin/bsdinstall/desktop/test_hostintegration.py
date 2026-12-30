@@ -32,6 +32,109 @@ state = load("hoststate", "hoststate.py")
 
 
 class PlasmaLogin(unittest.TestCase):
+    def test_reload_requires_two_matching_reports_from_the_original_shell(self):
+        source = (ROOT / "session.sh").read_text()
+        check = re.search(r"^check_panel_startup\(\)\n\{.*?^\}", source, re.M | re.S).group()
+        check = check.replace("/usr/local/share/adamantium", "$assets").replace("dbus-send", "bus")
+        fixture = """
+            assets=$1
+            first_reply=$2
+            second_reply=$3
+            jot() { echo 1 2; }
+            sleep() { :; }
+            bus() {
+                case "$*" in
+                *GetNameOwner*) echo '   :1.20' ;;
+                *--dest=:1.20*evaluateScript*unassigned*)
+                    if [ "$attempt" = 1 ]; then
+                        echo "$first_reply"
+                    elif [ "$second_reply" = disconnected ]; then
+                        return 1
+                    else
+                        echo "$second_reply"
+                    fi ;;
+                *--dest=:1.20*refreshCurrentShell) echo "refresh $attempt" ;;
+                *) return 1 ;;
+                esac
+            }
+            check_panel_startup || :
+        """
+        stranded = "   unassigned 2 22"
+        for a, b, expected in ((stranded, stranded, ["refresh 2"]), ("", stranded, []),
+                               (stranded, "", []), (stranded, "disconnected", []),
+                               (stranded, "   unassigned 2 33", [])):
+            with self.subTest(first=a, second=b):
+                run = subprocess.run(["sh", "-c", check + fixture, "sh", ROOT / "appearance", a, b],
+                                     capture_output=True, text=True, check=True)
+                self.assertEqual([line for line in run.stdout.splitlines() if line.startswith("refresh ")],
+                                 expected)
+
+    def test_panel_probe_only_recognizes_the_stranded_single_screen_layout(self):
+        try:
+            from PyQt6.QtQml import QJSEngine
+            from PyQt6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("Qt QML unavailable")
+        app = QApplication.instance() or QApplication([])
+        fixture = """
+            var screenCount = 1, result = "", desktop = {screen: 0};
+            var top = {id: 2, location: "top", screen: -1, widgets: name =>
+                ["org.adamantium.controls", "org.kde.plasma.systemtray"].filter(n => n === name)};
+            var dock = {id: 22, location: "bottom", screen: -1, widgets: name =>
+                ["org.kde.plasma.icontasks"].filter(n => n === name)};
+            var saved = [dock, top];
+            function print(text) { result = text; }
+            function currentActivity() { return "main"; }
+            function desktopsForActivity(name) { return name === "main" ? [desktop] : []; }
+            function panels() { return saved; }
+        """
+        script = (ROOT / "appearance/panel-state.js").read_text()
+        for change in ("", "top.screen = 0", "dock.screen = 0", "screenCount = 2",
+                       "desktop.screen = -1", "saved.pop()", "saved.push(top)",
+                       "top.widgets = () => []", "dock.widgets = () => []", "dock.location = 'right'"):
+            with self.subTest(change=change):
+                engine = QJSEngine()
+                result = engine.evaluate(f"{fixture}\n{change};\n{script}\nresult")
+                self.assertFalse(result.isError(), result.toString())
+                self.assertEqual(result.toString(), "" if change else "unassigned 2 22")
+                del engine
+
+    def test_topbar_waits_for_the_session_and_retries_after_failure(self):
+        source = (ROOT / "session.sh").read_text()
+        migrate = re.search(r"^migrate_topbar\(\)\n\{.*?^\}", source, re.M | re.S).group()
+        migrate = migrate.replace("/usr/local/share/adamantium", "$assets").replace("dbus-send", "bus")
+        fixture = """
+            state=$1
+            assets=$2
+            jot() { echo 1 2 3 4; }
+            sleep() { :; }
+            bus() {
+                case "$*" in
+                *ListNames*)
+                    case "$attempt" in
+                    1) echo 'string "org.freedesktop.DBus"' ;;
+                    2) echo 'string "org.kde.plasmashell" string "org.kde.PlasmaLoading"' ;;
+                    3) echo 'string "org.kde.plasmashell" string "org.kde.KSplash"' ;;
+                    4) echo 'string "org.kde.plasmashell"' ;;
+                    esac ;;
+                *evaluateScript*moveLaunchersToTopBar*)
+                    echo "$attempt"
+                    return "$result" ;;
+                *) exit 2 ;;
+                esac
+            }
+            result=1
+            migrate_topbar
+            test ! -e "$state/topbar-initialized" || exit 1
+            result=0
+            migrate_topbar
+            test -e "$state/topbar-initialized"
+        """
+        with tempfile.TemporaryDirectory() as state:
+            run = subprocess.run(["sh", "-c", migrate + fixture, "sh", state, ROOT / "appearance"],
+                                 capture_output=True, text=True, check=True)
+            self.assertEqual(run.stdout.splitlines(), ["4", "4"])
+
     def test_package_selection(self):
         script = '''
             fail() { printf '%s\n' "$*" >&2; exit 1; }
@@ -368,7 +471,8 @@ class DesktopAuthorization(unittest.TestCase):
         fixture = """
             var list = [], gridUnit = 18, languageId = 'en';
             var knownWidgetTypes = ['org.freebsd.vmbhyve', 'org.adamantium.controls',
-                'org.adamantium.workspace', 'org.kde.plasma.appmenu', 'org.kde.plasma.folder'];
+                'org.adamantium.quicklaunch', 'org.adamantium.workspace',
+                'org.kde.plasma.appmenu', 'org.kde.plasma.folder'];
             function currentActivity(){return 0;}
             function desktopsForActivity(){return [];}
             function screenGeometry(){return {width: width, height: 1080};}
@@ -400,6 +504,10 @@ class DesktopAuthorization(unittest.TestCase):
             bar = engine.evaluate("Object.keys(list[0].entries)").toVariant()
             self.assertIn("org.adamantium.controls", bar)
             self.assertIn("org.freebsd.vmbhyve", bar)
+            self.assertIn("org.adamantium.quicklaunch", bar)
+            self.assertIn("org.kde.plasma.folder", bar)
+            self.assertLess(bar.index("org.adamantium.quicklaunch"),
+                            bar.index("org.kde.plasma.systemtray"))
             self.assertEqual("org.kde.plasma.appmenu" in bar, width >= 1120)
             self.assertEqual("org.adamantium.workspace" in bar, width >= 1120)
             start = engine.evaluate("list[0].entries['org.kde.plasma.kickoff']").toVariant()
@@ -409,18 +517,146 @@ class DesktopAuthorization(unittest.TestCase):
             self.assertIn("lock-screen", start["systemFavorites"])
             self.assertIn("freebsd-host-settings.desktop", start["favorites"])
             launchers = engine.evaluate("list[1].entries['org.kde.plasma.icontasks'].launchers").toString()
-            self.assertIn("org.adamantium.search.desktop", launchers)
             self.assertIn("org.kde.dolphin" if dolphin else "org.kde.krusader", launchers)
+            self.assertIn("org.kde.konsole.desktop", launchers)
+            self.assertIn("freebsd-vmcenter.desktop", launchers)
             self.assertEqual("org.kde.discover" in launchers, width >= 1120)
-            popup = engine.evaluate("list[1].entries['org.kde.plasma.folder']").toVariant()
-            if width >= 1120:
-                self.assertEqual(popup["url"], "trash:/")
-                self.assertEqual(popup["icon"], "user-trash")
-                self.assertTrue(popup["useCustomIcon"])
-                self.assertFalse(popup["previews"])
-            else:
-                self.assertIsNone(popup)
+            for moved in ("org.adamantium.search.desktop", "org.kde.plasma-systemmonitor.desktop",
+                          "systemsettings.desktop"):
+                self.assertNotIn(moved, launchers)
+            trash = engine.evaluate("list[0].entries['org.kde.plasma.folder']").toVariant()
+            self.assertEqual(trash["url"], "trash:/")
+            self.assertEqual(trash["icon"], "user-trash")
+            self.assertTrue(trash["useCustomIcon"])
+            self.assertFalse(trash["previews"])
+            self.assertIsNone(engine.evaluate("list[1].entries['org.kde.plasma.folder']").toVariant())
             del engine
+
+    def test_topbar_update_moves_launchers_and_trash(self):
+        try:
+            from PyQt6.QtQml import QJSEngine
+            from PyQt6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("Qt QML unavailable")
+        app = QApplication.instance() or QApplication([])
+        engine = QJSEngine()
+        fixture = """
+            var knownWidgetTypes = ['org.adamantium.quicklaunch', 'org.kde.plasma.folder',
+                'org.kde.plasma.icontasks', 'org.kde.plasma.systemtray',
+                'org.kde.plasma.marginsseparator', 'org.kde.plasma.trash'];
+            function configWidget(owner, type, config) {
+                const widget = {type, config: config || {}, _index: owner.children.length};
+                widget.readConfig = function(k, fallback) {
+                    return k in this.config ? this.config[k] : fallback;
+                };
+                widget.writeConfig = function(k, value) { this.config[k] = value; };
+                Object.defineProperty(widget, 'index', {
+                    get() { return widget._index; },
+                    set(value) {
+                        owner.children = owner.children.filter(other => other !== widget);
+                        const position = Math.max(0, Math.min(value, owner.children.length));
+                        owner.children.splice(position, 0, widget);
+                        owner.children.forEach((other, i) => { other._index = i; });
+                    }
+                });
+                widget.remove = function() {
+                    owner.children = owner.children.filter(other => other !== widget);
+                    owner.children.forEach((other, i) => { other._index = i; });
+                };
+                owner.children.push(widget);
+                return widget;
+            }
+            function makePanel(screen, location, specs) {
+                const result = {screen, location, children: []};
+                for (const spec of specs)
+                    configWidget(result, spec.type, spec.config);
+                result.widgets = function(type) {
+                    return type === undefined ? this.children.slice()
+                        : this.children.filter(w => w.type === type);
+                };
+                result.addWidget = function(type) {
+                    return configWidget(result, type, {});
+                };
+                return result;
+            }
+            var top = makePanel(0, 'top', [
+                {type: 'org.kde.plasma.kickoff'},
+                {type: 'org.kde.plasma.panelspacer'},
+                {type: 'org.kde.plasma.systemtray'},
+                {type: 'org.kde.plasma.digitalclock'}
+            ]);
+            var dock = makePanel(0, 'bottom', [
+                {type: 'org.kde.plasma.pager'},
+                {type: 'org.kde.plasma.icontasks', config: {
+                    launchers: 'applications:org.kde.dolphin.desktop,'
+                        + 'applications:org.adamantium.search.desktop,'
+                        + 'applications:org.kde.konsole.desktop,'
+                        + 'applications:systemsettings.desktop,'
+                        + 'applications:firefox.desktop,'
+                        + 'applications:org.kde.plasma-systemmonitor.desktop'
+                }},
+                {type: 'org.kde.plasma.marginsseparator'},
+                {type: 'org.kde.plasma.folder', config: {url: 'trash:/'}},
+                {type: 'org.kde.plasma.folder', config: {url: 'file:///tmp'}}
+            ]);
+            var legacyDock = makePanel(1, 'bottom', [
+                {type: 'org.kde.plasma.icontasks', config: {
+                    launchers: ['applications:org.kde.dolphin.desktop']
+                }},
+                {type: 'org.kde.plasma.marginsseparator'},
+                {type: 'org.kde.plasma.trash'}
+            ]);
+            function panels() { return [dock, top, legacyDock]; }
+        """
+        self.assertFalse(engine.evaluate(fixture).isError())
+        script = (ROOT / "appearance/topbar-launchers.js").read_text()
+        # A failed replacement must leave the old shortcuts available.
+        engine.evaluate("var add = top.addWidget; top.addWidget = function() { return null; };")
+        self.assertTrue(engine.evaluate(script).isError())
+        self.assertIn("applications:org.adamantium.search.desktop",
+                      engine.evaluate("dock.children[1].config.launchers").toString())
+        engine.evaluate("top.addWidget = function(type) { "
+                        "return type === 'org.kde.plasma.folder' ? null : add(type); };")
+        self.assertTrue(engine.evaluate(script).isError())
+        self.assertEqual(engine.evaluate("dock.children[3].config.url").toString(), "trash:/")
+        self.assertFalse(engine.evaluate(fixture).isError())
+        for _ in range(2):
+            result = engine.evaluate(script)
+            self.assertFalse(result.isError(), result.toString())
+            self.assertEqual(engine.evaluate(
+                "top.children.map(w => w.type).join(',')").toString(),
+                "org.kde.plasma.kickoff,org.kde.plasma.panelspacer,"
+                "org.adamantium.quicklaunch,org.kde.plasma.folder,"
+                "org.kde.plasma.systemtray,org.kde.plasma.digitalclock")
+            self.assertEqual(engine.evaluate(
+                "dock.children.map(w => w.type).join(',')").toString(),
+                "org.kde.plasma.pager,org.kde.plasma.icontasks,org.kde.plasma.folder")
+            self.assertEqual(engine.evaluate(
+                "legacyDock.children.map(w => w.type).join(',')").toString(),
+                "org.kde.plasma.icontasks")
+            self.assertTrue(engine.evaluate(
+                "Array.isArray(dock.widgets('org.kde.plasma.icontasks')[0].config.launchers)").toBool())
+            self.assertEqual(engine.evaluate(
+                "dock.widgets('org.kde.plasma.icontasks')[0].config.launchers").toVariant(),
+                ["applications:org.kde.dolphin.desktop",
+                 "applications:org.kde.konsole.desktop",
+                 "applications:firefox.desktop"])
+            self.assertEqual(engine.evaluate(
+                "legacyDock.widgets('org.kde.plasma.icontasks')[0].config.launchers").toVariant(),
+                ["applications:org.kde.dolphin.desktop"])
+            trash = engine.evaluate(
+                "top.widgets('org.kde.plasma.folder')[0].config").toVariant()
+            self.assertEqual(trash["url"], "trash:/")
+            self.assertEqual(trash["icon"], "user-trash")
+            self.assertTrue(trash["useCustomIcon"])
+            self.assertFalse(trash["previews"])
+            self.assertEqual(engine.evaluate(
+                "top.widgets('org.adamantium.quicklaunch').length").toInt(), 1)
+            self.assertEqual(engine.evaluate(
+                "top.widgets('org.kde.plasma.folder').length").toInt(), 1)
+            self.assertEqual(engine.evaluate(
+                "dock.widgets('org.kde.plasma.folder')[0].config.url").toString(), "file:///tmp")
+        del engine
 
     def test_start_update_respects_existing_launcher_customizations(self):
         try:
@@ -1843,7 +2079,8 @@ class GnuPGSettings(unittest.TestCase):
         self.assertEqual(info["version"], "2.4.9")
         self.assertFalse(info["homedir_exists"])
         self.assertEqual(info["keys"], [])
-        self.home.mkdir(mode=0o755)
+        self.home.mkdir()
+        self.home.chmod(0o755)
         alice, alice_sub, bob, carol, public, secret = self.keyring_text()
         replies = {
             "--version": version,
@@ -1975,7 +2212,6 @@ class GnuPGSettings(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "not owned"):
                 self.gnupg.prepare_homedir()
         original = os.umask(0o022)
-        os.umask(original)
         try:
             with self.gnupg._PrivateUmask():
                 inside = os.umask(0o022)
@@ -1984,9 +2220,7 @@ class GnuPGSettings(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     with self.gnupg._PrivateUmask():
                         raise RuntimeError("boom")
-            after = os.umask(0o022)
-            os.umask(after)
-            self.assertEqual(after, 0o022)
+            self.assertEqual(os.umask(0o022), 0o022)
         finally:
             os.umask(original)
 

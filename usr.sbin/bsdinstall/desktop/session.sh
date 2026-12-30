@@ -10,6 +10,66 @@ config=${XDG_CONFIG_HOME:-$HOME/.config}
 state=${XDG_STATE_HOME:-$HOME/.local/state}/freebsd-desktop
 mkdir -p "$state" || exit 1
 
+# On X11 the desktop can appear while both saved panels stay on screen -1.
+# Give the shell time to attach them. Only ask the original D-Bus owner to
+# reload, once, after observing the same stranded pair twice.
+check_panel_startup()
+{
+	local script attempt owner reply first
+	script=/usr/local/share/adamantium/panel-state.js
+	[ -r "$script" ] || return
+	for attempt in $(jot 15); do
+		owner=$(dbus-send --session --print-reply=literal --reply-timeout=1000 \
+		    --dest=org.freedesktop.DBus /org/freedesktop/DBus \
+		    org.freedesktop.DBus.GetNameOwner string:org.kde.plasmashell \
+		    2>/dev/null | tr -d '[:space:]')
+		case "$owner" in :*) break ;; esac
+		sleep 1
+	done
+	case "$owner" in :*) ;; *) return ;; esac
+	for attempt in 1 2; do
+		sleep 6
+		reply=$(dbus-send --session --print-reply=literal --reply-timeout=2500 \
+		    --dest="$owner" /PlasmaShell org.kde.PlasmaShell.evaluateScript \
+		    "string:$(cat "$script")") || return
+		case "$reply" in *"unassigned "*) ;; *) return ;; esac
+		if [ "$attempt" = 1 ]; then
+			first=$reply
+		fi
+	done
+	[ "$first" = "$reply" ] || return
+	printf '\nReloading Plasma shell %s after two unassigned panel checks\n' "$owner"
+	dbus-send --session --print-reply=literal --reply-timeout=5000 \
+	    --dest="$owner" /PlasmaShell org.kde.PlasmaShell.refreshCurrentShell
+}
+
+# Removing applets in a Plasma startup update can leave the dock invisible
+# until the next login. Wait for this session's shell to finish loading.
+migrate_topbar()
+{
+	local attempt names script
+	script=/usr/local/share/adamantium/topbar-launchers.js
+	[ -r "$script" ] || return
+	for attempt in $(jot 45); do
+		names=$(dbus-send --session --print-reply --reply-timeout=1000 \
+		    --dest=org.freedesktop.DBus /org/freedesktop/DBus \
+		    org.freedesktop.DBus.ListNames) || return
+		case "$names" in
+		*'"org.kde.PlasmaLoading"'*|*'"org.kde.KSplash"'*) ;;
+		*'"org.kde.plasmashell"'*)
+			# The splash can close before the first dock frame is visible.
+			sleep 5
+			dbus-send --session --print-reply=literal --reply-timeout=5000 \
+			    --dest=org.kde.plasmashell /PlasmaShell \
+			    org.kde.PlasmaShell.evaluateScript "string:$(cat "$script")" &&
+			    touch "$state/topbar-initialized"
+			return
+			;;
+		esac
+		sleep 1
+	done
+}
+
 # The first-login theme applies to accounts whose theme is still unset.
 case "${XDG_CURRENT_DESKTOP:-}" in
 *KDE*)
@@ -22,6 +82,9 @@ case "${XDG_CURRENT_DESKTOP:-}" in
 		else
 			touch "$state/theme-initialized"
 		fi
+	fi
+	if [ ! -e "$state/topbar-initialized" ]; then
+		migrate_topbar >> "$state/session.log" 2>&1 &
 	fi
 	;;
 esac
@@ -38,6 +101,10 @@ esac
 
 exec 9> "$XDG_RUNTIME_DIR/freebsd-desktop-audio.lock"
 lockf -s -t 0 9 || exit 0
+
+case "${XDG_CURRENT_DESKTOP:-}:${XDG_SESSION_TYPE:-}" in
+*KDE*:x11) check_panel_startup 9>&- >> "$state/session.log" 2>&1 & ;;
+esac
 
 owned_pids=
 child_alive()

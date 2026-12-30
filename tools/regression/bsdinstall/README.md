@@ -18,7 +18,7 @@ preserves the first fault and udev timeout, then samples live vCPU counters
 and register state twice if the VM is still present.
 
 Start with the [validation record](VALIDATION.md) for image identifiers,
-known issues and the test boundaries. R11 remains a disposable test image.
+known issues and the test boundaries. Keep the R28 preview local and use disposable disks.
 The procedures here describe the current checkout.
 
 | Test | Prerequisite |
@@ -102,13 +102,13 @@ python3 -B tools/regression/bsdinstall/firmware_boot.py "$ISO" "$RUN/control" \
 
 The first command tests BIOS and UEFI with i440FX and Q35. All four
 start with the tablet on xHCI. The default `--cdrom auto` attaches
-the ISO to VirtIO SCSI for i440FX with OVMF and uses the chipset drive
-elsewhere. The second command restores the intermittent pre-loader
-stall configuration. Use `--controller ehci` to change only the USB
-controller, or `--cdrom virtio-scsi` to force the alternate optical path.
+the ISO to VirtIO SCSI on both OVMF machines. BIOS uses the chipset
+drive. The second command tests the i440FX IDE path that can stall
+before the loader. Substitute `--machine q35` to test the affected SATA
+path. Use `--controller ehci` to change only the USB controller.
 Retain the serial logs and record the QEMU and firmware versions.
 
-For an existing i440FX UEFI test command replace its `-cdrom` or IDE
+For an existing i440FX or Q35 UEFI command replace its `-cdrom` or chipset
 optical drive with the following arguments. Place any second test CD on
 the same SCSI bus with a distinct drive ID. Leave the boot disk alone.
 
@@ -464,9 +464,9 @@ with cloud-init and systemd. The outer VM uses temporary disk snapshots
 and no external networking. Give each run a new output directory. Use
 the same CPU overrides and offline FreeBSD Python packages as above.
 
-If the outer Q35 firmware stops before the Adamantium loader, keep
-the failed serial log. Repeat in a fresh directory with
-`--cdrom virtio-scsi` to move only the outer test CD off SATA. The host
+The outer Q35 firmware now boots the test CD through VirtIO SCSI.
+For a SATA comparison, repeat in a fresh directory with `--cdrom ide`.
+If firmware stops before the loader, keep the failed serial log. The host
 and guest disk overlays, inner USB configuration and bhyve binary stay
 the same. Record both results. A failure before the host loader cannot
 establish whether a Linux guest starts successfully.

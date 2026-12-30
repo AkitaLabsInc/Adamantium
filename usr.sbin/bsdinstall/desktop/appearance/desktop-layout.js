@@ -37,6 +37,18 @@ for (const desktop of desktopsForActivity(currentActivity()))
     bar.addWidget("org.kde.plasma.panelspacer");
     if (knownWidgetTypes.includes("org.freebsd.vmbhyve"))
         bar.addWidget("org.freebsd.vmbhyve");
+    if (knownWidgetTypes.includes("org.adamantium.quicklaunch"))
+        bar.addWidget("org.adamantium.quicklaunch");
+    if (knownWidgetTypes.includes("org.kde.plasma.folder")) {
+        const trash = bar.addWidget("org.kde.plasma.folder");
+        if (trash) {
+            trash.currentConfigGroup = ["General"];
+            trash.writeConfig("url", "trash:/");
+            trash.writeConfig("useCustomIcon", true);
+            trash.writeConfig("icon", "user-trash");
+            trash.writeConfig("previews", false);
+        }
+    }
     // Preserve the input method panel for the same locales as Plasma's template.
     if ("as bn bo brx doi gu hi ja kn kok ko ks lep mai ml mni mr ne or pa sa sat sd si ta te th ur vi zh_CN zh_TW".split(" ").includes(languageId))
         bar.addWidget("org.kde.plasma.kimpanel");
@@ -63,25 +75,11 @@ for (const desktop of desktopsForActivity(currentActivity()))
     dock.height = 2 * Math.round(Math.min(4.2 * gridUnit, Math.max(44, geometry.height / 15)) / 2);
     dock.addWidget("org.kde.plasma.pager");
     dock.addWidget("org.kde.plasma.icontasks");
-    const apps = [files, "org.adamantium.search", "org.kde.konsole", "freebsd-vmcenter",
-                  "org.kde.plasma-systemmonitor", "org.kde.discover", "systemsettings"];
+    const apps = [files, "org.kde.konsole", "freebsd-vmcenter", "org.kde.discover"];
     for (const widget of dock.widgets("org.kde.plasma.icontasks")) {
         widget.currentConfigGroup = ["General"];
-        const launchers = apps.filter(name => !compact ||
-            (name !== "org.kde.plasma-systemmonitor" && name !== "org.kde.discover"));
+        const launchers = apps.filter(name => !compact || name !== "org.kde.discover");
         widget.writeConfig("launchers", launchers.map(name =>
             "applications:" + name + ".desktop").join(","));
-    }
-    if (!compact && knownWidgetTypes.includes("org.kde.plasma.folder")) {
-        dock.addWidget("org.kde.plasma.marginsseparator");
-        const trash = dock.addWidget("org.kde.plasma.folder");
-        if (trash) {
-            // Open the Trash in the dock and keep KDE's file actions.
-            trash.currentConfigGroup = ["General"];
-            trash.writeConfig("url", "trash:/");
-            trash.writeConfig("useCustomIcon", true);
-            trash.writeConfig("icon", "user-trash");
-            trash.writeConfig("previews", false);
-        }
     }
 })();

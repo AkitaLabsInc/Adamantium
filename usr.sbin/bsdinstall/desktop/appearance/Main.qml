@@ -261,19 +261,21 @@ Rectangle {
         }
         Text {
             Layout.fillWidth: true
-            visible: text.length > 0
+            // Keep the account and password fields still as the status changes.
             wrapMode: Text.Wrap
             Layout.minimumHeight: 20 * root.scaleUnit
+            verticalAlignment: Text.AlignVCenter
             text: root.pending ? qsTr("Signing in…") : root.notice ||
                     (keyboard.capsLock ? qsTr("Caps Lock is on") : "")
             horizontalAlignment: Text.AlignHCenter
             color: root.notice ? "#ffae94" : root.quiet
             font.pixelSize: Math.round(13 * root.scaleUnit)
             Accessible.role: Accessible.StaticText
+            Accessible.name: text
         }
         Command {
             Layout.alignment: Qt.AlignHCenter
-            Layout.topMargin: 6 * root.scaleUnit
+            Layout.topMargin: -6 * root.scaleUnit
             visible: users.count > 0
             text: root.manual ? qsTr("Choose account") : qsTr("Other user")
             onClicked: {

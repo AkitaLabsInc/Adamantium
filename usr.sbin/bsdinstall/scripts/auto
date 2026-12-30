@@ -199,28 +199,28 @@ trap error SIGINT	# Catch cntrl-C here
 if [ -z "$BSDINSTALL_SKIP_HOSTNAME" ]; then bsdinstall hostname || error "Set hostname failed"; fi
 
 # The desktop profile is the default for interactive workstation installs.
-# Automated installations can explicitly select desktop or base.
+# Scripted installs can also select desktop-lts, core or base.
 if [ -z "${BSDINSTALL_DESKTOP_PROFILE:-}" ] && [ -z "$BSDINSTALL_SKIP_FINALCONFIG" ]; then
 	case "$(uname -m)" in
 	amd64|aarch64)
 		if [ -r /usr/freebsd-desktop/bundle.json ]; then
-			profile_description="Choose the installed system profile. Desktop packages are included on this installation media."
+			profile_description="Choose your system. All profiles install offline. For a virtual display, choose Workstation with Plasma LTS."
 		else
 			profile_description="Choose the installed system profile. Desktop and Core require a working network connection for packages."
 		fi
 		set --
 		if [ -r /usr/share/bsdinstall/desktop/vm-bhyve-source.tar.gz ] ||
 		    [ -n "${BSDINSTALL_VM_BHYVE_SOURCE:-}" ]; then
-			set -- core "Adamantium Core, headless bhyve, vm-bhyve and sudo"
+			set -- core "Adamantium Core with bhyve and vm-bhyve, no desktop"
 		fi
 		exec 5>&1
 		BSDINSTALL_DESKTOP_PROFILE=$(bsddialog --backtitle "$OSNAME Installer" \
 		    --title "System Profile" --default-item desktop --menu \
 		    "$profile_description" 0 0 0 \
-		    desktop "Adamantium Workstation, Plasma, audio, VM tools" \
-		    desktop-lts "Adamantium Workstation, Plasma LTS, audio, VM tools" \
+		    desktop "Adamantium Workstation with KDE Plasma and VM tools" \
+		    desktop-lts "Adamantium Workstation with Plasma LTS and VM tools" \
 		    "$@" \
-		    base "Base system" 2>&1 1>&5) || BSDINSTALL_DESKTOP_PROFILE=base
+		    base "Base system only" 2>&1 1>&5) || BSDINSTALL_DESKTOP_PROFILE=base
 		exec 5>&-
 		;;
 	*) BSDINSTALL_DESKTOP_PROFILE=base ;;
@@ -537,8 +537,8 @@ elif [ "$BSDINSTALL_DESKTOP_PROFILE" = desktop ]; then
 			exec 5>&1
 			BSDINSTALL_DESKTOP_GRAPHICS=$(bsddialog --backtitle "$OSNAME Installer" \
 			    --title "Host Graphics" --default-item auto --menu \
-			    "Select the driver for the FreeBSD desktop. You can keep a separate GPU for a virtual machine." 0 0 0 \
-			    auto "Detect available graphics drivers" \
+			    "Choose the GPU for the host desktop. Use auto for most PCs or none for a generic virtual display." 0 0 0 \
+			    auto "Detect the host graphics driver" \
 			    intel "Intel graphics" amd "AMD graphics" \
 			    nvidia "NVIDIA graphics" radeon "Older Radeon graphics" \
 			    none "Generic display with Plasma LTS/X11 when available" 2>&1 1>&5) ||

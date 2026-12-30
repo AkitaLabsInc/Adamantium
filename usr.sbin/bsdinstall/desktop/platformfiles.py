@@ -63,6 +63,7 @@ _PROTECTED = {
         edk2-bhyve uefi-firmware/BHYVE_UEFI.fd uefi-firmware/BHYVE_UEFI_CODE.fd
         uefi-firmware/BHYVE_UEFI_VARS.fd
         icons/Adamantium icons/hicolor/scalable/apps/adamantium.svg
+        icons/hicolor/scalable/apps/adamantium-search.svg
         icons/hicolor/scalable/apps/adamantium-vm.svg icons/hicolor/scalable/apps/vm-bhyve.svg
         icons/hicolor/scalable/apps/akita-labs.svg
         icons/hicolor/scalable/apps/akita-decepticon.svg icons/hicolor/scalable/apps/akita-ospreyvr.svg
@@ -94,7 +95,7 @@ _PROTECTED = {
     "usr/local/share/plasma": """
         look-and-feel/org.adamantium.desktop.light
         desktoptheme/adamantium look-and-feel/org.adamantium.desktop plasmoids/org.adamantium.controls
-        plasmoids/org.adamantium.workspace plasmoids/org.freebsd.vmbhyve
+        plasmoids/org.adamantium.quicklaunch plasmoids/org.adamantium.workspace plasmoids/org.freebsd.vmbhyve
         shells/org.kde.plasma.desktop/contents/updates wallpapers/org.adamantium.eclipse
     """,
 }

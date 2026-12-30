@@ -70,7 +70,12 @@ for file in ControlPanel Level Sound Brightness; do
 done
 install -m 0644 "$src/focus.svg" "$src/capture.svg" "$src/display.svg" "$src/notifications.svg" \
     "$src/wifi.svg" "$controls/contents/ui/"
+quicklaunch="$share/plasma/plasmoids/org.adamantium.quicklaunch"
+install -d -m 0755 "$quicklaunch/contents/ui"
+install -m 0644 "$src/quicklaunch.json" "$quicklaunch/metadata.json"
+install -m 0644 "$src/QuickLaunch.qml" "$quicklaunch/contents/ui/main.qml"
 install -m 0644 "$src/network.desktop" "$share/applications/org.adamantium.network.desktop"
+install -m 0644 "$src/adamantium-search.svg" "$share/icons/hicolor/scalable/apps/"
 install -m 0644 "$src/adamantium-search.svg" "$icons/scalable/apps/"
 install -m 0644 "$src/index.theme" "$icons/"
 for icon in adamantium-vm org.kde.dolphin utilities-terminal utilities-system-monitor \
@@ -104,6 +109,8 @@ install -m 0644 "$src/lock.json" "$lock/metadata.json"
 install -m 0644 "$src/LockWallpaper.qml" "$lock/contents/ui/main.qml"
 install -d -m 0755 "$updates"
 install -m 0444 "$src/trash-panel.js" "$updates/adamantium-trash-panel.js"
+install -m 0444 "$src/panel-state.js" "$brand/panel-state.js"
+install -m 0444 "$src/topbar-launchers.js" "$brand/topbar-launchers.js"
 # Plasma records completed update filenames separately for each account.
 install -m 0444 "$src/start-menu.js" "$updates/adamantium-start-menu-v2.js"
 install -m 0644 "$src/Signature.qml" "$login/"

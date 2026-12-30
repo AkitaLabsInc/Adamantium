@@ -110,7 +110,7 @@ def main():
         c.expect(rb"OK ")
         prompt(c, "set console=comconsole")
         prompt(c, "set bsdinstall.multicons_disable=YES")
-        c.send("boot", loader=True)
+        c.start_kernel()
         sign_in(c, password)
 
     with machine(args, disk, boot_handler=stock) as c:

@@ -74,7 +74,10 @@ NAME="$1"; shift
 # MAKEFSARG extracted already
 shift
 
-publisher="The FreeBSD Project.  https://www.FreeBSD.org/"
+case "$LABEL" in
+ADAMANTIUM_*) publisher="Adamantium Project" ;;
+*) publisher="The FreeBSD Project.  https://www.FreeBSD.org/" ;;
+esac
 echo "/dev/iso9660/$LABEL / cd9660 ro 0 0" > "$BASEBITSDIR/etc/fstab"
 if [ -n "${METALOG}" ]; then
 	metalogfilename=$(mktemp /tmp/metalog.XXXXXX)

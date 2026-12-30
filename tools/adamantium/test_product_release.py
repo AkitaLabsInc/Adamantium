@@ -78,11 +78,13 @@ class Mapping(unittest.TestCase):
 
     def test_modified_catalogue_rejected_before_reading(self):
         with tempfile.TemporaryDirectory() as folder:
-            p = Path(folder)
-            (p / "portal-update").mkdir()
-            (p / "bundle.json").write_text("{}")
+            root = Path(folder)
+            for name in self.row["bundles"]:
+                bundle = root if name == "base" else root / name
+                bundle.mkdir(exist_ok=True)
+                (bundle / "bundle.json").write_text("invalid JSON")
             with self.assertRaisesRegex(ValueError, "manifest differs"):
-                release.package_plan(release.ROOT, p, self.row)
+                release.package_plan(release.ROOT, root, self.row)
 
     def test_upstream_pin_and_changed_paths(self):
         values = ["a" * 40, "", 'REVISION="16.1"\nBRANCH="CURRENT"\n',

@@ -160,6 +160,7 @@ APPEARANCE=	desktop/appearance/Adamantium.colors \
 		desktop/appearance/Brightness.qml \
 		desktop/appearance/ControlPanel.qml \
 		desktop/appearance/Controls.qml \
+		desktop/appearance/QuickLaunch.qml \
 		desktop/appearance/Level.qml \
 		desktop/appearance/LockWallpaper.qml \
 		desktop/appearance/Main.qml \
@@ -197,18 +198,21 @@ APPEARANCE=	desktop/appearance/Adamantium.colors \
 		desktop/appearance/opaque.svg \
 		desktop/appearance/org.kde.dolphin.svg \
 		desktop/appearance/org.kde.kglobalaccel.service \
+		desktop/appearance/panel-state.js \
 		desktop/appearance/panel.svg \
 		desktop/appearance/plasmadiscover.svg \
 		desktop/appearance/plasmanotifyrc \
 		desktop/appearance/plasmarc \
 		desktop/appearance/popup.svg \
 		desktop/appearance/preferences-system.svg \
+		desktop/appearance/quicklaunch.json \
 		desktop/appearance/search.desktop \
 		desktop/appearance/start-menu.js \
 		desktop/appearance/stop-search.sh \
 		desktop/appearance/style.conf \
 		desktop/appearance/system-software-update.svg \
 		desktop/appearance/theme.conf \
+		desktop/appearance/topbar-launchers.js \
 		desktop/appearance/trash-panel.js \
 		desktop/appearance/utilities-system-monitor.svg \
 		desktop/appearance/utilities-terminal.svg \

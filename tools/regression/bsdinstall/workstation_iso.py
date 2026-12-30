@@ -92,7 +92,7 @@ SINGLE_USER_PROMPT = rb"(?:Enter full pathname of shell|or RETURN for /bin/sh:)"
 AUTOBOOT_PROMPT = rb"Autoboot in (?:\x1b\[[0-9;]*m)*[0-9]+(?:\x1b\[[0-9;]*m)* seconds"
 # At 80 columns bsddialog wraps "to begin" onto the next row on
 # Adamantium. Older R11 media still have the FreeBSD welcome banner.
-INSTALLER_WELCOME = rb"Welcome to (?:Adamantium|FreeBSD)! Would you like"
+INSTALLER_WELCOME = rb"Welcome to (?:Adamantium|FreeBSD)! (?:Install offline|Would you like)"
 
 
 def check_console(path, *, expected_exits=()):
@@ -217,6 +217,20 @@ class Console:
                 return
         raise RuntimeError(f"Loader repeatedly lost input for {line!r}")
 
+    def start_kernel(self):
+        """Complete a boot line whose final carriage return was lost."""
+        self.send("boot", loader=True)
+        try:
+            # Leave the line break and following prompt for the caller.
+            self.expect(rb"(?=[\r\n])", 5)
+        except RuntimeError:
+            # Both BIOS and OVMF can echo NUL instead of the final CR.
+            # Never submit a truncated command or resend boot to a kernel
+            # that has already started.
+            if self.buffer not in (b"boot", b"boot\x00") or self.process.poll() is not None:
+                raise
+            self.send("", loader=True)
+
     def boot(self, install, loader_settings=()):
         self.expect(AUTOBOOT_PROMPT, 120)
         self.process.stdin.write(b"3")
@@ -243,7 +257,7 @@ class Console:
         # message. Retry only after seeing the loader prompt on its own line.
         target = rb"Console type \[vt100\]:" if install else SINGLE_USER_PROMPT
         for attempt in range(3):
-            self.send("boot", loader=True)
+            self.start_kernel()
             result = self.expect(target + rb"|(?:^|[\r\n])(?P<loader>OK )", 180)
             if result["loader"] is None:
                 break
@@ -392,6 +406,27 @@ def numa_topology(first_mib, second_mib):
             "-numa", "node,nodeid=1,memdev=mem1,cpus=4-7"]
 
 
+def optical_drive(iso, machine, firmware, drive="auto", *, payload=None):
+    """Keep all UEFI CDs on one controller, including the regression payload."""
+    # QEMU/OVMF can stop servicing CD reads on both PIIX IDE and Q35 SATA.
+    # Keep the native paths available for explicit comparisons and BIOS.
+    if drive == "auto":
+        drive = "virtio-scsi" if firmware == "UEFI" and machine in ("pc", "q35") else "ide"
+    args = []
+    for name, image in (("iso", iso), ("payload", payload)):
+        if image is None:
+            continue
+        media = f"file={image},format=raw,media=cdrom,readonly=on"
+        if drive == "virtio-scsi":
+            args += ["-drive", f"if=none,id={name},{media}"]
+            if name == "iso":
+                args += ["-device", "virtio-scsi-pci,id=scsi"]
+            args += ["-device", f"scsi-cd,bus=scsi.0,drive={name}"]
+        else:
+            args += ["-drive", media]
+    return args
+
+
 def run(args, install):
     work = args.output
     stage = "installer" if install else "installed"
@@ -403,9 +438,11 @@ def run(args, install):
                "-drive", f"if=pflash,format=raw,readonly=on,file={args.code}",
                "-drive", f"if=pflash,format=raw,file={variables}",
                "-drive", f"if=virtio,format=qcow2,file={work}/disk.qcow2"]
+    payload = work / "payload.iso"
     if install:
-        command += ["-drive", f"file={args.iso},media=cdrom,format=raw,readonly=on", "-boot", "order=d"]
-    command += ["-drive", f"file={work}/payload.iso,media=cdrom,format=raw,readonly=on"]
+        command += optical_drive(args.iso, "q35", "UEFI", payload=payload) + ["-boot", "order=d"]
+    else:
+        command += optical_drive(payload, "q35", "UEFI")
     with (selectors.DefaultSelector() as selector, (work / f"{stage}.log").open("wb") as log,
           subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, bufsize=0) as process):
