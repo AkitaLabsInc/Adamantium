@@ -59,6 +59,8 @@ def installed_entries(source, prefix):
            "org.kde.dolphin.desktop" if shutil.which("dolphin") else "org.kde.krusader.desktop"}
     if (source / "appearance/start.html").is_file():
         ids.add("org.kde.falkon.desktop")
+    if (source / "appearance/dock-pins.js").is_file():
+        ids.add("org.kde.plasma-systemmonitor.desktop")
     if (source / "appearance/start.js").is_file():
         ids.add("org.kde.iconexplorer.desktop")
         yield share / "adamantium/applications/org.kde.plasma.themeexplorer.desktop"

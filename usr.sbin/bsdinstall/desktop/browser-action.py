@@ -1,6 +1,6 @@
 #!/usr/local/bin/python3 -I
 # SPDX-License-Identifier: BSD-2-Clause
-"""Handle confirmed Adamantium Start actions without accepting command arguments."""
+"""Launch the local Tor shortcut and confirm external protocol requests."""
 
 import os
 from pathlib import Path
@@ -27,8 +27,8 @@ ACTIONS.update({
 
 
 def action(args):
-    # The application menu invokes this with no URL. Other programs can
-    # request an action, but every request requires local confirmation.
+    # Only the dedicated launcher needs no URL. Protocol requests always
+    # pass through the confirmation dialog, even for a recognized action.
     if not args:
         return "tor"
     for name in ACTIONS:
@@ -132,20 +132,18 @@ def main(args):
     try:
         name = action(args)
         title, command = ACTIONS[name]
-        box = QMessageBox()
-        box.setWindowTitle("Adamantium Start")
-        box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)
-        box.setText(f"Open {title}?")
-        if name == "tor":
-            box.setInformativeText(
-                "This starts Tor, then requests authorization for a separate private window. "
-                "Other windows keep their usual network route.\n\n"
-                "Falkon can reveal your fingerprint or identity. For anonymity, use Tor Browser. "
-                "Files saved inside the temporary profile disappear when you close the window.")
-        box.setStandardButtons(QMessageBox.StandardButton.Open | QMessageBox.StandardButton.Cancel)
-        box.setDefaultButton(QMessageBox.StandardButton.Cancel)
-        if box.exec() != QMessageBox.StandardButton.Open:
-            return 0
+        if args:
+            box = QMessageBox()
+            box.setWindowTitle("Adamantium Start")
+            box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)
+            box.setText(f"Open {title}?")
+            if name == "tor":
+                box.setInformativeText("This link requests a separate private window over Tor. "
+                                       "Other windows keep their usual connection.")
+            box.setStandardButtons(QMessageBox.StandardButton.Open | QMessageBox.StandardButton.Cancel)
+            box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+            if box.exec() != QMessageBox.StandardButton.Open:
+                return 0
         if command:
             os.execv(command[0], command)
         progress = QProgressDialog("Connecting to Tor…", "Cancel", 0, 100)

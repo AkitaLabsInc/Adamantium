@@ -95,9 +95,11 @@ Open Workstation Settings and press <strong>F1</strong> for help with the curren
 <nav id="topics">""" + "".join(links) + '<a href="#tor">Falkon over Tor</a></nav>' +
         "".join(sections) + """
 <section id="tor"><h2>Falkon over Tor</h2>
-<p>Choose <strong>Tor</strong> on Adamantium Start. Approve the browser shortcut. If Plasma asks,
-choose <strong>Adamantium Start</strong>. You can also search for <strong>Falkon over Tor</strong>
-in the desktop menu. Confirm the connection, wait for Tor and authorize the network jail.</p>
+<p>Click <strong>Tor</strong> on Adamantium Start. Falkon opens a separate private window
+when Tor connects. Standard accounts need administrator authorization for the network jail.</p>
+<p>If you see an external protocol prompt, cancel it and open <strong>Falkon over Tor</strong>
+from the desktop menu. To enable the shortcut, select <strong>Adamantium Start</strong>
+under <strong>Preferences → Extensions</strong> in Falkon.</p>
 <p>Look for <strong>Tor</strong> and <strong>Private Browsing</strong> in the new window title.
 Only this session uses the proxy. Other windows keep their existing route. Close the window to
 discard the temporary profile. Save any downloads you want to keep outside the temporary folder.</p>
@@ -152,15 +154,13 @@ def tor_page():
     return page("Falkon over Tor", """
 <header>Adamantium &nbsp; / &nbsp; Private session</header>
 <h1>Falkon over Tor</h1>
-<p>Check that the window title includes <strong>Tor</strong> and <strong>Private Browsing</strong>.
-Your regular browser windows keep their usual connection.</p>
+<p>Search here or enter an address above. Your other windows keep their usual connection.</p>
 <form role="search" method="get" action="https://duckduckgo.com/">
 <input type="search" name="q" aria-label="Search DuckDuckGo" placeholder="Search DuckDuckGo"
- required autocomplete="off" spellcheck="false"><button type="submit">Search</button></form>
-<section><h2>Check your connection</h2>
-<p>This local page cannot confirm a Tor connection. Check the route before browsing.
-If the connection fails, close this window and start a new session.</p>
-<a class="button" href="https://check.torproject.org/">Check with the Tor Project ↗</a></section>
+ required autofocus autocomplete="off" spellcheck="false"><button type="submit">Search</button></form>
+<p><a href="https://check.torproject.org/">Check your connection with the Tor Project ↗</a></p>
+<p>Closing this window clears its temporary profile. If Tor disconnects, close the window
+and open a new session.</p>
 <p>Falkon can reveal your fingerprint. Signing in or opening downloads elsewhere can identify you.
 For anonymity, use Tor Browser.</p>""", tor=True)
 

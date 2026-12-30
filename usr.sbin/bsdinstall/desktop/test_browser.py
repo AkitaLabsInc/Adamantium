@@ -2,6 +2,7 @@
 """Offline start page, application routing and Tor network policy tests."""
 
 from pathlib import Path
+import json
 import os
 import re
 import runpy
@@ -38,6 +39,7 @@ class BrowserPages(unittest.TestCase):
                 self.assertIn(f'id="{anchor}"', handbook)
             tor = (brand / "tor-session.html").read_text()
             self.assertIn("https://check.torproject.org/", tor)
+            self.assertIn("required autofocus", tor)
             self.assertNotIn("adamantium-browser:", tor)
             for path in brand.glob("*.html"):
                 self.assertIn("default-src 'none'", path.read_text())
@@ -60,6 +62,71 @@ class BrowserPages(unittest.TestCase):
 
 
 class BrowserActions(unittest.TestCase):
+    def test_only_a_click_on_the_local_start_page_uses_the_launcher(self):
+        try:
+            from PyQt6.QtQml import QJSEngine
+            from PyQt6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("Qt QML unavailable")
+        app = QApplication.instance() or QApplication([])
+        engine = QJSEngine()
+        extension = (HERE / "appearance/FalkonStart.qml").read_text()
+        self.assertIn('favorites: ["freebsd-falkon-tor.desktop"]', extension)
+        callback = extension.split("acceptNavigationRequest:", 1)[1].rsplit("}", 1)[0]
+        result = engine.evaluate("""
+            var calls = 0;
+            var tor = { count: 1, trigger(i, action, data) {
+                if (i !== 0 || action !== "" || data !== null) throw new Error("Unexpected arguments");
+                calls++;
+            }};
+            var navigate = """ + callback)
+        self.assertFalse(result.isError(), result.toString())
+        start = "file:///usr/local/share/adamantium/start.html"
+        url = "adamantium-browser://tor/"
+        for source, target, kind, frame, current, available in (
+                ("https://example.org/start.html", url, 0, True, True, 1),
+                ("file:///tmp/start.html", url, 0, True, True, 1),
+                (start, url + "?url=example", 0, True, True, 1),
+                (start, "adamantium-browser://akita/", 0, True, True, 1),
+                (start, url, 1, True, True, 1), (start, url, 6, True, True, 1),
+                (start, url, 0, False, True, 1), (start, url, 0, True, False, 1),
+                (start, url, 0, True, True, 0), (start, url, 0, True, True, 1)):
+            args = [{"url": source, "current": current}, target, kind, frame]
+            launch = args == [{"url": start, "current": True}, url, 0, True] and available == 1
+            with self.subTest(args=args, available=available):
+                result = engine.evaluate(f"calls = 0; tor.count = {available}; navigate(...{json.dumps(args)})")
+                self.assertFalse(result.isError(), result.toString())
+                self.assertEqual(result.toBool(), not launch)
+                self.assertEqual(engine.evaluate("calls").toInt(), int(launch))
+        del engine
+
+    def test_only_active_local_administrators_get_the_dedicated_jail_action(self):
+        try:
+            from PyQt6.QtQml import QJSEngine
+            from PyQt6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("Qt QML unavailable")
+        app = QApplication.instance() or QApplication([])
+        engine = QJSEngine()
+        result = engine.evaluate("""
+            var rule;
+            var polkit = {Result: {YES: "yes"}, addRule(f) { rule = f; }};
+            var subject = {local: true, active: true, isInGroup: g => g === "wheel"};
+            var action = {id: "org.freebsd.desktop.falkon",
+                lookup: k => k === "program" ? "/usr/local/libexec/freebsd-desktop/falkon-jail" : ""};
+        """ + (HERE / "adamantium-falkon.rules").read_text())
+        self.assertFalse(result.isError(), result.toString())
+        self.assertEqual(engine.evaluate("rule(action, subject)").toString(), "yes")
+        for request in ("action, Object.assign({}, subject, {local: false})",
+                        "action, Object.assign({}, subject, {active: false})",
+                        "action, Object.assign({}, subject, {isInGroup: () => false})",
+                        "Object.assign({}, action, {id: 'org.freebsd.desktop.manage'}), subject",
+                        "Object.assign({}, action, {lookup: () => '/bin/sh'}), subject"):
+            with self.subTest(request=request):
+                result = engine.evaluate(f"rule({request})")
+                self.assertTrue(result.isUndefined(), result.toString())
+        del engine
+
     def test_protocol_only_accepts_fixed_actions(self):
         parse = ACTION["action"]
         self.assertEqual(parse([]), "tor")

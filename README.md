@@ -27,7 +27,7 @@ improves Intel Bluetooth firmware loading and keeps large IPFW tables
 matching IPv4 and IPv6 traffic after they grow. It also corrects the
 allocation counts in new ZFS images created with `makefs`.
 
-[![Original with the Veil wallpaper and the new Falkon and System Monitor dock shortcuts](docs/images/desktop.png)](docs/images/desktop.png)
+[![Original with the Veil wallpaper and the new dock with Falkon, System Monitor and Workstation Settings](docs/images/desktop.png)](docs/images/desktop.png)
 
 ## First look
 
@@ -41,15 +41,19 @@ any page for the [offline guide](usr.sbin/bsdinstall/desktop/HELP.md).
   or run `adam version`. Both show the Adamantium version and build number.
 - **[Customize the dock](docs/README.md#customize-the-dock).** Right-click a
   running app to pin or unpin it. Drag icons to rearrange them. The desktop
-  preview above shows the next build's Falkon and System Monitor pins.
+  preview shows the next build. Falkon sits beside the file manager.
+  System Monitor and Workstation Settings move from the top bar to the dock.
 - **Browse the web.** Open [Falkon](usr.sbin/bsdinstall/desktop/README.md#web-browser)
-  from the Adamantium menu. [Adamantium Start](docs/images/falkon-r41.png)
+  from the Adamantium menu. [Adamantium Start](docs/images/falkon-start-preview.png)
   defaults to DuckDuckGo.
   Choose Brave Search, Google, Bing or Startpage beside the search field.
   Open [Apps](docs/images/falkon-apps.png) for local tools and Discover,
   [Handbook](docs/images/falkon-handbook.png) for offline help or Bitwarden
   for the web vault. [Falkon over Tor](usr.sbin/bsdinstall/desktop/README.md#falkon-over-tor)
-  opens a separate network-isolated window. Use Tor Browser for anonymity.
+  opens a separate network-isolated window. In the next build, local
+  administrators can click **Tor** on Adamantium Start to [start browsing](docs/images/falkon-tor-preview.png)
+  in one step. Standard accounts need administrator approval. Use Tor Browser
+  for anonymity.
 - **Personalize the desktop.** Preview [ten themes](docs/images/appearance.png)
   and [five icon styles](docs/images/icons.png) under **Appearance**.
   Try [Onyx](docs/images/onyx.png) for black and silver. Previewing a

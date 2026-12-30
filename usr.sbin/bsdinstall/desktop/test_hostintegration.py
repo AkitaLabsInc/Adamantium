@@ -42,7 +42,7 @@ class PlasmaLogin(unittest.TestCase):
             (share / "start.html").touch()
             config = home / "user config"
             config.mkdir()
-            script = 'config=$1\n' + block.replace("/usr/local", folder)
+            script = 'config=$1\npgrep() { return 1; }\n' + block.replace("/usr/local", folder)
 
             def login():
                 subprocess.run(["sh", "-ec", script, "login", config], check=True)
@@ -62,6 +62,20 @@ class PlasmaLogin(unittest.TestCase):
             url = (share / "start.html").as_uri()
             self.assertIn("homepage=" + url, settings.read_text())
             self.assertIn("newTabUrl=" + url, settings.read_text())
+            original = settings.read_text()
+            self.assertNotIn("AllowedPlugins", original)
+            extension = home / "share/falkon/plugins/adamantiumstart/main.qml"
+            extension.parent.mkdir(parents=True)
+            extension.touch()
+            login()
+            login()
+            self.assertEqual(settings.read_text().count("qml:adamantiumstart"), 1)
+            self.assertIn("AllowedPlugins=internal:adblock", settings.read_text())
+            for custom in (original + "\n[Plugin-Settings]\nAllowedPlugins=internal:adblock\n",
+                           original.replace("newTabUrl=" + url, "newTabUrl=about:blank")):
+                settings.write_text(custom)
+                login()
+                self.assertEqual(settings.read_text(), custom)
             settings.write_text("[Web-URL-Settings]\nhomepage=about:blank\n")
             login()
             self.assertEqual(settings.read_text(), "[Web-URL-Settings]\nhomepage=about:blank\n")
@@ -675,6 +689,7 @@ class DesktopAuthorization(unittest.TestCase):
             expected.extend(["org.kde.konsole", "freebsd-vmcenter"])
             if monitor:
                 expected.append("org.kde.plasma-systemmonitor")
+            expected.append("freebsd-host-settings")
             if width >= 1120:
                 expected.append("org.kde.discover")
             self.assertEqual(task["launchers"], [f"applications:{name}.desktop" for name in expected])
@@ -713,19 +728,30 @@ class DesktopAuthorization(unittest.TestCase):
                 return name === "org.adamantium.controls" ? [name] : [];
             }};
             var saved = [bar, dock];
+            var performed = "";
+            function ConfigFile(name, group) {
+                if (name !== "plasmashellrc" || group !== "Updates") throw new Error("Wrong config");
+                this.readEntry = key => key === "performed" ? performed : "";
+            }
             function panels() { return saved; }
             function applicationExists(name) { return name === "falkon" ? browser : monitor; }
             function screenGeometry() { return {width: 1920, height: compact ? 720 : 1080}; }
         """
         old = ["org.kde.dolphin", "org.kde.konsole", "freebsd-vmcenter", "org.kde.discover"]
-        new = [old[0], "org.kde.falkon", *old[1:3], "org.kde.plasma-systemmonitor", old[3]]
+        previous = [old[0], "org.kde.falkon", *old[1:3], "org.kde.plasma-systemmonitor", old[3]]
+        settings = "freebsd-host-settings"
+        new = [*previous[:-1], settings, old[3]]
+        upgraded = 'performed = "/updates/adamantium-dock-pins.js,/updates/another.js"'
         compact = ["org.kde.krusader", *old[1:3]]
         cases = [
             (old, False, "", new),
+            (previous, False, upgraded, new),
+            (old, False, upgraded, old),
+            (previous[:-1], True, upgraded, new[:-1]),
             (compact, True, "", [compact[0], *new[1:-1]]),
-            (old, False, "browser = monitor = false", old),
+            (old, False, "browser = monitor = false", [*old[:-1], settings, old[3]]),
             (old, False, "browser = false", [old[0], *new[2:]]),
-            (old, False, "monitor = false", [*new[:4], old[3]]),
+            (old, False, "monitor = false", [*new[:4], settings, old[3]]),
             (old, False, "pager = false", old),
             (old, False, "saved.push(dock)", old),
             (old, False, "saved = [dock]", old),

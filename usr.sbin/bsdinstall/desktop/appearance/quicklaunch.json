@@ -1,8 +1,8 @@
 {
     "KPlugin": {
         "Id": "org.adamantium.quicklaunch",
-        "Name": "Adamantium Quick Launch",
-        "Description": "Top-bar shortcuts for Search, System Settings and System Monitor",
+        "Name": "Adamantium Search",
+        "Description": "Search applications and files from the top bar",
         "Icon": "adamantium-search",
         "Category": "Application Launchers",
         "Authors": [
@@ -11,7 +11,7 @@
             }
         ],
         "License": "BSD-2-Clause",
-        "Version": "1.1"
+        "Version": "1.2"
     },
     "KPackageStructure": "Plasma/Applet",
     "X-Plasma-API-Minimum-Version": "6.0"

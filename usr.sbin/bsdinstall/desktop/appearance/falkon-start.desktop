@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Service
+Name=Adamantium Start
+Comment=Open Falkon over Tor from the local Adamantium start page
+Icon=adamantium
+X-Falkon-Type=Extension/Qml
+X-Falkon-Author=Akita Labs Inc.
+X-Falkon-Email=info@akitalabs.ca
+X-Falkon-Version=1.0
+X-Falkon-Settings=false

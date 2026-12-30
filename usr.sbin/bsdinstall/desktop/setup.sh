@@ -659,6 +659,8 @@ if [ -f "$localbase/share/plasma/plasmoids/org.freebsd.vmbhyve/metadata.json" ];
 	install -m 0444 "$assets/plasma-panel.js" "$updates/freebsd-vmbhyve-panel.js"
 fi
 install -m 0444 "$assets/org.freebsd.desktop.policy" "$localbase/share/polkit-1/actions/org.freebsd.desktop.policy"
+install -d -m 0755 "$localbase/share/polkit-1/rules.d"
+install -m 0444 "$assets/adamantium-falkon.rules" "$localbase/share/polkit-1/rules.d/50-adamantium-falkon.rules"
 install -m 0555 "$assets/session.sh" "$localbase/libexec/freebsd-desktop/session"
 install -m 0555 "$assets/desktop-graphics.sh" "$localbase/etc/rc.d/desktop_graphics"
 # A standalone rc.conf.d/sddm file belongs to the administrator.

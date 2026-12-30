@@ -62,6 +62,7 @@ DESKTOP=	desktop/setup.sh \
 		desktop/browserpages.py \
 		desktop/falkon-jail.py \
 		desktop/falkon-tor.desktop \
+		desktop/adamantium-falkon.rules \
 		desktop/install-discover.sh \
 		desktop/install-package-policy.sh \
 		desktop/adamantium-packages.rules \
@@ -208,6 +209,8 @@ APPEARANCE=	desktop/appearance/Adamantium.colors \
 		desktop/appearance/Brightness.qml \
 		desktop/appearance/ControlPanel.qml \
 		desktop/appearance/Controls.qml \
+		desktop/appearance/FalkonStart.qml \
+		desktop/appearance/falkon-start.desktop \
 		desktop/appearance/QuickLaunch.qml \
 		desktop/appearance/Level.qml \
 		desktop/appearance/LockWallpaper.qml \

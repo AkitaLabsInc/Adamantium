@@ -23,9 +23,10 @@ Choose **Apps** on Adamantium Start for Workstation tools, **Adamantium
 Discover** and the optional Akita Labs apps. **Handbook** opens this
 guide from disk. Select the logo for the Workstation website.
 
-Choose **Tor** to start a separate, temporary Falkon window. If prompted,
-choose **Adamantium Start**, confirm **Open** and authorize the network
-jail. You can also search for **Falkon over Tor** in the desktop menu.
+Click **Tor** on Adamantium Start. When Tor connects, a separate private
+window opens with DuckDuckGo ready for your search. You can also open
+**Falkon over Tor** from the desktop menu. Standard accounts need an
+administrator to authorize the temporary network jail.
 Only the window marked **Tor** and **Private Browsing** uses this client.
 If Tor stops, close the window and try again. Browser fingerprints and
 sign-ins can still identify you. For anonymity, use Tor Browser.
@@ -66,7 +67,8 @@ its live plan again. Closing a guest display leaves it running.
 
 ## Appearance
 
-**Customize the dock.** Open an app, right-click its icon in the bottom
+**Customize the dock.** System Monitor and Workstation Settings sit
+beside VM Center. Open an app, right-click its icon in the bottom
 dock and choose **Pin to Task Manager** to keep it there. Drag a pinned
 icon left or right to move it. Right-click it and choose **Unpin from
 Task Manager** to remove the shortcut. A running app stays visible until

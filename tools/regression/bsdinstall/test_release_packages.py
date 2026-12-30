@@ -110,6 +110,8 @@ class DesktopAppearance(unittest.TestCase):
         defaults = share / "adamantium/applications/mimeapps.list"
         self.install()
         self.assertFalse(defaults.exists())
+        extension = share / "falkon/plugins/adamantiumstart"
+        self.assertFalse(extension.exists())
         binary = self.local / "bin/falkon"
         binary.parent.mkdir(exist_ok=True)
         binary.touch(mode=0o755)
@@ -130,6 +132,8 @@ class DesktopAppearance(unittest.TestCase):
         self.assertIn('script-src \'self\'', page)
         self.assertEqual((share / "adamantium/start.js").read_bytes(),
                          (self.desktop / "appearance/start.js").read_bytes())
+        for file, src in (("main.qml", "FalkonStart.qml"), ("metadata.desktop", "falkon-start.desktop")):
+            self.assertEqual((extension / file).read_bytes(), (self.desktop / "appearance" / src).read_bytes())
         for host in ("duckduckgo.com", "search.brave.com", "www.google.com",
                      "www.bing.com", "www.startpage.com"):
             self.assertIn(f'data-url="https://{host}/', page)
@@ -186,8 +190,10 @@ class DesktopAppearance(unittest.TestCase):
         self.assertIn("Theme=Adamantium", (self.xdg / "kdeglobals").read_text())
         apps = share / "icons/Adamantium/scalable/apps"
         for name in ("adamantium", "org.kde.dolphin", "krusader_user", "utilities-terminal",
-                     "adamantium-vm", "utilities-system-monitor", "plasmadiscover", "preferences-system"):
+                     "adamantium-vm", "utilities-system-monitor", "plasmadiscover", "preferences-system",
+                     "adamantium-settings"):
             self.assertEqual(ET.parse(apps / (name + ".svg")).getroot().get("viewBox"), "0 0 64 64")
+        self.assertIn("Icon=adamantium-settings", (self.desktop / "host-settings.desktop").read_text())
         search = "appearance/adamantium-search.svg"
         for path in (apps / "adamantium-search.svg",
                      share / "icons/hicolor/scalable/apps/adamantium-search.svg"):
@@ -231,7 +237,7 @@ class DesktopAppearance(unittest.TestCase):
         update = share / "plasma/shells/org.kde.plasma.desktop/contents/updates/adamantium-trash-panel.js"
         self.assertEqual(update.read_bytes(), (self.desktop / "appearance/trash-panel.js").read_bytes())
         self.assertFalse(update.with_name("adamantium-topbar-launchers.js").exists())
-        self.assertEqual(update.with_name("adamantium-dock-pins.js").read_bytes(),
+        self.assertEqual(update.with_name("adamantium-dock-pins-v2.js").read_bytes(),
                          (self.desktop / "appearance/dock-pins.js").read_bytes())
         topbar = share / "adamantium/topbar-launchers.js"
         self.assertEqual(topbar.read_bytes(), (self.desktop / "appearance/topbar-launchers.js").read_bytes())
@@ -249,13 +255,13 @@ class DesktopAppearance(unittest.TestCase):
             source = self.desktop / "appearance" / (source_name + ".qml")
             self.assertEqual((plugin / "contents/ui/main.qml").read_bytes(), source.read_bytes())
         quicklaunch = share / "plasma/plasmoids/org.adamantium.quicklaunch/contents/ui/main.qml"
-        self.assertIn("hoveredButton.caption", quicklaunch.read_text())
+        self.assertIn('toolTipMainText: i18n("Search")', quicklaunch.read_text())
         self.assertNotIn("QQC.ToolTip", quicklaunch.read_text())
         self.assertIn("org.adamantium.search.desktop", quicklaunch.read_text())
-        self.assertIn("freebsd-host-settings.desktop", quicklaunch.read_text())
+        self.assertNotIn("freebsd-host-settings.desktop", quicklaunch.read_text())
         appearance = share / "applications/org.adamantium.appearance.desktop"
         self.assertIn("Exec=/usr/local/bin/desktop-settings --page appearance", appearance.read_text())
-        self.assertIn("org.kde.plasma-systemmonitor.desktop", quicklaunch.read_text())
+        self.assertNotIn("org.kde.plasma-systemmonitor.desktop", quicklaunch.read_text())
         workspace = share / "plasma/plasmoids/org.adamantium.workspace/contents/ui"
         self.assertEqual((workspace / "display.svg").read_bytes(),
                          (self.desktop / "appearance/display.svg").read_bytes())

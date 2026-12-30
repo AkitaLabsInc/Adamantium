@@ -5,7 +5,7 @@ or spare hardware. Disconnect unrelated storage. Keep a tested backup
 before installing. The [checklist](../../../usr.sbin/bsdinstall/desktop/TODO.md)
 records the remaining release work.
 
-See the [dock preview](#post-r42-dock-checks),
+See the [dock and Falkon preview](#post-r42-dock-and-falkon-checks),
 [R42 checks](#r42-private-workstation-preview),
 [post-R41 backports](#post-r41-backports),
 [R41 checks](#r41-private-workstation-preview),
@@ -33,13 +33,40 @@ See the [dock preview](#post-r42-dock-checks),
 [R19 results](#r19-private-workstation-preview) and
 [R18 Debian test instructions](#r18-private-workstation-preview).
 
+## Post-R42 dock and Falkon checks
+
+On December 30, 2026, 701 source tests passed. The desktop checks used
+disposable copies of the installed R42 ZFS system with the updated files.
+The R42 installer and its checksums are unchanged.
+
+* **Layout.** The [new desktop](../../../docs/images/desktop.png) and an
+  upgraded six-pin dock both showed seven pins at 1920 × 1080. At
+  1024 × 768 the original three pins became six, with Discover in the menu.
+  Workstation Settings and System Monitor opened from the dock. Search
+  opened KRunner from the top bar. Moving Settings and signing back in
+  preserved the new order. The layout tests also covered custom pin lists
+  and users who removed both previous additions.
+* **Appearance.** All ten themes, five icon styles and Undo passed. The
+  Pulse check found all seven slots with Workstation Settings open. The
+  session passed the launcher, audio, portal, sudo and logout checks.
+* **Falkon.** After dismissing KDE Wallet setup on the first browser launch,
+  one click on **Tor** on the local start page opened a [private window](../../../docs/images/falkon-tor-preview.png)
+  with the search box focused. An active local administrator saw no
+  protocol, app selection or password dialog. On a separate test page,
+  the same link still showed Falkon's external protocol prompt.
+* **Routing.** The [Tor Project check](https://check.torproject.org/)
+  confirmed the Tor route. The VNET jail had only loopback and no default
+  route. Stopping the test client and reloading produced a proxy error.
+  Closing the private window removed the client and jail and left the
+  regular browser open. These routing checks cannot establish anonymity.
+
 ## Post-R42 dock checks
 
 On December 30, 2026, all 699 source tests passed. The desktop checks
 used disposable copies of the R42 ZFS installation with the new layout
 and Plasma update installed locally. The R42 ISO remains unchanged.
 
-* **First login.** At 1920 × 1080, the [default dock](../../../docs/images/desktop.png)
+* **First login.** At 1920 × 1080, the earlier dock preview
   showed Krusader, Falkon, Konsole, VM Center, System Monitor and Discover.
   Clicking the new pins opened both apps. System Monitor remained in the top bar.
 * **Editing.** Dragging System Monitor changed its position. Unpinning a

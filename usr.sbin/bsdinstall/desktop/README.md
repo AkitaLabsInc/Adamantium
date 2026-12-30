@@ -482,10 +482,10 @@ When an app is active, its name replaces the icon and opens the same overview.
 Applications that export their menus show them next to their name.
 
 The default dock contains the file manager (Krusader on Plasma LTS or
-Dolphin on Plasma), Falkon, Konsole, VM Center, System Monitor and
-Discover. Shorter or narrower displays leave Discover in the menu.
-The top bar includes Search, Workstation Settings and System Monitor.
-Unpinning System Monitor from the dock leaves its top-bar shortcut in place.
+Dolphin on Plasma), Falkon, Konsole, VM Center, System Monitor,
+Workstation Settings and Discover. Shorter or narrower displays leave
+Discover in the menu. Search stays in the top bar. The gear opens
+Workstation Settings. The sliders in the app menu open KDE System Settings.
 
 * **Add an app.** Open it, right-click its dock icon and choose **Pin to Task Manager**.
 * **Reorder pins.** Drag an icon left or right and release it in the new position.
@@ -493,8 +493,8 @@ Unpinning System Monitor from the dock leaves its top-bar shortcut in place.
   An open window keeps its icon until it closes. The app stays installed.
 
 Plasma saves the pins and their order for your account. A one-time update
-adds Falkon and System Monitor to the previous default layout. Custom
-pin lists keep their existing order.
+adds the missing Falkon, System Monitor and Workstation Settings pins
+to the two previous default layouts. Custom pin lists keep their order.
 
 Click the Trash icon on the top bar to view deleted files. Drop files onto it to move
 them to Trash. To recover a file, right-click it and choose **Restore
@@ -637,15 +637,25 @@ generated from [Settings help](HELP.md). The logo opens the project website.
 
 #### Falkon over Tor
 
-Choose **Tor** on Adamantium Start. Allow the browser shortcut and choose
-**Adamantium Start** if Plasma asks for an app. Alternatively, search for
-**Falkon over Tor** in the desktop menu. Confirm **Open**. The installed
-Tor client establishes a circuit before Plasma requests administrator
-authorization for a temporary FreeBSD VNET jail. Use a local X11 or XWayland
-session. Turn off [transparent routing](#transparent-tor-routing) first.
+Click **Tor** on Adamantium Start or open **Falkon over Tor** from the
+desktop menu. When Tor connects, a separate private window opens with the
+search box focused. Use a local X11 or XWayland session. Turn off
+[transparent routing](#transparent-tor-routing) first.
+
+The Adamantium Start extension handles a click on the local home page
+only. Other pages keep Falkon's external protocol prompt. If you see
+that prompt on Adamantium Start, cancel it and open **Falkon over Tor**
+from the menu. To enable the button, choose **Preferences → Extensions →
+Adamantium Start**. The desktop preserves saved extension choices.
+
+Standard accounts need administrator approval for the temporary FreeBSD
+VNET jail. The [PolicyKit rule](adamantium-falkon.rules) allows processes
+in an active local administrator's session (group `wheel`) to invoke the
+fixed `falkon-jail` helper without a second password prompt. This permission
+applies only to that action and executable.
 
 Check for **Tor** and **Private Browsing** in the new window title. Use
-**Check with the Tor Project** on the purple start page to verify the route.
+**Check your connection with the Tor Project** on the purple page to verify the route.
 Ordinary windows, applications and the host network keep their existing
 settings. The isolated browser has only loopback and a local relay to a
 private Unix socket. Loss of the client leaves the jail without an external
@@ -676,8 +686,8 @@ You can cancel its setup prompt and continue browsing.
 
 In Falkon, open **Preferences → General** to change the home page or
 new tab page. To restore either one, enter
-`file:///usr/local/share/adamantium/start.html`. Existing profiles,
-default applications and dock pins keep their settings.
+`file:///usr/local/share/adamantium/start.html`. Existing home pages,
+default applications and custom dock pins keep their settings.
 
 Falkon and Qt WebEngine ship with the system. Check **Adamantium Updates**
 for a new build and follow its release instructions. App updates do

@@ -8,10 +8,27 @@ import sys
 import time
 
 
-def layout():
-    config = Path.home() / ".config/plasma-org.kde.plasma.desktop-appletsrc"
-    return sorted(line for line in config.read_text().splitlines()
-                  if line.startswith(("plugin=", "launchers=", "location=", "formfactor=")))
+def layout(text):
+    # Compare each panel and its direct widgets by ID. Plasma also writes
+    # duplicate folder metadata under [Configuration] and discovers tray
+    # services asynchronously. Neither is an additional panel widget.
+    saved = {}
+    group = []
+    for line in text.splitlines():
+        if line.startswith("[") and line.endswith("]"):
+            group = line[1:-1].split("][")
+            continue
+        if len(group) < 2 or group[0] != "Containments":
+            continue
+        key, _, value = line.partition("=")
+        section = group[2:]
+        if ((not section and key in ("plugin", "location", "formfactor", "lastScreen"))
+                or (section == ["General"] and key == "AppletOrder")
+                or (len(section) == 2 and section[0] == "Applets" and key == "plugin")
+                or (section[:1] == ["Applets"] and section[2:] == ["Configuration", "General"]
+                    and key == "launchers")):
+            saved[tuple(group), key] = value
+    return saved
 
 
 def main():
@@ -39,7 +56,21 @@ def main():
 
     if not gallery.active or gallery.active.name != "Original" or len(gallery.cards) != 10:
         raise RuntimeError("A fresh Workstation account must start in Original")
-    baseline = layout()
+    config = Path.home() / ".config/plasma-org.kde.plasma.desktop-appletsrc"
+    baseline = layout(config.read_text())
+    if not any(key == "launchers" for group, key in baseline):
+        raise RuntimeError("The initial layout is missing its pinned launchers")
+
+    def check_layout(action, wallpaper):
+        text = config.read_text()
+        current = layout(text)
+        if current != baseline:
+            changes = [f"{group} {key}" for group, key in sorted(current.keys() | baseline.keys())
+                       if current.get((group, key)) != baseline.get((group, key))]
+            raise RuntimeError(f"{action} changed the desktop layout: {', '.join(changes)}")
+        if str(wallpaper) not in text:
+            raise RuntimeError(f"{action} changed the wallpaper")
+
     icons = gallery.icons
     if len(icons.rows) != 5 or not icons.active or icons.active.name != "Studio":
         raise RuntimeError("Missing Adamantium icon styles")
@@ -54,7 +85,6 @@ def main():
                     if QIcon(str(directory / (name + ".svg"))).pixmap(24, 24).isNull():
                         raise RuntimeError(f"Cannot render {name} in {directory}")
     capture("Original")
-    config = Path.home() / ".config/plasma-org.kde.plasma.desktop-appletsrc"
     for action in ("Pearl", "Undo", "Ember", "Tide", "Veil", "Dune", "Bloom", "Aurora", "Halo", "Onyx", "Original"):
         name = "Original" if action == "Undo" else action
         if action == "Undo":
@@ -74,8 +104,7 @@ def main():
                                           "--key", "Theme"], text=True).strip()
         if splash != theme.package:
             raise RuntimeError(f"{name} left the session splash set to {splash}")
-        if layout() != baseline:
-            raise RuntimeError(f"Changing to {name} moved panels or changed pinned launchers")
+        check_layout(action, theme.wallpaper)
         expected = tuple(map(int, theme.window.split(",")))
         for widget in (app, window.heading):
             if widget.palette().window().color().getRgb()[:3] != expected:
@@ -110,8 +139,7 @@ def main():
                 wait(lambda: not gallery.busy)
                 if icons.active != icons.rows[target].family or icons.apply.isEnabled():
                     raise RuntimeError(f"Failed to apply {family} icons. {icons.message.text()}")
-                if layout() != baseline or str(theme.wallpaper) not in config.read_text():
-                    raise RuntimeError("Icon style changed the layout or wallpaper")
+                check_layout(f"{family} icons", theme.wallpaper)
                 if app.palette().window().color().getRgb()[:3] != expected:
                     raise RuntimeError("Icon style changed the color scheme")
                 print("ICONS", family, icons.active.name, flush=True)

@@ -70,8 +70,7 @@ migrate_topbar()
 	done
 }
 
-# Seed only a new Falkon profile. Leave custom profiles and QupZilla
-# migration to Falkon, including when the browser is already starting.
+# Seed only a new Falkon profile. Leave QupZilla migration to Falkon.
 browser_home=/usr/local/share/adamantium/start.html
 if [ -x /usr/local/bin/falkon ] && [ -r "$browser_home" ] &&
     [ ! -e "$config/qupzilla" ] && [ ! -L "$config/qupzilla" ] &&
@@ -85,6 +84,29 @@ newTabUrl=file://$browser_home
 afterLaunch=1
 EOF
 	)
+fi
+
+# Keep Falkon's normal extension defaults. Only extend an Adamantium profile
+# that has never saved its own extension preferences. Disabling the
+# extension in Falkon writes AllowedPlugins and survives future logins.
+profile="$config/falkon/profiles/default"
+settings="$profile/settings.ini"
+if [ -f /usr/local/share/falkon/plugins/adamantiumstart/main.qml ] &&
+    [ ! -L "$config/falkon" ] && [ ! -L "$config/falkon/profiles" ] &&
+    [ ! -L "$profile" ] && [ -f "$settings" ] && [ ! -L "$settings" ] &&
+    grep -Fqx "homepage=file://$browser_home" "$settings" &&
+    grep -Fqx "newTabUrl=file://$browser_home" "$settings" &&
+    ! grep -Eq '^\[Plugin-Settings\]|^AllowedPlugins=' "$settings" &&
+    ! pgrep -U "$(id -u)" -x falkon >/dev/null; then
+	plugins=internal:adblock
+	if [ "${KDE_FULL_SESSION:-}" = true ] || grep -Fqx 'Backend=KWallet' "$settings"; then
+		plugins="$plugins, lib:KDEFrameworksIntegration.so"
+	fi
+	cat >> "$settings" <<EOF
+
+[Plugin-Settings]
+AllowedPlugins=$plugins, qml:adamantiumstart
+EOF
 fi
 
 # The first-login theme applies to accounts whose theme is still unset.

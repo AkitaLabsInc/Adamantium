@@ -28,10 +28,13 @@ runs without a display manager. The original desktop tour includes R38 screensho
 
 ## Customize the dock
 
-The next build puts **Falkon** beside the file manager and **System Monitor**
-beside VM Center on the [default dock](images/desktop.png). System Monitor
-also stays in the top bar. If you have already personalized your pins, you
-can add either app yourself.
+In the next build, **Falkon** sits beside the file manager on the
+[default dock](images/desktop.png). **System Monitor** and **Workstation
+Settings** move from the top bar to the right of VM Center. Look for
+the gear to open Workstation Settings. The sliders in the app menu open
+KDE System Settings. Search stays in the top bar.
+
+Customized docks keep their pins. You can add any missing shortcuts yourself.
 
 * **Add an app.** Open it from the Adamantium menu. Right-click its icon
   in the dock and choose **Pin to Task Manager**.
@@ -43,7 +46,7 @@ Plasma remembers the order for your account across sign-ins and theme changes.
 
 ## Open the browser
 
-[![Falkon on R41 with DuckDuckGo selected and the Bitwarden shortcut](images/falkon-r41.png)](images/falkon-r41.png)
+[![Adamantium Start in Falkon with DuckDuckGo, Apps, Handbook, Bitwarden and Tor](images/falkon-start-preview.png)](images/falkon-start-preview.png)
 
 Press **Meta + Space** and type **Falkon**. Adamantium Start defaults to
 DuckDuckGo. Choose Brave Search, Google, Bing or Startpage beside the
@@ -54,9 +57,16 @@ setup. Choose **Open Discover** for the signed application catalog or
 **Open Akita Labs** for the optional apps and manuals. **[Handbook](images/falkon-handbook.png)**
 opens the local Adamantium guide. Click the logo for the Workstation website.
 
-**[Tor](images/falkon-tor.png)** opens a separate private Falkon session.
-Approve the browser shortcut, choose **Adamantium Start** if prompted and
-authorize the network jail. Other windows keep their usual connection.
+Click **Tor** on Adamantium Start. In the next build, local administrators
+can start browsing in one click. When Tor connects, a [private Falkon
+window](images/falkon-tor-preview.png) opens with DuckDuckGo ready for typing.
+Standard accounts need administrator approval. Other windows keep their
+usual connection.
+
+If you see **External Protocol Request**, cancel it and open **Falkon over
+Tor** from the desktop menu. On R42, confirm **Open** and authorize the
+network jail. In the next build, check **Preferences → Extensions →
+Adamantium Start** in Falkon if you want the button enabled on an existing profile.
 Read [what the jail protects](../usr.sbin/bsdinstall/desktop/README.md#falkon-over-tor)
 before browsing. For anonymity, use Tor Browser.
 
@@ -168,7 +178,8 @@ before staging application changes on ZFS.
 ## About these screenshots
 
 The System and About This System screenshots come from a fresh R42 installation.
-The desktop and menu show the updated dock on a test copy of R42.
+The desktop, menu, Adamantium Start and private Falkon window show changes
+tested on a copy of R42.
 The earlier views include R38 and R40 installations and the R41 browser changes.
 Apart from the app icon preview, these are unedited 1920 × 1080 captures
 from December 30, 2026. The test account used Plasma LTS on X11,

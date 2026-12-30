@@ -78,6 +78,7 @@ _PROTECTED = {
         icons/hicolor/128x128/apps/akita-t150.png icons/hicolor/256x256/apps/akita-supermodem.png
         kglobalaccel/org.adamantium.search.desktop kwin/decorations/org.adamantium.window
         polkit-1/actions/org.adamantium.software.policy polkit-1/actions/org.freebsd.desktop.policy
+        polkit-1/rules.d/50-adamantium-falkon.rules falkon/plugins/adamantiumstart
         polkit-1/actions/org.vm-bhyve.plasma.policy polkit-1/rules.d/50-vm-bhyve-plasma.rules
         sddm/themes/adamantium wallpapers/AdamantiumEclipse wallpapers/AdamantiumTide
         wallpapers/AdamantiumEmber wallpapers/AdamantiumPearl

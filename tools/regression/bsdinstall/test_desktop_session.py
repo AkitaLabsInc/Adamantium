@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import appearance_page
 import desktop_launchers
 import desktop_profile
 
@@ -78,6 +79,36 @@ class SessionHooks(unittest.TestCase):
         self.assertIn("\n#!/bin/sh\n", script)
         self.assertTrue((payload / "appearance_page.py").is_file())
         self.assertIn("/mnt/appearance_page.py", (payload / "account.sh").read_text())
+
+    def test_appearance_compares_panels_widgets_and_pins_by_id(self):
+        config = """[Containments][24]
+plugin=org.kde.panel
+formfactor=2
+location=4
+lastScreen=0
+[Containments][24][General]
+AppletOrder=25;26
+[Containments][24][Applets][25]
+plugin=org.kde.plasma.folder
+[Containments][24][Applets][26]
+plugin=org.kde.plasma.icontasks
+[Containments][24][Applets][26][Configuration][General]
+launchers=applications:files.desktop,applications:falkon.desktop
+"""
+        saved = appearance_page.layout(config)
+        extra = """[Containments][24][Applets][25][Configuration]
+plugin=org.kde.plasma.folder
+location=0
+formfactor=0
+[Containments][2][Applets][10][Applets][28]
+plugin=org.kde.plasma.brightness
+"""
+        self.assertEqual(appearance_page.layout(config + extra), saved)
+        for before, after in (("location=4", "location=3"), ("lastScreen=0", "lastScreen=-1"),
+                              ("25;26", "26;25"), ("folder", "pager"),
+                              ("[Applets][25]", "[Applets][27]"), ("falkon", "konsole")):
+            with self.subTest(before=before):
+                self.assertNotEqual(appearance_page.layout(config.replace(before, after)), saved)
 
     def test_pulse_waits_for_the_whole_dock(self):
         try:

@@ -193,6 +193,14 @@ if [ -f /usr/share/bsdinstall/desktop/appearance/Controls.qml ]; then
                 timeout 10 xdg-mime query default x-scheme-handler/adamantium-browser | grep -Fx freebsd-browser.desktop
                 test -x /usr/local/libexec/freebsd-desktop/falkon-jail
                 test -x /usr/local/bin/tor
+                appearance=/usr/share/bsdinstall/desktop/appearance
+                if [ -f "$appearance/FalkonStart.qml" ]; then
+                    plugin=/usr/local/share/falkon/plugins/adamantiumstart
+                    cmp "$appearance/FalkonStart.qml" "$plugin/main.qml"
+                    cmp "$appearance/falkon-start.desktop" "$plugin/metadata.desktop"
+                    cmp "$appearance/../adamantium-falkon.rules" /usr/local/share/polkit-1/rules.d/50-adamantium-falkon.rules
+                    grep -F 'qml:adamantiumstart' "$HOME/.config/falkon/profiles/default/settings.ini"
+                fi
                 ! pgrep -x tor >/dev/null || exit 1
                 echo DESKTOP_BROWSER_GUIDES_PASSED
             fi
@@ -232,11 +240,19 @@ if [ -f /usr/share/bsdinstall/desktop/appearance/Controls.qml ]; then
         done
         grep -Fx 'plugin=org.adamantium.quicklaunch' "$applets"
         if [ -f /usr/share/bsdinstall/desktop/appearance/dock-pins.js ]; then
-            cmp /usr/share/bsdinstall/desktop/appearance/dock-pins.js /usr/local/share/plasma/shells/org.kde.plasma.desktop/contents/updates/adamantium-dock-pins.js
+            appearance=/usr/share/bsdinstall/desktop/appearance
+            update=adamantium-dock-pins.js
+            settings=
+            if grep -Fq adamantium-dock-pins-v2.js "$appearance/install.sh"; then
+                update=adamantium-dock-pins-v2.js
+                settings=freebsd-host-settings
+                cmp "$appearance/QuickLaunch.qml" /usr/local/share/plasma/plasmoids/org.adamantium.quicklaunch/contents/ui/main.qml
+            fi
+            cmp "$appearance/dock-pins.js" "/usr/local/share/plasma/shells/org.kde.plasma.desktop/contents/updates/$update"
             files=org.kde.krusader
             if command -v dolphin >/dev/null; then files=org.kde.dolphin; fi
             pins=
-            for app in "$files" org.kde.falkon org.kde.konsole freebsd-vmcenter org.kde.plasma-systemmonitor; do
+            for app in "$files" org.kde.falkon org.kde.konsole freebsd-vmcenter org.kde.plasma-systemmonitor $settings; do
                 test -s "/usr/local/share/applications/$app.desktop"
                 pins="${pins:+$pins,}applications:$app.desktop"
             done
@@ -698,10 +714,12 @@ def pulse_in_panels(path, slots):
 
 
 def check_appearance(c, reader, screens, resolution):
-    # The open Workstation Settings window adds one task to the saved pins.
-    c.send("awk -F, '/^launchers=applications:/ { n = NF } END { print \"DOCK_PINS=\" n+0 }' "
+    # Only older layouts add an extra task when Workstation Settings opens.
+    c.send("awk -F, '/^launchers=applications:/ { n = NF + "
+           "(index($0, \"applications:freebsd-host-settings.desktop\") == 0) } "
+           "END { print \"DOCK_SLOTS=\" n+0 }' "
            f"{HOME_DIR}/.config/plasma-org.kde.plasma.desktop-appletsrc")
-    slots = int(c.expect(rb"DOCK_PINS=(\d+)\r?\n")[1]) + 1
+    slots = int(c.expect(rb"DOCK_SLOTS=(\d+)\r?\n")[1])
     c.expect(rb"# ")
     if slots < 2:
         raise RuntimeError("Missing pinned applications in the default dock")
