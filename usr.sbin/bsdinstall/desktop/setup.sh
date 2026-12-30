@@ -258,7 +258,7 @@ install_host_tools()
 	install -m 0555 "$assets/desktop-sleep.sh" "$localbase/etc/rc.d/desktop_sleep"
 	install -m 0555 "$assets/desktop-pressure.sh" "$localbase/etc/rc.d/desktop_pressure"
 	install -m 0555 "$assets/adamantium-tor.sh" "$localbase/etc/rc.d/adamantium_tor"
-	for module in adamantium networksettings securedns vpnsettings beupdate packageguard platformfiles portsapps releasecheck zfsmgr torsettings mullvadsettings tailscalesettings gnupgsettings akitalabs; do
+	for module in adamantium networksettings securedns vpnsettings beupdate packageguard platformfiles portsapps releasecheck zfsmgr torsettings mullvadsettings tailscalesettings gnupgsettings akitalabs akitaoffline; do
 		install -m 0555 "$assets/$module.py" "$localbase/libexec/freebsd-desktop/$module.py"
 	done
 	ln -sf ../libexec/freebsd-desktop/adamantium.py "$localbase/sbin/adamantiumctl"
@@ -650,6 +650,36 @@ fi
 for entry in disks bluetooth gaming vmcenter quick-launch appimage communications host-settings adamantium; do
 	install -m 0644 "$assets/$entry.desktop" "$localbase/share/applications/freebsd-$entry.desktop"
 done
+# Retain the verified media for offline use after the installer is ejected.
+# The cache is data only. No service, driver or app is installed by default.
+akita_cache="$localbase/share/adamantium/akita"
+if [ -r /usr/freebsd-akita/manifest.json ]; then
+	install -d -m 0755 "$localbase/share/adamantium"
+	[ ! -L "$akita_cache" ] || fail 'Akita Labs cache must be a directory'
+	if [ ! -e "$akita_cache" ]; then
+		tmp_akita=$(mktemp -d "$localbase/share/adamantium/.akita.XXXXXX")
+		cp -R /usr/freebsd-akita/. "$tmp_akita/"
+		chmod 0755 "$tmp_akita"
+		mv "$tmp_akita" "$akita_cache"
+	fi
+	in_target /usr/local/bin/python3 -I /usr/local/libexec/freebsd-desktop/akitaoffline.py verify ||
+	    fail 'unable to verify Akita Labs installation files'
+fi
+if [ -n "${BSDINSTALL_AKITA_APPS:-}" ]; then
+	(
+		set -f
+		for app in $BSDINSTALL_AKITA_APPS; do
+			case "$app" in
+			wais|ospreyvr|supermodem|decepticon|t150) ;;
+			*) fail 'invalid Akita Labs selection' ;;
+			esac
+			if [ ! -f "$target/var/db/adamantium-akita/$app" ]; then
+				in_target /usr/local/bin/akita-labs-launch install "$app" ||
+				    fail "unable to install $app"
+			fi
+		done
+	)
+fi
 install -m 0644 "$assets/akita-labs.menu" "$localbase/etc/xdg/menus/applications-merged/akita-labs.menu"
 install -m 0644 "$assets/akita-labs.directory" "$localbase/share/desktop-directories/akita-labs.directory"
 for entry in akita-labs akita-wais akita-t150 akita-ospreyvr akita-supermodem akita-decepticon; do

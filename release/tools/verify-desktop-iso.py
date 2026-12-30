@@ -46,7 +46,7 @@ DESKTOP_FILES = ("setup.sh", "desktop-packages", "plasma-select.sh", "plasma-log
                  "systemmonitor.desktop", "adamantium-network.desktop", "adamantium-devices.desktop",
                  "adamantium-workstation.desktop",
                  "hostsettings.py", "desktoptheme.py", "adamantium.desktop", "host-settings.desktop",
-                 "akitalabs.py", "akita-labs.menu", "akita-labs.directory",
+                 "akitalabs.py", "akitaoffline.py", "akita-labs.menu", "akita-labs.directory",
                  "akita-labs.desktop", "akita-wais.desktop", "akita-t150.desktop",
                  "akita-ospreyvr.desktop", "akita-supermodem.desktop", "akita-decepticon.desktop",
                  "vmagent.py", "vmsleep.py", "monitor.py", "hoststate.py", "wifi-profiles.sh",
@@ -136,6 +136,7 @@ RELEASE_SOURCES = {
     "release/tools/fetch-desktop-firmware.py",
     "release/tools/stage-desktop-firmware.py",
     "release/tools/verify-desktop-iso.py",
+    "release/tools/stage-akita-apps.py",
     "sys/dev/acpica/acpi.c",
     "sys/kern/sys_generic.c",
     "sys/kern/imgact_elf.c",
@@ -448,6 +449,8 @@ def main():
                       help="verify a smaller engineering ISO without full desktop packages")
     mode.add_argument("--qualification", action="store_true",
                       help="also reject known desktop and kernel module regressions")
+    parser.add_argument("--require-akita", action="store_true",
+                        help="require and verify all five optional native application payloads")
     args = parser.parse_args()
     iso = args.iso.absolute()
     boot = subprocess.check_output(
@@ -476,6 +479,17 @@ def main():
             subprocess.run(["xorriso", "-osirrox", "on", "-indev", iso,
                             "-extract", "/usr/" + section, root / section],
                            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        akita = {}
+        if args.require_akita:
+            sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "usr.sbin/bsdinstall/desktop"))
+            import akitaoffline
+            cache = root / "freebsd-akita"
+            subprocess.run(["xorriso", "-osirrox", "on", "-indev", iso,
+                            "-extract", "/usr/freebsd-akita", cache], check=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            apps = akitaoffline.verify(cache)
+            akita = {"manifest_sha256": digest(cache / "manifest.json"),
+                     "files": {app: len(files) for app, files in apps.items()}}
         firmware_root = root / "freebsd-firmware"
         firmware = (firmware_root / "MANIFEST").read_text().splitlines()
         for line in firmware:
@@ -497,6 +511,7 @@ def main():
             "firmware_archives": len(firmware),
             "desktop_archives": count,
             "desktop_components": components,
+            "akita_labs": akita,
             "known_issues": issues,
             "bios_uefi_hybrid": True,
         }

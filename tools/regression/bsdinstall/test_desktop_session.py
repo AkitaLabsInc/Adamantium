@@ -26,6 +26,38 @@ class SessionHooks(unittest.TestCase):
         self.env = {"HOME": tmp.name, "PATH": "/bin:/usr/bin", "USER_ID": "1001",
                     "XDG_SESSION_TYPE": "x11", "DBUS_SESSION_BUS_ADDRESS": "fixture"}
 
+    def test_optional_apps_are_explicit(self):
+        for index, selection in enumerate((None, [], ["supermodem", "wais"])):
+            out = self.home / str(index)
+            out.mkdir()
+            args = SimpleNamespace(output=out, filesystem="zfs", early_logout=False,
+                                   akita_apps=selection)
+            with patch.object(subprocess, "run"):
+                desktop_profile.make_payload(args, "fixture")
+            config = (out / "payload/install.conf").read_text()
+            if selection is None:
+                self.assertNotIn("BSDINSTALL_AKITA_APPS", config)
+            else:
+                self.assertIn("export BSDINSTALL_AKITA_APPS='" + " ".join(selection) + "'", config)
+
+    def test_akita_installer_validation(self):
+        for installer in ("script", "auto"):
+            source = (DESKTOP.parent / "scripts" / installer).read_text()
+            start = source.index('if [ -n "${BSDINSTALL_AKITA_APPS:-}" ]; then')
+            end = source.index("\nfi\n", start)
+            code = source[start:end+4].replace("/usr/freebsd-akita/manifest.json", "./media")
+            code = 'error() { exit 64; }\n' + code
+            (self.home / "media").touch(exist_ok=True)
+            for profile, value, expected in (("base", "", 0), ("core", "t150", 64),
+                                             ("desktop", "wais\nospreyvr", 0),
+                                             ("desktop", "supermodem decepticon t150", 0),
+                                             ("desktop", "wais *", 64), ("desktop", "other", 64)):
+                with self.subTest(installer=installer, profile=profile, apps=value):
+                    env = dict(self.env, BSDINSTALL_DESKTOP_PROFILE=profile,
+                               BSDINSTALL_AKITA_APPS=value)
+                    result = subprocess.run(["/bin/sh", "-c", code], cwd=self.home, env=env)
+                    self.assertEqual(result.returncode, expected)
+
     def test_profile_logout_modes(self):
         for early, timing in ((True, "early"), (False, "settled")):
             out = self.home / timing

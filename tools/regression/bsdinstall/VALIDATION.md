@@ -5,7 +5,9 @@ or spare hardware. Disconnect unrelated storage. Keep a tested backup
 before installing. The [checklist](../../../usr.sbin/bsdinstall/desktop/TODO.md)
 records the remaining release work.
 
-See the [R30 checks](#r30-private-workstation-preview),
+See the [R32 checks](#r32-private-workstation-preview),
+[R31 checks](#r31-private-workstation-preview),
+[R30 checks](#r30-private-workstation-preview),
 [R29 checks](#r29-private-workstation-preview),
 [R28 checks](#r28-private-workstation-preview),
 [R27 preview](#r27-private-workstation-preview),
@@ -18,6 +20,36 @@ See the [R30 checks](#r30-private-workstation-preview),
 [R20 results](#r20-private-workstation-preview),
 [R19 results](#r19-private-workstation-preview) and
 [R18 Debian test instructions](#r18-private-workstation-preview).
+
+## R32 private Workstation preview
+
+R31 completed two offline Plasma LTS installations on KVM with ZFS. Both
+the all-selected and empty selections matched after media removal. All
+four app windows opened and both consoles served HTTP. The T150 module
+loaded automatically on the all-selected install. The empty install
+added all five from the cache. Both removed all five via the helper,
+reinstalled WAIS, and logged out and powered off cleanly.
+
+A separate Qt interaction check then found that without a wheel the
+T150 removal button was hidden. R32 limits that visibility rule to
+wheel-specific controls. The regression test exercises confirmation and
+cancellation of both actions on all five apps without a wheel.
+The application files and licenses are unchanged from R31.
+
+## R31 private Workstation preview
+
+R31 retains the R30 kernel and profile packages. The Workstation installer
+offers five optional applications, all initially unchecked. Verify the
+separate media payload with the ISO verifier's `--require-akita` option.
+Test a default install and a selected install without a network adapter.
+Compare `akita-labs-launch list` before and after removing the media.
+
+In a disposable FreeBSD 16 guest, the administrator helper installed,
+detected and removed WAIS, OspreyVR, Supermodem, Areios Decepticon and
+the T150 driver. The WAIS catalog started and stopped. The local consoles
+served pages on ports 5000 and 8080. The guest loaded and unloaded
+`ht150.ko`. Hardware streaming, radio operation and wheel input or force
+feedback require physical devices. Keep the image and app cache private.
 
 ## R30 private Workstation preview
 

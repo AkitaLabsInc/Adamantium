@@ -10,8 +10,8 @@ and install a full guest for a Linux kernel, GPU driver or gaming runtime.
 Reserve a separate host display and input path before assigning hardware
 to a guest. The kernel and package ABI remain FreeBSD.
 
-**R30 is a private amd64 preview for isolated testing.** Keep the image
-local because it includes a private NVIDIA package. Read the
+**R32 is a private amd64 preview for isolated testing.** Keep the image
+local because it includes proprietary Akita Labs and NVIDIA software. Read the
 [validation record](../../../tools/regression/bsdinstall/VALIDATION.md)
 for the image revisions, known failures and the scope of the results.
 If you are reading the installed copy in `/usr/share/bsdinstall/desktop`,
@@ -345,38 +345,43 @@ own title bars may use different controls.
 
 ### Akita Labs applications
 
-Akita Labs applications are integrated natively under the **Akita Labs**
-start-menu folder. Only native FreeBSD executables and scripts with native
-interpreters are discovered or launched; Linux compatibility, Wine, jails and
-virtual machines are not used to install or run them. MeshToShape is not
-included because its upstream build requires Linux compatibility.
+In the Workstation installer, press **Space** to select each optional
+app. Leave all five unchecked to install none. On the installed desktop,
+open **Workstation Settings → Akita Labs** to add or remove individual apps.
+The installer saves the verified packages under
+`/usr/local/share/adamantium/akita`. The ISO and an internet connection
+are unnecessary after setup. Read each app's `LICENSE` there. Keep the
+image and cache private. Core and Base skip this cache.
+
+The **Akita Labs** menu opens native FreeBSD applications or their
+settings. MeshToShape requires Linux compatibility and is excluded.
 
 | Application | Menu and icon | Integration |
 | --- | --- | --- |
 | Akita Labs | **Settings**, Akita logo | Opens **Workstation Settings → Akita Labs**. The Akita logo also appears in the start-menu folder and in the About and Akita Labs pages. |
-| WAIS Catalog | **Network**, WAIS logo | Reports the native service and manages enable, disable, start and stop. The web console listens on `127.0.0.1:5000`; state under `/var/db/akita-wais` is preserved by uninstall. |
+| WAIS Catalog | **Network**, WAIS logo | Reports the native service and manages enable, disable, start and stop. Open the separate local console at `127.0.0.1:5000`. State under `/var/db/akita-wais` is preserved by uninstall. |
 | OspreyVR | **Utility**, OspreyVR logo | Launches the native `ospreyvr` build. Uninstall removes the user or system installation and its autostart entry while preserving `~/.config/ospreyvr`. |
 | Akita Supermodem | **Network**, modem logo | Launches the loopback console. Uninstall removes only the dedicated virtual environment; sibling data and keys remain. |
-| Areios Decepticon | **Utility** and **Security**, Decepticon logo | Launches the native FreeBSD executable bundle. Uninstall removes a dedicated directory or flat executable and preserves licensing state under `~/.local/state/AreiosDecepticon`. |
-| T150 Wheel Driver | **Games**, steering-wheel icon | Configures wheel units, presets, force feedback and tests. Uninstall removes `ht150ctl`, the kernel module and devd configuration, unloads the module, reloads `devd` and leaves `hw.usb.usbhid.enable` intact. |
+| Areios Decepticon | **Utility** and **Security**, Decepticon logo | Launches the native reader. Authoring requires a licensed build. Uninstall removes a dedicated directory or flat executable and preserves licensing state under `~/.local/state/AreiosDecepticon`. |
+| T150 Wheel Driver | **Games**, steering-wheel icon | Configures wheel units, presets, force feedback and tests. Restart after installing or removing the module and its hotplug configuration. |
 
-Install each application from its native FreeBSD release or source using its
-FreeBSD installer, for example `freebsd/install.sh` for T150 or
-`deploy/installer/install.py` for WAIS. The desktop package set includes the
-native runtimes needed by these tools (`python-extra`: `pip`, `tkinter`,
-`pillow`, `cryptography`, `sqlite3`, `flask`, `waitress`; `extra`: `dejavu`,
-GStreamer base/plugins and `libva` for OspreyVR). The WAIS installer uses pip
-to install its pinned `rns` dependency into its runtime environment, so allow
-package-index access during installation. OspreyVR builds its host from source
-and additionally requires the Rust toolchain (`pkg install lang/rust
-devel/pkgconf`). Supermodem may build `cryptography` from source in its isolated
-virtual environment and can require `lang/rust`, `devel/pkgconf`, `devel/libffi`
-and OpenSSL headers. Uninstall is available for
-supported native locations and leaves shared dependencies and user state
-outside the paths listed above intact. Administrator operations use the normal
-Workstation Settings privileged helper. `akita-labs-launch` and
-`desktop-settings --page akita` provide command-line access to the same
-discovery, launch and settings actions.
+For a scripted Workstation install, set
+`export BSDINSTALL_AKITA_APPS="wais ospreyvr supermodem decepticon t150"`
+with only the desired IDs. Omit the variable to skip them all.
+WAIS starts with its catalog disabled. Use **Enable service** followed
+by **Start service** for the catalog. **Open web console** starts the
+local client separately. Supermodem opens its console on port 8080.
+Run `akita-supermodem doctor` to check your link setup. Configure the
+peer and its shared secret separately. The image contains no pairing secret.
+The wheel module is built for the kernel shipped on this ISO.
+
+Use `adam akita list` or `adam --json akita list` to see availability and installation status.
+For example, run `sudo adam akita install ospreyvr`, then
+`adam akita launch ospreyvr` as your desktop user. Run
+`sudo adam akita uninstall ospreyvr` to remove that copy.
+The native installations keep user settings and WAIS data on removal.
+The menu and `desktop-settings --page akita` also recognize supported
+manual installations.
 
 ### Workstation controls
 

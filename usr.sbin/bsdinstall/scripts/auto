@@ -231,6 +231,34 @@ if [ "$BSDINSTALL_DESKTOP_PROFILE" = desktop-lts ]; then
 	BSDINSTALL_PLASMA_FLAVOR=lts
 fi
 export BSDINSTALL_DESKTOP_PROFILE BSDINSTALL_PLASMA_FLAVOR
+if [ "$BSDINSTALL_DESKTOP_PROFILE" = desktop ] && [ -r /usr/freebsd-akita/manifest.json ] &&
+    [ -z "$BSDINSTALL_SKIP_FINALCONFIG" ] && [ -z "${BSDINSTALL_AKITA_APPS+x}" ]; then
+	exec 5>&1
+	BSDINSTALL_AKITA_APPS=$(bsddialog --backtitle "$OSNAME Installer" \
+	    --title "Akita Labs · Optional apps" --separate-output \
+	    --checklist "Press Space to select apps, or continue with none. You can install them offline later in Workstation Settings. App licenses apply." 0 0 5 \
+	    wais "WAIS Catalog and local console" off \
+	    ospreyvr "OspreyVR headset streaming" off \
+	    supermodem "Akita Supermodem and local console" off \
+	    decepticon "Areios Decepticon reader" off \
+	    t150 "T150 / TMX wheel driver (kernel module)" off \
+	    2>&1 1>&5) || BSDINSTALL_AKITA_APPS=
+	exec 5>&-
+fi
+if [ -n "${BSDINSTALL_AKITA_APPS:-}" ]; then
+	[ "$BSDINSTALL_DESKTOP_PROFILE" = desktop ] && [ -r /usr/freebsd-akita/manifest.json ] ||
+	    error "Akita Labs apps require Workstation media with the offline bundle"
+	(
+		set -f
+		for app in $BSDINSTALL_AKITA_APPS; do
+			case "$app" in
+			wais|ospreyvr|supermodem|decepticon|t150) ;;
+			*) exit 1 ;;
+			esac
+		done
+	) || error "Invalid BSDINSTALL_AKITA_APPS"
+	export BSDINSTALL_AKITA_APPS
+fi
 case "${BSDINSTALL_DESKTOP_PROFILE:-base}" in
 desktop|core|base) ;;
 *) error "Invalid BSDINSTALL_DESKTOP_PROFILE" ;;

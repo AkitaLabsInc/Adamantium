@@ -18,7 +18,7 @@ preserves the first fault and udev timeout, then samples live vCPU counters
 and register state twice if the VM is still present.
 
 Start with the [validation record](VALIDATION.md) for image identifiers,
-known issues and the test boundaries. Keep the R30 preview local and use disposable disks.
+known issues and the test boundaries. Keep the R32 preview local and use disposable disks.
 The procedures here describe the current checkout.
 
 | Test | Prerequisite |

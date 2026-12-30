@@ -117,6 +117,20 @@ desktop|core|base) ;;
 *) error "Invalid BSDINSTALL_DESKTOP_PROFILE" ;;
 esac
 export BSDINSTALL_DESKTOP_PROFILE BSDINSTALL_PLASMA_FLAVOR
+if [ -n "${BSDINSTALL_AKITA_APPS:-}" ]; then
+	[ "$BSDINSTALL_DESKTOP_PROFILE" = desktop ] && [ -r /usr/freebsd-akita/manifest.json ] ||
+	    error "Akita Labs apps require Workstation media with the offline bundle"
+	(
+		set -f
+		for app in $BSDINSTALL_AKITA_APPS; do
+			case "$app" in
+			wais|ospreyvr|supermodem|decepticon|t150) ;;
+			*) exit 1 ;;
+			esac
+		done
+	) || error "Invalid BSDINSTALL_AKITA_APPS"
+	export BSDINSTALL_AKITA_APPS
+fi
 
 if [ -r /usr/freebsd-desktop/bundle.json ] && [ -z "$DISTRIBUTIONS" ] &&
     [ -z "$COMPONENTS" ] && [ -f "$BSDINSTALL_DISTDIR/MANIFEST" ]; then

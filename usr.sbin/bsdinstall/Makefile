@@ -81,6 +81,7 @@ DESKTOP=	desktop/setup.sh \
 		desktop/tailscalesettings.py \
 		desktop/gnupgsettings.py \
 		desktop/akitalabs.py \
+		desktop/akitaoffline.py \
 		desktop/devices.py \
 		desktop/systemmonitor.py \
 		desktop/ApplicationGroups.js \

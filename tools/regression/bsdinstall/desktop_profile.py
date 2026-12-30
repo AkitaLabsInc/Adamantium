@@ -274,6 +274,9 @@ export ZFSBOOT_SWAP_SIZE=2g
     else:
         partition = 'PARTITIONS="vtbd0 GPT { auto freebsd-ufs / }"\n'
     graphics = "nvidia" if getattr(args, "private_nvidia", False) else "none"
+    selection = getattr(args, "akita_apps", None)
+    if selection is not None:
+        partition += "export BSDINSTALL_AKITA_APPS=" + shlex.quote(" ".join(selection)) + "\n"
     (stage / "install.conf").write_text(partition + f"""DISTRIBUTIONS="base.txz kernel.txz lib32.txz"
 export BSDINSTALL_DESKTOP_PROFILE=desktop-lts
 export BSDINSTALL_DESKTOP_GRAPHICS={graphics}
@@ -724,6 +727,13 @@ def check_login(args, disk, password):
             c.command("zfs mount -a && mount -t zfs | grep ' on / '", 90)
             c.command("zfs list -H zroot/vm-bhyve && "
                       "test \"$(sysrc -n vm_dir)\" = zfs:zroot/vm-bhyve && bectl list")
+        if getattr(args, "akita_apps", None) is not None:
+            c.command("/usr/local/bin/python3 -I /usr/local/libexec/freebsd-desktop/akitaoffline.py verify && "
+                      "/usr/local/bin/adam akita list >/tmp/akita.list && cat /tmp/akita.list")
+            for app in ("wais", "ospreyvr", "supermodem", "decepticon", "t150"):
+                state = "installed" if app in args.akita_apps else "available offline"
+                c.command(f"grep -qx '{app}[[:space:]]{state}' /tmp/akita.list")
+            print("Offline Akita Labs selection verified after ejecting media", flush=True)
         if not args.installed_disk:
             c.command("printf 'int main(void) { return 0; }\\n' >/tmp/desktop-cc.c && "
                       "cc --version && cc /tmp/desktop-cc.c -o /tmp/desktop-cc && "
@@ -842,6 +852,9 @@ def main():
                         help="exercise the installed Hardware page under software rendering in Plasma")
     parser.add_argument("--appimage-window", type=Path,
                         help="open the trusted appimage_window.c Type 2 probe twice via Quick Launch")
+    parser.add_argument("--akita-apps", nargs="*",
+                        choices=("wais", "ospreyvr", "supermodem", "decepticon", "t150"),
+                        help="select and verify offline apps, or use without IDs to check none")
     parser.add_argument("--private-nvidia", action="store_true",
                         help="install and check the pinned NVIDIA package in a fresh test VM")
     parser.add_argument("--display-pair", type=Path, nargs=2, metavar=("CACHYOS_RAW", "BHYVE_UEFI"),

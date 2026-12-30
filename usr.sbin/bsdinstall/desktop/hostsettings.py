@@ -46,16 +46,11 @@ AKITA_NAMES = {
     "t150": "T150 Wheel Driver",
 }
 AKITA_NOTES = {
-    "wais": ("Install from the Akita-WAIS FreeBSD release or source. The service "
-             "and loopback web console remain local to this workstation."),
-    "ospreyvr": ("Native FreeBSD OspreyVR installation. Uninstalling removes the "
-                 "installed files and preserves your ~/.config/ospreyvr settings."),
-    "supermodem": ("Runs from a dedicated Python virtual environment. Uninstalling "
-                   "removes the environment and preserves user data and keys."),
-    "decepticon": ("Native FreeBSD AreiosDecepticon executable bundle. Uninstalling "
-                   "removes the application files and preserves licensing and usage state."),
-    "t150": ("Native FreeBSD kernel module, devd configuration and ht150ctl helper. "
-             "Wheel changes are written only for the selected unit."),
+    "wais": "Search and share a catalog. The local web console and catalog service run independently.",
+    "ospreyvr": "Stream your desktop to a compatible VR headset.",
+    "supermodem": "Manage the modem and transfers in a local console on this computer.",
+    "decepticon": "Open Areios files in reader mode. Creating files requires a licensed build.",
+    "t150": "Add support for Thrustmaster T150 and TMX wheels. Restart after installing or removing the driver.",
 }
 AKITA_UNINSTALL_NOTES = {
     "wais": "The catalog service is removed. Catalog data in /var/db/akita-wais is preserved.",
@@ -63,8 +58,8 @@ AKITA_UNINSTALL_NOTES = {
     "supermodem": "The dedicated virtual environment is removed. User data and keys are preserved.",
     "decepticon": ("Application files are removed. Licensing and usage state under "
                    "~/.local/state/AreiosDecepticon is preserved."),
-    "t150": ("The kernel module is unloaded and ht150 is removed from kld_list. "
-             "The ht150 module, ht150ctl and devd configuration are removed."),
+    "t150": ("The driver, control tool and hotplug configuration will be removed. "
+             "Restart to finish unloading the driver."),
 }
 AKITA_T150_PRESETS = ("sim", "arcade", "street", "offroad", "rally", "drift", "truck")
 AKITA_T150_ORDER = ("range", "gain", "autocenter", "enable_autocenter",
@@ -375,7 +370,9 @@ def akita_brand_row(size=32):
     font.setBold(True)
     title.setFont(font)
     text.addWidget(title)
-    text.addWidget(label("Native FreeBSD applications integrated into Adamantium"))
+    caption = ("Install individual apps offline from this workstation. Each app has its own license."
+               if size == 46 else "Native FreeBSD applications integrated into Adamantium")
+    text.addWidget(label(caption))
     row.addLayout(text, 1)
     return row
 
@@ -470,6 +467,9 @@ class Workstation(QMainWindow, NetworkPanel):
         self.akita_t150 = {}
         self.akita_status_fields = {}
         self.akita_path_fields = {}
+        self.akita_install_controls = {}
+        self.akita_forms = {}
+        self.akita_console_pending = False
         self.akita_launch_controls = {}
         self.akita_uninstall_controls = {}
         self.akita_wais_controls = []
@@ -1493,15 +1493,21 @@ class Workstation(QMainWindow, NetworkPanel):
 
 
     def akita_page(self, body):
-        hub = self.group(body, "Akita Labs")
-        hub_group = hub.parentWidget()
+        body.setSpacing(10)
+        hub = QWidget()
+        heading = QHBoxLayout(hub)
+        heading.setContentsMargins(10, 4, 10, 6)
+        heading.addLayout(akita_brand_row(46))
+        body.addWidget(hub)
         for term in ("Akita", "Akita Labs"):
-            self.destinations[term] = (PAGES.index("akita"), hub_group)
-        hub.addRow(akita_brand_row(46))
-        hub.addRow(note("Native FreeBSD Akita Labs applications. Discovered installations "
-                        "run natively without Linux compatibility or a virtual machine. "
-                        "MeshToShape is not included because its upstream build requires "
-                        "FreeBSD Linux compatibility."))
+            self.destinations[term] = (PAGES.index("akita"), hub)
+        summaries = {
+            "wais": "Search and share a catalog from a local console.",
+            "ospreyvr": "Stream your Plasma desktop to a VR headset.",
+            "supermodem": "Manage your modem and transfers.",
+            "decepticon": "Open Areios files in reader mode.",
+            "t150": "Connect a T150 or TMX wheel. Restart required.",
+        }
         terms = {
             "wais": ("WAIS", "WAIS Catalog"),
             "ospreyvr": ("OspreyVR", "VR"),
@@ -1511,12 +1517,42 @@ class Workstation(QMainWindow, NetworkPanel):
                      "Wheel", "Driving wheel"),
         }
         for app_id in AKITA_ORDER:
-            form = self.group(body, AKITA_NAMES[app_id])
-            group = form.parentWidget()
+            group = QFrame()
+            group.setObjectName("hardwarePanel")
+            body.addWidget(group)
+            form = QFormLayout(group)
+            form.setContentsMargins(16, 13, 16, 13)
+            form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+            form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+            form.setVerticalSpacing(9)
+            self.akita_forms[app_id] = form
             for term in terms[app_id]:
                 self.destinations[term] = (PAGES.index("akita"), group)
-            self.akita_status_fields[app_id] = self.data(
-                form, "Status", f"akita_{app_id}_status")
+            row = QHBoxLayout()
+            row.setSpacing(14)
+            mark = QLabel()
+            mark.setPixmap(QIcon.fromTheme("akita-" + app_id, akita_icon()).pixmap(42, 42))
+            row.addWidget(mark)
+            description = QVBoxLayout()
+            description.setSpacing(3)
+            title = label(AKITA_NAMES[app_id])
+            font = title.font()
+            font.setBold(True)
+            title.setFont(font)
+            description.addWidget(title)
+            description.addWidget(note(summaries[app_id]))
+            row.addLayout(description, 1)
+            status = label()
+            status.setWordWrap(False)
+            self.fields[f"akita_{app_id}_status"] = status
+            self.akita_status_fields[app_id] = status
+            row.addWidget(status)
+            install = self.button("Install…", lambda app_id=app_id: self.install_akita(app_id),
+                                  "download")
+            install.setAccessibleName("Install " + AKITA_NAMES[app_id])
+            self.akita_install_controls[app_id] = install
+            row.addWidget(install)
+            form.addRow(row)
             self.akita_path_fields[app_id] = self.data(
                 form, "Location", f"akita_{app_id}_path")
             if app_id == "wais":
@@ -1524,6 +1560,9 @@ class Workstation(QMainWindow, NetworkPanel):
                     form, "Service", "akita_wais_service")
                 open_console = self.button(
                     "Open web console", self.open_akita_wais, "internet-web-browser")
+                self.akita_web_stop = self.button(
+                    "Stop console", lambda: self.privileged("akita", "wais-web", "stop"),
+                    "media-playback-stop")
                 self.akita_wais_open_controls = [open_console]
                 controls = []
                 for text, action, icon in (
@@ -1537,9 +1576,11 @@ class Workstation(QMainWindow, NetworkPanel):
                 uninstall = self.button(
                     "Uninstall…", lambda: self.uninstall_akita("wais"), "user-trash")
                 self.akita_uninstall_controls["wais"] = uninstall
-                self.actions(form, open_console, *controls[2:])
+                self.actions(form, open_console, self.akita_web_stop)
+                self.actions(form, *controls[2:])
                 self.actions(form, *controls[:2], uninstall)
             elif app_id == "t150":
+                first_wheel_row = form.rowCount()
                 self.akita_t150_unit = QComboBox()
                 self.akita_t150_unit.setAccessibleName("T150 wheel unit")
                 self.akita_t150_unit.currentIndexChanged.connect(
@@ -1579,9 +1620,10 @@ class Workstation(QMainWindow, NetworkPanel):
                     "Uninstall…", lambda: self.uninstall_akita("t150"), "user-trash")
                 self.akita_uninstall_controls["t150"] = uninstall
                 self.actions(form, *self.akita_t150_controls[:2])
-                self.actions(form, *self.akita_t150_controls[2:], uninstall)
-                form.addRow(note("Test force feedback changes the wheel's test mode. "
-                                 "Uninstalling unloads the module and removes the driver files."))
+                self.actions(form, *self.akita_t150_controls[2:])
+                form.addRow(note("Test force feedback changes the selected wheel's test mode."))
+                self.akita_wheel_rows = range(first_wheel_row, form.rowCount())
+                self.actions(form, uninstall)
             else:
                 launch = self.button(
                     f"Launch {AKITA_NAMES[app_id]}",
@@ -1593,7 +1635,18 @@ class Workstation(QMainWindow, NetworkPanel):
                     "user-trash")
                 self.akita_uninstall_controls[app_id] = uninstall
                 self.actions(form, launch, uninstall)
-            form.addRow(note(AKITA_NOTES[app_id]))
+
+    def install_akita(self, app_id):
+        app = self.akita_apps.get(app_id, {})
+        if not app.get("available") or app.get("installed") or not self.admin_ready():
+            return
+        message = (f"Install {AKITA_NAMES[app_id]} for all users?\n\n" + AKITA_NOTES[app_id] +
+                   f"\n\nLicense: /usr/local/share/adamantium/akita/{app_id}/LICENSE")
+        if QMessageBox.question(
+                self, "Install from Workstation media", message,
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
+            self.privileged("akita", "install", app_id)
 
     def akita_wais_action(self, action):
         if action not in ("enable", "disable", "start", "stop"):
@@ -1614,7 +1667,14 @@ class Workstation(QMainWindow, NetworkPanel):
                 url.userInfo() or url.path() not in ("", "/") or
                 url.query() or url.fragment()):
             return
-        QDesktopServices.openUrl(url)
+        if self.akita_wais.get("web_managed") and not self.akita_wais.get("web_running"):
+            if self.admin_ready():
+                self.akita_console_pending = True
+                self.privileged("akita", "wais-web", "start")
+        elif self.akita_wais.get("web_running"):
+            self.launch("akita-labs-launch", "console", "wais")
+        else:
+            QDesktopServices.openUrl(url)
 
     def launch_akita(self, app_id):
         if app_id not in ("ospreyvr", "supermodem", "decepticon"):
@@ -1762,8 +1822,15 @@ class Workstation(QMainWindow, NetworkPanel):
         for app_id in AKITA_ORDER:
             row = self.akita_apps.get(app_id, {})
             installed = bool(row.get("installed"))
+            available = bool(row.get("available"))
             self.akita_status_fields[app_id].setText(
-                "Installed" if installed else "Not installed")
+                "Installed" if installed else "Available offline" if available else "Not installed")
+            form = self.akita_forms[app_id]
+            self.akita_install_controls[app_id].setVisible(available and not installed)
+            for index in range(1, form.rowCount()):
+                if app_id == "t150" and index in self.akita_wheel_rows:
+                    continue
+                form.setRowVisible(index, installed)
             detail = row.get("detail") or row.get("path") or "Not installed"
             self.akita_path_fields[app_id].setText(str(detail))
         wais = self.akita_apps.get("wais", {})
@@ -1776,19 +1843,19 @@ class Workstation(QMainWindow, NetworkPanel):
             self.fields["akita_wais_status"].setText("Installed · service " + state.lower())
             self.fields["akita_wais_service"].setText(state)
         else:
-            self.fields["akita_wais_status"].setText("Not installed")
             self.fields["akita_wais_service"].setText("Unavailable")
         t150 = self.akita_apps.get("t150", {})
         t150_installed = bool(t150.get("installed") or self.akita_t150.get("installed"))
         raw_units = self.akita_t150.get("units")
         units = [unit for unit in raw_units if isinstance(unit, str)
                  and re.fullmatch(r"[0-9]", unit)] if isinstance(raw_units, list) else []
+        wheel_form = self.akita_forms["t150"]
+        for index in self.akita_wheel_rows:
+            wheel_form.setRowVisible(index, t150_installed and bool(units))
         if t150_installed:
             self.fields["akita_t150_status"].setText(
                 "Installed · " + (f"{len(units)} wheel unit{'s' if len(units) != 1 else ''} detected"
                                   if units else "no wheel detected"))
-        else:
-            self.fields["akita_t150_status"].setText("Not installed")
         previous = self.akita_t150_unit.currentText()
         current = [self.akita_t150_unit.itemText(i)
                    for i in range(self.akita_t150_unit.count())]
@@ -1819,6 +1886,8 @@ class Workstation(QMainWindow, NetworkPanel):
             app = self.akita_apps.get(app_id)
             if not isinstance(app, dict):
                 app = {}
+            self.akita_install_controls[app_id].setEnabled(
+                bool(app.get("available")) and not app.get("installed") and admin and idle)
             launch = self.akita_launch_controls.get(app_id)
             if launch is not None:
                 launch.setEnabled(bool(app.get("launchable")) and idle)
@@ -1829,10 +1898,17 @@ class Workstation(QMainWindow, NetworkPanel):
                                      (admin if needs_admin else idle))
         wais = self.akita_apps.get("wais")
         wais_installed = isinstance(wais, dict) and bool(wais.get("installed"))
-        for control in self.akita_wais_controls:
-            control.setEnabled(wais_installed and admin)
+        enabled = self.akita_wais.get("enabled", False)
+        running = self.akita_wais.get("running", False)
+        for control, active in zip(self.akita_wais_controls,
+                                   (not enabled, enabled, enabled and not running, running)):
+            control.setEnabled(wais_installed and admin and active)
+        web = self.akita_wais.get("web_running", False)
+        managed = self.akita_wais.get("web_managed", False)
+        self.akita_web_stop.setVisible(wais_installed and managed and web)
+        self.akita_web_stop.setEnabled(admin and idle)
         for control in self.akita_wais_open_controls:
-            control.setEnabled(wais_installed and idle)
+            control.setEnabled(wais_installed and idle and (web or not managed or admin))
         t150 = self.akita_apps.get("t150")
         t150_installed = isinstance(t150, dict) and bool(t150.get("installed"))
         unit_ok = re.fullmatch(r"[0-9]", self.akita_t150_unit.currentText()) is not None
@@ -2538,6 +2614,10 @@ class Workstation(QMainWindow, NetworkPanel):
         self.tailscale_login_opened = False
         self.tailscale_login_output = ""
         success = code == 0 and status == QProcess.ExitStatus.NormalExit
+        if self.akita_console_pending:
+            self.akita_console_pending = False
+            if success:
+                self.launch("akita-labs-launch", "console", "wais")
         if self.akita_t150_pending:
             self.akita_t150_pending = False
             if success:
@@ -2579,6 +2659,7 @@ class Workstation(QMainWindow, NetworkPanel):
             self.details.appendPlainText(output.rstrip())
 
     def job_error(self, error):
+        self.akita_console_pending = False
         if error == QProcess.ProcessError.FailedToStart:
             self.wifi_query, self.wifi_results = None, ""
             self.vpn_query, self.vpn_output = None, ""

@@ -11,8 +11,10 @@ run in CachyOS.
 
 The [release record](tools/regression/bsdinstall/VALIDATION.md) describes
 what has passed. The [engineering checklist](usr.sbin/bsdinstall/desktop/TODO.md)
-tracks outstanding work. R30 is a private amd64 preview for isolated
-testing. It includes a private NVIDIA package. Keep the ISO local.
+tracks outstanding work. R32 is a private amd64 preview for isolated
+testing. Workstation offers five optional [Akita Labs apps](usr.sbin/bsdinstall/desktop/README.md#akita-labs-applications)
+from the ISO. Keep this image local because it includes proprietary
+Akita Labs software and a private NVIDIA package.
 
 The [engineering roadmap reconciliation](tools/adamantium/ROADMAP.md)
 identifies the 56 phase tasks and the evidence available in this tree.

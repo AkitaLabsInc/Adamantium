@@ -1,6 +1,6 @@
 #!/usr/local/bin/python3 -I
 # SPDX-License-Identifier: BSD-2-Clause
-"""Native Akita Labs application discovery, launch and uninstall support."""
+"""Native Akita Labs application discovery, installation and launch support."""
 
 import os
 from pathlib import Path
@@ -16,6 +16,9 @@ import webbrowser
 
 from urllib.parse import urlsplit
 
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import akitaoffline
 
 IS_FREEBSD = sys.platform.startswith("freebsd")
 
@@ -65,17 +68,11 @@ APP_NAMES = {
     "t150": "T150 Wheel Driver",
 }
 APP_NOTES = {
-    "wais": ("Native WAIS catalog service. Install from the Akita-WAIS FreeBSD "
-             "release or source with deploy/installer/install.py; the web console "
-             "listens on loopback port 5000."),
-    "ospreyvr": ("Native FreeBSD OspreyVR build or source install (install.sh). "
-                 "Requires the native ospreyvr host binary, not a Linux build."),
-    "supermodem": ("Install natively with the Akita-Supermodem FreeBSD installer "
-                   "into a dedicated Python virtual environment."),
-    "decepticon": ("Native FreeBSD AreiosDecepticon executable bundle. "
-                   "Licensing state is kept separately and preserved on uninstall."),
-    "t150": ("Install the native T150 FreeBSD driver with freebsd/install.sh. "
-             "It provides ht150ctl, the kernel module and devd configuration."),
+    "wais": "Manage the catalog service and local web console in Workstation Settings.",
+    "ospreyvr": "Share a Plasma desktop with a compatible headset.",
+    "supermodem": "Open the local modem console in its dedicated runtime.",
+    "decepticon": "The bundled reader preserves licensing state on removal.",
+    "t150": "Restart after adding or removing the T150/TMX wheel driver.",
 }
 
 
@@ -304,7 +301,42 @@ def open_browser(url):
     if (parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or
             parsed.username or parsed.password):
         raise ValueError("Only loopback HTTP URLs can be opened")
+    if parsed.port in (WAIS_PORT, SUPERMODEM_PORT) and IS_FREEBSD:
+        app = "wais" if parsed.port == WAIS_PORT else "supermodem"
+        detached_launch([sys.executable, "-I", str(Path(__file__).resolve()), "console", app])
+        return True
     return bool(webbrowser.open(url, new=2))
+
+
+def console(app):
+    # Workstation includes Qt WebEngine even when no web browser is installed.
+    from PySide6.QtCore import QUrl
+    from PySide6.QtGui import QIcon
+    from PySide6.QtWidgets import QApplication, QMainWindow
+    from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
+    from PySide6.QtWebEngineWidgets import QWebEngineView
+
+    port = WAIS_PORT if app == "wais" else SUPERMODEM_PORT
+    url = QUrl(loopback_url("127.0.0.1", port))
+    if not wait_for_port("127.0.0.1", port, 15):
+        return 1, f"{APP_NAMES[app]} is not listening on port {port}"
+
+    class LocalPage(QWebEnginePage):
+        def acceptNavigationRequest(self, target, kind, main):
+            return (target.scheme() == "http" and target.host() == "127.0.0.1"
+                    and target.port() == port and not target.userInfo())
+
+    application = QApplication([APP_NAMES[app]])
+    window = QMainWindow()
+    window.setWindowTitle(APP_NAMES[app])
+    window.setWindowIcon(QIcon.fromTheme("akita-" + app))
+    view = QWebEngineView(window)
+    view.setPage(LocalPage(QWebEngineProfile.defaultProfile(), view))
+    window.setCentralWidget(view)
+    window.resize(1080, 760)
+    view.load(url)
+    window.show()
+    return application.exec(), ""
 
 
 def _path_dirs():
@@ -510,7 +542,8 @@ def wais_status(runner=None):
         "installed": installed,
         "enabled": False,
         "running": False,
-        "row": (WAIS_STATE / "config.json").exists(),
+        # WAIS keeps this directory private, including after uninstall.
+        "row": os.path.isfile(WAIS_STATE / "config.json"),
         "url": loopback_url(WAIS_HOST, WAIS_PORT),
     }
     if not IS_FREEBSD or not installed:
@@ -520,6 +553,8 @@ def wais_status(runner=None):
         status["enabled"] = output.strip() == "YES"
     code, _ = _wais_action(["/usr/sbin/service", WAIS_SERVICE, "onestatus"], runner)
     status["running"] = code == 0
+    status["web_managed"] = akitaoffline.managed("wais")
+    status["web_running"] = _port_open(WAIS_HOST, WAIS_PORT)
     return status
 
 
@@ -639,6 +674,7 @@ def inventory():
     apps = {}
     wais = wais_status()
     t150 = t150_status()
+    offline = akitaoffline.available()
     for app_id in APP_ORDER:
         if app_id == "wais":
             path = _discover_wais()
@@ -661,6 +697,7 @@ def inventory():
             "name": APP_NAMES[app_id],
             "note": APP_NOTES[app_id],
             "installed": bool(installed),
+            "available": app_id in offline,
             "launchable": bool(launchable),
             "path": str(path) if path else "",
             "detail": detail,
@@ -986,19 +1023,43 @@ def _root_uninstall(app_id):
         return 64, "Unsupported uninstall target"
     try:
         _require_root_freebsd()
-        message = uninstall_app(app_id, system=True)
+        if akitaoffline.managed(app_id):
+            akitaoffline.change(app_id, False)
+            message = "Removed " + APP_NAMES[app_id]
+            if app_id == "t150":
+                message += ". Restart to finish unloading the driver."
+        else:
+            message = uninstall_app(app_id, system=True)
     except (OSError, ValueError, PermissionError) as error:
         return 1, str(error)[:300]
     return 0, message
 
 
 def _main(argv):
+    if argv == ["list"]:
+        rows = inventory()["apps"]
+        return 0, "\n".join(
+            key + "\t" + ("installed" if row["installed"] else
+                          "available offline" if row["available"] else "unavailable")
+            for key, row in rows.items())
+    if len(argv) == 2 and argv[0] == "console" and argv[1] in ("wais", "supermodem"):
+        return console(argv[1])
+    if len(argv) == 2 and argv[0] == "install":
+        return _main(["--root-helper", *argv])
     if argv[:1] == ["--root-helper"]:
         if len(argv) >= 2 and argv[1] == "t150-apply":
             try:
                 return _root_t150_apply(argv[2:])
             except (ValueError, PermissionError) as error:
                 return 64, str(error)
+        if len(argv) == 3 and argv[1] == "install" and argv[2] in APP_ORDER:
+            try:
+                _require_root_freebsd()
+                akitaoffline.change(argv[2], True)
+            except (OSError, ValueError) as error:
+                return 1, str(error)
+            restart = ". Restart to activate the wheel driver." if argv[2] == "t150" else ""
+            return 0, "Installed " + APP_NAMES[argv[2]] + restart
         if len(argv) == 3 and argv[1] == "uninstall":
             return _root_uninstall(argv[2])
         return 64, "Unsupported root helper operation"
@@ -1006,6 +1067,8 @@ def _main(argv):
         app_id = argv[1]
         if app_id not in APP_ORDER:
             return 2, "Unknown Akita Labs application"
+        if os.geteuid() == 0 and akitaoffline.managed(app_id):
+            return _root_uninstall(app_id)
         try:
             return 0, uninstall_app(app_id, system=False)
         except (OSError, ValueError, PermissionError) as error:
@@ -1025,8 +1088,10 @@ def _main(argv):
                 detached_launch([str(DESKTOP_SETTINGS), "--page", "akita"])
             except OSError:
                 return 1, message
+            if app_id in ("wais", "t150") or not _discover_launchable(app_id):
+                return 0, "Opened Akita Labs in Workstation Settings"
         return 1, message
-    return 2, "Usage: akita-labs-launch launch <app> | uninstall <app>"
+    return 2, "Usage: akita-labs-launch list | install <app> | launch <app> | uninstall <app>"
 
 
 if __name__ == "__main__":

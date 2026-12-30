@@ -100,9 +100,11 @@ def zfs_operation(args):
 def akita_operation(args):
     if not args or args[0] != "akita":
         return False
+    if len(args) == 3 and args[1] == "wais-web" and args[2] in ("start", "stop"):
+        return args
     if len(args) == 3 and args[1] == "wais" and args[2] in AKITA_WAIS_ACTIONS:
         return args
-    if len(args) == 3 and args[1] == "uninstall" and args[2] in AKITA_APPS:
+    if len(args) == 3 and args[1] in ("install", "uninstall") and args[2] in AKITA_APPS:
         return args
     if (len(args) == 4 and args[1] == "t150-test" and
             re.fullmatch(r"[0-9]", args[2]) and args[3] in ("on", "off")):
@@ -228,9 +230,12 @@ def main():
         if kind == "wais":
             program = WAIS_SETUP
             args = args[2:]
-        elif kind == "uninstall":
+        elif kind == "wais-web":
+            program = "/usr/local/etc/rc.d/akita_wais_web"
+            args = ["one" + args[2]]
+        elif kind in ("install", "uninstall"):
             program = "/usr/local/bin/python3"
-            args = ["-I", AKITALABS, "--root-helper", "uninstall", args[2]]
+            args = ["-I", AKITALABS, "--root-helper", kind, args[2]]
         elif kind == "t150-test":
             program = HT150CTL
             args = [args[2], "test", args[3]]

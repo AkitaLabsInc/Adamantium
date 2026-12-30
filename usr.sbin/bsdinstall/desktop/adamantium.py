@@ -394,6 +394,11 @@ def main():
     commands.add_parser("version", help="show edition, version, channel and build" if public else
                         "show product, upstream, kernel and Ports identity")
     commands.add_parser("inventory", help="show hardware and available host tools")
+    akita = commands.add_parser("akita", help="manage optional Akita Labs applications",
+                                description="Use sudo for offline installation and removal.")
+    akita.add_argument("operation", choices=("list", "install", "uninstall", "launch"))
+    akita.add_argument("app", nargs="?", choices=("wais", "ospreyvr", "supermodem",
+                                                  "decepticon", "t150"))
     vm = commands.add_parser("vm", help="delegate to the installed vm-bhyve manager")
     vm.add_argument("operation", choices=("list", "plan", "start", "stop"))
     vm.add_argument("name", nargs="?")
@@ -445,6 +450,21 @@ Use sudo for changes. Profiles are read from standard input.""")
         if args.action == "network":
             import networksettings
             return networksettings.cli(args.arguments, args.json)
+        if args.action == "akita":
+            import akitalabs
+            if (args.operation == "list") != (args.app is None):
+                akita.error("list takes no app ID. Other actions require one app ID.")
+            if args.json:
+                if args.operation != "list":
+                    akita.error("--json is only available for list")
+                print(json.dumps(akitalabs.inventory(), sort_keys=True))
+                return 0
+            if args.operation == "launch" and os.geteuid() == 0:
+                akita.error("Launch applications as your desktop user")
+            code, message = akitalabs._main([args.operation] + ([args.app] if args.app else []))
+            if message:
+                print(message, file=sys.stderr if code else sys.stdout)
+            return code
         if args.action == "apps":
             if args.json:
                 application.error("--json is unavailable for app commands")
