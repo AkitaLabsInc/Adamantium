@@ -1,6 +1,6 @@
 # Workstation release validation
 
-**December 29, 2026. Use isolated test systems only.** Use a blank VM
+**December 30, 2026. Use isolated test systems only.** Use a blank VM
 or spare hardware. Disconnect unrelated storage. Keep a tested backup
 before installing. The [checklist](../../../usr.sbin/bsdinstall/desktop/TODO.md)
 records the remaining release work.
@@ -29,16 +29,32 @@ See the [R38 checks](#r38-private-workstation-preview),
 
 ## R38 private Workstation preview
 
-Use a clean Workstation install to check **F1** help, settings search,
-refresh during an operation, the VM Center jail list, System Monitor, the
-PipeWire override and the Original desktop. Check link rates between
-samples on the same interface. Compare Wi-Fi recovery and LE scans with
-a physical adapter before drawing conclusions about range or throughput.
+The final **0.1.0-dev.38** amd64 image passed the following checks in
+December 2026. The release run recorded 669 passing automated tests
+across the release tools, installer and desktop. Both image checksums
+(SHA-256 and SHA-512) verified. R38 uses the R37 kernel and drivers.
 
-On Core, use the disposable signed app fixture to test the public
-`adam apps` commands, trial fallback, confirmation and rollback. Exercise
-bhyve multiqueue I/O and VNET jail teardown separately. Retain the exact
-image checksums with results. Earlier results below apply to those builds.
+| Area | What the R38 run verified |
+| --- | --- |
+| Boot and installation | Both PC and Q35 reached the installer under BIOS and UEFI. Workstation and Core installed offline on ZFS, and Base on UFS. The disk tests preserved a separate pool, encrypted provider and EFI partition. |
+| Workstation | Plasma LTS on X11 completed sign-in, search and logout. The checks resolved 39 launcher entries and 77 commands, and covered the five System Settings modules, all 11 offline help topics, ten themes, five icon styles and Undo. |
+| Optional apps | With the ISO ejected, each of the five Akita Labs apps installed and uninstalled from the offline cache. The inventory returned to its initial state. |
+| Memory | System Monitor Overview and History agreed with the FreeBSD page counters within sampling variation. The default charts treat free and inactive pages as available. VM Center displays free pages separately. |
+| Guests and jails | Nested Linux guests exercised TAP and VALE, queue changes, storage, NUMA placement and balloon controls. A LinuxBox VNET jail passed two verified transfers over a virtual bridge, restart and interface cleanup. |
+| ZFS | Snapshot rollback, clone, mirror repair and full, incremental and encrypted backup restores passed on disposable storage. Interrupted and over-quota backups were rejected. |
+| Updates | A signed test catalog on Core exercised staging, a one-boot trial, automatic fallback, confirmation and rollback. The release check returned no published records. An end-to-end OS upgrade still needs a published target. |
+| Sound and radios | The Sound page applied a 128-frame PipeWire buffer and restored automatic selection. An emulated USB device passed stereo output checks. Wi-Fi roaming and Bluetooth protocol tests used simulated interfaces. |
+
+See the [Workstation tour](../../../docs/README.md) for the installed
+desktop and the [regression guide](README.md) for repeatable tests.
+Keep the image and its private components on the test host.
+
+**Hardware still to test.** These results cover QEMU/KVM and software
+rendering. Use physical devices to check GPU reset and passthrough,
+Wayland, sustained network and storage speeds, Wi-Fi roaming, Bluetooth
+and BLE pairing, audio quality, suspend and resume, VR and wheel support.
+Edited System Monitor pages are preserved. A custom widget using KDE's
+physical memory sensor directly may still report all RAM in use.
 
 ## R37 private Workstation preview
 

@@ -8,20 +8,28 @@ returns to the last page.
 
 ## System
 
+Check your edition, version and build here or run `adam version` in
+Konsole. **About This System** also shows the Plasma and kernel versions.
+
 **Adamantium Updates** checks the official channel for this edition and
-architecture. Follow the release instructions to upgrade the operating
-system. A failed check means the release status is unknown.
+architecture. In a terminal, `adam update` checks for a release and
+`adam upgrade` shows instructions. Neither command installs an update.
+If the check fails, reconnect and choose **Check again**. Release
+availability stays unknown until a check succeeds.
 
 **Review app updates** checks eligible registered apps. **Update apps…**
 stages changes in a separate ZFS boot environment. Open **Adamantium
 Control** for a trial boot, confirmation or rollback.
 
-**System Monitor** shows applications, processes and history. The memory
-chart counts free and inactive pages as available, like Settings. VM Center
-shows free pages separately. **Virtual
-Machines** opens the bhyve manager. Choose **Jails** to manage services
-or create a Debian jail in VM Center. A guest keeps running when you close
-its display. Shut it down from inside the guest or use a graceful stop.
+**System Monitor** groups open applications and their processes. Choose
+**History** to compare activity over time. The default charts count free
+and inactive memory as available, just like Settings. VM Center shows
+free pages separately.
+
+**Virtual Machines** opens the bhyve manager. Choose **Jails** to
+manage services or create a Debian jail in VM Center. A guest keeps
+running when you close its display. Shut it down from inside the guest
+or use a graceful stop.
 
 ## Appearance
 
@@ -136,9 +144,11 @@ Disk encryption is configured separately from the personal keyring.
 
 ## Akita Labs
 
-The installer leaves the five evaluation apps unchecked. Choose **Install**
-for an individual app from the offline cache. Open **Licenses** for the
-Adamantium evaluation terms and included notices.
+The installer leaves all five evaluation apps unchecked. Workstation
+keeps a local copy so you can add an app after ejecting the ISO. Open
+**Licenses** for the Adamantium evaluation terms and included notices.
+Choose **Install** beside an app to try it. Run `adam akita list` in
+Konsole to check which apps are installed and which are available offline.
 
 WAIS Catalog has separate service controls. The T150 / TMX driver needs a
 restart after installation or removal. A compatible headset, wheel or

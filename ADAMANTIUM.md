@@ -1,7 +1,9 @@
 # Adamantium product direction
 
 **Adamantium Workstation is the flagship and the default interactive install.**
-Akita Labs Inc. publishes Adamantium. The desktop brings settings, apps and virtual machines together. Choose a
+Akita Labs Inc. publishes Adamantium. The [desktop tour](docs/README.md)
+shows how to check the installed version, explore the default desktop and
+open the [offline guide](usr.sbin/bsdinstall/desktop/HELP.md). Choose a
 look under **Workstation Settings → Appearance**. Ten themes and five icon styles
 ship on the image. New accounts start with **Original**, the Veil wallpaper,
 graphite and copper colors and Studio icons. Core shares the
@@ -14,7 +16,7 @@ The host must retain a display, input, network access and a recovery path
 through a guest crash. Gaming, Steam, Proton and the NVIDIA guest driver
 run in CachyOS.
 
-The [release record](tools/regression/bsdinstall/VALIDATION.md) describes
+The [release record](tools/regression/bsdinstall/VALIDATION.md#r38-private-workstation-preview) describes
 what has passed. The [engineering checklist](usr.sbin/bsdinstall/desktop/TODO.md)
 tracks outstanding work. R38 is a private amd64 preview for isolated
 testing. Workstation offers five optional [Akita Labs apps](usr.sbin/bsdinstall/desktop/README.md#akita-labs-applications)
@@ -49,7 +51,7 @@ from runtime workspaces such as Gaming and Development.
 | Management | Plasma and `adamantiumctl` share local commands. The CLI delegates VM actions and workspace planning to vm-bhyve. | Test the installed Plasma page with real Polkit prompts. Keep browser access deferred until the remote authorization and audit design is reviewed. |
 | Qualification | The [Workstation matrix](share/examples/bhyve/README.profile) links Wi-Fi delivery and guest recovery evidence to the same installation and kernel build. | Complete the physical test runs, including the 100 CachyOS GPU and USB cycles and native latency comparisons. |
 | Updates | [Transactional Ports updates](usr.sbin/bsdinstall/desktop/README.md#transactional-ports-updates) use an inactive ZFS clone, a temporary jail and an explicit one-boot trial. | Exercise driver updates and independent guest disk restore on target hardware. |
-| Core | The [installer regression](tools/regression/bsdinstall/README.md#headless-core-and-zfs-recovery) runs offline on an isolated KVM disk. | Repeat on rebuilt media without the development overlay, then on a spare physical host. |
+| Core | The [installer regression](tools/regression/bsdinstall/README.md#headless-core-and-zfs-recovery) runs offline on an isolated KVM disk. | Repeat the offline installation and boot environment tests on a spare physical host. |
 
 ## Release base
 

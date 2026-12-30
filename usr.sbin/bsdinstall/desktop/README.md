@@ -22,6 +22,7 @@ source distribution for links to the build and test tools.
 
 | Goal | Guide |
 | --- | --- |
+| Explore the desktop | [R38 tour](../../../docs/README.md) · [Workstation controls](#workstation-controls) · [Appearance](#appearance) · [Offline help](HELP.md) |
 | Manage Workstation and Core | [Install apps](#discover-and-adamantium-updates) · [System releases](#system-releases) · [ZFS app updates](#transactional-ports-updates) · [Adamantium Control](#adamantium-control) · [Headless installation](#headless-core) |
 | Install and verify the machine | [Media](#workstation-test-installation-media) · [First boot](#first-boot) · [Audio and updates](#audio-graphics-and-updates) |
 | Run a guest | [Profiles](#native-and-virtual-desktops) · [VM Center](#vm-center-and-guest-display) · [Monitor switching](#switching-a-physical-monitor) |
@@ -402,7 +403,8 @@ also includes the grant in `/usr/share/bsdinstall/desktop/AKITA-EVALUATION.txt`.
 
 In the Workstation installer, press **Space** to select each optional
 app. Leave all five unchecked to install none. On the installed desktop,
-open **Workstation Settings → Akita Labs** to add or remove individual apps.
+open [**Workstation Settings → Akita Labs**](../../../docs/images/akita-labs.png)
+to add or remove individual apps.
 The installer saves the verified packages under
 `/usr/local/share/adamantium/akita`. The ISO and an internet connection
 are unnecessary after setup. Each app retains its own license.
@@ -440,7 +442,8 @@ manual installations.
 
 ### Workstation controls
 
-Fresh desktops have a top menu bar and a floating app dock.
+The [default desktop](../../../docs/images/workstation.png) has a top
+menu bar and a floating app dock.
 Click the Adamantium logo at the top left to browse or search applications,
 open Workstation Settings, lock the screen, or find restart and shutdown
 under **Power**. Click the screen icon beside the logo for **Window Overview**.
@@ -460,7 +463,8 @@ unassigned panels six seconds apart. If both checks match, it asks
 Plasma to reload once. It leaves the saved layout in place. The action
 is recorded in `~/.local/state/freebsd-desktop/session.log`.
 
-Click the switches next to the clock for **Control Center**. Focus silences
+Click the switches next to the clock for [Control Center](../../../docs/images/control-center.png).
+Focus silences
 notifications for one hour and can be turned off early. The sound slider
 follows the current output. Brightness controls appear for displays that
 report a controllable backlight. Network opens Workstation Settings,
@@ -564,15 +568,15 @@ FreeBSD. Core installs no graphical theme.
 
 [![Workstation Settings with Adamantium release details and application controls](../../../docs/images/workstation-settings.png)](../../../docs/images/workstation-settings.png)
 
-The Settings, About and Discover screenshots show an R23 Workstation VM
-with updated source. The original R23 ISO predates these changes.
+For a terminal check, run `adam version`. The [R38 screenshots](../../../docs/README.md)
+show the installed Workstation edition in a QEMU/KVM guest. The reported
+graphics adapter, display protocol and memory reflect that test machine.
 
 ### Devices and connections in System Settings
 
-These additions target Workstation builds after R26. In **System Settings**,
-search for a name in the first column. Plasma opens the matching page of
-Workstation Settings in a separate window. Administrator actions use the
-desktop authorization prompt.
+In **System Settings**, search for a name in the first column. Plasma
+opens the corresponding Workstation Settings page in a separate window.
+Administrator actions use the desktop authorization prompt.
 
 | Search for | What you can do |
 | --- | --- |
@@ -601,7 +605,10 @@ the selected packet size for this interface and checks it after applying.
 appear, enter the printer's IPP or IPPS address. Choose its queue and
 **Print jobs** to inspect pending work. New installations enable a local
 CUPS scheduler and use Avahi for discovery without publishing a print
-server. Existing custom service configurations take precedence.
+server. At startup, Avahi may log `Not permitted` for the example SSH and
+SFTP advertisements. The default configuration disables service publication
+while allowing discovery. Existing custom service configurations take
+precedence.
 
 **Cameras.** Connect a compatible webcam and choose **Preview webcam**
 to open Kamoso. The camera is only opened on request. USB still cameras
@@ -619,10 +626,14 @@ provides. Overview and [History](../../../docs/images/system-monitor-history.png
 use available readings. The default memory charts read the FreeBSD page
 counters while visible. They subtract free and inactive pages from physical
 memory, matching Workstation Settings. VM Center reports free pages alone.
-When a ZFS disk
-reports only activity, Overview shows reads and writes. **Applications**
-groups your open windows with their child processes and shows CPU, memory
-and process count. Shared memory may appear in more than one process.
+If a custom widget shows all memory in use, compare it with **System**
+in Workstation Settings. A widget that still uses the KDE physical memory
+sensor can misreport usage. When a ZFS disk reports only activity,
+Overview shows reads and writes.
+
+**Applications** groups open windows with their child processes and
+shows CPU, memory and process count. Shared memory may appear in more
+than one process.
 Sessions that withhold window process IDs use a labeled program list.
 **Processes** includes background services. The
 desktop preserves edited pages and the packaged templates. After adding
@@ -856,16 +867,25 @@ on compatible hardware.
 
 ## First boot
 
-Log in through SDDM as the new user and open Konsole. Run the following
-checks in the graphical session so that they use its audio and D-Bus sockets.
+Sign in as the user you created. Open the Adamantium menu at the top left
+or press **Meta + Space** and search for **Workstation Settings**.
+In **System**, compare the version and build with the image you installed.
+Press **F1** to open the current help topic offline. Close Help and use
+**Ctrl+F** to find a setting or **F5** to refresh.
+
+Open Konsole in that same session so these checks use the desktop audio
+and D-Bus sockets. The first command identifies the installed edition.
+The last command lists the optional apps without installing them.
 
 ```sh
+adam version
 id
 sysrc sddm_enable dbus_enable
 wpctl status
 pactl info
 desktopctl wifi status
 desktopctl devices
+adam akita list
 ```
 
 Check that playback and capture appear in WirePlumber. Verify that the
@@ -1017,7 +1037,7 @@ You can search cached entries even if the release service is unreachable.
 **Adamantium Updates** opens the same view. Opening either view requires
 no authorization.
 
-[![Adamantium release check and FreeBSD Ports catalog in Discover](../../../docs/images/discover.png)](../../../docs/images/discover.png)
+[![Discover on R38 showing a successful release check and the option to refresh the catalog](../../../docs/images/discover.png)](../../../docs/images/discover.png)
 
 1. Select **Refresh catalog** to load the signed catalog. Authorize the
    refresh when prompted.
@@ -1765,8 +1785,8 @@ Launch** in the file manager. Check the publisher and download before use.
 The file runs with your desktop user's permissions and **has no sandbox**.
 Import checks the format and copies the file without executing its contents.
 The SHA-256 name identifies duplicate bytes. It cannot verify a publisher.
-In the post-R25 source, importing identical bytes again checks the stored
-image and reuses it without writing another temporary copy. LinuxBox checks
+Importing identical bytes again checks the stored image and reuses it
+without writing another temporary copy. LinuxBox checks
 the digest before extracting a cold image. If the stored copy is damaged,
 close the app, move the damaged file and its matching extraction aside,
 then reimport a known good download. An existing extraction is a user-writable
@@ -2242,7 +2262,7 @@ device replacement, key management and advanced replication options.
 
 #### Back up a snapshot and restore a copy
 
-The post-R25 **ZFS storage** page can copy a filesystem or volume snapshot
+The **ZFS storage** page can copy a filesystem or volume snapshot
 to a different imported pool. Put that pool on separate physical storage.
 A second pool on the same disk shares the risk of losing the disk.
 Keep a tested offline copy and store any encryption keys separately.

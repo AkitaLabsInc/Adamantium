@@ -497,13 +497,14 @@ class DesktopAuthorization(unittest.TestCase):
 
     def test_workstation_navigation_history_and_desktop_links(self):
         gui = load("hostsettings", "hostsettings.py")
-        app = gui.QApplication.instance() or gui.QApplication([])
+        # Keep Qt alive until unittest has run the window cleanup callbacks.
+        self.app = gui.QApplication.instance() or gui.QApplication([])
         window = gui.Workstation("power", initial_refresh=False)
         window.timer.stop()
         self.addCleanup(window.deleteLater)
         self.addCleanup(window.hide)
         window.show()
-        app.processEvents()
+        self.app.processEvents()
         self.assertFalse(window.back.isEnabled())
         self.assertFalse(window.forward.isEnabled())
         with patch.object(window, "launch") as launch, patch.object(window, "privileged") as admin:
@@ -516,7 +517,7 @@ class DesktopAuthorization(unittest.TestCase):
             window.back.click()
             self.assertEqual(window.heading.text(), "Sound")
             window.resize(640, 480)
-            app.processEvents()
+            self.app.processEvents()
             window.back.click()
             self.assertEqual(window.sections.currentText(), "Network & Bluetooth")
             window.forward.click()
@@ -1140,6 +1141,35 @@ class DesktopAuthorization(unittest.TestCase):
             with patch.object(state, "output", side_effect=["Server Name: PulseAudio (on PipeWire)", text]):
                 self.assertEqual(state.audio()["forced_quantum"], expected)
 
+    def test_offline_help_topics(self):
+        try:
+            from PyQt6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("PyQt6 unavailable")
+        gui = load("hostsettings", "hostsettings.py")
+        self.app = QApplication.instance() or QApplication([])
+        window = gui.Workstation("sound", initial_refresh=False)
+        window.timer.stop()
+        self.addCleanup(window.deleteLater)
+        headings = [window.sections.itemText(i) for i in range(window.sections.count())]
+        guide = (ROOT / "HELP.md").read_text()
+        self.assertEqual(re.findall(r"^## (.+)$", guide, re.M), headings)
+        pages = {}
+
+        def read_topics(dialog):
+            selector = dialog.findChild(gui.QComboBox)
+            text = dialog.findChild(gui.QTextBrowser)
+            self.assertEqual(selector.currentText(), window.sections.currentText())
+            for i in range(selector.count()):
+                selector.setCurrentIndex(i)
+                pages[selector.currentText()] = text.toPlainText().strip()
+
+        with patch.object(gui.QDialog, "exec", read_topics):
+            window.show_help()
+        self.assertEqual(list(pages), headings)
+        self.assertTrue(all(pages.values()))
+        self.assertEqual(len(set(pages.values())), len(headings))
+
     def test_gui_updates(self):
         try:
             from PyQt6.QtWidgets import QApplication
@@ -1165,9 +1195,6 @@ class DesktopAuthorization(unittest.TestCase):
                 self.assertEqual(run.call_args.args[-3:], ("scan", "-n", "ubt0hci"))
                 setting.destinations["Jails"][1].click()
                 run.assert_called_with("vmcenter")
-            topics = (Path(gui.__file__).with_name("HELP.md")).read_text()
-            self.assertEqual(re.findall(r"^## (.+)$", topics, re.M),
-                             [setting.sections.itemText(i) for i in range(setting.sections.count())])
             data["audio"] = {"pipewire": True, "forced_quantum": 128}
             setting.show_inventory(data)
             self.assertEqual(setting.fields["quantum"].text(), "128 frames")

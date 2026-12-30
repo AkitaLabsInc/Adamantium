@@ -1,46 +1,105 @@
-# Adamantium project page
+# Adamantium Workstation tour
 
-GitHub Pages publishes this directory at
-[akitalabsinc.github.io/Adamantium](https://akitalabsinc.github.io/Adamantium/).
+**R38 · 0.1.0-dev.38 · amd64** is a private preview from Akita Labs Inc.
+Workstation is the default desktop. [Core](../usr.sbin/bsdinstall/desktop/README.md#headless-core)
+runs without a display manager.
 
-The operating system source is the rest of the repository.
+[Project website](https://akitalabsinc.github.io/Adamantium/) ·
+[Installation guide](../usr.sbin/bsdinstall/desktop/README.md#installation) ·
+[Offline help](../usr.sbin/bsdinstall/desktop/HELP.md) ·
+[R38 test results](../tools/regression/bsdinstall/VALIDATION.md#r38-private-workstation-preview)
 
-## Workstation and Core
+## Sign in and find your way around
 
-Akita Labs Inc. publishes Adamantium. R38 is a private amd64 preview.
-Workstation is the default graphical installation. Core runs headless.
-The [Workstation guide](../usr.sbin/bsdinstall/desktop/HELP.md) ships
-on the ISO and opens from Settings with **F1**.
+[![The Adamantium menu open on a new Workstation desktop](images/workstation.png)](images/workstation.png)
 
-## Workstation screenshots
+1. Sign in through [Eclipse](images/login.png) with the account you
+   created during installation. The [Original desktop](images/desktop.png)
+   uses the Veil wallpaper, graphite and copper colors and Studio icons.
+2. Open the Adamantium menu at the top left or press **Meta + Space**
+   and type **Workstation Settings**. On [System](images/workstation-settings.png),
+   choose [About This System](images/about.png) to check the edition,
+   build and channel. In Konsole, run `adam version`.
+3. Press **F1** for [help on the current page](images/offline-help.png).
+   Choose another topic from the menu. Close Help and use **Ctrl+F**
+   to find a setting, **F5** to refresh or **Alt+Left** to go back.
+4. Click the switches beside the clock to open [Control Center](images/control-center.png).
+   Adjust the volume, enable Focus or open display settings.
 
-The [Appearance gallery](images/appearance.png) shows Original as the
-default and nine alternatives. [Onyx](images/onyx.png) and the
-[icon picker](images/icons.png) show optional customization.
+## Try a different look
 
-The [project README](https://github.com/AkitaLabsInc/Adamantium#readme)
-and [gallery](index.html) share the PNGs in `images/`.
-The [sign-in screen](images/login.png) and [launcher](images/workstation.png)
-show the R23 development build. The guest windows, Quick Launch and
-[Control Center](images/control-center.png) examples come from earlier builds.
+Open [Appearance](images/appearance.png) to preview ten themes.
+**Apply theme** changes the wallpaper, palette, icons and session splash.
+Your panel layout and shortcuts stay in place. Choose **Undo** while
+Settings is still open, or apply **Original** to restore the factory look.
+Reapply a custom wallpaper separately. The shared sign-in screen and
+the lock wallpaper have their own settings.
 
-The [Hardware page](images/hardware.png) shows updated source in a
-1920 × 1080 R25 Workstation test VM. Settings identifies software Vulkan
-rendering and reports Linux runtime support separately. The preview ISO
-predates this page.
+| [Pearl](images/pearl.png) | [Halo](images/halo.png) | [Onyx](images/onyx.png) |
+| --- | --- | --- |
+| [![Pearl in the light Appearance panel](images/pearl.png)](images/pearl.png) | [![Halo desktop with blue and violet arcs](images/halo.png)](images/halo.png) | [![Onyx desktop with silver lines on black](images/onyx.png)](images/onyx.png) |
 
-The following screenshots show an R23 Workstation VM running updated
-source. The original R23 image predates the changes.
+Use [Icons](images/icons.png) to switch between Studio, Forma, Pulse,
+Line and Alloy without applying a new desktop theme.
 
-- [About this System](images/about.png) shows the edition, version,
-  build and release channel in KDE.
-- [Workstation Settings](images/workstation-settings.png) separates
-  **Adamantium Updates** from **Review app updates** and **Update apps…**.
-- [Discover](images/discover.png) shows the official release check and
-  the isolated application catalog. Only newly registered, independent
-  apps can receive separate updates.
+## Try the Akita Labs apps offline
 
-When refreshing a view, use an unedited 16:9 capture from a test account.
-Check the entire frame for personal details before copying it here. Keep
-the filename so guide links continue to work. Check the caption, alt text
-and **View full size** link in both themes on a phone and a desktop.
+[![The Akita Labs page with all five optional apps available offline](images/akita-labs.png)](images/akita-labs.png)
+
+Leave the five installer choices unchecked for a clean desktop.
+Workstation keeps a verified local copy. After ejecting the ISO,
+open **Workstation Settings → Akita Labs → Licenses** to read the
+[evaluation terms](../usr.sbin/bsdinstall/desktop/AKITA-EVALUATION.txt).
+Choose **Install** beside an app or run `adam akita list` to check its
+status. The [application guide](../usr.sbin/bsdinstall/desktop/README.md#akita-labs-applications)
+covers WAIS Catalog, OspreyVR, Akita Supermodem, Areios Decepticon
+and the T150 Wheel Driver. Some features need compatible hardware.
+
+## Check the host
+
+| Open in Workstation Settings | What to check |
+| --- | --- |
+| [Hardware](images/hardware.png) | Review the graphics driver, USB devices and Linux checks. Software rendering is expected in this VM. |
+| [Network & Bluetooth](images/network.png) | Select an interface and refresh twice to see transfer rates. The link speed describes the connection. Measured traffic depends on the workload. |
+| [Sound](images/sound.png) | Check the output and microphone. Start with the automatic PipeWire buffer and use **Audio diagnostics** during playback. |
+| System → [System Monitor](images/system-monitor.png) | Compare Overview with [History](images/system-monitor-history.png). Both default memory charts count free and inactive pages as available. VM Center lists free pages separately. |
+| System → [Virtual Machines or Jails](images/vm-center.png) | Inspect the inventory in VM Center. Closing a guest window leaves the guest running. Shut down from inside the guest. |
+| [Adamantium Control](images/adamantium-control.png) | Preview placement before starting a guest. Check the ZFS pool and review boot environments here. |
+
+## Check for updates
+
+[Adamantium Updates](images/discover.png) in **System** checks the OS
+release channel. A connection error leaves release availability unknown.
+Reconnect and choose **Check again**. The empty application catalog on
+a fresh install has a separate **Refresh catalog** action.
+
+| Command | Purpose |
+| --- | --- |
+| `adam update` | Check for a newer system release for this edition, architecture and channel. |
+| `adam upgrade` | Read the upgrade instructions when a release is available. |
+| `sudo adam apps update` | Review updates for eligible registered applications. |
+| `sudo adam apps status` | Inspect the boot environments for a staged update. |
+
+Neither system command changes the installation. Use verified release
+media for OS upgrades. See [app trials and rollback](../usr.sbin/bsdinstall/desktop/README.md#transactional-ports-updates)
+before staging application changes on ZFS.
+
+## About these screenshots
+
+The views above are unedited 1920 × 1080 captures from a clean R38
+Workstation installation and disposable copies of that installation,
+taken on December 30, 2026. The test account used Plasma LTS on X11,
+QEMU/KVM, UEFI and ZFS. The VM had virtual Ethernet for the online checks.
+These images show the help and applications shipped on the ISO.
+The source guide may include more recent wording.
+
+Earlier demonstrations show [two CachyOS guests](images/virtual-machines.png),
+[Quick Launch](images/quick-launch.png), the [Linux app launcher](images/linux-launcher.png)
+and [two Linux apps](images/linux-apps.png). They illustrate those workflows
+on earlier development builds.
+
+GitHub Pages publishes this directory from the main branch. The
+[project README](../README.md), [website](index.html) and guides share
+the files under `images/`. When refreshing a capture, inspect the entire
+frame for private data, keep the existing filename and verify the caption,
+alternative text and full-size link in both color modes on narrow and wide screens.

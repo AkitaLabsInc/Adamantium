@@ -3,38 +3,42 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Adamantium is a desktop hypervisor. Plasma on the metal, a guest with its own GPU and USB controller, ZFS underneath, and bhyve ready when the workload needs a different kernel.">
+  <meta name="description" content="Adamantium is a FreeBSD-based operating system from Akita Labs Inc. Explore the default KDE Plasma Workstation, headless Core, bhyve virtual machines, ZFS and jails.">
   <meta name="theme-color" content="#090909" data-light-color="#ffffff">
-  <title>Adamantium | The desktop hypervisor</title>
+  <title>Adamantium Workstation | Akita Labs Inc.</title>
   <link rel="canonical" href="https://akitalabsinc.github.io/Adamantium/">
   <link rel="icon" id="favicon" href="./images/symbol-64.png" type="image/png">
   <link rel="stylesheet" href="./style.css">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="Adamantium">
-  <meta property="og:description" content="A desktop hypervisor. Plasma on the metal. A guest GPU. ZFS under both.">
+  <meta property="og:title" content="Adamantium Workstation | Akita Labs Inc.">
+  <meta property="og:description" content="Adamantium is a FreeBSD-based operating system from Akita Labs Inc. Explore the default KDE Plasma Workstation, headless Core, bhyve virtual machines, ZFS and jails.">
   <meta property="og:url" content="https://akitalabsinc.github.io/Adamantium/">
-  <meta property="og:image" content="https://akitalabsinc.github.io/Adamantium/images/virtual-machines.png">
-  <meta property="og:image:alt" content="Two CachyOS guests running side by side on Adamantium">
+  <meta property="og:image" content="https://akitalabsinc.github.io/Adamantium/images/workstation.png">
+  <meta property="og:image:alt" content="The Adamantium menu and floating dock on a new Workstation desktop">
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
     "name": "Adamantium",
-    "description": "A desktop hypervisor. Plasma on the metal, GPU and USB passthrough for the guest, and ZFS boot environments under both.",
+    "description": "Adamantium is a FreeBSD-based operating system from Akita Labs Inc. Explore the default KDE Plasma Workstation, headless Core, bhyve virtual machines, ZFS and jails.",
     "applicationCategory": "OperatingSystem",
     "operatingSystem": "FreeBSD",
     "url": "https://akitalabsinc.github.io/Adamantium/",
     "screenshot": [
-      "https://akitalabsinc.github.io/Adamantium/images/virtual-machines.png",
       "https://akitalabsinc.github.io/Adamantium/images/workstation.png",
       "https://akitalabsinc.github.io/Adamantium/images/appearance.png",
-      "https://akitalabsinc.github.io/Adamantium/images/discover.png",
+      "https://akitalabsinc.github.io/Adamantium/images/onyx.png",
+      "https://akitalabsinc.github.io/Adamantium/images/akita-labs.png",
       "https://akitalabsinc.github.io/Adamantium/images/hardware.png",
+      "https://akitalabsinc.github.io/Adamantium/images/system-monitor.png",
+      "https://akitalabsinc.github.io/Adamantium/images/discover.png",
       "https://akitalabsinc.github.io/Adamantium/images/about.png"
     ],
     "featureList": [
-      "Plasma 6 workstation on the metal",
-      "Headless Core host",
+      "KDE Plasma Workstation by default",
+      "Headless Core",
+      "Ten desktop themes and five icon styles",
+      "Five optional Akita Labs applications for offline evaluation",
       "Dedicated GPU and USB controller passthrough",
       "CachyOS guest for Steam, Proton and the NVIDIA driver",
       "CPU, NUMA, cache and IRQ placement",
@@ -47,7 +51,9 @@
     "publisher": {
       "@type": "Organization",
       "name": "Akita Labs Inc."
-    }
+    },
+    "softwareVersion": "0.1.0-dev.38",
+    "releaseNotes": "https://github.com/AkitaLabsInc/Adamantium/blob/main/tools/regression/bsdinstall/VALIDATION.md#r38-private-workstation-preview"
   }
   </script>
 </head>
@@ -60,10 +66,11 @@
         Adamantium
       </a>
       <nav aria-label="Main navigation">
-        <a class="nav-detail" href="#features">Features</a>
-        <a class="nav-detail" href="#profiles">Profiles</a>
+        <a class="nav-detail" href="#features">Desktop</a>
+        <a class="nav-detail" href="#profiles">Editions</a>
+        <a class="nav-detail nav-docs" href="https://github.com/AkitaLabsInc/Adamantium/blob/main/usr.sbin/bsdinstall/desktop/README.md">Docs</a>
         <a class="nav-detail" href="https://github.com/AkitaLabsInc/Adamantium">Source</a>
-        <a class="button button-outline nav-contact" href="#inquire">Contact</a>
+        <a class="button button-outline nav-contact" href="#about">About</a>
         <button class="button button-outline theme-toggle" id="theme-toggle" type="button" aria-label="Switch to light mode" hidden>
           <span class="theme-symbol" aria-hidden="true">☀︎</span>
           <span class="theme-label">Light mode</span>
@@ -76,35 +83,35 @@
     <section class="hero" aria-labelledby="headline">
       <div class="wrap hero-grid">
         <div class="hero-copy">
-          <h1 id="headline"><span>The desktop is the hypervisor.</span> <em>Pass the GPU. Keep the machine.</em></h1>
-          <p class="intro">Adamantium Workstation from Akita Labs Inc. starts with a Plasma desktop and the original graphite and copper finish. Open a bhyve guest in a window, run services in jails and protect your work with ZFS. Choose Core for a headless host.</p>
-          <ul class="hero-points">
-            <li>GPU passthrough</li>
-            <li>USB controller</li>
-            <li>Plasma 6</li>
-            <li>ZFS boot environments</li>
-            <li>Headless Core</li>
+          <p class="eyebrow">Akita Labs Inc. <span aria-hidden="true">·</span> Private preview</p>
+          <h1 id="headline"><span>Adamantium</span> <em>Workstation</em></h1>
+          <p class="intro">A FreeBSD desktop with bhyve built in. Run KDE Plasma directly on your hardware, open a virtual machine beside your apps and keep services in jails.</p>
+          <ul class="hero-points" aria-label="Current preview">
+            <li>R38</li>
+            <li>0.1.0-dev.38</li>
+            <li>amd64</li>
           </ul>
           <div class="hero-actions">
-            <a class="button button-primary" href="#inquire">Get a workstation <span aria-hidden="true">↓</span></a>
-            <a class="text-link" href="#features">See what it runs <span aria-hidden="true">↓</span></a>
+            <a class="button button-primary" href="https://github.com/AkitaLabsInc/Adamantium/blob/main/docs/README.md">Take the desktop tour <span aria-hidden="true">↗</span></a>
+            <a class="text-link" href="#features">Explore R38 <span aria-hidden="true">↓</span></a>
           </div>
         </div>
 
         <figure class="console-preview">
           <nav aria-label="Workstation screenshots" class="preview-choices">
-            <a href="./images/virtual-machines.png" data-caption="Atlas and Boreal" data-alt="Two CachyOS guests with separate terminals tiled on the Adamantium desktop" aria-current="true">Guest windows</a>
-            <a href="./images/appearance.png" data-caption="Adamantium Original" data-alt="Workstation Settings shows the Veil wallpaper and ten Adamantium themes">Appearance</a>
-            <a href="./images/quick-launch.png" data-caption="Quick Launch" data-alt="Quick Launch lists two running VMs and a Linux app">Quick Launch</a>
-            <a href="./images/workstation.png" data-caption="Plasma desktop" data-alt="The application launcher and dock on the Adamantium desktop">Launcher</a>
-            <a href="./images/discover.png" data-caption="Discover · R23 with updated source" data-alt="Discover shows the Preview channel release check, App updates and a searchable application catalog">Discover</a>
-            <a href="./images/hardware.png" data-caption="Workstation Settings · R25 with updated source" data-alt="The Hardware page in a test VM shows UEFI, a USB tablet, software Vulkan rendering and the results of five Linux checks">Settings</a>
-            <a href="./images/about.png" data-caption="About this System · R23 with updated source" data-alt="KDE System Settings shows Adamantium Workstation 0.1.0-dev.23 on the Preview channel with build R23">About</a>
+            <a href="./images/workstation.png" data-caption="Original · Veil wallpaper and Studio icons" data-alt="The Adamantium menu and floating dock on a new Workstation desktop" aria-current="true">Desktop</a>
+            <a href="./images/appearance.png" data-caption="Appearance · Original selected" data-alt="Workstation Settings displays ten themes with Original selected">Themes</a>
+            <a href="./images/onyx.png" data-caption="Onyx · Black and silver" data-alt="Onyx desktop with silver lines on a black background and monochrome Alloy icons">Onyx</a>
+            <a href="./images/akita-labs.png" data-caption="Five optional apps · Available offline" data-alt="Akita Labs page with five optional apps, individual Install buttons and evaluation licenses">Akita Labs</a>
+            <a href="./images/hardware.png" data-caption="Hardware · Workstation Settings" data-alt="Virtual hardware, graphics driver, USB tablet and Linux compatibility checks">Hardware</a>
+            <a href="./images/system-monitor.png" data-caption="System Monitor · Overview" data-alt="System Monitor shows CPU, memory, disk activity, network and open applications">Monitor</a>
+            <a href="./images/discover.png" data-caption="Discover · Preview channel" data-alt="Discover reports no newer Preview release and offers a separate application catalog refresh">Updates</a>
+            <a href="./images/about.png" data-caption="Workstation · 0.1.0-dev.38 · R38" data-alt="About this System shows Adamantium Workstation 0.1.0-dev.38, build R38, on the Preview channel">About</a>
           </nav>
-          <img src="./images/virtual-machines.png" alt="Two CachyOS guests with separate terminals tiled on the Adamantium desktop" width="2560" height="1440" fetchpriority="high">
+          <img src="./images/workstation.png" alt="The Adamantium menu and floating dock on a new Workstation desktop" width="1920" height="1080" fetchpriority="high">
           <figcaption>
-            <strong aria-live="polite">Atlas and Boreal</strong>
-            <a href="./images/virtual-machines.png" target="_blank" rel="noopener">View full size <span aria-hidden="true">↗</span></a>
+            <strong aria-live="polite">Original · Veil wallpaper and Studio icons</strong>
+            <a href="./images/workstation.png" target="_blank" rel="noopener">View full size <span aria-hidden="true">↗</span></a>
           </figcaption>
         </figure>
       </div>
@@ -112,40 +119,36 @@
 
     <section class="wrap section operations" id="features" aria-labelledby="features-title">
       <div class="section-lead">
-        <h2 id="features-title">A host with the hardware to back it up.</h2>
-        <p>Workstation is the default installation. R38 is a private preview. Press F1 in Workstation Settings for offline help.</p>
+        <p class="eyebrow">Inside R38</p>
+        <h2 id="features-title">Your first session</h2>
+        <p>Workstation is the default installation. Open the Adamantium menu at the top left or press <kbd>Meta</kbd> + <kbd>Space</kbd> and search for Workstation Settings.</p>
+        <p>Press <kbd>F1</kbd> on any page for <a href="https://github.com/AkitaLabsInc/Adamantium/blob/main/usr.sbin/bsdinstall/desktop/HELP.md">offline help</a>. Use <kbd>Ctrl</kbd> + <kbd>F</kbd> to find a control.</p>
+        <p><a class="text-link" href="https://github.com/AkitaLabsInc/Adamantium/blob/main/tools/regression/bsdinstall/VALIDATION.md#r38-private-workstation-preview">See what we tested <span aria-hidden="true">↗</span></a></p>
       </div>
       <dl class="operations-list">
         <div>
-          <dt>Plasma on the metal</dt>
-          <dd>A real workstation. Plasma 6, Wayland on graphics hardware that can take it, and Plasma LTS on X11 when you want the framebuffer. Jails for host services. LinuxBox for Linux programs that do not need a kernel of their own.</dd>
+          <dt>Start with Original</dt>
+          <dd>The <a href="./images/login.png">Eclipse sign-in screen</a> leads to the <a href="./images/desktop.png">Veil wallpaper</a>, graphite and copper colors and Studio icons. Preview ten themes, from <a href="./images/pearl.png">Pearl</a> to <a href="./images/halo.png">Halo</a> and Onyx. Choose Apply theme or change just the <a href="./images/icons.png">icon style</a>.</dd>
         </div>
         <div>
-          <dt>A guest that owns a GPU</dt>
-          <dd>Pass a dedicated NVIDIA card and a USB controller to CachyOS. The guest runs the vendor driver, Steam, and Proton. You come back to a host display that never left.</dd>
+          <dt>Try an Akita Labs app</dt>
+          <dd>All five apps are optional. Open <a href="./images/akita-labs.png">Akita Labs</a> in Workstation Settings to review the <a href="https://github.com/AkitaLabsInc/Adamantium/blob/main/usr.sbin/bsdinstall/desktop/AKITA-EVALUATION.txt">evaluation terms</a> and install individual apps offline, even after you eject the ISO.</dd>
         </div>
         <div>
-          <dt>Placement, not hope</dt>
-          <dd>Adamantium Control lines the guest up before it starts: physical cores, cache groups, IRQ masks, NUMA-local memory, PCI locality, and RAM held back for ZFS. VirtIO network and disk run multiqueue.</dd>
+          <dt>Check your hardware</dt>
+          <dd>Use <a href="./images/control-center.png">Control Center</a> beside the clock for quick adjustments. In Settings, inspect <a href="./images/network.png">network transfer rates</a> or check the <a href="./images/sound.png">PipeWire buffer</a>. Compare CPU and memory use over time in <a href="./images/system-monitor-history.png">System Monitor</a>.</dd>
         </div>
         <div>
-          <dt>More than one guest</dt>
-          <dd>Gaming, development, Fedora, Debian, Windows, OpenBSD. Each profile keeps its own disks, PCI reservations, and lock. Virtual devices for light work. Physical devices when the workload deserves them.</dd>
+          <dt>Run a guest</dt>
+          <dd>Open <a href="./images/vm-center.png">VM Center</a> from System to manage guests and jails. Use Quick Launch to tile running guests. Closing a window leaves the VM running. Earlier demos show <a href="./images/quick-launch.png">Quick Launch</a> and <a href="./images/virtual-machines.png">two CachyOS guests</a>.</dd>
         </div>
         <div>
-          <dt>Official system releases</dt>
-          <dd>Open Discover or choose Adamantium Updates in Workstation Settings. On either edition, <code>adam update</code> checks for official releases matching your edition, architecture and channel. Run <code>adam upgrade</code> for instructions. Both commands leave the system unchanged.</dd>
+          <dt>Check for releases</dt>
+          <dd>Choose <a href="./images/workstation-settings.png">System → Adamantium Updates</a> or run <code>adam update</code>. The check matches your edition, architecture and channel. Use <code>adam upgrade</code> for instructions. Neither command installs a system update.</dd>
         </div>
         <div>
-          <dt>Personalize Workstation</dt>
-          <dd>Preview ten themes and five icon styles under Appearance. New accounts start with Original. Choose Apply theme to change the wallpaper and the next sign-in animation. The Akita Labs panel offers five optional apps for offline evaluation.</dd>
-
-          <dt>Separate app updates</dt>
-          <dd>Use Discover or <code>sudo adam apps install APP</code> to install an app from an isolated, signed catalog. Installed hosts disable the general FreeBSD repositories by default. Only newly registered, independent apps qualify for separate updates. Bundled software, dependencies and older unregistered apps wait for reviewed Adamantium releases. Use <code>sudo adam apps status</code> to review ZFS boot environments between a trial, confirmation and rollback.</dd>
-        </div>
-        <div>
-          <dt>Core for headless servers</dt>
-          <dd>Manage guests from the console using the same guest definitions and <code>adamantiumctl</code> commands as Workstation. Both editions accept <code>adam</code> and its long form <code>adamantium</code> for apps and release checks.</dd>
+          <dt>Review app updates</dt>
+          <dd>Use Discover for signed catalog apps. Review updates for eligible registered apps separately. On supported ZFS installations, <a href="./images/adamantium-control.png">Adamantium Control</a> lets you try a staged update for one boot before confirming it. Bundled software follows system releases.</dd>
         </div>
       </dl>
     </section>
@@ -153,29 +156,29 @@
     <section class="deployment" id="profiles" aria-labelledby="profiles-title">
       <div class="wrap section">
         <div class="deployment-heading">
-          <h2 id="profiles-title">Pick the machine. Keep the power.</h2>
-          <p>Two GPUs is the layout worth building. One drives the desk. The other belongs to the guest.</p>
+          <h2 id="profiles-title">Workstation and Core</h2>
+          <p>Choose an edition at installation. Both use the same bhyve guest definitions, ZFS boot environments and local management commands.</p>
         </div>
         <dl class="deployment-list">
           <div>
             <dt>Workstation</dt>
             <dd>
-              <strong>KDE Plasma desktop</strong>
-              <p>From the <a href="./images/login.png">sign-in screen</a>, enter a Plasma desktop with audio, networking, VM Center and a gaming workspace. Start a guest from the desktop and keep its display in a window.</p>
+              <strong>KDE Plasma desktop · Default</strong>
+              <p>Use Wayland on supported graphics hardware or Plasma LTS on X11 for a generic framebuffer. Run FreeBSD services in jails and compatible Linux applications through LinuxBox.</p>
             </dd>
           </div>
           <div>
             <dt>Core</dt>
             <dd>
               <strong>Headless server</strong>
-              <p>Run bhyve guests and jails without a display manager. Start guests from the console and use ZFS boot environments for recovery.</p>
+              <p>Manage guests and jails from the console without a display manager. Use <code>adamantiumctl</code> for guest administration and <code>adam</code> for apps and release checks.</p>
             </dd>
           </div>
           <div>
-            <dt>Passthrough</dt>
+            <dt>Guest hardware</dt>
             <dd>
-              <strong>The card, the controller, the driver</strong>
-              <p>The guest gets the NVIDIA GPU and a USB controller, with write-combining BARs and an interrupt CPU you choose. Reset and reattach are journalled. The host keyboard never had to move.</p>
+              <strong>GPU and USB passthrough</strong>
+              <p>Start with virtual devices. On compatible hardware, a CachyOS guest can use a dedicated NVIDIA GPU and USB controller for Steam and Proton. Keep an independent display, keyboard and network connection for the host. Preview CPU and memory placement in Adamantium Control.</p>
             </dd>
           </div>
         </dl>
@@ -184,9 +187,10 @@
 
     <section class="wrap section" id="inquire" aria-labelledby="contact-title">
       <div class="inquiry">
-        <div class="inquiry-copy">
-          <h2 id="contact-title">Put it on your hardware.</h2>
-          <p>Tell us the GPUs, what the guest should run, and whether you want the desk or the headless host.</p>
+        <div class="inquiry-copy" id="about">
+          <h2 id="contact-title">About Akita Labs Inc.</h2>
+          <p>Akita Labs Inc. publishes Adamantium from Niagara Falls, Ontario, Canada. The source is public. The R38 ISO is a private preview for isolated testing.</p>
+          <p>To discuss a workstation or pilot, tell us about your hardware and the workloads you want to run.</p>
         </div>
         <div class="inquiry-links">
           <ul class="inquiry-options" aria-label="Next steps">
@@ -208,6 +212,7 @@
       </div>
       <div class="footer-links">
         <a href="https://github.com/AkitaLabsInc/Adamantium">Source</a>
+        <a href="https://github.com/AkitaLabsInc/Adamantium/blob/main/usr.sbin/bsdinstall/desktop/README.md">Guide</a>
         <a href="#inquire">Contact</a>
       </div>
     </div>
