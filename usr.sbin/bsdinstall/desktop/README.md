@@ -12,7 +12,7 @@ and install a full guest for a Linux kernel, GPU driver or gaming runtime.
 Reserve a separate host display and input path before assigning hardware
 to a guest. The kernel and package ABI remain FreeBSD.
 
-**R41 is a private amd64 preview for isolated testing.** Keep the image
+**R42 is a private amd64 preview for isolated testing.** Keep the image
 local because it includes a private NVIDIA package. Read the
 [validation record](../../../tools/regression/bsdinstall/VALIDATION.md)
 for the image revisions, known failures and the scope of the results.
@@ -841,7 +841,7 @@ sudo adam network tailscale disconnect
 
 ### Transparent Tor routing
 
-Transparent Tor is optional. R41 Workstation includes the Tor package and
+Transparent Tor is optional. R42 Workstation includes the Tor package and
 its `_tor` service user. Open **System Settings → VPN & DNS**. **Enable Tor routing** applies
 to the whole computer: outbound IPv4 TCP traffic is redirected through the local
 Tor service and DNS queries use Tor's DNSPort. Tor listens on loopback ports

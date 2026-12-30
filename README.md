@@ -15,12 +15,17 @@ Choose [Core](#workstation-and-core) for a headless host.
 [Desktop tour](docs/README.md) ·
 [Workstation and Core guide](usr.sbin/bsdinstall/desktop/README.md) ·
 [Offline help](usr.sbin/bsdinstall/desktop/HELP.md) ·
-[Validation results](tools/regression/bsdinstall/VALIDATION.md#r41-private-workstation-preview)
+[Validation results](tools/regression/bsdinstall/VALIDATION.md#r42-private-workstation-preview)
 
-**R41 · 0.1.0-dev.41 · amd64 · Private preview**
+**R42 · 0.1.0-dev.42 · amd64 · Private preview**
 
 The [source](#source) is public. The [test ISO](#download-and-install)
-is for isolated use on the test host. There is no public R41 download.
+is for isolated use on the test host. There is no public R42 download.
+
+R42 fixes a CPU spike when reconnecting to a bhyve serial console,
+improves Intel Bluetooth firmware loading and keeps large IPFW tables
+matching IPv4 and IPv6 traffic after they grow. It also corrects the
+allocation counts in new ZFS images created with `makefs`.
 
 [![The Adamantium Original desktop with the Veil wallpaper, top menu bar and floating dock](docs/images/desktop.png)](docs/images/desktop.png)
 
@@ -32,8 +37,8 @@ Open the [Adamantium menu](docs/images/workstation.png) at the top left or
 press **Meta + Space** to find **Workstation Settings**. Press **F1** on
 any page for the [offline guide](usr.sbin/bsdinstall/desktop/HELP.md).
 
-- **Check the build.** Open [System](docs/images/workstation-settings.png)
-  and choose [About This System](docs/images/about.png), or run `adam version`.
+- **Check the build.** Open [Workstation Settings → System](docs/images/workstation-settings.png)
+  or run `adam version`. Both show the Adamantium version and build number.
 - **Browse the web.** Open [Falkon](usr.sbin/bsdinstall/desktop/README.md#web-browser)
   from the Adamantium menu. [Adamantium Start](docs/images/falkon-r41.png)
   defaults to DuckDuckGo.
@@ -109,9 +114,10 @@ locally as the desktop user. Tide keeps its Flatpak sandbox inside Debian.
 
 ### System releases
 
-Open [Workstation Settings](docs/images/workstation-settings.png)
-and choose **System → Adamantium Updates**. The [About This System](docs/images/about.png)
-page shows your edition, version, build and [release channel](tools/adamantium/RELEASING.md#system-release-notices).
+Open [Workstation Settings → System](docs/images/workstation-settings.png)
+to see your edition, version, build and [release channel](tools/adamantium/RELEASING.md#system-release-notices).
+Choose **Adamantium Updates** to check for a release.
+[About This System](docs/images/about.png) also shows the Plasma and kernel versions.
 
 At a terminal, both Workstation and Core accept `adam` and its long form
 `adamantium`. Run `adam update` to check for official releases matching
@@ -201,7 +207,7 @@ keyboard and network connection before assigning either device.
 
 ## Download and install
 
-**R41 is an internal preview for isolated tests.** The local build
+**R42 is an internal preview for isolated tests.** The local build
 includes a private NVIDIA package. Keep it on the test host. R9, R10
 and R24 are withdrawn. Use a disposable VM or spare machine with a
 blank target disk. Keep a verified backup of anything you need.

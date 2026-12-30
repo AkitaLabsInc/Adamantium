@@ -1,13 +1,13 @@
 # Adamantium Workstation tour
 
-**R41 · 0.1.0-dev.41 · amd64** is a private preview from Akita Labs Inc.
+**R42 · 0.1.0-dev.42 · amd64** is a private preview from Akita Labs Inc.
 Workstation is the default desktop. [Core](../usr.sbin/bsdinstall/desktop/README.md#headless-core)
 runs without a display manager. The original desktop tour includes R38 screenshots.
 
 [Project website](https://akitalabsinc.github.io/Adamantium/) ·
 [Installation guide](../usr.sbin/bsdinstall/desktop/README.md#installation) ·
 [Offline help](../usr.sbin/bsdinstall/desktop/HELP.md) ·
-[R41 checks](../tools/regression/bsdinstall/VALIDATION.md#r41-private-workstation-preview)
+[R42 checks](../tools/regression/bsdinstall/VALIDATION.md#r42-private-workstation-preview)
 
 ## Sign in and find your way around
 
@@ -17,9 +17,9 @@ runs without a display manager. The original desktop tour includes R38 screensho
    created during installation. The [Original desktop](images/desktop.png)
    uses the Veil wallpaper, graphite and copper colors and Studio icons.
 2. Open the Adamantium menu at the top left or press **Meta + Space**
-   and type **Workstation Settings**. On [System](images/workstation-settings.png),
-   choose [About This System](images/about.png) to check the edition,
-   build and channel. In Konsole, run `adam version`.
+   and type **Workstation Settings**. The [System page](images/workstation-settings.png)
+   shows the edition, version, channel and build. In Konsole, run `adam version`.
+   Choose [About This System](images/about.png) for the Plasma and kernel versions.
 3. Press **F1** for [help on the current page](images/offline-help.png).
    Choose another topic from the menu. Close Help and use **Ctrl+F**
    to find a setting, **F5** to refresh or **Alt+Left** to go back.
@@ -152,9 +152,10 @@ before staging application changes on ZFS.
 
 ## About these screenshots
 
-Apart from the app icon preview, the views above are unedited 1920 × 1080
-captures from R38 and R40 installations and disposable VMs with the R41 browser changes,
-taken on December 30, 2026. The test account used Plasma LTS on X11,
+The System and About This System screenshots come from a fresh R42 installation.
+The earlier views include R38 and R40 installations and the R41 browser changes.
+Apart from the app icon preview, these are unedited 1920 × 1080 captures
+from December 30, 2026. The test account used Plasma LTS on X11,
 QEMU/KVM, UEFI and ZFS. The VM had virtual Ethernet for the online checks.
 These images show the help and applications shipped on the ISO.
 The source guide may include more recent wording.

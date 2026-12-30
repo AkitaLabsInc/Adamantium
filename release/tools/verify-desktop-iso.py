@@ -157,10 +157,23 @@ RELEASE_SOURCES = {
     "sys/dev/ntsync/ntsync.c",
     "sys/dev/ntsync/ntsyncvar.h",
     "sys/dev/ntsync/linux_ntsync.c",
+    "sys/netgraph/bluetooth/drivers/ubt/ng_ubt_intel.c",
+    "sys/netpfil/ipfw/ip_fw_table_algo.c",
+    "tests/sys/netpfil/ipfw/table.sh",
     "contrib/lib9p/backend/fs.c",
     "usr.sbin/bhyve/pci_virtio_9p.c",
     "usr.sbin/bhyve/pci_xhci.c",
     "usr.sbin/bhyve/rfb.c",
+    "usr.sbin/bhyve/uart_backend.c",
+    "usr.sbin/bhyve/tests/Makefile",
+    "usr.sbin/bhyve/tests/uart_backend_test.c",
+    "usr.sbin/bluetooth/iwmbtfw/iwmbt_fw.c",
+    "usr.sbin/bluetooth/iwmbtfw/iwmbt_hw.c",
+    "usr.sbin/bluetooth/iwmbtfw/main.c",
+    "usr.sbin/makefs/zfs/objset.c",
+    "usr.sbin/makefs/tests/makefs_zfs_tests.sh",
+    "tools/regression/bluetooth/iwmbtfw/Makefile",
+    "tools/regression/bluetooth/iwmbtfw/iwmbtfw_test.c",
     "sys/sys/errno.h",
     "tools/regression/bsdinstall/desktop_profile.py",
     "tools/regression/bsdinstall/desktop_launchers.py",
@@ -183,13 +196,15 @@ RELEASE_SOURCES = {
     *INSTALLER.values(),
 }
 KERNEL_FILES = ("boot/kernel/kernel", "boot/kernel/vmm.ko",
+                "boot/kernel/ipfw.ko", "boot/kernel/ng_ubt.ko",
                 "boot/kernel/linux64.ko", "boot/kernel/linux.ko",
                 "boot/kernel/ntsync.ko", "boot/kernel/linux_ntsync.ko")
-LIVE_BINARIES = ("usr/sbin/bhyve", *KERNEL_FILES)
+BASE_PROGRAMS = ("usr/sbin/bhyve", "usr/sbin/iwmbtfw", "usr/sbin/makefs")
+LIVE_BINARIES = (*BASE_PROGRAMS, *KERNEL_FILES)
 EXPECTED = {
     "base.txz": ("usr/bin/cc", "usr/bin/clang", "usr/bin/ld.lld",
                  "libexec/ld-elf32.so.1",
-                 "usr/sbin/bhyve", "usr/lib/libprivate9p.so.1", *INSTALLER, *HOST_TOOLS,
+                 *BASE_PROGRAMS, "usr/lib/libprivate9p.so.1", *INSTALLER, *HOST_TOOLS,
                  *(ASSETS + "/" + file for file in DESKTOP_FILES),
                  ASSETS + "/vm-bhyve-source.tar.gz"),
     "kernel.txz": KERNEL_FILES,
@@ -197,7 +212,10 @@ EXPECTED = {
                   "usr/lib32/libc++.so.1", "usr/lib32/libprivate9p.so.1"),
     "src.txz": ("usr/src/Makefile", "usr/src/sys/conf/newvers.sh",
                 *("usr/src/" + path for path in sorted(RELEASE_SOURCES))),
-    "tests.txz": ("usr/tests/usr.sbin/bhyve/virtio_pci_test",),
+    "tests.txz": ("usr/tests/usr.sbin/bhyve/virtio_pci_test",
+                  "usr/tests/usr.sbin/bhyve/uart_backend_test",
+                  "usr/tests/sys/netpfil/ipfw/table",
+                  "usr/tests/usr.sbin/makefs/makefs_zfs_tests"),
 }
 
 
@@ -399,7 +417,7 @@ def verify_distsets(root, source=None, manager=None, full=True, live=None):
                             verify_live(live, key, data, executable)
                     elif key in LIVE_BINARIES:
                         require(member.isfile() and member.size > 0, f"Expected a binary: {key}")
-                        executable = key == "usr/sbin/bhyve"
+                        executable = key in BASE_PROGRAMS
                         if executable:
                             require(member.mode & 0o111, f"Installed binary is not executable: {key}")
                         if live:
@@ -411,6 +429,9 @@ def verify_distsets(root, source=None, manager=None, full=True, live=None):
                                     f"Live and installed binaries differ: {key}")
                             if executable:
                                 require(binary.stat().st_mode & 0o111, f"Live binary is not executable: {key}")
+                    elif name == "tests.txz":
+                        require(member.isfile() and member.size and member.mode & 0o111,
+                                f"Expected an executable regression test: {key}")
                     elif key in HOST_TOOLS:
                         require(member.isfile(), f"Expected a host tool: {key}")
                         data = archive.extractfile(member).read()

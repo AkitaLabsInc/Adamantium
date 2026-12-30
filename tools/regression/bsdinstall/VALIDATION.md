@@ -5,7 +5,8 @@ or spare hardware. Disconnect unrelated storage. Keep a tested backup
 before installing. The [checklist](../../../usr.sbin/bsdinstall/desktop/TODO.md)
 records the remaining release work.
 
-See the [post-R41 backports](#post-r41-backports),
+See the [R42 checks](#r42-private-workstation-preview),
+[post-R41 backports](#post-r41-backports),
 [R41 checks](#r41-private-workstation-preview),
 [R40 checks](#r40-private-workstation-preview),
 [R39 checks](#r39-private-workstation-preview),
@@ -30,6 +31,50 @@ See the [post-R41 backports](#post-r41-backports),
 [R20 results](#r20-private-workstation-preview),
 [R19 results](#r19-private-workstation-preview) and
 [R18 Debian test instructions](#r18-private-workstation-preview).
+
+## R42 private Workstation preview
+
+**0.1.0-dev.42** keeps the R41 package catalog, FreeBSD base and desktop
+defaults. The three rebuilt programs (`bhyve`, `iwmbtfw` and `makefs`)
+and the two modules (`ipfw.ko` and `ng_ubt.ko`) matched the binaries used
+in the [backport checks](#post-r41-backports) byte for byte. The ISO
+verifier compares their live and installed copies and checks the new
+regressions in the test distribution.
+
+On December 30, 2026, all 697 source tests passed. The hybrid amd64 ISO
+contains 1,152 desktop archives, 53 firmware archives and five optional
+Akita Labs applications. Its SHA-256 is
+`687f2f13cf854545167105d2f993fb80b728d2bd75cba5ff55489e4dd3dc7775`.
+
+* **Installation.** The PC and Q35 machines reached the installer and
+  detected the USB tablet with BIOS and UEFI. The default Workstation
+  installed offline on a blank ZFS disk. The installer left an unrelated
+  pool, encrypted provider and EFI partition intact. After ejecting the
+  ISO, the five installed files matched the build digests.
+* **Installed regressions.** All 17 bhyve tests, 31 ZFS image tests and
+  both IPFW table tests passed with the test archive from R42. A nested
+  bhyve guest received the bytes in order across a TCP reconnect. The
+  event thread showed no measurable CPU use during the 1.5-second wait.
+  Both modules reloaded three times. The simulated Intel firmware test
+  passed. Physical Intel Bluetooth hardware remains untested.
+* **Desktop.** An authenticated 1920 × 1080 Plasma session passed the
+  portal, virtual audio, sudo, Falkon defaults, hardware page, search,
+  Work-to-Clean profile switch and logout checks. On a separate copy,
+  all five optional applications installed and uninstalled without the
+  ISO or network access. Both manuals opened for every application.
+  The Studio account signed in on a separate disk with VirtIO DHCP,
+  a default route and DNS under outbound NAT. SSH was off.
+* **Open logout issue.** All ten themes, five icon styles and Undo worked.
+  On the first run, `kded6` aborted with signal 6 while Plasma logged out.
+  The greeter returned, but the console checker failed the run. Two full
+  repeats passed, one with added diagnostics and one without. Three
+  consecutive login and logout cycles also passed on a separate boot.
+  There was no core dump. The cause remains unconfirmed.
+* **Core.** An offline Core install booted a nested Linux guest with two
+  vCPUs. VirtIO disk reads, writes and flushes passed, as did network
+  traffic with one and two queue pairs. A signed local test package
+  exercised staging, trial, automatic fallback, confirmation and rollback
+  to the original boot environment.
 
 ## Post-R41 backports
 
