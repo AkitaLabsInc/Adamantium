@@ -214,6 +214,8 @@ APPEARANCE=	desktop/appearance/Adamantium.colors \
 		desktop/appearance/index.theme \
 		desktop/appearance/install.sh \
 		desktop/appearance/kcm-about-distrorc \
+		desktop/appearance/mimeapps.list \
+		desktop/appearance/start.html \
 		desktop/appearance/krunnerrc \
 		desktop/appearance/kscreenlockerrc \
 		desktop/appearance/ksplashrc \

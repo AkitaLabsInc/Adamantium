@@ -176,6 +176,14 @@ if [ -f /usr/share/bsdinstall/desktop/appearance/Controls.qml ]; then
     done
     if [ -f /usr/share/bsdinstall/desktop/appearance/QuickLaunch.qml ]; then
         timeout 30 python3 -I /usr/local/libexec/desktop_launchers.py
+        if [ -f /usr/share/bsdinstall/desktop/appearance/start.html ]; then
+            cmp /usr/share/bsdinstall/desktop/appearance/start.html /usr/local/share/adamantium/start.html
+            for mime in text/html application/xhtml+xml x-scheme-handler/http x-scheme-handler/https; do
+                timeout 10 xdg-mime query default "$mime" | grep -Fx org.kde.falkon.desktop
+            done
+            timeout 10 xdg-settings get default-web-browser | grep -Fx org.kde.falkon.desktop
+            echo DESKTOP_BROWSER_PASSED
+        fi
         if [ -s /usr/share/bsdinstall/desktop/HELP.md ]; then
             /usr/local/sbin/desktopctl --help | grep 'Adamantium Workstation and Core'
             timeout 10 /usr/local/sbin/desktopctl audio

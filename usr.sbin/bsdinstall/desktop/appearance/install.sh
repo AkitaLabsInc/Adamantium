@@ -250,6 +250,13 @@ install -m 0644 "$src/adamantium-launcher.js" "$updates/"
 # User configuration has priority. Do not rewrite files owned by packages,
 # follow a local symlink, or reset preferences on subsequent installs.
 install -m 0644 "$src/kcm-about-distrorc" "$brand/xdg/"
+# A distribution fallback below user and administrator MIME associations.
+# Leave the package's translated launcher and private-window action intact.
+if [ -x "$base/bin/falkon" ] && [ -f "$share/applications/org.kde.falkon.desktop" ]; then
+    install -d -m 0755 "$brand/applications"
+    install -m 0644 "$src/mimeapps.list" "$brand/applications/"
+    install -m 0644 "$src/start.html" "$brand/"
+fi
 install -d -m 0755 "$base/libexec/freebsd-desktop"
 install -m 0555 "$src/kwin-framebuffer.sh" "$base/libexec/freebsd-desktop/kwin-framebuffer"
 install -m 0644 "$src/adamantium-env.sh" "$xdg/plasma-workspace/env/"

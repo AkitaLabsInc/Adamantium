@@ -12,7 +12,7 @@ and install a full guest for a Linux kernel, GPU driver or gaming runtime.
 Reserve a separate host display and input path before assigning hardware
 to a guest. The kernel and package ABI remain FreeBSD.
 
-**R38 is a private amd64 preview for isolated testing.** Keep the image
+**R39 is a private amd64 preview for isolated testing.** Keep the image
 local because it includes a private NVIDIA package. Read the
 [validation record](../../../tools/regression/bsdinstall/VALIDATION.md)
 for the image revisions, known failures and the scope of the results.
@@ -571,6 +571,29 @@ FreeBSD. Core installs no graphical theme.
 For a terminal check, run `adam version`. The [R38 screenshots](../../../docs/README.md)
 show the installed Workstation edition in a QEMU/KVM guest. The reported
 graphics adapter, display protocol and memory reflect that test machine.
+
+### Web browser
+
+Press **Meta + Space** and type **Falkon**. Both Workstation profiles
+include [KDE Falkon](https://apps.kde.org/falkon/) on the ISO. Plasma
+uses it for web links and saved HTML and XHTML pages unless you choose
+another browser. To switch, open **System Settings → Default Applications
+→ Web Browser**. Core stays headless.
+
+New profiles open **Adamantium Start** at launch and on **Ctrl+T**.
+The page and its help load from disk. Submitting a search sends the
+query to Brave Search. **Ctrl+L** focuses the address bar, which uses
+Falkon's own search settings. KDE Wallet may offer to store passwords.
+You can cancel the prompt and continue browsing.
+
+In Falkon, open **Preferences → General** to change the home page or
+new tab page. To restore either one, enter
+`file:///usr/local/share/adamantium/start.html`. Existing profiles,
+default applications and dock pins keep their settings.
+
+Falkon and Qt WebEngine ship with the system. Check **Adamantium Updates**
+for a new build and follow its release instructions. App updates do
+not refresh the bundled browser engine.
 
 ### Devices and connections in System Settings
 

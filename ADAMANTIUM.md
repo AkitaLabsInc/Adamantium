@@ -16,10 +16,11 @@ The host must retain a display, input, network access and a recovery path
 through a guest crash. Gaming, Steam, Proton and the NVIDIA guest driver
 run in CachyOS.
 
-The [release record](tools/regression/bsdinstall/VALIDATION.md#r38-private-workstation-preview) describes
+The [release record](tools/regression/bsdinstall/VALIDATION.md#r39-private-workstation-preview) describes
 what has passed. The [engineering checklist](usr.sbin/bsdinstall/desktop/TODO.md)
-tracks outstanding work. R38 is a private amd64 preview for isolated
-testing. Workstation offers five optional [Akita Labs apps](usr.sbin/bsdinstall/desktop/README.md#akita-labs-applications)
+tracks outstanding work. R39 is a private amd64 preview for isolated
+testing. Both Workstation profiles include the [Falkon browser](usr.sbin/bsdinstall/desktop/README.md#web-browser).
+Workstation also offers five optional [Akita Labs apps](usr.sbin/bsdinstall/desktop/README.md#akita-labs-applications)
 from the ISO. Akita Labs Inc. licenses the bundled apps for
 [evaluation on Adamantium](usr.sbin/bsdinstall/desktop/AKITA-EVALUATION.txt).
 Keep this image local because it includes a private NVIDIA package.
@@ -57,7 +58,7 @@ from runtime workspaces such as Gaming and Development.
 
 The [release workflow](tools/adamantium/RELEASING.md) maps Adamantium
 versions to FreeBSD, Ports and package inputs. It covers upstream review,
-branding, the proposed release calendar and promotion checks. The current private preview is **0.1.0-dev.38 (R38)**.
+branding, the proposed release calendar and promotion checks. The current private preview is **0.1.0-dev.39 (R39)**.
 The first mapped preview was **0.1.0-dev.14**. R12 and R13 retain their original IDs.
 
 Keep the current **16.0-CURRENT** implementation as the development and

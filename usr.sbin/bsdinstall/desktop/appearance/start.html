@@ -1,0 +1,149 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: BSD-2-Clause -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; form-action https://search.brave.com; base-uri 'none'">
+<title>Adamantium Start</title>
+<link rel="icon" href="../icons/hicolor/scalable/apps/adamantium.svg">
+<style>
+  :root {
+    font: 100%/1.5 system-ui, sans-serif;
+    --wallpaper: url("../wallpapers/AdamantiumVeil/contents/images/1920x1080.jpg");
+    --ink: #f6f7fa;
+    --hint: #c1c8d2;
+    --field: #171b21;
+    --panel: #15191fec;
+    --edge: #ffffff36;
+    --accent: #ffa771;
+    --wash: #070b1252;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --wallpaper: url("../wallpapers/AdamantiumPearl/contents/images/3840x2160.jpg");
+      --ink: #172434;
+      --hint: #47596d;
+      --field: #fff;
+      --panel: #ffffffed;
+      --edge: #243e6033;
+      --accent: #a33d0a;
+      --wash: #ffffff54;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    display: grid;
+    place-items: center;
+    padding: 2rem 1rem;
+    color: var(--ink);
+    background: linear-gradient(var(--wash),var(--wash)), var(--wallpaper) center/cover fixed var(--field);
+  }
+  main { width: min(100%, 38rem); min-width: 0; text-align: center; }
+  h1 {
+    margin: 0 0 2rem;
+    font-size: clamp(.9rem, 3vw, 1.12rem);
+    letter-spacing: .32em;
+    text-indent: .32em;
+    text-transform: uppercase;
+    text-shadow: 0 1px 10px var(--field);
+  }
+  h1 img { display: block; margin: 0 auto .45rem; filter: drop-shadow(0 .25rem 1rem #0003); }
+  form, nav a, details {
+    background: var(--panel);
+    border: 1px solid var(--edge);
+    border-radius: 1rem;
+    box-shadow: 0 .45rem 1.7rem #0002;
+  }
+  form {
+    background: var(--field);
+    display: flex;
+    align-items: center;
+    gap: .75rem;
+    padding: .55rem .55rem .55rem 1.25rem;
+    border-radius: 2rem;
+  }
+  svg { width: 1.25rem; height: 1.25rem; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  form > svg { color: var(--hint); flex-shrink: 0; }
+  input { min-width: 0; width: 100%; font: inherit; background: transparent; color: inherit; outline: none; border: none; }
+  input::placeholder { color: var(--hint); opacity: 1; }
+  button {
+    display: grid;
+    place-items: center;
+    flex: none;
+    border: 0;
+    border-radius: 50%;
+    width: 2.75rem;
+    height: 2.75rem;
+    background: var(--accent);
+    color: var(--field);
+    cursor: pointer;
+  }
+  nav { display: flex; gap: .7rem; margin: 1.15rem 0 .7rem; }
+  nav a, summary { font-size: .9rem; font-weight: 550; }
+  nav a {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    justify-content: center;
+    gap: .55rem;
+    min-height: 3.6rem;
+    color: inherit;
+    text-decoration: none;
+    padding: .55rem;
+  }
+  nav svg { flex: none; color: var(--accent); }
+  summary { cursor: pointer; padding: .82rem; border-radius: inherit; color: var(--hint); }
+  summary::marker { color: var(--accent); }
+  details p { text-align: left; margin: 0 1.25rem 1.1rem; font-size: .9rem; }
+  kbd { color: var(--accent); font-weight: 600; }
+  nav a:hover, summary:hover { color: var(--accent); background: var(--field); }
+  button:hover { filter: brightness(1.1); }
+  form:focus-within, a:focus-visible, summary:focus-visible, button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 3px;
+  }
+  @media (max-width: 34rem) {
+    nav { flex-direction: column; }
+    nav a { justify-content: flex-start; padding-inline: 1.25rem; min-height: 3rem; }
+    form { padding-left: .8rem; gap: .45rem; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1><img src="../icons/hicolor/scalable/apps/adamantium.svg" width="92" height="92" alt="">Adamantium</h1>
+  <form action="https://search.brave.com/search" method="get" role="search">
+    <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg>
+    <input type="search" name="q" aria-label="Search the web with Brave" placeholder="Brave Search" required autocomplete="off" spellcheck="false">
+    <button aria-label="Search" type="submit"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
+  </form>
+  <nav aria-label="Resources">
+    <a href="https://akitalabsinc.github.io/Adamantium/">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8m-4-3v3"/></svg>
+      Workstation tour
+    </a>
+    <a href="https://apps.kde.org/">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>
+      KDE apps
+    </a>
+    <a href="https://docs.freebsd.org/en/books/handbook/">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></svg>
+      FreeBSD Handbook
+    </a>
+  </nav>
+  <details>
+    <summary>Offline help &amp; shortcuts</summary>
+    <p>Use <kbd>Ctrl+L</kbd> for the address bar and <kbd>Ctrl+T</kbd> for a new tab.
+    Change your home and new tab pages in Falkon Preferences under General.</p>
+    <p>Open Workstation Settings and press <kbd>F1</kbd> for the offline guide.
+    To connect to Wi-Fi, choose Network &amp; Bluetooth.</p>
+    <p>This page loads from your computer. Submitting a search sends your query to Brave Search.</p>
+  </details>
+</main>
+</body>
+</html>

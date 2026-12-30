@@ -25,10 +25,13 @@ for (const desktop of desktopsForActivity(currentActivity()))
         widget.writeConfig("systemFavorites", "lock-screen,logout,save-session,switch-user");
         widget.writeConfig("systemApplications", "freebsd-host-settings.desktop,systemsettings.desktop," +
             "org.kde.kinfocenter.desktop,freebsd-updates.desktop");
-        widget.writeConfig("favorites", [files + ".desktop", "freebsd-host-settings.desktop",
+        const favorites = [files + ".desktop", "freebsd-host-settings.desktop",
             "systemsettings.desktop", "org.kde.konsole.desktop", "freebsd-vmcenter.desktop",
             "org.kde.plasma-systemmonitor.desktop", "org.kde.discover.desktop",
-            "freebsd-updates.desktop"].join(","));
+            "freebsd-updates.desktop"];
+        if (applicationExists("falkon"))
+            favorites.splice(1, 0, "org.kde.falkon.desktop");
+        widget.writeConfig("favorites", favorites.join(","));
     }
     if (!compact && knownWidgetTypes.includes("org.adamantium.workspace"))
         bar.addWidget("org.adamantium.workspace");

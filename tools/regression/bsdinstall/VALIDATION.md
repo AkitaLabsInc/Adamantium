@@ -5,7 +5,8 @@ or spare hardware. Disconnect unrelated storage. Keep a tested backup
 before installing. The [checklist](../../../usr.sbin/bsdinstall/desktop/TODO.md)
 records the remaining release work.
 
-See the [R38 checks](#r38-private-workstation-preview),
+See the [R39 checks](#r39-private-workstation-preview),
+[R38 checks](#r38-private-workstation-preview),
 [R37 checks](#r37-private-workstation-preview),
 [R36 checks](#r36-private-workstation-preview),
 [R35 checks](#r35-private-workstation-preview),
@@ -26,6 +27,14 @@ See the [R38 checks](#r38-private-workstation-preview),
 [R20 results](#r20-private-workstation-preview),
 [R19 results](#r19-private-workstation-preview) and
 [R18 Debian test instructions](#r18-private-workstation-preview).
+
+## R39 private Workstation preview
+
+The **0.1.0-dev.39** package snapshot adds Falkon 26.12.0 to both
+Workstation profiles and leaves Core headless. The ISO uses the R38
+kernel and drivers. For acceptance, check the [installed browser and
+desktop](README.md#full-offline-desktop-installation) on a clean disk.
+Keep the private image and test logs on the test host.
 
 ## R38 private Workstation preview
 

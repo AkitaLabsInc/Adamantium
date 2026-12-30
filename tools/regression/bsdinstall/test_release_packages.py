@@ -80,6 +80,28 @@ class DesktopAppearance(unittest.TestCase):
         self.assertIn("ColorScheme=Adamantium", (self.xdg / "kdeglobals").read_text())
         self.assertIn("Name=Adamantium", (share / "adamantium/xdg/kcm-about-distrorc").read_text())
 
+    def test_browser_defaults_require_the_native_launcher(self):
+        share = self.local / "share"
+        defaults = share / "adamantium/applications/mimeapps.list"
+        self.install()
+        self.assertFalse(defaults.exists())
+        binary = self.local / "bin/falkon"
+        binary.parent.mkdir(exist_ok=True)
+        binary.touch(mode=0o755)
+        desktop = share / "applications/org.kde.falkon.desktop"
+        desktop.write_text("[Desktop Entry]\nExec=falkon %u\n")
+        custom = self.xdg / "mimeapps.list"
+        custom.write_text("[Default Applications]\ntext/html=personal.desktop;\n")
+        self.install()
+        self.assertIn("text/html=personal.desktop;", custom.read_text())
+        self.assertEqual(desktop.read_text(), "[Desktop Entry]\nExec=falkon %u\n")
+        self.assertEqual(defaults.read_text().splitlines(), ["[Default Applications]"] + [
+            mime + "=org.kde.falkon.desktop;" for mime in
+            ("x-scheme-handler/http", "x-scheme-handler/https", "text/html", "application/xhtml+xml")])
+        page = (share / "adamantium/start.html").read_text()
+        self.assertIn('action="https://search.brave.com/search"', page)
+        self.assertNotIn("<script", page)
+
     def test_appearance_packaging_and_frame_slices(self):
         assets = self.desktop / "appearance"
         expected = {"appearance/" + file.name for file in assets.iterdir() if file.is_file()}
@@ -424,6 +446,7 @@ class ReleasePackages(unittest.TestCase):
         groups = fetch.package_groups()
         self.assertTrue({"bash", "sudo"} <= set(groups["bootstrap"]))
         self.assertEqual(set(groups["connectivity"]), {"wireguard-tools", "openvpn", "blocky"})
+        self.assertEqual(groups["browser"], ["falkon"])
         abi = "FreeBSD:16:amd64"
         packages = {name: {"name": name, "version": "1", "abi": abi, "origin": "test/" + name}
                     for group, names in groups.items() for name in names if group != "waypipe"}
@@ -440,10 +463,10 @@ class ReleasePackages(unittest.TestCase):
         combined = fetch.desktop_profiles(packages | {"waypipe": waypipe})
         self.assertEqual(combined, fetch.desktop_profiles(packages, waypipe=waypipe))
         for selected in combined.values():
-            self.assertTrue({"bash", "sudo", "waypipe", *groups["connectivity"]} <= selected)
+            self.assertTrue({"bash", "sudo", "waypipe", "falkon", *groups["connectivity"]} <= selected)
         core = fetch.core_selection(packages)
         self.assertTrue({"bash", "sudo"} <= core)
-        self.assertTrue(core.isdisjoint({"waypipe", *groups["connectivity"]}))
+        self.assertTrue(core.isdisjoint({"waypipe", "falkon", *groups["connectivity"]}))
         for change in ({"abi": "FreeBSD:15:amd64"}, {"origin": "test/waypipe"},
                        {"deps": {}}, {"deps": deps | {"other": {"version": "1"}}},
                        {"deps": deps | {"zstd": dict(deps["zstd"], version="2")}},

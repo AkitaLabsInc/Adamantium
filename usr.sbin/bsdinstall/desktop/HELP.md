@@ -11,6 +11,12 @@ returns to the last page.
 Check your edition, version and build here or run `adam version` in
 Konsole. **About This System** also shows the Plasma and kernel versions.
 
+Press **Meta + Space** and type **Falkon** to browse the web. **Ctrl+T**
+opens a new tab. The Adamantium start page includes offline help and a
+Brave Search box. KDE Wallet may ask to store passwords. You can cancel
+and keep browsing. To switch browsers, open **System Settings** and
+search for **Default Applications**.
+
 **Adamantium Updates** checks the official channel for this edition and
 architecture. In a terminal, `adam update` checks for a release and
 `adam upgrade` shows instructions. Neither command installs an update.

@@ -452,12 +452,18 @@ fi
 # camera or FUSE stack. Never fall back to the Internet on these installs.
 devices_profile=yes
 connectivity_profile=yes
+browser_profile=yes
 if [ "$reuse_platform" = yes ]; then
 	devices_profile=no
 	connectivity_profile=no
+	browser_profile=no
 elif [ -n "$repo_work" ]; then
 	devices_profile=$(media_package webcamd)
 	connectivity_profile=$(media_package blocky)
+	browser_profile=$(media_package falkon)
+fi
+if [ "$browser_profile" = yes ]; then
+	set -- "$@" $(packages_for browser)
 fi
 if [ "$devices_profile" = yes ]; then
 	set -- "$@" $(packages_for devices)
@@ -510,6 +516,11 @@ if ! install_packages $required_packages $extra_packages; then
 	for package in $extra_packages; do
 		install_packages $required_packages "$package" || extra_failed=1
 	done
+fi
+if [ "$browser_profile" = yes ]; then
+	[ -x "$localbase/bin/falkon" ] &&
+	    [ -r "$localbase/share/applications/org.kde.falkon.desktop" ] ||
+	    fail 'Falkon or its KDE launcher is missing'
 fi
 # Keep the main desktop dependencies on their selected snapshot. Only the
 # Waypipe package can come from the separate signed repository.

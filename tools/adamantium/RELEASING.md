@@ -10,6 +10,7 @@ Adamantium builds. A new upstream patch never silently changes an existing row.
 | Adamantium | FreeBSD base | Ports and packages | Status |
 | --- | --- | --- | --- |
 | R12, R13 | 16.0-CURRENT | Historical media | Preserve original filenames and checksums |
+| 0.1.0-dev.39 (R39) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Private preview with KDE Falkon and an offline start page on both Workstation profiles |
 | 0.1.0-dev.38 (R38) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Private Workstation and Core preview with offline help, network and audio status, jail controls and app trial commands |
 | 0.1.0-dev.37 (R37) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Private Workstation preview with the original Veil desktop and Eclipse startup sequence restored for new accounts |
 | 0.1.0-dev.36 (R36) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Workstation preview with Onyx, icon families, inset keys and the Akita Labs Inc. evaluation license |
@@ -189,6 +190,11 @@ Plan a replacement base at least 90 days before upstream support ends.
    outstanding backports, verify its inputs and provide the actual bundles.
 
 ## Ports, packages and installations
+
+Review FreeBSD package advisories for both `www/falkon` and the Chromium
+engine in `www/qt6-webengine`. Refresh the signed snapshot and qualify a
+new system build promptly for browser fixes. Recheck the [browser tests](../regression/bsdinstall/README.md#full-offline-desktop-installation)
+on the installed image. The app updater excludes both platform packages.
 
 Pass `--archive-cache /path/to/archives` to
 `release/tools/fetch-desktop-firmware.py` for successive builds. Keep the

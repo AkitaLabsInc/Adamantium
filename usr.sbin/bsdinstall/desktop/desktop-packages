@@ -1,6 +1,7 @@
 # The installer and offline release builder use the same package groups.
 bootstrap pkg ca_root_nss sudo bash
 desktop konsole sddm xorg xwayland dbus pipewire wireplumber pulseaudio wifimgr vulkan-loader vulkan-tools mesa-dri python3 debootstrap xauth consolekit2 polkit xdg-desktop-portal
+browser falkon
 # Keep the drivers in the signed offline repository for both Plasma profiles.
 devices cups cups-filters gutenprint avahi-app bsdisks fusefs-exfat fusefs-ntfs webcamd v4l-utils kamera kamoso
 connectivity wireguard-tools openvpn blocky

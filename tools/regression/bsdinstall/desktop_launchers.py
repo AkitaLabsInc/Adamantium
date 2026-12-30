@@ -57,6 +57,8 @@ def installed_entries(source, prefix):
     # Resolve the panel's actual service IDs, plus the menu and dock pins.
     ids = {"org.kde.kinfocenter.desktop", "org.kde.konsole.desktop", "vm-bhyve.desktop",
            "org.kde.dolphin.desktop" if shutil.which("dolphin") else "org.kde.krusader.desktop"}
+    if (source / "appearance/start.html").is_file():
+        ids.add("org.kde.falkon.desktop")
     for name in ("QuickLaunch.qml", "ControlPanel.qml"):
         qml = (source / "appearance" / name).read_text()
         ids.update(re.findall(r'"([\w.-]+\.desktop)"', qml))

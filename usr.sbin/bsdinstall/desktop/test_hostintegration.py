@@ -32,6 +32,43 @@ state = load("hoststate", "hoststate.py")
 
 
 class PlasmaLogin(unittest.TestCase):
+    def test_falkon_defaults_only_for_an_unused_profile(self):
+        source = (ROOT / "session.sh").read_text()
+        block = source[source.index("browser_home="):source.index("# The first-login theme")]
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            share = home / "share/adamantium"
+            share.mkdir(parents=True)
+            (share / "start.html").touch()
+            config = home / "user config"
+            config.mkdir()
+            script = 'config=$1\n' + block.replace("/usr/local", folder)
+
+            def login():
+                subprocess.run(["sh", "-ec", script, "login", config], check=True)
+
+            profile = config / "falkon"
+            login()
+            self.assertFalse(profile.exists())
+            (home / "bin").mkdir()
+            binary = home / "bin/falkon"
+            binary.touch(mode=0o755)
+            (config / "qupzilla").mkdir()
+            login()
+            self.assertFalse(profile.exists())
+            (config / "qupzilla").rmdir()
+            login()
+            settings = profile / "profiles/default/settings.ini"
+            url = (share / "start.html").as_uri()
+            self.assertIn("homepage=" + url, settings.read_text())
+            self.assertIn("newTabUrl=" + url, settings.read_text())
+            settings.write_text("[Web-URL-Settings]\nhomepage=about:blank\n")
+            login()
+            self.assertEqual(settings.read_text(), "[Web-URL-Settings]\nhomepage=about:blank\n")
+            settings.unlink()
+            login()
+            self.assertFalse(settings.exists())
+
     def test_first_login_only_sets_original_on_unconfigured_accounts(self):
         source = (ROOT / "session.sh").read_text()
         start = source.index("# The first-login theme")
@@ -582,7 +619,7 @@ class DesktopAuthorization(unittest.TestCase):
             function desktopsForActivity(){return [];}
             function screenGeometry(){return {width: width, height: 1080};}
             function panels(){return list;}
-            function applicationExists(name){return dolphin && name === 'dolphin';}
+            function applicationExists(name){return name === 'falkon' ? browser : dolphin && name === 'dolphin';}
             function Panel() {
                 list.push(this);
                 this.entries = {};
@@ -593,10 +630,12 @@ class DesktopAuthorization(unittest.TestCase):
                 this.widgets = function(name){return [this.entries[name]];};
             }
         """
-        for width, dolphin in ((1920, True), (2560, False), (960, False)):
+        for width, dolphin, browser in ((1920, True, True), (2560, False, True),
+                                         (960, False, True), (1920, False, False)):
             engine = QJSEngine()
             engine.globalObject().setProperty("width", width)
             engine.globalObject().setProperty("dolphin", dolphin)
+            engine.globalObject().setProperty("browser", browser)
             self.assertFalse(engine.evaluate(fixture).isError())
             # Running the seed again must respect existing panels.
             for _ in range(2):
@@ -621,6 +660,7 @@ class DesktopAuthorization(unittest.TestCase):
             self.assertEqual(start["primaryActions"], 1)
             self.assertIn("lock-screen", start["systemFavorites"])
             self.assertIn("freebsd-host-settings.desktop", start["favorites"])
+            self.assertEqual(start["favorites"].split(",").count("org.kde.falkon.desktop"), int(browser))
             launchers = engine.evaluate("list[1].entries['org.kde.plasma.icontasks'].launchers").toString()
             self.assertIn("org.kde.dolphin" if dolphin else "org.kde.krusader", launchers)
             self.assertIn("org.kde.konsole.desktop", launchers)

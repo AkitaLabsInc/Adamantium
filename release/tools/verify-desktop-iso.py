@@ -85,6 +85,7 @@ DESKTOP_FILES = ("setup.sh", "desktop-packages", "plasma-select.sh", "plasma-log
                      "adamantium-vm.svg", "adamantium.svg", "kcminputrc", "capture.svg",
                      "controls.json", "defaults", "desktop-layout.js", "desktoptheme.json",
                      "display.svg", "focus.svg", "index.theme", "install.sh", "kcm-about-distrorc",
+                     "mimeapps.list", "start.html",
                      "krunnerrc", "kscreenlockerrc", "ksplashrc", "kwin-framebuffer.sh", "kwinrc", "lock.json",
                      "metadata.desktop", "metadata.json", "network.desktop", "notifications.svg",
                      "opaque.svg",

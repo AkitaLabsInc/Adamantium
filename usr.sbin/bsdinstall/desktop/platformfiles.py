@@ -25,7 +25,7 @@ _PROTECTED = {
     """,
     "usr/local/bin": """
         adam adamantium adamantium-discover akita-labs-launch desktop-disks
-        desktop-leaudio desktop-meshtastic desktop-settings linuxbox meshtastic
+        desktop-leaudio desktop-meshtastic desktop-settings falkon linuxbox meshtastic
         vmaccept vmbench vmcenter vm-bhyve-plasma
         krunner ksmserver ksplashqml kwin kwin_wayland kwin_wayland_wrapper kwin_x11
         plasma-discover plasma_session plasmashell sddm sddm-greeter-qt6
@@ -95,6 +95,7 @@ _PROTECTED = {
         freebsd-gaming.desktop freebsd-host-settings.desktop freebsd-quick-launch.desktop
         freebsd-updates.desktop freebsd-vmcenter.desktop org.adamantium.network.desktop org.adamantium.appearance.desktop
         org.adamantium.search.desktop org.kde.discover.desktop org.kde.discover.urlhandler.desktop
+        org.kde.falkon.desktop
         vm-bhyve.desktop
     """,
     "usr/local/share/desktop-directories": "akita-labs.directory",

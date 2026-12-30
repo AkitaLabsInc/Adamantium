@@ -70,6 +70,23 @@ migrate_topbar()
 	done
 }
 
+# Seed only a new Falkon profile. Leave custom profiles and QupZilla
+# migration to Falkon, including when the browser is already starting.
+browser_home=/usr/local/share/adamantium/start.html
+if [ -x /usr/local/bin/falkon ] && [ -r "$browser_home" ] &&
+    [ ! -e "$config/qupzilla" ] && [ ! -L "$config/qupzilla" ] &&
+    [ ! -e "$config/falkon" ] && [ ! -L "$config/falkon" ] &&
+    mkdir "$config/falkon" && mkdir -p "$config/falkon/profiles/default"; then
+	(set -C
+	cat > "$config/falkon/profiles/default/settings.ini" <<EOF
+[Web-URL-Settings]
+homepage=file://$browser_home
+newTabUrl=file://$browser_home
+afterLaunch=1
+EOF
+	)
+fi
+
 # The first-login theme applies to accounts whose theme is still unset.
 case "${XDG_CURRENT_DESKTOP:-}" in
 *KDE*)
