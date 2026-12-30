@@ -5,7 +5,8 @@ or spare hardware. Disconnect unrelated storage. Keep a tested backup
 before installing. The [checklist](../../../usr.sbin/bsdinstall/desktop/TODO.md)
 records the remaining release work.
 
-See the [R42 checks](#r42-private-workstation-preview),
+See the [dock preview](#post-r42-dock-checks),
+[R42 checks](#r42-private-workstation-preview),
 [post-R41 backports](#post-r41-backports),
 [R41 checks](#r41-private-workstation-preview),
 [R40 checks](#r40-private-workstation-preview),
@@ -31,6 +32,26 @@ See the [R42 checks](#r42-private-workstation-preview),
 [R20 results](#r20-private-workstation-preview),
 [R19 results](#r19-private-workstation-preview) and
 [R18 Debian test instructions](#r18-private-workstation-preview).
+
+## Post-R42 dock checks
+
+On December 30, 2026, all 699 source tests passed. The desktop checks
+used disposable copies of the R42 ZFS installation with the new layout
+and Plasma update installed locally. The R42 ISO remains unchanged.
+
+* **First login.** At 1920 × 1080, the [default dock](../../../docs/images/desktop.png)
+  showed Krusader, Falkon, Konsole, VM Center, System Monitor and Discover.
+  Clicking the new pins opened both apps. System Monitor remained in the top bar.
+* **Editing.** Dragging System Monitor changed its position. Unpinning a
+  running Falkon window kept it visible. Pinning it again and closing the
+  window kept the shortcut. The saved order survived logout and login.
+* **Upgrade.** Untouched docks grew from four pins to six at 1920 × 1080
+  and from three to five at 1024 × 768. A reordered dock kept all four
+  pins in the user's order. Removing both new pins after the upgrade
+  and signing in again left them removed.
+* **Appearance.** Ten themes, five icon styles and Undo preserved the layout.
+  The Pulse check found all six pins and the open Settings window. The
+  session passed the launcher, audio, portal, sudo and logout checks.
 
 ## R42 private Workstation preview
 

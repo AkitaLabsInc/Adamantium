@@ -228,6 +228,7 @@ APPEARANCE=	desktop/appearance/Adamantium.colors \
 		desktop/appearance/controls.json \
 		desktop/appearance/defaults \
 		desktop/appearance/desktop-layout.js \
+		desktop/appearance/dock-pins.js \
 		desktop/appearance/desktoptheme.json \
 		desktop/appearance/display.svg \
 		desktop/appearance/focus.svg \

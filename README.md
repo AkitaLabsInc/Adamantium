@@ -27,7 +27,7 @@ improves Intel Bluetooth firmware loading and keeps large IPFW tables
 matching IPv4 and IPv6 traffic after they grow. It also corrects the
 allocation counts in new ZFS images created with `makefs`.
 
-[![The Adamantium Original desktop with the Veil wallpaper, top menu bar and floating dock](docs/images/desktop.png)](docs/images/desktop.png)
+[![Original with the Veil wallpaper and the new Falkon and System Monitor dock shortcuts](docs/images/desktop.png)](docs/images/desktop.png)
 
 ## First look
 
@@ -39,6 +39,9 @@ any page for the [offline guide](usr.sbin/bsdinstall/desktop/HELP.md).
 
 - **Check the build.** Open [Workstation Settings → System](docs/images/workstation-settings.png)
   or run `adam version`. Both show the Adamantium version and build number.
+- **[Customize the dock](docs/README.md#customize-the-dock).** Right-click a
+  running app to pin or unpin it. Drag icons to rearrange them. The desktop
+  preview above shows the next build's Falkon and System Monitor pins.
 - **Browse the web.** Open [Falkon](usr.sbin/bsdinstall/desktop/README.md#web-browser)
   from the Adamantium menu. [Adamantium Start](docs/images/falkon-r41.png)
   defaults to DuckDuckGo.

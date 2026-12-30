@@ -88,7 +88,7 @@ DESKTOP_FILES = ("setup.sh", "desktop-packages", "plasma-select.sh", "plasma-log
                      "Splash.qml", "Window.qml", "Workspace.qml", "adamantium-app.svg",
                      "adamantium-env.sh", "adamantium-launcher.js", "adamantium-search.svg",
                      "adamantium-vm.svg", "adamantium.svg", "kcminputrc", "capture.svg",
-                     "controls.json", "defaults", "desktop-layout.js", "desktoptheme.json",
+                     "controls.json", "defaults", "desktop-layout.js", "desktoptheme.json", "dock-pins.js",
                      "display.svg", "focus.svg", "index.theme", "install.sh", "kcm-about-distrorc",
                      "mimeapps.list", "start.html", "start.js", "brave-search.xml", "bing-search.xml",
                      "krunnerrc", "kscreenlockerrc", "ksplashrc", "kwin-framebuffer.sh", "kwinrc", "lock.json",

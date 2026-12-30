@@ -619,7 +619,9 @@ class DesktopAuthorization(unittest.TestCase):
             function desktopsForActivity(){return [];}
             function screenGeometry(){return {width: width, height: 1080};}
             function panels(){return list;}
-            function applicationExists(name){return name === 'falkon' ? browser : dolphin && name === 'dolphin';}
+            function applicationExists(name) {
+                return {falkon: browser, dolphin: dolphin, "plasma-systemmonitor": monitor}[name];
+            }
             function Panel() {
                 list.push(this);
                 this.entries = {};
@@ -630,12 +632,14 @@ class DesktopAuthorization(unittest.TestCase):
                 this.widgets = function(name){return [this.entries[name]];};
             }
         """
-        for width, dolphin, browser in ((1920, True, True), (2560, False, True),
-                                         (960, False, True), (1920, False, False)):
+        for width, dolphin, browser, monitor in ((1920, True, True, True), (2560, False, True, True),
+                                                 (960, False, True, True), (1920, False, False, True),
+                                                 (960, True, True, False)):
             engine = QJSEngine()
             engine.globalObject().setProperty("width", width)
             engine.globalObject().setProperty("dolphin", dolphin)
             engine.globalObject().setProperty("browser", browser)
+            engine.globalObject().setProperty("monitor", monitor)
             self.assertFalse(engine.evaluate(fixture).isError())
             # Running the seed again must respect existing panels.
             for _ in range(2):
@@ -661,14 +665,19 @@ class DesktopAuthorization(unittest.TestCase):
             self.assertIn("lock-screen", start["systemFavorites"])
             self.assertIn("freebsd-host-settings.desktop", start["favorites"])
             self.assertEqual(start["favorites"].split(",").count("org.kde.falkon.desktop"), int(browser))
-            launchers = engine.evaluate("list[1].entries['org.kde.plasma.icontasks'].launchers").toString()
-            self.assertIn("org.kde.dolphin" if dolphin else "org.kde.krusader", launchers)
-            self.assertIn("org.kde.konsole.desktop", launchers)
-            self.assertIn("freebsd-vmcenter.desktop", launchers)
-            self.assertEqual("org.kde.discover" in launchers, width >= 1120)
-            for moved in ("org.adamantium.search.desktop", "org.kde.plasma-systemmonitor.desktop",
-                          "systemsettings.desktop"):
-                self.assertNotIn(moved, launchers)
+            self.assertEqual(start["favorites"].split(",").count("org.kde.plasma-systemmonitor.desktop"),
+                             int(monitor))
+            task = engine.evaluate("list[1].entries['org.kde.plasma.icontasks']").toVariant()
+            self.assertEqual(task["sortingStrategy"], 1)
+            expected = ["org.kde.dolphin" if dolphin else "org.kde.krusader"]
+            if browser:
+                expected.append("org.kde.falkon")
+            expected.extend(["org.kde.konsole", "freebsd-vmcenter"])
+            if monitor:
+                expected.append("org.kde.plasma-systemmonitor")
+            if width >= 1120:
+                expected.append("org.kde.discover")
+            self.assertEqual(task["launchers"], [f"applications:{name}.desktop" for name in expected])
             trash = engine.evaluate("list[0].entries['org.kde.plasma.folder']").toVariant()
             self.assertEqual(trash["url"], "trash:/")
             self.assertEqual(trash["icon"], "user-trash")
@@ -677,7 +686,68 @@ class DesktopAuthorization(unittest.TestCase):
             self.assertIsNone(engine.evaluate("list[1].entries['org.kde.plasma.folder']").toVariant())
             del engine
 
-    def test_topbar_update_moves_launchers_and_trash(self):
+    def test_dock_update_only_extends_the_previous_defaults(self):
+        try:
+            from PyQt6.QtQml import QJSEngine
+            from PyQt6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("Qt QML unavailable")
+        app = QApplication.instance() or QApplication([])
+        update = (ROOT / "appearance/dock-pins.js").read_text()
+        fixture = """
+            var writes = 0, pager = true, browser = true, monitor = true;
+            var task = {
+                readConfig(key) { return key === "launchers" ? pins : undefined; },
+                writeConfig(key, value) {
+                    if (key !== "launchers" || !Array.isArray(value))
+                        throw new Error("Only the launchers list should change");
+                    pins = value;
+                    writes++;
+                }
+            };
+            var dock = {location: "bottom", screen: 0, widgets(name) {
+                if (name === "org.kde.plasma.icontasks") return [task];
+                return name === "org.kde.plasma.pager" && pager ? [name] : [];
+            }};
+            var bar = {location: "top", widgets(name) {
+                return name === "org.adamantium.controls" ? [name] : [];
+            }};
+            var saved = [bar, dock];
+            function panels() { return saved; }
+            function applicationExists(name) { return name === "falkon" ? browser : monitor; }
+            function screenGeometry() { return {width: 1920, height: compact ? 720 : 1080}; }
+        """
+        old = ["org.kde.dolphin", "org.kde.konsole", "freebsd-vmcenter", "org.kde.discover"]
+        new = [old[0], "org.kde.falkon", *old[1:3], "org.kde.plasma-systemmonitor", old[3]]
+        compact = ["org.kde.krusader", *old[1:3]]
+        cases = [
+            (old, False, "", new),
+            (compact, True, "", [compact[0], *new[1:-1]]),
+            (old, False, "browser = monitor = false", old),
+            (old, False, "browser = false", [old[0], *new[2:]]),
+            (old, False, "monitor = false", [*new[:4], old[3]]),
+            (old, False, "pager = false", old),
+            (old, False, "saved.push(dock)", old),
+            (old, False, "saved = [dock]", old),
+            (old, False, "dock.location = 'left'", old),
+        ]
+        for custom in ([], old[:-1], old[::-1], new, new[1:], old + ["firefox"],
+                       ["org.kde.falkon", *old], [*old, "org.kde.plasma-systemmonitor"]):
+            cases.append((custom, False, "", custom))
+        for before, small, change, expected in cases:
+            with self.subTest(before=before, change=change):
+                engine = QJSEngine()
+                pins = [f"applications:{item}.desktop" for item in before]
+                setup = f"var pins = {json.dumps(pins if small else ','.join(pins))};"
+                engine.globalObject().setProperty("compact", small)
+                result = engine.evaluate(f"{setup}\n{fixture}\n{change};\n{update}\n{update}")
+                self.assertFalse(result.isError(), result.toString())
+                self.assertEqual(engine.evaluate("writes").toInt(), int(before != expected))
+                self.assertEqual(engine.evaluate("String(pins)").toString(),
+                                 ",".join(f"applications:{item}.desktop" for item in expected))
+                del engine
+
+    def test_topbar_update_moves_trash_and_preserves_dock_pins(self):
         try:
             from PyQt6.QtQml import QJSEngine
             from PyQt6.QtWidgets import QApplication
@@ -779,13 +849,14 @@ class DesktopAuthorization(unittest.TestCase):
             self.assertEqual(engine.evaluate(
                 "legacyDock.children.map(w => w.type).join(',')").toString(),
                 "org.kde.plasma.icontasks")
-            self.assertTrue(engine.evaluate(
-                "Array.isArray(dock.widgets('org.kde.plasma.icontasks')[0].config.launchers)").toBool())
             self.assertEqual(engine.evaluate(
-                "dock.widgets('org.kde.plasma.icontasks')[0].config.launchers").toVariant(),
+                "dock.widgets('org.kde.plasma.icontasks')[0].config.launchers").toString().split(","),
                 ["applications:org.kde.dolphin.desktop",
+                 "applications:org.adamantium.search.desktop",
                  "applications:org.kde.konsole.desktop",
-                 "applications:firefox.desktop"])
+                 "applications:systemsettings.desktop",
+                 "applications:firefox.desktop",
+                 "applications:org.kde.plasma-systemmonitor.desktop"])
             self.assertEqual(engine.evaluate(
                 "legacyDock.widgets('org.kde.plasma.icontasks')[0].config.launchers").toVariant(),
                 ["applications:org.kde.dolphin.desktop"])

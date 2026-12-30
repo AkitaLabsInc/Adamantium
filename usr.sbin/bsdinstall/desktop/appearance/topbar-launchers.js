@@ -5,22 +5,6 @@ function moveLaunchersToTopBar() {
     const dockPlugin = "org.kde.plasma.icontasks";
     const trayPlugin = "org.kde.plasma.systemtray";
     const separatorPlugin = "org.kde.plasma.marginsseparator";
-    const movedEntries = [
-        "applications:org.adamantium.search.desktop",
-        "applications:systemsettings.desktop",
-        "applications:org.kde.plasma-systemmonitor.desktop"
-    ];
-    const launcherList = value => {
-        if (typeof value === "string")
-            return value.length > 0 ? value.split(",") : [];
-        if (Array.isArray(value))
-            return value.map(String);
-        if (value && typeof value.length === "number") {
-            const text = String(value);
-            return text.length > 0 && text !== "[object Object]" ? text.split(",") : [];
-        }
-        return [];
-    };
 
     const availableWidgetTypes = knownWidgetTypes.map(String);
     if (!availableWidgetTypes.includes(quickPlugin))
@@ -40,7 +24,7 @@ function moveLaunchersToTopBar() {
 
     const docks = openPanels.filter(panel => panel !== top && panel.widgets(dockPlugin).length > 0);
 
-    // Keep the original pins if Plasma cannot create their replacement.
+    // Top-bar shortcuts are independent of the user's task manager pins.
     const tray = top.widgets(trayPlugin)[0];
     const insertion = tray && Number.isInteger(tray.index) ? Math.max(0, tray.index) : -1;
     if (top.widgets(quickPlugin).length === 0) {
@@ -49,16 +33,6 @@ function moveLaunchersToTopBar() {
             throw new Error("Could not add Quick Launch");
         if (insertion >= 0)
             added.index = insertion;
-    }
-
-    for (const dock of docks) {
-        for (const widget of dock.widgets(dockPlugin)) {
-            widget.currentConfigGroup = ["General"];
-            const current = launcherList(widget.readConfig("launchers", []));
-            const kept = current.filter(entry => !movedEntries.includes(String(entry)) && String(entry).length > 0);
-            if (kept.length !== current.length)
-                widget.writeConfig("launchers", kept);
-        }
     }
 
     if (!canTrash)

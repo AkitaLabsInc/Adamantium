@@ -231,6 +231,19 @@ if [ -f /usr/share/bsdinstall/desktop/appearance/Controls.qml ]; then
             sleep 1
         done
         grep -Fx 'plugin=org.adamantium.quicklaunch' "$applets"
+        if [ -f /usr/share/bsdinstall/desktop/appearance/dock-pins.js ]; then
+            cmp /usr/share/bsdinstall/desktop/appearance/dock-pins.js /usr/local/share/plasma/shells/org.kde.plasma.desktop/contents/updates/adamantium-dock-pins.js
+            files=org.kde.krusader
+            if command -v dolphin >/dev/null; then files=org.kde.dolphin; fi
+            pins=
+            for app in "$files" org.kde.falkon org.kde.konsole freebsd-vmcenter org.kde.plasma-systemmonitor; do
+                test -s "/usr/local/share/applications/$app.desktop"
+                pins="${pins:+$pins,}applications:$app.desktop"
+            done
+            # Compact screens leave Discover in the application menu.
+            grep -Fx -e "launchers=$pins" -e "launchers=$pins,applications:org.kde.discover.desktop" "$applets"
+            echo DESKTOP_DOCK_PASSED
+        fi
         if grep -F 'applications:org.adamantium.search.desktop' "$applets"; then
             echo 'Search remains pinned in the dock' >&2
             exit 1
@@ -651,34 +664,47 @@ def check_hardware(c, reader, screens, resolution, *, require_link=False):
         c.command(f"grep -x LINK_SAMPLE_PASSED {log}")
 
 
-def pulse_in_panels(path):
+def pulse_in_panels(path, slots):
     """On the monochrome Onyx desktop, Pulse adds color to both panels."""
     from PIL import Image
 
     with Image.open(path) as image:
         width, height = image.size
-        center = width // 2
 
-        def has_color(x0, y0, x1, y1):
-            # Exclude the pointer, clock and wallpaper outside the dock.
+        def color_pixels(x, top):
             count = 0
-            for y in range(y0, y1):
-                for x in range(x0, x1):
-                    rgb = image.getpixel((x, y))[:3]
-                    if max(rgb)-min(rgb) > 32:
-                        count += 1
-                        if count >= 80:
-                            return True
+            for y in range(top, top + 32):
+                rgb = image.getpixel((x, y))[:3]
+                if max(rgb) - min(rgb) > 32:
+                    count += 1
+            return count
+
+        if sum(color_pixels(x, 0) for x in range(width - 130)) < 80:
             return False
 
-        # During a shell reload all five launchers briefly overlap on the
-        # left. Wait for color in each slot of the centered default dock.
-        return (has_color(0, 0, width - 130, 32)
-                and all(has_color(x - 21, height - 48, x + 21, height - 16)
-                        for x in range(center - 124, center + 125, 62)))
+        # During a shell reload the launchers briefly overlap on the left.
+        # Count distinct icons, allowing small gaps within the Pulse artwork.
+        icons = []
+        for x in range(width):
+            pixels = color_pixels(x, height - 48)
+            if not pixels:
+                continue
+            if not icons or x - icons[-1][1] > 12:
+                icons.append([x, x, 0])
+            icons[-1][1] = x
+            icons[-1][2] += pixels
+        spans = [(left, right) for left, right, pixels in icons if pixels >= 80]
+        return len(spans) == slots and abs(spans[0][0] + spans[-1][1] - width) < 40
 
 
 def check_appearance(c, reader, screens, resolution):
+    # The open Workstation Settings window adds one task to the saved pins.
+    c.send("awk -F, '/^launchers=applications:/ { n = NF } END { print \"DOCK_PINS=\" n+0 }' "
+           f"{HOME_DIR}/.config/plasma-org.kde.plasma.desktop-appletsrc")
+    slots = int(c.expect(rb"DOCK_PINS=(\d+)\r?\n")[1]) + 1
+    c.expect(rb"# ")
+    if slots < 2:
+        raise RuntimeError("Missing pinned applications in the default dock")
     marker = "appearance-" + secrets.token_hex(6)
     log = f"{HOME_DIR}/{marker}.log"
     # su does not inherit Plasma's configuration search path.
@@ -697,12 +723,12 @@ def check_appearance(c, reader, screens, resolution):
             snapshot(reader, path, resolution=resolution)
             if name == "Pulse":
                 deadline = time.monotonic() + 12
-                while not pulse_in_panels(path):
+                while not pulse_in_panels(path, slots):
                     if time.monotonic() >= deadline:
-                        raise RuntimeError("Pulse icons did not settle in the top bar and all five dock slots")
+                        raise RuntimeError(f"Pulse icons did not settle in the top bar and all {slots} dock slots")
                     time.sleep(0.5)
                     snapshot(reader, path, resolution=resolution)
-                print("Pulse icons visible in the top bar and all five dock slots", flush=True)
+                print(f"Pulse icons visible in the top bar and all {slots} dock slots", flush=True)
         finally:
             desktop_command(c, f"touch {marker}.{name}")
     c.command(f"for i in $(jot 55); do grep -qs '^APPEARANCE_EXIT=' {log} && break; sleep 1; done; "

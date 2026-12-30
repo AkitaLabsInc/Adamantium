@@ -26,6 +26,21 @@ runs without a display manager. The original desktop tour includes R38 screensho
 4. Click the switches beside the clock to open [Control Center](images/control-center.png).
    Adjust the volume, enable Focus or open display settings.
 
+## Customize the dock
+
+The next build puts **Falkon** beside the file manager and **System Monitor**
+beside VM Center on the [default dock](images/desktop.png). System Monitor
+also stays in the top bar. If you have already personalized your pins, you
+can add either app yourself.
+
+* **Add an app.** Open it from the Adamantium menu. Right-click its icon
+  in the dock and choose **Pin to Task Manager**.
+* **Move an app.** Drag the icon left or right and drop it where you want it.
+* **Remove a shortcut.** Right-click it and choose **Unpin from Task Manager**.
+  If the app is running, its icon stays visible until you close the last window.
+
+Plasma remembers the order for your account across sign-ins and theme changes.
+
 ## Open the browser
 
 [![Falkon on R41 with DuckDuckGo selected and the Bitwarden shortcut](images/falkon-r41.png)](images/falkon-r41.png)
@@ -153,12 +168,12 @@ before staging application changes on ZFS.
 ## About these screenshots
 
 The System and About This System screenshots come from a fresh R42 installation.
+The desktop and menu show the updated dock on a test copy of R42.
 The earlier views include R38 and R40 installations and the R41 browser changes.
 Apart from the app icon preview, these are unedited 1920 × 1080 captures
 from December 30, 2026. The test account used Plasma LTS on X11,
 QEMU/KVM, UEFI and ZFS. The VM had virtual Ethernet for the online checks.
-These images show the help and applications shipped on the ISO.
-The source guide may include more recent wording.
+The source guide may include more recent wording than the help on the ISO.
 
 Earlier demonstrations show [two CachyOS guests](images/virtual-machines.png),
 [Quick Launch](images/quick-launch.png), the [Linux app launcher](images/linux-launcher.png)

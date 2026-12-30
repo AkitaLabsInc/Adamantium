@@ -79,6 +79,28 @@ class SessionHooks(unittest.TestCase):
         self.assertTrue((payload / "appearance_page.py").is_file())
         self.assertIn("/mnt/appearance_page.py", (payload / "account.sh").read_text())
 
+    def test_pulse_waits_for_the_whole_dock(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow unavailable")
+        path = self.home / "panel.png"
+        for slots in (5, 6, 7):
+            with self.subTest(slots=slots):
+                panel = Image.new("RGB", (800, 128))
+                panel.paste("cyan", (10, 6, 30, 26))
+                for i in range(slots):
+                    x = 400 + (2 * i - slots + 1) * 40
+                    # Two colored strokes separated by a gap within the icon.
+                    panel.paste("cyan", (x - 18, 84, x - 4, 108))
+                    panel.paste("cyan", (x + 4, 84, x + 18, 108))
+                panel.save(path)
+                self.assertTrue(desktop_profile.pulse_in_panels(path, slots))
+                self.assertFalse(desktop_profile.pulse_in_panels(path, slots + 1))
+                panel.paste("black", (0, 0, 800, 32))
+                panel.save(path)
+                self.assertFalse(desktop_profile.pulse_in_panels(path, slots))
+
     def test_optional_apps_are_explicit(self):
         for index, selection in enumerate((None, [], ["supermodem", "wais"])):
             out = self.home / str(index)

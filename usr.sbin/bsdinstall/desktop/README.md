@@ -479,11 +479,24 @@ Click the Adamantium logo at the top left to browse or search applications,
 open Workstation Settings, lock the screen, or find restart and shutdown
 under **Power**. Click the screen icon beside the logo for **Window Overview**.
 When an app is active, its name replaces the icon and opens the same overview.
-Applications that export their menus show them next to their name. Shorter
-or narrower displays use a compact layout. The dock
-uses Krusader on Plasma LTS and Dolphin on Plasma. Use the top-bar
-shortcuts for Search, Workstation Settings and System Monitor. Click the Trash
-icon on the top bar to view deleted files. Drop files onto the icon to move
+Applications that export their menus show them next to their name.
+
+The default dock contains the file manager (Krusader on Plasma LTS or
+Dolphin on Plasma), Falkon, Konsole, VM Center, System Monitor and
+Discover. Shorter or narrower displays leave Discover in the menu.
+The top bar includes Search, Workstation Settings and System Monitor.
+Unpinning System Monitor from the dock leaves its top-bar shortcut in place.
+
+* **Add an app.** Open it, right-click its dock icon and choose **Pin to Task Manager**.
+* **Reorder pins.** Drag an icon left or right and release it in the new position.
+* **Remove a pin.** Right-click it and choose **Unpin from Task Manager**.
+  An open window keeps its icon until it closes. The app stays installed.
+
+Plasma saves the pins and their order for your account. A one-time update
+adds Falkon and System Monitor to the previous default layout. Custom
+pin lists keep their existing order.
+
+Click the Trash icon on the top bar to view deleted files. Drop files onto it to move
 them to Trash. To recover a file, right-click it and choose **Restore
 to Former Location**. The Adamantium icons use Adwaita and hicolor
 for applications without a custom icon.

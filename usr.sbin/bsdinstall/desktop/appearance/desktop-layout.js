@@ -15,6 +15,8 @@ for (const desktop of desktopsForActivity(currentActivity()))
     bar.height = 2 * Math.round(Math.max(30, 1.6 * gridUnit) / 2);
 
     const files = applicationExists("dolphin") ? "org.kde.dolphin" : "org.kde.krusader";
+    const browser = applicationExists("falkon");
+    const monitor = applicationExists("plasma-systemmonitor");
     bar.addWidget("org.kde.plasma.kickoff");
     for (const widget of bar.widgets("org.kde.plasma.kickoff")) {
         widget.currentConfigGroup = ["General"];
@@ -25,12 +27,14 @@ for (const desktop of desktopsForActivity(currentActivity()))
         widget.writeConfig("systemFavorites", "lock-screen,logout,save-session,switch-user");
         widget.writeConfig("systemApplications", "freebsd-host-settings.desktop,systemsettings.desktop," +
             "org.kde.kinfocenter.desktop,freebsd-updates.desktop");
-        const favorites = [files + ".desktop", "freebsd-host-settings.desktop",
-            "systemsettings.desktop", "org.kde.konsole.desktop", "freebsd-vmcenter.desktop",
-            "org.kde.plasma-systemmonitor.desktop", "org.kde.discover.desktop",
-            "freebsd-updates.desktop"];
-        if (applicationExists("falkon"))
-            favorites.splice(1, 0, "org.kde.falkon.desktop");
+        const favorites = [files + ".desktop"];
+        if (browser)
+            favorites.push("org.kde.falkon.desktop");
+        favorites.push("freebsd-host-settings.desktop", "systemsettings.desktop",
+            "org.kde.konsole.desktop", "freebsd-vmcenter.desktop");
+        if (monitor)
+            favorites.push("org.kde.plasma-systemmonitor.desktop");
+        favorites.push("org.kde.discover.desktop", "freebsd-updates.desktop");
         widget.writeConfig("favorites", favorites.join(","));
     }
     if (!compact && knownWidgetTypes.includes("org.adamantium.workspace"))
@@ -78,11 +82,18 @@ for (const desktop of desktopsForActivity(currentActivity()))
     dock.height = 2 * Math.round(Math.min(4.2 * gridUnit, Math.max(44, geometry.height / 15)) / 2);
     dock.addWidget("org.kde.plasma.pager");
     dock.addWidget("org.kde.plasma.icontasks");
-    const apps = [files, "org.kde.konsole", "freebsd-vmcenter", "org.kde.discover"];
+    const apps = [files];
+    if (browser)
+        apps.push("org.kde.falkon");
+    apps.push("org.kde.konsole", "freebsd-vmcenter");
+    if (monitor)
+        apps.push("org.kde.plasma-systemmonitor");
+    if (!compact)
+        apps.push("org.kde.discover");
     for (const widget of dock.widgets("org.kde.plasma.icontasks")) {
         widget.currentConfigGroup = ["General"];
-        const launchers = apps.filter(name => !compact || name !== "org.kde.discover");
-        widget.writeConfig("launchers", launchers.map(name =>
-            "applications:" + name + ".desktop").join(","));
+        // SortManual lets Plasma persist drag-and-drop changes to the pin order.
+        widget.writeConfig("sortingStrategy", 1);
+        widget.writeConfig("launchers", apps.map(name => "applications:" + name + ".desktop"));
     }
 })();

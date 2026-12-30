@@ -231,6 +231,8 @@ class DesktopAppearance(unittest.TestCase):
         update = share / "plasma/shells/org.kde.plasma.desktop/contents/updates/adamantium-trash-panel.js"
         self.assertEqual(update.read_bytes(), (self.desktop / "appearance/trash-panel.js").read_bytes())
         self.assertFalse(update.with_name("adamantium-topbar-launchers.js").exists())
+        self.assertEqual(update.with_name("adamantium-dock-pins.js").read_bytes(),
+                         (self.desktop / "appearance/dock-pins.js").read_bytes())
         topbar = share / "adamantium/topbar-launchers.js"
         self.assertEqual(topbar.read_bytes(), (self.desktop / "appearance/topbar-launchers.js").read_bytes())
         self.assertEqual((share / "adamantium/panel-state.js").read_bytes(),

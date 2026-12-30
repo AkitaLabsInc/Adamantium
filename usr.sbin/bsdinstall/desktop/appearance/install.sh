@@ -200,6 +200,7 @@ install -m 0444 "$src/trash-panel.js" "$updates/adamantium-trash-panel.js"
 install -m 0444 "$src/panel-state.js" "$brand/panel-state.js"
 install -m 0444 "$src/topbar-launchers.js" "$brand/topbar-launchers.js"
 # Plasma records completed update filenames separately for each account.
+install -m 0444 "$src/dock-pins.js" "$updates/adamantium-dock-pins.js"
 install -m 0444 "$src/start-menu.js" "$updates/adamantium-start-menu-v2.js"
 install -m 0644 "$src/Signature.qml" "$login/"
 # The original IDs remain valid for existing dark and light accounts.
