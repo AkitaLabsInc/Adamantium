@@ -13,7 +13,7 @@ remain open until someone runs them on the target system.
 - [x] Print a PDF to an emulated IPP Everywhere printer as a desktop user
   and compare the received text. Mount and unmount a virtual FAT USB drive
   through the desktop storage service.
-- [x] Add Adamantium Dark and Light to Global Theme with matching icons.
+- [x] Offer eight coordinated themes through Workstation Settings → Appearance.
   Adapt System Monitor pages to the sensors reported by the host.
 - [x] Group open windows and child processes in System Monitor. Verify
   live readings, search, sorting, activation and History on Plasma LTS.
@@ -343,7 +343,7 @@ These items track the shared platform work.
   administrator graphics configurations and removing the generated
   fallback when an accelerated driver becomes available.
 - [x] Match the installer account groups to the native sound-device
-  permissions and initialize the complete installed Breeze Dark palette.
+  permissions and initialize the installed Adamantium palette.
   The graphical preflight exposed audio devices restricted to the audio
   group and a missing first-login KDE defaults directory. Require
   actual OSS playback and capture nodes in the login regression.

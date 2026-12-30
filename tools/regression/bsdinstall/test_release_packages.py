@@ -61,7 +61,7 @@ class DesktopAppearance(unittest.TestCase):
                     self.desktop / "appearance" / f"Adamantium{scene}-{size}.jpg"))
         theme = share / "plasma/look-and-feel/org.adamantium.desktop/contents"
         self.assertTrue((theme / "previews/fullscreenpreview.jpg").is_file())
-        self.assertIn("Image=AdamantiumVeil", (theme / "defaults").read_text())
+        self.assertIn("Image=AdamantiumEmber", (theme / "defaults").read_text())
         self.assertTrue((theme / "splash/Splash.qml").is_file())
         login = share / "sddm/themes/adamantium"
         self.assertTrue((login / "preview.jpg").is_file())
@@ -137,12 +137,20 @@ class DesktopAppearance(unittest.TestCase):
             self.assertEqual((plugin / "contents/ui/main.qml").read_bytes(), source.read_bytes())
         quicklaunch = share / "plasma/plasmoids/org.adamantium.quicklaunch/contents/ui/main.qml"
         self.assertIn("org.adamantium.search.desktop", quicklaunch.read_text())
-        self.assertIn("systemsettings.desktop", quicklaunch.read_text())
+        self.assertIn("freebsd-host-settings.desktop", quicklaunch.read_text())
+        appearance = share / "applications/org.adamantium.appearance.desktop"
+        self.assertIn("Exec=/usr/local/bin/desktop-settings --page appearance", appearance.read_text())
         self.assertIn("org.kde.plasma-systemmonitor.desktop", quicklaunch.read_text())
         workspace = share / "plasma/plasmoids/org.adamantium.workspace/contents/ui"
         self.assertEqual((workspace / "display.svg").read_bytes(),
                          (self.desktop / "appearance/display.svg").read_bytes())
         controls = share / "plasma/plasmoids/org.adamantium.controls/contents/ui"
+        source = (controls / "ControlPanel.qml").read_text()
+        self.assertIn('favorites: ["org.adamantium.appearance.desktop"]', source)
+        for icon in ("adamantium-appearance", "adamantium-system-controls", "adamantium-lock"):
+            self.assertIn(f'glyph: "{icon}"', source)
+        header = source.split("component RoundButton:", 1)[1].split("component Tile:", 1)[0]
+        self.assertIn("isMask: false", header)
         for file in ("Level", "Brightness", "Sound", "ControlPanel"):
             self.assertTrue((controls / (file + ".qml")).is_file())
         for file in ("wifi", "focus", "display", "capture"):

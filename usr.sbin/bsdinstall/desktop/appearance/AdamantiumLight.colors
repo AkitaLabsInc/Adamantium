@@ -1,6 +1,6 @@
 [General]
 ColorScheme=AdamantiumLight
-Name=Adamantium Light
+Name=Adamantium Pearl
 shadeSortColumn=true
 
 [ColorEffects:Disabled]
@@ -34,11 +34,11 @@ inactiveForeground=92,102,117
 [Colors:Window]
 BackgroundAlternate=231,235,241
 BackgroundNormal=244,246,249
-DecorationFocus=165,58,12
-DecorationHover=193,73,15
-ForegroundActive=166,60,15
+DecorationFocus=54,81,124
+DecorationHover=67,95,141
+ForegroundActive=54,81,124
 ForegroundInactive=87,98,114
-ForegroundLink=158,55,11
+ForegroundLink=54,81,124
 ForegroundNegative=171,28,57
 ForegroundNeutral=139,74,5
 ForegroundNormal=26,32,42
@@ -48,11 +48,11 @@ ForegroundVisited=104,55,160
 [Colors:View]
 BackgroundAlternate=242,245,249
 BackgroundNormal=255,255,255
-DecorationFocus=165,58,12
-DecorationHover=193,73,15
-ForegroundActive=166,60,15
+DecorationFocus=54,81,124
+DecorationHover=67,95,141
+ForegroundActive=54,81,124
 ForegroundInactive=87,98,114
-ForegroundLink=158,55,11
+ForegroundLink=54,81,124
 ForegroundNegative=171,28,57
 ForegroundNeutral=139,74,5
 ForegroundNormal=26,32,42
@@ -62,11 +62,11 @@ ForegroundVisited=104,55,160
 [Colors:Button]
 BackgroundAlternate=227,232,239
 BackgroundNormal=251,252,254
-DecorationFocus=165,58,12
-DecorationHover=193,73,15
-ForegroundActive=166,60,15
+DecorationFocus=54,81,124
+DecorationHover=67,95,141
+ForegroundActive=54,81,124
 ForegroundInactive=87,98,114
-ForegroundLink=158,55,11
+ForegroundLink=54,81,124
 ForegroundNegative=171,28,57
 ForegroundNeutral=139,74,5
 ForegroundNormal=26,32,42
@@ -90,11 +90,11 @@ ForegroundVisited=245,232,255
 [Colors:Tooltip]
 BackgroundAlternate=237,241,245
 BackgroundNormal=251,252,254
-DecorationFocus=165,58,12
-DecorationHover=193,73,15
-ForegroundActive=166,60,15
+DecorationFocus=54,81,124
+DecorationHover=67,95,141
+ForegroundActive=54,81,124
 ForegroundInactive=87,98,114
-ForegroundLink=158,55,11
+ForegroundLink=54,81,124
 ForegroundNegative=171,28,57
 ForegroundNeutral=139,74,5
 ForegroundNormal=26,32,42
@@ -104,11 +104,11 @@ ForegroundVisited=104,55,160
 [Colors:Header]
 BackgroundAlternate=231,235,241
 BackgroundNormal=244,246,249
-DecorationFocus=165,58,12
-DecorationHover=193,73,15
-ForegroundActive=166,60,15
+DecorationFocus=54,81,124
+DecorationHover=67,95,141
+ForegroundActive=54,81,124
 ForegroundInactive=87,98,114
-ForegroundLink=158,55,11
+ForegroundLink=54,81,124
 ForegroundNegative=171,28,57
 ForegroundNeutral=139,74,5
 ForegroundNormal=26,32,42

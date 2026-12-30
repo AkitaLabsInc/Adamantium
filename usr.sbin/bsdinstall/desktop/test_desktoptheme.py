@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause
-"""Install both Plasma themes in a staging tree and test palette selection."""
+"""Install the Workstation collection in a staging tree and test palette selection."""
 
 import configparser
 import json
@@ -46,18 +46,31 @@ class Appearance(unittest.TestCase):
     def test_global_theme_dependencies_and_contrast(self):
         default = settings(self.prefix / "etc/xdg/kdeglobals")
         self.assertEqual(default["KDE"]["LookAndFeelPackage"], "org.adamantium.desktop")
-        for variant, suffix in (("Dark", ""), ("Light", ".light")):
-            theme = self.share / "plasma/look-and-feel" / ("org.adamantium.desktop" + suffix)
+        catalog = (self.share / "adamantium/themes").read_text().splitlines()
+        self.assertEqual(len(catalog), 8)
+        self.assertEqual(default["KDE"]["widgetStyle"], "Fusion")
+        for row in catalog:
+            variant, package, scheme, mode, description, window, view, button, accent, selection = row.split("|")
+            theme = self.share / "plasma/look-and-feel" / package
             metadata = json.loads((theme / "metadata.json").read_text())["KPlugin"]
             self.assertEqual(metadata["Id"], theme.name)
             self.assertEqual(metadata["Name"], "Adamantium " + variant)
             contents = theme / "contents"
             self.assertTrue((contents / "previews/preview.png").read_bytes().startswith(b"\x89PNG"))
             options = settings(contents / "defaults")
+            self.assertEqual(options["Wallpaper"]["Image"], "Adamantium" + variant)
+            self.assertEqual(options["kdeglobals][KDE"]["widgetStyle"], "Fusion")
+            self.assertEqual(options["kcminputrc][Mouse"]["cursorTheme"], "Adwaita")
+            self.assertEqual(metadata["Description"], description)
+            self.assertTrue((contents / "previews/fullscreenpreview.jpg").is_file())
             splash = options["ksplashrc][KSplash"]["Theme"]
             self.assertTrue((theme.parent / splash / "contents/splash/Splash.qml").is_file())
             name = options["kdeglobals][General"]["ColorScheme"]
             colors = settings(self.share / "color-schemes" / (name + ".colors"))
+            self.assertEqual(name, scheme)
+            self.assertEqual(colors["Colors:Window"]["BackgroundNormal"], window)
+            self.assertEqual(colors["Colors:Window"]["ForegroundLink"], accent)
+            self.assertEqual(colors["Colors:Selection"]["BackgroundNormal"], selection)
             self.assertEqual(colors["General"]["Name"], metadata["Name"])
             self.assertEqual(colors["General"]["ColorScheme"], name)
             for section in ("Window", "View", "Button", "Selection", "Tooltip", "Header", "Complementary"):
@@ -66,6 +79,47 @@ class Appearance(unittest.TestCase):
                     with self.subTest(scheme=name, section=section, role=role):
                         lo, hi = sorted(luminance(group[key]) for key in ("BackgroundNormal", role))
                         self.assertGreaterEqual((hi + 0.05) / (lo + 0.05), 4.5)
+
+    def test_gallery_preview_apply_undo_and_failure(self):
+        from PyQt6.QtCore import QProcess
+        from themegallery import AppearanceGallery
+        with tempfile.TemporaryDirectory() as home, patch.object(desktoptheme, "PREFIX", self.prefix), \
+                patch.dict(os.environ, XDG_CONFIG_HOME=home):
+            self.addCleanup(self.app.setPalette, self.app.palette())
+            self.addCleanup(QIcon.setThemeName, QIcon.themeName())
+            panel = AppearanceGallery()
+            self.addCleanup(panel.close)
+            self.assertEqual(panel.active.name, "Ember")
+            self.assertEqual(len(panel.cards), 8)
+            self.assertTrue(all(not card.image.isNull() for card in panel.cards.values()))
+            config = Path(home) / "kdeglobals"
+            with patch.object(panel, "run") as command:
+                panel.cards["Halo"].click()
+                self.assertEqual(panel.selected.name, "Halo")
+                command.assert_not_called()
+                self.assertFalse(config.exists())
+                panel.apply.click()
+                command.assert_called_once_with("plasma-apply-lookandfeel", ["-a", "org.adamantium.desktop.halo"])
+                self.assertTrue(panel.busy)
+                self.assertFalse(panel.isEnabled())
+                panel.process.setProgram("plasma-apply-lookandfeel")
+                config.write_text("[KDE]\nLookAndFeelPackage=org.adamantium.desktop.halo\n"
+                                  "[General]\nColorScheme=AdamantiumHalo\n")
+                panel.finished(0, QProcess.ExitStatus.NormalExit)
+                command.assert_called_with("plasma-apply-wallpaperimage", [str(panel.selected.wallpaper)])
+                panel.process.setProgram("plasma-apply-wallpaperimage")
+                panel.finished(0, QProcess.ExitStatus.NormalExit)
+                self.assertFalse(panel.busy)
+                self.assertEqual(panel.active.name, "Halo")
+                self.assertEqual(self.app.palette().window().color(), QColor(21, 21, 43))
+                panel.undo.click()
+                command.assert_called_with("plasma-apply-lookandfeel", ["-a", "org.adamantium.desktop"])
+                panel.error(QProcess.ProcessError.FailedToStart)
+                self.assertFalse(panel.busy)
+                self.assertTrue(panel.isEnabled())
+                self.assertTrue(panel.apply.isEnabled())
+                self.assertEqual(panel.active.name, "Halo")
+                self.assertIn("try again", panel.message.text())
 
     def test_palette_aware_surfaces(self):
         style = self.share / "plasma/desktoptheme/adamantium"
@@ -81,14 +135,18 @@ class Appearance(unittest.TestCase):
         self.addCleanup(QIcon.setThemeName, QIcon.themeName())
         self.addCleanup(QIcon.setThemeSearchPaths, QIcon.themeSearchPaths())
         QIcon.setThemeSearchPaths([str(self.share / "icons")])
-        for name, fallback in (("Adamantium", "breeze-dark"), ("AdamantiumLight", "breeze")):
+        for name, fallback in (("Adamantium", "Adwaita"), ("AdamantiumLight", "Adwaita")):
             index = settings(self.share / "icons" / name / "index.theme")
             self.assertEqual(index["Icon Theme"]["Inherits"].split(",")[0], fallback)
             QIcon.setThemeName(name)
             for icon in ("adamantium", "adamantium-search", "printer", "cupsprinter",
                          "camera-web", "camera-photo", "media-flash-sd-mmc",
                          "drive-removable-media-usb", "user-trash", "user-trash-full",
-                         "preferences-system-network"):
+                         "preferences-system-network", "adamantium-appearance", "adamantium-hardware",
+                         "adamantium-sound", "adamantium-power", "adamantium-vpn", "adamantium-keys",
+                         "adamantium-system-controls", "adamantium-lock", "input-keyboard", "video-display",
+                         "audio-volume-high-symbolic", "brightness-high", "arrow-down",
+                         "drive-removable-media-symbolic", "view-refresh", "go-previous", "edit-find"):
                 with self.subTest(theme=name, icon=icon):
                     for size in (16, 64):
                         self.assertFalse(QIcon.fromTheme(icon).pixmap(size, size).isNull())
@@ -128,13 +186,17 @@ class Appearance(unittest.TestCase):
                 verify_theme() {
                     plasma-apply-lookandfeel -a "$1"
                     test "$(kreadconfig6 --group KDE --key LookAndFeelPackage)" = "$1"
-                    test "$(kreadconfig6 --group Icons --key Theme)" = "$2"
+                    test "$(kreadconfig6 --group Icons --key Theme)" = "$4"
                     test "$(kreadconfig6 --group General --key ColorScheme)" = "$2"
                     test "$(kreadconfig6 --group Colors:Window --key BackgroundNormal)" = "$3"
                 }
-                verify_theme org.adamantium.desktop.light AdamantiumLight 244,246,249
-                verify_theme org.adamantium.desktop Adamantium 24,27,33
-            """], env=env, cwd=temp, timeout=45, text=True, capture_output=True)
+                while IFS='|' read -r scene id scheme mode desc window other; do
+                    icons=Adamantium
+                    if test "$mode" = Light; then icons=AdamantiumLight; fi
+                    verify_theme "$id" "$scheme" "$window" "$icons"
+                done < "$1"
+                verify_theme org.adamantium.desktop Adamantium 24,27,33 Adamantium
+            """, "verify", self.share / "adamantium/themes"], env=env, cwd=temp, timeout=45, text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 

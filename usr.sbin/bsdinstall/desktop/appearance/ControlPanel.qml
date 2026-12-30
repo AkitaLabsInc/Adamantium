@@ -20,6 +20,7 @@ Item {
     Layout.maximumHeight: Layout.minimumHeight
 
     // No shell or user-supplied commands. KDE launches the corresponding desktop entry.
+    Kicker.SimpleFavoritesModel { id: appearance; favorites: ["org.adamantium.appearance.desktop"] }
     Kicker.SimpleFavoritesModel { id: workstation; favorites: ["freebsd-host-settings.desktop"] }
     Kicker.SimpleFavoritesModel { id: settings; favorites: ["systemsettings.desktop"] }
     Kicker.SimpleFavoritesModel { id: network; favorites: ["org.adamantium.network.desktop"] }
@@ -104,8 +105,8 @@ Item {
             anchors.centerIn: parent
             width: 18
             height: 18
-            isMask: small.glyph !== "adamantium"
-            color: panel.ink
+            // The matching icon theme supplies the ink for light and dark sessions.
+            isMask: false
             source: small.glyph
         }
     }
@@ -232,6 +233,13 @@ Item {
                 }
                 RoundButton {
                     visible: pages.currentIndex === 0
+                    text: i18n("Appearance")
+                    glyph: "adamantium-appearance"
+                    enabled: appearance.count > 0
+                    onClicked: panel.launch(appearance)
+                }
+                RoundButton {
+                    visible: pages.currentIndex === 0
                     text: i18n("Workstation Settings")
                     glyph: "adamantium"
                     enabled: workstation.count > 0
@@ -239,13 +247,13 @@ Item {
                 }
                 RoundButton {
                     text: i18n("System Settings")
-                    glyph: "settings-configure"
+                    glyph: "adamantium-system-controls"
                     enabled: settings.count > 0
                     onClicked: panel.launch(settings)
                 }
                 RoundButton {
                     text: i18n("Lock screen")
-                    glyph: "system-lock-screen"
+                    glyph: "adamantium-lock"
                     onClicked: {
                         panel.dismiss()
                         DBus.SessionBus.asyncCall({

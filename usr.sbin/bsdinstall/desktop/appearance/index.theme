@@ -1,8 +1,8 @@
 [Icon Theme]
 Name=Adamantium Dark
-Comment=Adamantium application and device icons with Breeze Dark coverage
-Inherits=breeze-dark,breeze,hicolor
-Directories=scalable/apps,scalable/devices,scalable/places
+Comment=Adamantium application and device icons
+Inherits=Adwaita,AdwaitaLegacy,hicolor
+Directories=scalable/apps,scalable/devices,scalable/places,status
 Example=adamantium
 
 [scalable/apps]
@@ -24,4 +24,11 @@ Size=48
 Context=Places
 Type=Scalable
 MinSize=16
+MaxSize=512
+
+[status]
+Size=24
+Type=Scalable
+Context=Status
+MinSize=12
 MaxSize=512

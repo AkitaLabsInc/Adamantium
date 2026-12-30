@@ -45,7 +45,8 @@ DESKTOP_FILES = ("setup.sh", "desktop-packages", "plasma-select.sh", "plasma-log
                  "monitor-applications.faceproperties", "monitor-applications.json",
                  "systemmonitor.desktop", "adamantium-network.desktop", "adamantium-devices.desktop",
                  "adamantium-workstation.desktop",
-                 "hostsettings.py", "desktoptheme.py", "adamantium.desktop", "host-settings.desktop",
+                 "hostsettings.py", "desktoptheme.py", "themegallery.py",
+                 "adamantium-appearance.desktop", "adamantium.desktop", "host-settings.desktop",
                  "akitalabs.py", "akitaoffline.py", "akita-labs.menu", "akita-labs.directory",
                  "akita-labs.desktop", "akita-wais.desktop", "akita-t150.desktop",
                  "akita-ospreyvr.desktop", "akita-supermodem.desktop", "akita-decepticon.desktop",
@@ -67,8 +68,11 @@ DESKTOP_FILES = ("setup.sh", "desktop-packages", "plasma-select.sh", "plasma-log
                  *("appearance/" + file for file in (
                      "AdamantiumLight.colors", "akita-labs.svg", "akita-decepticon.svg", "akita-ospreyvr.svg",
                      "akita-supermodem.png", "akita-t150-24.png", "akita-t150-48.png",
-                     "akita-t150-128.png", "akita-wais.svg", "defaults-light", "metadata-light.json",
-                     "index-light.theme", "preview-dark.png", "preview-light.png",
+                     "akita-t150-128.png", "akita-wais.svg", "themes", "palette.awk", "symbols", "settings-icons",
+                     "index-light.theme", *(f"preview-{scene}.png" for scene in
+                         ("Ember", "Pearl", "Veil", "Tide", "Aurora", "Dune", "Halo", "Bloom")),
+                     *(f"Adamantium{scene}-3840x2160.jpg" for scene in
+                         ("Ember", "Pearl", "Aurora", "Dune", "Halo", "Bloom")),
                      "camera-web.svg", "camera-photo.svg", "drive-removable-media-usb.svg",
                      "media-flash-sd.svg", "preferences-system-network.svg", "printer.svg",
                      "user-trash.svg", "user-trash-full.svg",
@@ -76,7 +80,7 @@ DESKTOP_FILES = ("setup.sh", "desktop-packages", "plasma-select.sh", "plasma-log
                      "QuickLaunch.qml", "Level.qml", "LockWallpaper.qml", "Main.qml", "Signature.qml", "Sound.qml",
                      "Splash.qml", "Window.qml", "Workspace.qml", "adamantium-app.svg",
                      "adamantium-env.sh", "adamantium-launcher.js", "adamantium-search.svg",
-                     "adamantium-vm.svg", "adamantium.svg", "breezerc", "capture.svg",
+                     "adamantium-vm.svg", "adamantium.svg", "kcminputrc", "capture.svg",
                      "controls.json", "defaults", "desktop-layout.js", "desktoptheme.json",
                      "display.svg", "focus.svg", "index.theme", "install.sh", "kcm-about-distrorc",
                      "krunnerrc", "kscreenlockerrc", "kwin-framebuffer.sh", "kwinrc", "lock.json",

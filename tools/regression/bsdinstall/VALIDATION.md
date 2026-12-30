@@ -5,7 +5,10 @@ or spare hardware. Disconnect unrelated storage. Keep a tested backup
 before installing. The [checklist](../../../usr.sbin/bsdinstall/desktop/TODO.md)
 records the remaining release work.
 
-See the [R32 checks](#r32-private-workstation-preview),
+See the [R35 checks](#r35-private-workstation-preview),
+[R34 checks](#r34-private-workstation-preview),
+[R33 checks](#r33-private-workstation-preview),
+[R32 checks](#r32-private-workstation-preview),
 [R31 checks](#r31-private-workstation-preview),
 [R30 checks](#r30-private-workstation-preview),
 [R29 checks](#r29-private-workstation-preview),
@@ -20,6 +23,47 @@ See the [R32 checks](#r32-private-workstation-preview),
 [R20 results](#r20-private-workstation-preview),
 [R19 results](#r19-private-workstation-preview) and
 [R18 Debian test instructions](#r18-private-workstation-preview).
+
+## R35 private Workstation preview
+
+Workstation setup uses Adamantium icons for all four Control Center
+header actions. The dark and light themes supply separate symbolic
+colors for System Settings and Lock. Verify that opening the top bar
+switches shows a palette, Adamantium mark, sliders and padlock. Click
+the palette to open Appearance. The top bar settings shortcut opens
+the System page.
+
+## R34 private Workstation preview
+
+R34 keeps the eight Workstation themes and corrects the Control Center
+Appearance icon. On the R33 test desktop, a pointer click opened the right
+page, but the monochrome mask had hidden the palette inside the icon.
+The System page now uses the same palette icon and the display and
+keyboard symbols follow the light or dark theme. A clean offline install passed the eight theme changes and Undo,
+including the panel and launcher checks. With the original media ejected,
+all five Akita apps were available, installed on request and removed.
+Further pointer testing showed two missing header symbols. Use R35 for
+the corrected Control Center.
+
+## R33 private Workstation preview
+
+Workstation is the default on the interactive amd64 and aarch64 profile
+menu. R33 is private amd64 media. Keep the Akita Labs and NVIDIA payloads
+local. The ISO uses the R32 kernel, firmware and package sets.
+
+On an isolated FreeBSD Plasma LTS desktop, the gallery applied all eight
+themes and restored Ember after switching to Pearl. Tests checked for the
+selected wallpaper, the application and heading colors, unchanged panel
+positions and pinned launchers. The first pass exposed stale Qt style
+colors on a dark-to-light transition. The second passed after Settings
+refreshed its cached stylesheet. These tests used a disposable disk
+overlay and software rendering.
+
+To qualify the assembled ISO, run the [desktop profile test](README.md)
+with `--default-workstation --check-appearance --akita-apps`. Leave the
+app list empty to verify the default selection after ejecting the ISO.
+Repeat with the required app IDs to verify an opt-in installation.
+Physical display scaling and accelerated Wayland require separate testing.
 
 ## R32 private Workstation preview
 

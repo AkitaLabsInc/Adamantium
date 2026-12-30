@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Adamantium Appearance
+Comment=Choose a coordinated desktop, window palette and wallpaper
+Icon=adamantium-appearance
+Exec=/usr/local/bin/desktop-settings --page appearance
+X-KDE-System-Settings-Parent-Category=appearance
+X-KDE-Weight=1
+Terminal=false
+StartupNotify=true
+Categories=Settings;DesktopSettings;
+Keywords=Wallpaper;Themes;Colors;Dark;Light;Ember;Pearl;Tide;Veil;Halo;Bloom;Dune;Aurora;
+StartupWMClass=freebsd-host-settings

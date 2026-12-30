@@ -26,6 +26,43 @@ class SessionHooks(unittest.TestCase):
         self.env = {"HOME": tmp.name, "PATH": "/bin:/usr/bin", "USER_ID": "1001",
                     "XDG_SESSION_TYPE": "x11", "DBUS_SESSION_BUS_ADDRESS": "fixture"}
 
+    def test_interactive_default_and_profile_cancellation(self):
+        source = (DESKTOP.parent / "scripts/auto").read_text()
+        start = source.index("# The desktop profile is the default")
+        end = source.index("export BSDINSTALL_DESKTOP_PROFILE BSDINSTALL_PLASMA_FLAVOR", start)
+        script = """
+            uname() { echo amd64; }
+            error() { exit 64; }
+            bsddialog() {
+                test "$DIALOG_RESULT" = cancel && return 1
+                while [ "$#" -gt 1 ]; do
+                    if [ "$1" = --default-item ]; then echo "$2" >&2; return 0; fi
+                    shift
+                done
+                exit 1
+            }
+        """ + source[start:end] + 'echo "$BSDINSTALL_DESKTOP_PROFILE"'
+        for preset, result, expected in (("", "ok", "desktop"), ("core", "ok", "core"),
+                                        ("base", "ok", "base"), ("", "cancel", None)):
+            with self.subTest(preset=preset, result=result):
+                env = dict(self.env, BSDINSTALL_DESKTOP_PROFILE=preset, DIALOG_RESULT=result)
+                test = subprocess.run(["sh", "-c", script], text=True, env=env, capture_output=True)
+                self.assertEqual(test.returncode, 64 if expected is None else 0)
+                self.assertEqual(test.stdout.strip(), expected or "")
+
+    def test_recommended_profile_uses_automatic_plasma_selection(self):
+        args = SimpleNamespace(output=self.home, filesystem="zfs", default_workstation=True,
+                               check_appearance=True, early_logout=False)
+        with patch.object(subprocess, "run"):
+            desktop_profile.make_payload(args, "fixture")
+        payload = self.home / "payload"
+        script = (payload / "install.conf").read_text()
+        self.assertIn("export BSDINSTALL_DESKTOP_PROFILE=desktop\n", script)
+        self.assertNotIn("BSDINSTALL_PLASMA_SESSION", script)
+        self.assertIn("\n#!/bin/sh\n", script)
+        self.assertTrue((payload / "appearance_page.py").is_file())
+        self.assertIn("/mnt/appearance_page.py", (payload / "account.sh").read_text())
+
     def test_optional_apps_are_explicit(self):
         for index, selection in enumerate((None, [], ["supermodem", "wais"])):
             out = self.home / str(index)

@@ -1,5 +1,5 @@
 [kdeglobals][KDE]
-widgetStyle=Breeze
+widgetStyle=Fusion
 
 [kdeglobals][General]
 ColorScheme=Adamantium
@@ -11,10 +11,10 @@ Theme=Adamantium
 name=adamantium
 
 [Wallpaper]
-Image=AdamantiumVeil
+Image=AdamantiumEmber
 
 [kcminputrc][Mouse]
-cursorTheme=breeze_cursors
+cursorTheme=Adwaita
 
 [kwinrc][org.kde.kdecoration2]
 library=org.kde.kwin.aurorae

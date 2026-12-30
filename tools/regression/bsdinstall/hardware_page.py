@@ -51,7 +51,11 @@ def main():
                 app.processEvents()
                 if window.tabs.currentIndex() != pages.index(expected):
                     raise RuntimeError(f"History did not return to {expected}")
-            for label, module in (("Displays", "kcm_kscreen"), ("Appearance", "kcm_lookandfeel"),
+            window.show_setting("Appearance")
+            if "appearance" in pages and (window.tabs.currentIndex() != pages.index("appearance")
+                                          or len(window.gallery.cards) != 8):
+                raise RuntimeError("Missing Workstation themes")
+            for label, module in (("Displays", "kcm_kscreen"),
                                   ("Keyboard shortcuts", "kcm_keys")):
                 window.show_setting(label)
                 if window.tabs.currentIndex() != pages.index("system"):

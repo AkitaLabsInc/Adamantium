@@ -1,8 +1,12 @@
 # Adamantium product direction
 
-Adamantium's first release milestone is a recoverable, headless bhyve
-host, with a polished Workstation edition on the same management and
-storage foundation. The Workstation milestone lets someone start a
+**Adamantium Workstation is the flagship and the default interactive install.**
+The desktop brings settings, apps and virtual machines together. Choose a
+look under **Workstation Settings → Appearance**. Eight Adamantium themes
+ship on the image, with Ember selected for new accounts. Core shares the
+same management and storage tools for hosts without a display.
+
+The Workstation milestone lets someone start a
 CachyOS guest from Plasma, play on a dedicated GPU and USB controller,
 and return to a responsive desktop.
 The host must retain a display, input, network access and a recovery path
@@ -11,7 +15,7 @@ run in CachyOS.
 
 The [release record](tools/regression/bsdinstall/VALIDATION.md) describes
 what has passed. The [engineering checklist](usr.sbin/bsdinstall/desktop/TODO.md)
-tracks outstanding work. R32 is a private amd64 preview for isolated
+tracks outstanding work. R35 is a private amd64 preview for isolated
 testing. Workstation offers five optional [Akita Labs apps](usr.sbin/bsdinstall/desktop/README.md#akita-labs-applications)
 from the ISO. Keep this image local because it includes proprietary
 Akita Labs software and a private NVIDIA package.

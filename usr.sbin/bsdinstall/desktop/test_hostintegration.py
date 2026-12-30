@@ -499,7 +499,11 @@ class DesktopAuthorization(unittest.TestCase):
             self.assertEqual(window.sections.currentText(), "Sound")
             launch.assert_not_called()
             admin.assert_not_called()
-            for term, module in (("Displays", "kcm_kscreen"), ("Appearance", "kcm_lookandfeel"),
+            window.show_setting("Appearance")
+            self.assertEqual(window.tabs.currentIndex(), gui.PAGES.index("appearance"))
+            self.assertEqual(window.gallery.process.state(), gui.QProcess.ProcessState.NotRunning)
+            launch.assert_not_called()
+            for term, module in (("Displays", "kcm_kscreen"),
                                  ("Keyboard shortcuts", "kcm_keys")):
                 window.show_setting(term)
                 launch.assert_not_called()

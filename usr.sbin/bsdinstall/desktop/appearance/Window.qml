@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: BSD-2-Clause
 import QtQuick
 import QtQuick.Shapes
+import org.kde.kirigami as Kirigami
 import org.kde.kwin.decoration
 
 Decoration {
     id: frame
+    Kirigami.Theme.inherit: false
+    Kirigami.Theme.colorSet: Kirigami.Theme.Window
+    readonly property color surfaceColor: Kirigami.Theme.backgroundColor
+    readonly property color inkColor: Kirigami.Theme.textColor
     DecorationOptions { id: options; deco: decoration }
     readonly property int barHeight: Math.max(36, Math.ceil(metrics.height + 18))
     readonly property int hitSize: Math.round(barHeight * 0.64)
@@ -26,9 +31,9 @@ Decoration {
     Rectangle {
         anchors.fill: parent
         radius: frame.maximized ? 0 : 10
-        color: options.titleBarColor
+        color: frame.surfaceColor
         border.width: frame.maximized ? 0 : 1
-        border.color: Qt.alpha(options.fontColor, frame.active ? 0.22 : 0.12)
+        border.color: Qt.alpha(frame.inkColor, frame.active ? 0.22 : 0.12)
         // Keep the client edge square where it meets the application.
         Rectangle {
             anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
@@ -43,8 +48,8 @@ Decoration {
         required property color accent
         required property string glyph
         readonly property bool lit: enabled && (frame.active || frame.reveal || hovered || pressed)
-        readonly property color surface: lit ? accent : Qt.tint(options.titleBarColor,
-            Qt.alpha(options.fontColor, enabled ? 0.33 : 0.14))
+        readonly property color surface: lit ? accent : Qt.tint(frame.surfaceColor,
+            Qt.alpha(frame.inkColor, enabled ? 0.33 : 0.14))
         width: 2 * Math.round(frame.barHeight * 0.35)
         height: frame.barHeight
 
@@ -82,7 +87,7 @@ Decoration {
             preferredRendererType: Shape.CurveRenderer
             ShapePath {
                 strokeWidth: 1.85
-                strokeColor: key.lit ? "#291d18" : options.fontColor
+                strokeColor: key.lit ? "#291d18" : frame.inkColor
                 fillColor: "transparent"
                 capStyle: ShapePath.RoundCap
                 joinStyle: ShapePath.RoundJoin
@@ -98,7 +103,7 @@ Decoration {
         Text {
             anchors.centerIn: parent
             text: control.symbol
-            color: options.fontColor
+            color: frame.inkColor
             opacity: control.hovered || control.toggled ? 1 : 0.65
         }
     }
@@ -162,7 +167,7 @@ Decoration {
             elide: Text.ElideMiddle
             textFormat: Text.PlainText
             text: decoration.client.caption
-            color: options.fontColor
+            color: frame.inkColor
             font: options.titleFont
             opacity: frame.active ? 1 : 0.8
         }

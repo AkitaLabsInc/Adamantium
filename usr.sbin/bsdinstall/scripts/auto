@@ -204,7 +204,7 @@ if [ -z "${BSDINSTALL_DESKTOP_PROFILE:-}" ] && [ -z "$BSDINSTALL_SKIP_FINALCONFI
 	case "$(uname -m)" in
 	amd64|aarch64)
 		if [ -r /usr/freebsd-desktop/bundle.json ]; then
-			profile_description="Choose your system. All profiles install offline. For a virtual display, choose Workstation with Plasma LTS."
+			profile_description="Workstation is the recommended desktop. All profiles install offline. Choose Plasma LTS for older displays."
 		else
 			profile_description="Choose the installed system profile. Desktop and Core require a working network connection for packages."
 		fi
@@ -215,12 +215,12 @@ if [ -z "${BSDINSTALL_DESKTOP_PROFILE:-}" ] && [ -z "$BSDINSTALL_SKIP_FINALCONFI
 		fi
 		exec 5>&1
 		BSDINSTALL_DESKTOP_PROFILE=$(bsddialog --backtitle "$OSNAME Installer" \
-		    --title "System Profile" --default-item desktop --menu \
+		    --title "System Profile" --nocancel --default-item desktop --menu \
 		    "$profile_description" 0 0 0 \
-		    desktop "Adamantium Workstation with KDE Plasma and VM tools" \
+		    desktop "Adamantium Workstation desktop (recommended)" \
 		    desktop-lts "Adamantium Workstation with Plasma LTS and VM tools" \
 		    "$@" \
-		    base "Base system only" 2>&1 1>&5) || BSDINSTALL_DESKTOP_PROFILE=base
+		    base "Base system only" 2>&1 1>&5) || { exec 5>&-; error "System profile selection canceled."; }
 		exec 5>&-
 		;;
 	*) BSDINSTALL_DESKTOP_PROFILE=base ;;

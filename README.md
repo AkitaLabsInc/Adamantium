@@ -4,7 +4,10 @@
 
 # Adamantium
 
-Adamantium Workstation runs KDE Plasma directly on your hardware. Open
+**Adamantium Workstation is the flagship and the default interactive install.**
+It runs KDE Plasma directly on your hardware. Choose from [eight desktop
+themes](usr.sbin/bsdinstall/desktop/README.md#appearance) in
+**Workstation Settings → Appearance**. Open
 VM Center to start a guest in a desktop window. For Steam and Proton,
 you can give a CachyOS guest a dedicated NVIDIA GPU and USB controller
 while keeping your display and keyboard on the host.
@@ -21,6 +24,7 @@ Source is at [AkitaLabsInc/Adamantium](https://github.com/AkitaLabsInc/Adamantiu
 
 [![Adamantium Workstation with the application launcher open above the floating dock](docs/images/workstation.png)](docs/images/workstation.png)
 
+[Appearance gallery](docs/images/appearance.png) ·
 [Sign-in screen](docs/images/login.png) ·
 [Control Center](docs/images/control-center.png) ·
 [Hardware and Linux checks](docs/images/hardware.png) (R25 with updated source)
@@ -107,7 +111,7 @@ returns to the previous default.
   supply a separate kernel or GPU driver when needed.
 - **A modern desktop with a fallback.** Plasma 6 uses Wayland on qualified
   graphics hardware, with Plasma LTS on X11 for generic framebuffers.
-  New Workstation builds offer Adamantium Dark and Light, plus
+  Workstation includes the Adamantium theme gallery and
   [System Settings for networking, printing, cameras and removable storage](usr.sbin/bsdinstall/desktop/README.md#devices-and-connections-in-system-settings).
   [VPN & DNS](usr.sbin/bsdinstall/desktop/README.md#vpn-and-encrypted-dns)
   manages WireGuard, certificate-based OpenVPN and encrypted DNS. The

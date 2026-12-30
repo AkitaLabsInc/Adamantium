@@ -42,7 +42,7 @@ _PROTECTED = {
         rc.d/vm rc.d/vm_network
     """,
     "usr/local/etc/xdg": """
-        breezerc kdeglobals krunnerrc kscreenlockerrc kwinrc plasmanotifyrc plasmarc
+        kcminputrc kdeglobals krunnerrc kscreenlockerrc kwinrc plasmanotifyrc plasmarc
         autostart/adamantium-systemmonitor.desktop
         autostart/freebsd-desktop.desktop autostart/org.kde.discover.notifier.desktop
         autostart/polkit-kde-authentication-agent-1.desktop autostart/vm-bhyve-tray.desktop
@@ -58,6 +58,9 @@ _PROTECTED = {
         iwmbt-firmware rtlbt-firmware
         ksysguard/sensorfaces/org.adamantium.applications
         adamantium freebsd-desktop examples/vm-bhyve color-schemes/Adamantium.colors
+        color-schemes/AdamantiumVeil.colors color-schemes/AdamantiumTide.colors
+        color-schemes/AdamantiumAurora.colors color-schemes/AdamantiumDune.colors
+        color-schemes/AdamantiumHalo.colors color-schemes/AdamantiumBloom.colors
         color-schemes/AdamantiumLight.colors icons/AdamantiumLight
         dbus-1/services/org.kde.kglobalaccel.service dbus-1/services/org.vm_bhyve.Plasma.service
         edk2-bhyve uefi-firmware/BHYVE_UEFI.fd uefi-firmware/BHYVE_UEFI_CODE.fd
@@ -74,6 +77,9 @@ _PROTECTED = {
         polkit-1/actions/org.adamantium.software.policy polkit-1/actions/org.freebsd.desktop.policy
         polkit-1/actions/org.vm-bhyve.plasma.policy polkit-1/rules.d/50-vm-bhyve-plasma.rules
         sddm/themes/adamantium wallpapers/AdamantiumEclipse wallpapers/AdamantiumTide
+        wallpapers/AdamantiumEmber wallpapers/AdamantiumPearl
+        wallpapers/AdamantiumAurora wallpapers/AdamantiumDune
+        wallpapers/AdamantiumHalo wallpapers/AdamantiumBloom
         wallpapers/AdamantiumVeil wayland-sessions/plasma.desktop wayland-sessions/plasmawayland.desktop
         xsessions/plasma.desktop xsessions/plasmax11.desktop
     """,
@@ -84,15 +90,19 @@ _PROTECTED = {
         freebsd-akita-t150.desktop freebsd-akita-wais.desktop
         freebsd-bluetooth.desktop freebsd-communications.desktop freebsd-disks.desktop
         freebsd-gaming.desktop freebsd-host-settings.desktop freebsd-quick-launch.desktop
-        freebsd-updates.desktop freebsd-vmcenter.desktop org.adamantium.network.desktop
+        freebsd-updates.desktop freebsd-vmcenter.desktop org.adamantium.network.desktop org.adamantium.appearance.desktop
         org.adamantium.search.desktop org.kde.discover.desktop org.kde.discover.urlhandler.desktop
         vm-bhyve.desktop
     """,
     "usr/local/share/desktop-directories": "akita-labs.directory",
     "usr/local/share/plasma/systemsettings/externalmodules": """
+        adamantium-appearance.desktop
         adamantium-devices.desktop adamantium-network.desktop adamantium-vpn.desktop adamantium-workstation.desktop
     """,
     "usr/local/share/plasma": """
+        look-and-feel/org.adamantium.desktop.veil look-and-feel/org.adamantium.desktop.tide
+        look-and-feel/org.adamantium.desktop.aurora look-and-feel/org.adamantium.desktop.dune
+        look-and-feel/org.adamantium.desktop.halo look-and-feel/org.adamantium.desktop.bloom
         look-and-feel/org.adamantium.desktop.light
         desktoptheme/adamantium look-and-feel/org.adamantium.desktop plasmoids/org.adamantium.controls
         plasmoids/org.adamantium.quicklaunch plasmoids/org.adamantium.workspace plasmoids/org.freebsd.vmbhyve

@@ -52,6 +52,7 @@ DESKTOP=	desktop/setup.sh \
 		desktop/vmsleep.py \
 		desktop/hoststate.py \
 		desktop/desktoptheme.py \
+		desktop/themegallery.py \
 		desktop/hostsettings.py \
 		desktop/wifi-profiles.sh \
 		desktop/leaudio.py \
@@ -92,6 +93,7 @@ DESKTOP=	desktop/setup.sh \
 		desktop/adamantium-network.desktop \
 		desktop/adamantium-devices.desktop \
 		desktop/adamantium-workstation.desktop \
+		desktop/adamantium-appearance.desktop \
 		desktop/host-settings.desktop \
 		desktop/adamantium.desktop \
 		desktop/akita-labs.menu \
@@ -133,11 +135,25 @@ APPEARANCE=	desktop/appearance/Adamantium.colors \
 		desktop/appearance/akita-t150-48.png \
 		desktop/appearance/akita-t150-128.png \
 		desktop/appearance/akita-wais.svg \
-		desktop/appearance/defaults-light \
-		desktop/appearance/metadata-light.json \
 		desktop/appearance/index-light.theme \
-		desktop/appearance/preview-dark.png \
-		desktop/appearance/preview-light.png \
+		desktop/appearance/themes \
+		desktop/appearance/symbols \
+		desktop/appearance/settings-icons \
+		desktop/appearance/palette.awk \
+		desktop/appearance/preview-Ember.png \
+		desktop/appearance/preview-Pearl.png \
+		desktop/appearance/preview-Veil.png \
+		desktop/appearance/preview-Tide.png \
+		desktop/appearance/preview-Aurora.png \
+		desktop/appearance/preview-Dune.png \
+		desktop/appearance/preview-Halo.png \
+		desktop/appearance/preview-Bloom.png \
+		desktop/appearance/AdamantiumEmber-3840x2160.jpg \
+		desktop/appearance/AdamantiumPearl-3840x2160.jpg \
+		desktop/appearance/AdamantiumAurora-3840x2160.jpg \
+		desktop/appearance/AdamantiumDune-3840x2160.jpg \
+		desktop/appearance/AdamantiumHalo-3840x2160.jpg \
+		desktop/appearance/AdamantiumBloom-3840x2160.jpg \
 		desktop/appearance/camera-web.svg \
 		desktop/appearance/camera-photo.svg \
 		desktop/appearance/drive-removable-media-usb.svg \
@@ -176,7 +192,7 @@ APPEARANCE=	desktop/appearance/Adamantium.colors \
 		desktop/appearance/adamantium-search.svg \
 		desktop/appearance/adamantium-vm.svg \
 		desktop/appearance/adamantium.svg \
-		desktop/appearance/breezerc \
+		desktop/appearance/kcminputrc \
 		desktop/appearance/capture.svg \
 		desktop/appearance/controls.json \
 		desktop/appearance/defaults \

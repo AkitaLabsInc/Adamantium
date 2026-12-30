@@ -2,8 +2,8 @@
     "KPackageStructure": "Plasma/LookAndFeel",
     "KPlugin": {
         "Id": "org.adamantium.desktop",
-        "Name": "Adamantium Dark",
-        "Description": "Graphite surfaces, copper accents and the Veil wallpaper",
+        "Name": "Adamantium Ember",
+        "Description": "Graphite and glowing copper",
         "Authors": [{"Name": "Adamantium"}],
         "License": "BSD-2-Clause",
         "Website": "https://akitalabsinc.github.io/Adamantium/"

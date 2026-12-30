@@ -6,10 +6,15 @@ Exec=/usr/local/bin/desktop-settings
 Icon=adamantium
 StartupWMClass=freebsd-host-settings
 Categories=Settings;HardwareSettings;
-Keywords=Adamantium;Wi-Fi;Ethernet;Internet;DNS;VPN;OpenVPN;WireGuard;DoH;DoT;MTU;Bluetooth;Printers;Printing;Webcam;Cameras;SD cards;Audio;Power;Hibernate;Virtual Machines;USB;Vulkan;GPU;Firmware;Passthrough;Linux;Jails;
+Keywords=Adamantium;Themes;Appearance;Wallpaper;Wi-Fi;Ethernet;Internet;DNS;VPN;OpenVPN;WireGuard;DoH;DoT;MTU;Bluetooth;Printers;Printing;Webcam;Cameras;SD cards;Audio;Power;Hibernate;Virtual Machines;USB;Vulkan;GPU;Firmware;Passthrough;Linux;Jails;
 Terminal=false
 StartupNotify=true
-Actions=Hardware;Network;VPN;Devices;Sound;Power;Keys;
+Actions=Appearance;Hardware;Network;VPN;Devices;Sound;Power;Keys;
+
+[Desktop Action Appearance]
+Name=Appearance
+Exec=/usr/local/bin/desktop-settings --page appearance
+Icon=adamantium-appearance
 
 [Desktop Action Hardware]
 Name=Hardware and compatibility

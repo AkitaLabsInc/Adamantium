@@ -1,6 +1,7 @@
 # Adamantium desktop host
 
-Adamantium Workstation brings Plasma, Discover and Virtual Machines
+**Adamantium Workstation is the flagship and the default interactive install.**
+It brings Plasma, Discover and Virtual Machines
 together on the desktop. Open **Workstation Settings** to manage the host.
 For a headless system, choose [Adamantium Core](#headless-core). Both
 editions support the same `adam` commands.
@@ -10,7 +11,7 @@ and install a full guest for a Linux kernel, GPU driver or gaming runtime.
 Reserve a separate host display and input path before assigning hardware
 to a guest. The kernel and package ABI remain FreeBSD.
 
-**R32 is a private amd64 preview for isolated testing.** Keep the image
+**R35 is a private amd64 preview for isolated testing.** Keep the image
 local because it includes proprietary Akita Labs and NVIDIA software. Read the
 [validation record](../../../tools/regression/bsdinstall/VALIDATION.md)
 for the image revisions, known failures and the scope of the results.
@@ -328,12 +329,25 @@ the remembered user. The login remains password-authenticated.
 
 ### Appearance
 
-The Adamantium global theme uses the Breeze widgets, a graphite palette
-with copper highlights and a scalable launcher mark. **Veil** is the
-default desktop. **Eclipse** frames the sign-in form, splash and lock
-screen. **Tide** is a blue-hour landscape. All three appear in the
-Plasma wallpaper picker. Each includes 1920×1080, 2560×1440,
-3840×2160 and 7680×4320 exports upscaled from the generated artwork.
+[![Adamantium Appearance with all eight themes](../../../docs/images/appearance.png)](../../../docs/images/appearance.png)
+
+Open **Workstation Settings → Appearance** or run
+`desktop-settings --page appearance`. Choose a preview to see the desktop
+and its palette. **Apply theme** updates your colors, icons, wallpaper and
+splash. It keeps the panel layout and shortcuts. **Undo** restores the
+previous Adamantium theme while the window is open. It restores the
+theme's own wallpaper, so reselect any custom image separately.
+
+| Dark | Light |
+| --- | --- |
+| **Ember** · graphite and copper, the default | **Pearl** · porcelain and steel |
+| **Veil** · charcoal and silver | **Tide** · glacier blue and ocean |
+| **Aurora** · midnight pine and sea glass | **Dune** · warm sand and terracotta |
+| **Halo** · indigo and ultraviolet | **Bloom** · rose quartz and plum |
+
+The six new backgrounds render directly at 3840×2160. Veil, Tide and
+Eclipse also include 1920×1080, 2560×1440 and 7680×4320 exports. Eclipse
+frames sign-in and locking. The splash reveals your selected scene.
 Text and the logo render separately at display scale.
 
 The three round controls on the left of the title bar close, minimize
@@ -393,11 +407,11 @@ When an app is active, its name replaces the icon and opens the same overview.
 Applications that export their menus show them next to their name. Shorter
 or narrower displays use a compact layout. The dock
 uses Krusader on Plasma LTS and Dolphin on Plasma. Use the top-bar
-shortcuts for Search, System Settings and System Monitor. Click the Trash
+shortcuts for Search, Workstation Settings and System Monitor. Click the Trash
 icon on the top bar to view deleted files. Drop files onto the icon to move
 them to Trash. To recover a file, right-click it and choose **Restore
-to Former Location**. Other icons inherit Breeze Dark or Breeze to match
-the selected theme.
+to Former Location**. The Adamantium icons use Adwaita and hicolor
+for applications without a custom icon.
 
 On X11, Plasma can load the wallpaper without attaching the two saved
 panels to the only screen. At login, the session checks for the same two
@@ -410,14 +424,14 @@ notifications for one hour and can be turned off early. The sound slider
 follows the current output. Brightness controls appear for displays that
 report a controllable backlight. Network opens Workstation Settings,
 Displays opens the Plasma display page, and Screenshot launches Spectacle.
-The header opens Workstation Settings, System Settings or the lock screen.
+The header opens Appearance, Workstation Settings, Plasma System Settings or the lock screen.
 Choose **Keyboard shortcuts → Customize Shortcuts** to change Plasma bindings.
 
 In **Workstation Settings**, use **Ctrl+F** to find a setting. Entering
 **WiFi** or **Audio** takes you to its controls. **Alt+Left** and
 **Alt+Right** revisit sections, and **F5** refreshes host status.
-Under **System → Desktop** you can open Plasma's appearance, display
-and shortcut settings. Disk Manager also accepts **F5** and lists
+Under **System → Desktop** you can open Appearance, display settings
+and keyboard shortcuts. Disk Manager also accepts **F5** and lists
 optical media last for inspection only.
 
 Fresh installations write `/usr/local/etc/xdg/plasmanotifyrc` once and keep
@@ -491,11 +505,10 @@ Routine service start messages are reduced on new graphical installations.
 Boot warnings, login prompts and diagnostic output may still appear.
 
 The installer leaves existing local KDE, lock-screen and SDDM preferences
-in place. Choose **Adamantium Dark** or **Adamantium Light** under
-**System Settings → Colors & Themes → Global Theme**. Apply appearance
-only to preserve the current panels and dock. Both themes include
-Adamantium icons and use Breeze for applications without a custom icon.
-The login screen and Veil wallpaper are shared. In **Workstation Settings → System**,
+in place. The original dark and light package IDs now identify Ember
+and Pearl. Adamantium uses the Fusion widget style and the Adwaita
+cursor. Plasma's dependencies still supply their own resources for
+compatibility. In **Workstation Settings → System**,
 check the edition, product version, channel and build. Select
 [**About This System**](../../../docs/images/about.png) to see the Plasma
 and kernel versions. The kernel and package ABI continue to identify as

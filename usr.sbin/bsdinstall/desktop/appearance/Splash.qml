@@ -19,7 +19,7 @@ Rectangle {
     // wallpaper as Plasma starts, even when KWin is using software rendering.
     Image {
         anchors.fill: parent
-        source: root.stage >= 2 ? eclipse.source.toString().replace("Eclipse", "Veil") : ""
+        source: root.stage >= 2 ? "file:///usr/local/share/wallpapers/AdamantiumEmber/contents/images/3840x2160.jpg" : ""
         asynchronous: true
         fillMode: Image.PreserveAspectCrop
         opacity: status === Image.Ready && root.stage >= 3 ? 1 : 0

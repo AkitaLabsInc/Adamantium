@@ -1,4 +1,5 @@
 [KDE]
+widgetStyle=Fusion
 LookAndFeelPackage=org.adamantium.desktop
 contrast=4
 

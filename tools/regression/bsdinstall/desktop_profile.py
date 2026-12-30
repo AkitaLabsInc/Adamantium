@@ -114,6 +114,12 @@ if [ -f /usr/share/bsdinstall/desktop/adamantium-network.desktop ]; then
         grep -q '^# Adamantium sensor defaults ' "$defaults/plasma-systemmonitor/$page.page"
     done
     timeout 25 systemsettings --list >"$HOME/settings-modules.log" 2>&1
+    if [ -f /usr/share/bsdinstall/desktop/appearance/themes ]; then
+        grep -E '^adamantium-appearance[[:space:]]' "$HOME/settings-modules.log"
+        kreadconfig6 --group KDE --key widgetStyle | grep -Fx Fusion
+        kreadconfig6 --file kcminputrc --group Mouse --key cursorTheme | grep -Fx Adwaita
+        test -s /usr/local/share/icons/Adwaita/cursors/left_ptr
+    fi
     for module in adamantium-network adamantium-vpn adamantium-devices adamantium-workstation \
         kcm_printer_manager kcm_device_automounter kcm_kamera kcm_proxy \
         kcm_about-distro kcm_lookandfeel kcm_keys kcm_kscreen kcm_pulseaudio kcm_powerdevilprofilesconfig; do
@@ -277,11 +283,13 @@ export ZFSBOOT_SWAP_SIZE=2g
     selection = getattr(args, "akita_apps", None)
     if selection is not None:
         partition += "export BSDINSTALL_AKITA_APPS=" + shlex.quote(" ".join(selection)) + "\n"
+    auto = getattr(args, "default_workstation", False)
+    profile = "desktop" if auto else "desktop-lts"
+    session = "" if auto else "export BSDINSTALL_PLASMA_SESSION=x11\n"
     (stage / "install.conf").write_text(partition + f"""DISTRIBUTIONS="base.txz kernel.txz lib32.txz"
-export BSDINSTALL_DESKTOP_PROFILE=desktop-lts
+export BSDINSTALL_DESKTOP_PROFILE={profile}
 export BSDINSTALL_DESKTOP_GRAPHICS={graphics}
-export BSDINSTALL_PLASMA_SESSION=x11
-#!/bin/sh
+{session}#!/bin/sh
 set -eu
 sysrc hostname=desktop-profile-test
 sysrc dumpdev=NO
@@ -321,6 +329,10 @@ echo NVIDIA_PACKAGE_VERIFIED
         shutil.copyfile(Path(__file__).with_name("hardware_page.py"), stage / "hardware_page.py")
         with (stage / "account.sh").open("a") as account:
             account.write("install -m 0444 /mnt/hardware_page.py /usr/local/libexec/hardware_page.py\n")
+    if getattr(args, "check_appearance", False):
+        shutil.copyfile(Path(__file__).with_name("appearance_page.py"), stage / "appearance_page.py")
+        with (stage / "account.sh").open("a") as account:
+            account.write("install -m 0444 /mnt/appearance_page.py /usr/local/libexec/appearance_page.py\n")
     if getattr(args, "appimage_window", None):
         shutil.copyfile(args.appimage_window, stage / "Window.AppImage")
         with (stage / "account.sh").open("a") as account:
@@ -567,6 +579,29 @@ def check_hardware(c, reader, screens, resolution):
               f"cat {log}; grep -x HW_EXIT=0 {log}", 30)
 
 
+def check_appearance(c, reader, screens, resolution):
+    marker = "appearance-" + secrets.token_hex(6)
+    log = f"{HOME_DIR}/{marker}.log"
+    # su does not inherit Plasma's configuration search path.
+    desktop_command(c, 'export XDG_CURRENT_DESKTOP=KDE XDG_SESSION_TYPE=x11 '
+                    'XDG_CONFIG_DIRS="$HOME/.config/kdedefaults:/usr/local/share/adamantium/xdg:'
+                    '/usr/local/share/freebsd-desktop/xdg:/usr/local/etc/xdg:/etc/xdg"; '
+                    f"( /usr/local/bin/python3 -IB /usr/local/libexec/appearance_page.py {marker}; "
+                    f"echo APPEARANCE_EXIT=$? ) >{log} 2>&1 </dev/null &")
+    for name in ("Ember", "Pearl", "Halo"):
+        c.command(f"for i in $(jot 150); do grep -qsE '^(PREVIEW {name}|APPEARANCE_EXIT=)' {log} "
+                  f"&& break; sleep 1; done; cat {log}; grep -x 'PREVIEW {name}' {log}", 165)
+        try:
+            reader.pointer(5, 100, 0)
+            time.sleep(2)
+            snapshot(reader, screens / f"appearance-{name.lower()}.png", resolution=resolution)
+        finally:
+            desktop_command(c, f"touch {marker}.{name}")
+    c.command(f"for i in $(jot 55); do grep -qs '^APPEARANCE_EXIT=' {log} && break; sleep 1; done; "
+              f"cat {log}; grep -x APPEARANCE_PASSED {log} && grep -x APPEARANCE_EXIT=0 {log}", 65)
+    print("All eight Workstation themes and Undo passed", flush=True)
+
+
 def check_appimage(c, reader, screens):
     # An installed disk may already contain a previous test extraction.
     cache = f"{HOME_DIR}/appimage-test-{secrets.token_hex(6)}"
@@ -670,6 +705,8 @@ def check_session(args, c, password, screens):
         snapshot(reader, screens / "plasma.png", resolution=args.resolution)
         if getattr(args, "check_hardware", False):
             check_hardware(c, reader, screens, args.resolution)
+        if getattr(args, "check_appearance", False):
+            check_appearance(c, reader, screens, args.resolution)
         if args.appimage_window:
             check_appimage(c, reader, screens)
         if args.display_pair:
@@ -848,6 +885,10 @@ def main():
                         help="repeat complete SDDM login and logout on the same boot")
     parser.add_argument("--exercise-search", action="store_true",
                         help="open Meta+Space search and test logout with KRunner loaded")
+    parser.add_argument("--default-workstation", action="store_true",
+                        help="use the recommended desktop profile with automatic Plasma selection")
+    parser.add_argument("--check-appearance", action="store_true",
+                        help="exercise eight themes and Undo in the disposable Plasma account")
     parser.add_argument("--check-hardware", action="store_true",
                         help="exercise the installed Hardware page under software rendering in Plasma")
     parser.add_argument("--appimage-window", type=Path,
@@ -875,6 +916,8 @@ def main():
     parser.add_argument("--code", type=Path, default=Path("/usr/share/OVMF/x64/OVMF_CODE.4m.fd"))
     parser.add_argument("--vars", type=Path, default=Path("/usr/share/OVMF/x64/OVMF_VARS.4m.fd"))
     args = parser.parse_args()
+    if args.default_workstation and args.installed_disk:
+        parser.error("--default-workstation needs a fresh installation")
     if args.private_nvidia and args.installed_disk:
         parser.error("--private-nvidia needs a fresh installation")
     if args.test_kernel and not args.installed_disk:

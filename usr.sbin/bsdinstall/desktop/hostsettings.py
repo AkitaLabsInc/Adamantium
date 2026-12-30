@@ -29,6 +29,7 @@ from PyQt6.QtWidgets import (QApplication, QComboBox, QCompleter, QDialog, QDial
 sys.path.append("/usr/local/libexec/freebsd-desktop")
 from desktoptheme import WORKSTATION_STYLE, plasma_fallback
 from networkpanel import NetworkPanel, note
+from themegallery import AppearanceGallery
 import gnupgsettings
 
 CTL = "/usr/local/sbin/desktopctl"
@@ -36,7 +37,7 @@ ADMIN = "/usr/local/libexec/freebsd-desktop/desktop-admin"
 PORTS = "/usr/local/libexec/freebsd-desktop/portsapps.py"
 CONTROL = "/usr/local/sbin/adamantiumctl"
 AKITA = "/usr/local/libexec/freebsd-desktop/akitalabs.py"
-PAGES = ("system", "hardware", "network", "sound", "power", "control", "devices", "vpn", "keys", "akita")
+PAGES = ("system", "appearance", "hardware", "network", "sound", "power", "control", "devices", "vpn", "keys", "akita")
 AKITA_ORDER = ("wais", "ospreyvr", "supermodem", "decepticon", "t150")
 AKITA_NAMES = {
     "wais": "WAIS Catalog",
@@ -506,6 +507,13 @@ class Workstation(QMainWindow, NetworkPanel):
         root = QWidget()
         root.setObjectName("workstation")
         root.setStyleSheet(WORKSTATION_STYLE + """
+            QScrollBar:vertical { background: transparent; width: 9px; margin: 4px 0; }
+            QScrollBar::handle:vertical {
+                background: rgba(137, 149, 169, 110); border-radius: 4px; min-height: 28px;
+            }
+            QScrollBar::handle:vertical:hover { background: rgba(137, 149, 169, 175); }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
             QGroupBox, QFrame#hardwarePanel {
                 background-color: palette(button); border-radius: 14px;
                 border: 1px solid rgba(132, 146, 164, 44);
@@ -567,7 +575,7 @@ class Workstation(QMainWindow, NetworkPanel):
         self.navigation.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.navigation.setStyleSheet("""
             QListWidget { background: palette(base); border-radius: 14px; padding: 5px; }
-            QListWidget::item { padding: 9px 8px; border-radius: 9px; }
+            QListWidget::item { padding: 7px 8px; border-radius: 9px; }
             QListWidget::item:hover:!selected { background: palette(button); }
             QListWidget::item:selected { background: palette(highlight); color: palette(highlighted-text); }
         """)
@@ -578,6 +586,7 @@ class Workstation(QMainWindow, NetworkPanel):
         self.destinations = {}
         for index, (title, icon, builder) in enumerate((
             ("System", "preferences-system", self.system_page),
+            ("Appearance", "adamantium-appearance", self.appearance_page),
             ("Hardware", "preferences-desktop-peripherals", self.hardware_page),
             ("Network && Bluetooth", "preferences-system-network", self.network_page),
             ("Sound", "audio-volume-high", self.audio_page),
@@ -590,6 +599,8 @@ class Workstation(QMainWindow, NetworkPanel):
         )):
             section = title.replace("&&", "&")
             entry = akita_icon() if icon == "akita-labs" else QIcon.fromTheme(icon)
+            if PAGES[index] in ("appearance", "hardware", "sound", "power", "vpn", "keys"):
+                entry = QIcon.fromTheme("adamantium-" + PAGES[index], entry)
             self.navigation.addItem(QListWidgetItem(entry, section))
             self.sections.addItem(entry, section)
             scroll = QScrollArea()
@@ -645,6 +656,8 @@ class Workstation(QMainWindow, NetworkPanel):
         self.details.setMinimumHeight(140)
         layout.addWidget(self.details)
         self.setCentralWidget(root)
+        # Qt caches palette() references in the style sheet for every child.
+        self.gallery.themeChanged.connect(lambda: root.setStyleSheet(root.styleSheet()))
         self.statusBar().showMessage("Reading host status…")
         self.timer = QTimer(self)
         self.timer.setInterval(15000)
@@ -728,7 +741,7 @@ class Workstation(QMainWindow, NetworkPanel):
         form = QFormLayout(box)
         form.setContentsMargins(16, 17, 16, 15)
         form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        # Breeze can give a wrapped label its narrow size hint but only
+        # Qt can give a wrapped label its narrow size hint but only
         # allocate the height of a single line, hiding the remaining text.
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
@@ -796,8 +809,8 @@ class Workstation(QMainWindow, NetworkPanel):
                      self.button("Update apps…", self.upgrade, "system-software-update"))
         desktop = self.group(body, "Desktop")
         self.actions(desktop,
-                     self.button("Appearance", lambda: self.launch("systemsettings", "kcm_lookandfeel"),
-                                 "preferences-desktop-theme"),
+                     self.button("Appearance", lambda: self.show_setting("Appearance"),
+                                 "adamantium-appearance"),
                      self.button("Displays", lambda: self.launch("systemsettings", "kcm_kscreen"), "video-display"),
                      self.button("Keyboard shortcuts", lambda: self.launch("systemsettings", "kcm_keys"),
                                  "input-keyboard"))
@@ -814,6 +827,14 @@ class Workstation(QMainWindow, NetworkPanel):
         self.actions(vm,
                      self.button("Virtual Machines", lambda: self.launch("vmcenter", "--manager"), "computer"),
                      self.button("Gaming workspace", lambda: self.launch("vmcenter", "--gaming"), "applications-games"))
+
+    def appearance_page(self, body):
+        self.gallery = AppearanceGallery()
+        body.addWidget(self.gallery)
+        for name in ("Themes", "Wallpaper", "Light mode", "Dark mode"):
+            self.destinations[name] = (PAGES.index("appearance"), self.gallery)
+        for name, card in self.gallery.cards.items():
+            self.destinations[name] = (PAGES.index("appearance"), card)
 
     def hardware_page(self, body):
         self.hardware_fields = {}
@@ -2869,7 +2890,7 @@ class Workstation(QMainWindow, NetworkPanel):
             self.review_packages()
 
     def closeEvent(self, event):
-        if self.job.state() != QProcess.ProcessState.NotRunning:
+        if self.gallery.busy or self.job.state() != QProcess.ProcessState.NotRunning:
             event.ignore()
             self.statusBar().showMessage("Wait for the current operation to complete")
             return

@@ -15,7 +15,7 @@ PlasmoidItem {
     }
     Kicker.SimpleFavoritesModel {
         id: settings
-        favorites: ["systemsettings.desktop"]
+        favorites: ["freebsd-host-settings.desktop"]
     }
     Kicker.SimpleFavoritesModel {
         id: monitor
@@ -87,8 +87,8 @@ PlasmoidItem {
         LaunchButton {
             launcher: settings
             glyph: "preferences-system"
-            caption: i18n("System Settings")
-            hint: i18n("Configure your workstation")
+            caption: i18n("Workstation Settings")
+            hint: i18n("Change appearance and workstation settings")
         }
         LaunchButton {
             launcher: monitor

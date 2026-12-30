@@ -10,6 +10,9 @@ Adamantium builds. A new upstream patch never silently changes an existing row.
 | Adamantium | FreeBSD base | Ports and packages | Status |
 | --- | --- | --- | --- |
 | R12, R13 | 16.0-CURRENT | Historical media | Preserve original filenames and checksums |
+| 0.1.0-dev.35 (R35) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Private Workstation preview with palette-aware Control Center symbols |
+| 0.1.0-dev.34 (R34) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Private Workstation preview with corrected Control Center and Settings icons |
+| 0.1.0-dev.33 (R33) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Private Workstation preview with eight Adamantium themes and the Appearance gallery |
 | 0.1.0-dev.32 (R32) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Private preview with T150 removal available without a connected wheel |
 | 0.1.0-dev.31 (R31) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Private Workstation preview with five optional offline Akita Labs applications |
 | 0.1.0-dev.30 (R30) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Private preview with clean shutdown after X11 panel recovery |

@@ -38,33 +38,45 @@ WORKSTATION_STYLE = """
 """
 
 
-def plasma_fallback(app):
-    """Pick up kdeglobals when Qt falls back to its generic Unix theme."""
-    if QIcon.themeName() not in ("", "hicolor"):
-        return
-    config = configparser.ConfigParser(strict=False, interpolation=None, delimiters=("=",))
+def preferences():
     home = Path(os.environ.get("XDG_CONFIG_HOME", ""))
     if not home.is_absolute():
         home = Path.home() / ".config"
+    return [home / "kdedefaults/kdeglobals", home / "kdeglobals"]
+
+
+def catalog():
+    path = PREFIX / "share/adamantium/themes"
+    if not path.is_file():
+        path = Path(__file__).with_name("appearance") / "themes"
+    return [line.split("|") for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def plasma_fallback(app, *, refresh=False):
+    """Pick up kdeglobals when Qt falls back to its generic Unix theme."""
+    if not refresh and QIcon.themeName() not in ("", "hicolor"):
+        return
+    config = configparser.ConfigParser(strict=False, interpolation=None, delimiters=("=",))
     try:
-        preferences = [home / "kdedefaults/kdeglobals", home / "kdeglobals"]
+        files = preferences()
         config.read(PREFIX / "etc/xdg/kdeglobals", encoding="utf-8")
         system_scheme = config.get("General", "ColorScheme", fallback="")
-        config.read(preferences, encoding="utf-8")
+        config.read(files, encoding="utf-8")
         icons = config.get("Icons", "Theme", fallback="")
         if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", icons):
             QIcon.setThemeName(icons)
         # Only replace Qt's factory palette on a stock Adamantium scheme.
         palette = app.palette()
         scheme = config.get("General", "ColorScheme", fallback="")
-        if (scheme not in ("Adamantium", "AdamantiumLight") or
-                palette.window().color() != QColor("#efefef")):
+        if not refresh and palette.window().color() != QColor("#efefef"):
+            return
+        if not any(row[2] == scheme for row in catalog()):
             return
         # KDE can store just the selected scheme name in kdedefaults. Use
         # its palette before applying explicit per-user color overrides.
         if scheme != system_scheme:
             config.read([PREFIX / "share/color-schemes" / (scheme + ".colors"),
-                         *preferences], encoding="utf-8")
+                         *files], encoding="utf-8")
         for role, group, key in (
             ("Window", "Window", "BackgroundNormal"), ("WindowText", "Window", "ForegroundNormal"),
             ("Base", "View", "BackgroundNormal"), ("AlternateBase", "View", "BackgroundAlternate"),
@@ -83,5 +95,5 @@ def plasma_fallback(app):
             palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole[role],
                              palette.placeholderText().color())
         app.setPalette(palette)
-    except (configparser.Error, UnicodeError, ValueError):
+    except (configparser.Error, OSError, UnicodeError, ValueError, IndexError):
         return

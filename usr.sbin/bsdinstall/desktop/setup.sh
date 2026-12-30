@@ -608,7 +608,7 @@ install -m 0555 "$assets/linuxbox-create.sh" "$localbase/libexec/freebsd-desktop
 install -m 0555 "$assets/linuxbox-net.sh" "$localbase/libexec/freebsd-desktop/linuxbox-net"
 install -m 0555 "$assets/disks.py" "$localbase/bin/desktop-disks"
 install -m 0555 "$assets/vmcenter.py" "$localbase/bin/vmcenter"
-for module in desktoptheme networkpanel vmworkspace vmquick; do
+for module in desktoptheme themegallery networkpanel vmworkspace vmquick; do
 	install -m 0444 "$assets/$module.py" "$localbase/libexec/freebsd-desktop/$module.py"
 done
 install -m 0444 "$assets/rfbclient.py" "$localbase/libexec/freebsd-desktop/rfbclient.py"
@@ -619,7 +619,7 @@ install -m 0555 "$assets/hostsettings.py" "$localbase/bin/desktop-settings"
 # Plasma discovers external System Settings modules outside the application menu.
 modules="$localbase/share/plasma/systemsettings/externalmodules"
 install -d -m 0755 "$modules"
-for section in network vpn devices workstation; do
+for section in network vpn devices workstation appearance; do
 	install -m 0644 "$assets/adamantium-$section.desktop" "$modules/"
 done
 install -d -m 0700 "$target/etc/desktop-wifi"

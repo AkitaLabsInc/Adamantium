@@ -1,0 +1,8 @@
+Ember|org.adamantium.desktop|Adamantium|Dark|Graphite and glowing copper|24,27,33|16,19,24|42,47,56|255,159,112|150,60,26
+Pearl|org.adamantium.desktop.light|AdamantiumLight|Light|Porcelain and brushed steel|244,246,249|255,255,255|251,252,254|54,81,124|58,84,127
+Veil|org.adamantium.desktop.veil|AdamantiumVeil|Dark|Charcoal and silver|24,24,25|16,16,17|44,44,46|203,209,220|73,78,89
+Tide|org.adamantium.desktop.tide|AdamantiumTide|Light|Glacier blue and deep ocean|234,243,249|248,252,255|242,248,253|20,78,132|22,89,149
+Aurora|org.adamantium.desktop.aurora|AdamantiumAurora|Dark|Midnight pine and sea glass|13,32,36|8,23,28|25,54,58|101,230,193|10,94,79
+Dune|org.adamantium.desktop.dune|AdamantiumDune|Light|Warm sand and terracotta|250,241,229|255,251,244|255,247,236|143,55,30|151,58,28
+Halo|org.adamantium.desktop.halo|AdamantiumHalo|Dark|Deep indigo and ultraviolet|21,21,43|13,14,31|40,39,71|186,164,255|83,60,160
+Bloom|org.adamantium.desktop.bloom|AdamantiumBloom|Light|Rose quartz and plum|250,240,247|255,251,254|255,246,251|134,47,102|139,51,108

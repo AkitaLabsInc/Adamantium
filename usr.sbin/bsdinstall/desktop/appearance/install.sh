@@ -9,24 +9,28 @@ case "$1" in /*) base=${1%/}/usr/local ;; *) exit 64 ;; esac
 src=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 share="$base/share"
 xdg="$base/etc/xdg"
-theme="$share/plasma/look-and-feel/org.adamantium.desktop"
 login="$share/sddm/themes/adamantium"
 style="$share/plasma/desktoptheme/adamantium"
 icons="$share/icons/Adamantium"
 lock="$share/plasma/wallpapers/org.adamantium.eclipse"
 brand="$share/adamantium"
 updates="$share/plasma/shells/org.kde.plasma.desktop/contents/updates"
-install -d -m 0755 "$theme/contents/splash" \
+install -d -m 0755 \
     "$share/icons/hicolor/scalable/apps" "$share/icons/hicolor/24x24/apps" \
     "$share/icons/hicolor/48x48/apps" "$share/icons/hicolor/128x128/apps" \
     "$share/icons/hicolor/256x256/apps" "$share/color-schemes" \
     "$login" "$brand/xdg" "$xdg/plasma-workspace/env" "$base/etc/sddm.conf.d"
 
 # Plasma selects a resolution using the package's display geometry.
-for name in Veil Tide Eclipse; do
+install -m 0644 "$src/themes" "$brand/"
+for name in Eclipse $(cut -d '|' -f 1 "$src/themes"); do
     wallpaper="$share/wallpapers/Adamantium$name"
     install -d -m 0755 "$wallpaper/contents/images"
-    for size in 1920x1080 2560x1440 3840x2160 7680x4320; do
+    case "$name" in
+    Veil|Tide|Eclipse) sizes="1920x1080 2560x1440 3840x2160 7680x4320" ;;
+    *) sizes=3840x2160 ;;
+    esac
+    for size in $sizes; do
         install -m 0644 "$src/Adamantium$name-$size.jpg" "$wallpaper/contents/images/$size.jpg"
     done
     cat > "$wallpaper/metadata.json" <<JSON
@@ -75,6 +79,7 @@ install -d -m 0755 "$quicklaunch/contents/ui"
 install -m 0644 "$src/quicklaunch.json" "$quicklaunch/metadata.json"
 install -m 0644 "$src/QuickLaunch.qml" "$quicklaunch/contents/ui/main.qml"
 install -m 0644 "$src/network.desktop" "$share/applications/org.adamantium.network.desktop"
+install -m 0644 "$src/../adamantium-appearance.desktop" "$share/applications/org.adamantium.appearance.desktop"
 install -m 0644 "$src/adamantium-search.svg" "$share/icons/hicolor/scalable/apps/"
 install -m 0644 "$src/adamantium-search.svg" "$icons/scalable/apps/"
 install -m 0644 "$src/index.theme" "$icons/"
@@ -97,6 +102,47 @@ ln -sfn printer.svg "$icons/scalable/devices/cupsprinter.svg"
 install -d -m 0755 "$share/icons/AdamantiumLight"
 install -m 0644 "$src/index-light.theme" "$share/icons/AdamantiumLight/index.theme"
 ln -sfn ../Adamantium/scalable "$share/icons/AdamantiumLight/scalable"
+# Use the same geometry for both palettes. Each theme has a readable fallback
+# color for applications that do not implement KDE's SVG color substitution.
+install_symbols()
+{
+    variant=$1
+    case "$variant" in
+    Adamantium) ink="#eff3fa" ;;
+    AdamantiumLight) ink="#242832" ;;
+    esac
+    directory="$share/icons/$variant/status"
+    install -d -m 0755 "$directory"
+    while IFS='|' read -r names path; do
+        set -- $names
+        cat > "$directory/$1.svg" <<SVG
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <path d="$path" fill="none" stroke="$ink" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>
+SVG
+        for symbol in "$@"; do
+            if [ "$symbol" != "$1" ]; then
+                ln -sfn "$1.svg" "$directory/$symbol.svg"
+            fi
+            ln -sfn "$1.svg" "$directory/$symbol-symbolic.svg"
+        done
+    done < "$src/symbols"
+}
+install_symbols Adamantium
+install_symbols AdamantiumLight
+while IFS='|' read -r name start end path; do
+    cat > "$icons/scalable/apps/adamantium-$name.svg" <<SVG
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs><linearGradient id="face" x1=".25" y1="0" x2=".65" y2="1">
+    <stop stop-color="$start"/><stop offset="1" stop-color="$end"/>
+  </linearGradient></defs>
+  <rect x="3" y="4" width="58" height="58" rx="15" fill="#080b10" fill-opacity=".45"/>
+  <rect x="3" y="3" width="58" height="58" rx="15" fill="url(#face)"/>
+  <rect x="4" y="4" width="56" height="56" rx="14" fill="none" stroke="#fff" stroke-opacity=".3"/>
+  <path d="$path" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+SVG
+done < "$src/settings-icons"
 install -m 0644 "$src/desktoptheme.json" "$style/metadata.json"
 install -m 0644 "$src/style.conf" "$style/plasmarc"
 install -m 0644 "$src/panel.svg" "$style/widgets/panel-background.svg"
@@ -115,22 +161,40 @@ install -m 0444 "$src/topbar-launchers.js" "$brand/topbar-launchers.js"
 # Plasma records completed update filenames separately for each account.
 install -m 0444 "$src/start-menu.js" "$updates/adamantium-start-menu-v2.js"
 install -m 0644 "$src/Signature.qml" "$login/"
-install -m 0644 "$src/Signature.qml" "$theme/contents/splash/"
-install -m 0644 "$src/Adamantium.colors" "$src/AdamantiumLight.colors" "$share/color-schemes/"
-install -m 0644 "$src/Splash.qml" "$theme/contents/splash/"
-# Keep the installed dark theme ID and share its splash across both palettes.
-install_look_and_feel()
-{
-    install -d -m 0755 "$1/contents/layouts" "$1/contents/previews"
-    install -m 0644 "$src/metadata$2.json" "$1/metadata.json"
-    install -m 0644 "$src/defaults$2" "$1/contents/defaults"
-    install -m 0644 "$src/desktop-layout.js" "$1/contents/layouts/org.kde.plasma.desktop-layout.js"
-    install -m 0644 "$src/preview-$3.png" "$1/contents/previews/preview.png"
-    ln -sfn ../../../../../wallpapers/AdamantiumVeil/contents/images/1920x1080.jpg \
-        "$1/contents/previews/fullscreenpreview.jpg"
-}
-install_look_and_feel "$theme" "" dark
-install_look_and_feel "$theme.light" "-light" light
+# The original IDs remain valid for existing dark and light accounts.
+# Each package supplies its own splash destination. Applying a look never
+# requires replacing an existing panel layout.
+while IFS='|' read -r scene id scheme mode description window view button accent selection; do
+    package="$share/plasma/look-and-feel/$id"
+    contents="$package/contents"
+    install -d -m 0755 "$contents/layouts" "$contents/previews" "$contents/splash"
+    case "$mode" in
+    Dark) icons=Adamantium ;;
+    Light) icons=AdamantiumLight ;;
+    *) exit 1 ;;
+    esac
+    sed -e "s/org.adamantium.desktop/$id/" -e "s/Adamantium Ember/Adamantium $scene/" \
+        -e "s/Graphite and glowing copper/$description/" "$src/metadata.json" > "$package/metadata.json"
+    sed -e "s/^Theme=Adamantium$/Theme=$icons/" -e "s/^ColorScheme=.*/ColorScheme=$scheme/" \
+        -e "s/AdamantiumEmber/Adamantium$scene/" -e "s/^Theme=org.adamantium.desktop$/Theme=$id/" \
+        "$src/defaults" > "$contents/defaults"
+    sed "s/AdamantiumEmber/Adamantium$scene/g" "$src/Splash.qml" > "$contents/splash/Splash.qml"
+    install -m 0644 "$src/Signature.qml" "$contents/splash/"
+    install -m 0644 "$src/desktop-layout.js" "$contents/layouts/org.kde.plasma.desktop-layout.js"
+    install -m 0644 "$src/preview-$scene.png" "$contents/previews/preview.png"
+    ln -sfn "../../../../../wallpapers/Adamantium$scene/contents/images/3840x2160.jpg" \
+        "$contents/previews/fullscreenpreview.jpg"
+
+    # Reuse the light and dark contrast rules and accessibility colors.
+    # Keep the default scheme byte-identical to the system-wide kdeglobals.
+    if [ "$scheme" = Adamantium ]; then
+        install -m 0644 "$src/Adamantium.colors" "$share/color-schemes/"
+    else
+        awk -v scene="$scene" -v scheme="$scheme" -v window="$window" -v view="$view" \
+            -v button="$button" -v accent="$accent" -v selection="$selection" \
+            -f "$src/palette.awk" "$src/$icons.colors" > "$share/color-schemes/$scheme.colors"
+    fi
+done < "$src/themes"
 install -m 0644 "$src/Main.qml" "$src/metadata.desktop" "$src/theme.conf" "$login/"
 ln -sfn ../../../wallpapers/AdamantiumEclipse/contents/images/1920x1080.jpg "$login/preview.jpg"
 
@@ -146,7 +210,7 @@ absent()
 {
     [ ! -e "$1" ] && [ ! -L "$1" ]
 }
-for name in kscreenlockerrc plasmarc breezerc kwinrc krunnerrc plasmanotifyrc; do
+for name in kscreenlockerrc plasmarc kcminputrc kwinrc krunnerrc plasmanotifyrc; do
     if absent "$xdg/$name"; then
         install -m 0644 "$src/$name" "$xdg/$name"
     fi
