@@ -47,7 +47,7 @@ DESKTOP_FILES = ("setup.sh", "desktop-packages", "plasma-select.sh", "plasma-log
                  "adamantium-workstation.desktop",
                  "hostsettings.py", "desktoptheme.py", "themegallery.py",
                  "adamantium-appearance.desktop", "adamantium.desktop", "host-settings.desktop",
-                 "akitalabs.py", "akitaoffline.py", "akita-labs.menu", "akita-labs.directory",
+                 "akitalabs.py", "akitaoffline.py", "AKITA-EVALUATION.txt", "akita-labs.menu", "akita-labs.directory",
                  "akita-labs.desktop", "akita-wais.desktop", "akita-t150.desktop",
                  "akita-ospreyvr.desktop", "akita-supermodem.desktop", "akita-decepticon.desktop",
                  "vmagent.py", "vmsleep.py", "monitor.py", "hoststate.py", "wifi-profiles.sh",
@@ -69,10 +69,11 @@ DESKTOP_FILES = ("setup.sh", "desktop-packages", "plasma-select.sh", "plasma-log
                      "AdamantiumLight.colors", "akita-labs.svg", "akita-decepticon.svg", "akita-ospreyvr.svg",
                      "akita-supermodem.png", "akita-t150-24.png", "akita-t150-48.png",
                      "akita-t150-128.png", "akita-wais.svg", "themes", "palette.awk", "symbols", "settings-icons",
+                     "icon-library", "icon-styles", "icons.awk",
                      "index-light.theme", *(f"preview-{scene}.png" for scene in
-                         ("Ember", "Pearl", "Veil", "Tide", "Aurora", "Dune", "Halo", "Bloom")),
+                         ("Ember", "Pearl", "Veil", "Tide", "Aurora", "Dune", "Halo", "Onyx", "Bloom")),
                      *(f"Adamantium{scene}-3840x2160.jpg" for scene in
-                         ("Ember", "Pearl", "Aurora", "Dune", "Halo", "Bloom")),
+                         ("Ember", "Pearl", "Aurora", "Dune", "Halo", "Onyx", "Bloom")),
                      "camera-web.svg", "camera-photo.svg", "drive-removable-media-usb.svg",
                      "media-flash-sd.svg", "preferences-system-network.svg", "printer.svg",
                      "user-trash.svg", "user-trash-full.svg",

@@ -1,0 +1,82 @@
+apps|org.kde.dolphin krusader_user system-file-manager|#67ceff|#125ab6|M2 7Q2 5 4 5H10L13 8H20Q22 8 22 10V17Q22 19 20 19H4Q2 19 2 17ZM3 10H11L14 8
+apps|utilities-terminal org.kde.konsole konsole|#a9bdff|#3c439e|M4 6L10 12L4 18M12 18H20
+apps|adamantium-vm vm-bhyve|#c4afff|#5638c9|M3 5H16V8H9V15H3ZM9 9H21V19H9ZM16 12L18 14L16 16
+apps|plasmadiscover org.kde.discover system-software-install|#83eaff|#126bc7|M4 8H20L21 20H3ZM8 9V7A4 4 0 0 1 16 7V9M12 12V17M9 14L12 17L15 14
+apps|adamantium|#ffb57b|#934224|M2 19L11 4H13L22 19M10 14H14M8 19H16
+apps|adamantium-search|#6bebff|#11679f|M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10ZM15 15L21 21
+apps|preferences-system systemsettings|#bbd1eb|#3a506b|M3 6H6M10 6H21M3 12H14M18 12H21M3 18H6M10 18H21M10 6A2 2 0 1 1 6 6A2 2 0 1 1 10 6ZM18 12A2 2 0 1 1 14 12A2 2 0 1 1 18 12ZM10 18A2 2 0 1 1 6 18A2 2 0 1 1 10 18Z
+apps|utilities-system-monitor org.kde.plasma-systemmonitor|#60f7da|#006669|M2 13H7L10 5L14 19L17 11L19 13H22
+apps|preferences-system-network network-manager|#97c6ff|#1355be|M4 14L10 6M8 16H16M14 6L20 14M14 5A2 2 0 1 1 10 5A2 2 0 1 1 14 5ZM8 17A3 3 0 1 1 2 17A3 3 0 1 1 8 17ZM22 17A3 3 0 1 1 16 17A3 3 0 1 1 22 17Z
+apps|system-software-update|#8ccfff|#2452c3|M5 10A8 8 0 0 1 19 7L20 9M20 4V9H15M19 14A8 8 0 0 1 5 17L4 15M4 20V15H9
+apps|adamantium-appearance preferences-desktop-theme preferences-desktop-color|#ffae7d|#b32b73|M12 3A9 9 0 1 0 12 21Q15 21 14 18Q12 14 17 14H19Q23 14 20 8Q17 3 12 3ZM7 12V12.4M9 8V8.4M13 7V7.4M16 10V10.4
+apps|adamantium-hardware preferences-desktop-peripherals|#b6ccdc|#3b5978|M5 5H19V19H5ZM9 9H15V15H9ZM9 2V5M15 2V5M9 19V22M15 19V22M2 9H5M2 15H5M19 9H22M19 15H22
+apps|adamantium-sound preferences-desktop-sound|#ff9096|#c22147|M3 10V14M7 6V18M12 3V21M17 7V17M21 9V15
+apps|adamantium-power preferences-system-power-management|#91e18b|#06765f|M12 3V12M7 6A8 8 0 1 0 17 6
+apps|adamantium-vpn network-vpn preferences-system-privacy|#66c6ff|#3153ce|M12 3L20 6V11Q20 17 12 21Q4 17 4 11V6ZM9 12L11 14L16 9
+apps|adamantium-keys preferences-desktop-cryptography|#ffcd6a|#bc5717|M12 8A4.5 4.5 0 1 1 21 8A4.5 4.5 0 1 1 12 8ZM13 11L4 20M9 15L12 18M5 19L7 21
+apps|accessories-calculator org.kde.kcalc kcalc|#ffd578|#c36616|M6 3H18Q20 3 20 5V19Q20 21 18 21H6Q4 21 4 19V5Q4 3 6 3ZM5 9H19M8 13H8.2M12 13H12.2M16 13V17M8 17H8.2M12 17H12.2
+apps|accessories-text-editor org.kde.kate kate kwrite org.kde.kwrite|#77cbff|#176fa9|M4 20L5 15L17 3L21 7L9 19ZM14 6L18 10M14 20H21
+apps|accessories-character-map org.kde.kcharselect|#ffba96|#ad3e2d|M3 19L9 4H10L16 19M6 13H13M15 9H21M18 7V16Q18 19 21 19
+apps|accessories-dictionary|#94e3bd|#067463|M12 7Q8 4 2 5V18Q8 17 12 20Q16 17 22 18V5Q16 4 12 7ZM12 7V20M5 9H8M16 9H19
+apps|accessories-screenshot spectacle org.kde.spectacle ksnapshot|#ffb078|#bc414a|M3 8V4H8M16 4H21V8M3 16V20H8M16 20H21V16M16 12A4 4 0 1 1 8 12A4 4 0 1 1 16 12Z
+apps|accessories-map applications-science|#7ae4fc|#047890|M3 6L9 3L15 6L21 3V18L15 21L9 18L3 21ZM9 4V18M15 6V20
+apps|web-browser applications-internet internet-web-browser|#72d9ff|#284bcb|M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12ZM3 12H21M12 3Q4 12 12 21Q20 12 12 3Z
+apps|internet-mail mail-client org.kde.kmail|#77d8ff|#0863cb|M3 5H21V19H3ZM4 6L12 13L20 6
+apps|internet-chat im-user-online|#8beba4|#008456|M12 4Q3 4 3 11Q3 15 6 17L5 21L10 18Q21 19 21 11Q21 4 12 4ZM8 11H8.1M12 11H12.1M16 11H16.1
+apps|office-calendar view-calendar org.kde.korganizer|#ff9a7e|#bd304f|M5 5H19Q21 5 21 7V18Q21 20 19 20H5Q3 20 3 18V7Q3 5 5 5ZM3 10H21M8 3V7M16 3V7M8 14H8.1M12 14H12.1M16 14H16.1M8 17H8.1M12 17H12.1
+apps|office-address-book address-book-new|#ffc484|#b0613c|M6 3H20V21H6ZM3 7H7M3 12H7M3 17H7M15 9A2 2 0 1 1 11 9A2 2 0 1 1 15 9ZM10 16Q13 11 16 16
+apps|office-document applications-office libreoffice-writer|#9edfff|#1b65af|M5 3H15L19 7V21H5ZM14 3V8H19M9 12H15M9 16H14
+apps|office-spreadsheet libreoffice-calc|#81e6b3|#097054|M3 4H21V20H3ZM3 9H21M3 14H21M9 9V20M15 9V20
+apps|office-presentation libreoffice-impress|#ffb270|#c04116|M3 4H21V16H3ZM12 17V20M9 21H15M7 12L11 8L14 11L17 8
+apps|multimedia-audio-player org.kde.elisa elisa amarok|#ff9daf|#b3246a|M9 17V6L20 3V15M9 10L20 7M9 17A3 3 0 1 1 3 17A3 3 0 1 1 9 17ZM20 15A3 3 0 1 1 14 15A3 3 0 1 1 20 15Z
+apps|multimedia-video-player applications-multimedia dragonplayer org.kde.dragonplayer|#c0a4ff|#563db6|M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12ZM10 8L16 12L10 16Z
+apps|multimedia-volume-control pavucontrol kmix|#ff929a|#bc2d6e|M3 9H7L12 5V19L7 15H3ZM16 9Q19 12 16 15M19 6Q25 12 19 18
+apps|image-viewer gwenview org.kde.gwenview|#e8adff|#983bac|M3 4H21V20H3ZM3 17L9 11L13 15L16 12L21 17M17 9A1.5 1.5 0 1 1 14 9A1.5 1.5 0 1 1 17 9Z
+apps|graphics-viewer okular org.kde.okular|#ff9992|#b83153|M5 3H18V9M5 3V21H17M8 7H13M8 11H10M18 15A3 3 0 1 1 12 15A3 3 0 1 1 18 15ZM17 17L21 21
+apps|applications-graphics kolourpaint org.kde.kolourpaint|#ee9cff|#9535aa|M8 14L17 3L21 7L10 16M10 16Q10 22 3 20Q5 19 5 16Q6 12 10 16Z
+apps|applications-development utilities-development|#90b9fc|#3744b2|M7 7L2 12L7 17M17 7L22 12L17 17M14 4L10 20
+apps|applications-games games|#bda0ff|#603cd9|M8 6H16Q20 6 21 12L22 17Q22 21 18 18L15 15H9L6 18Q2 21 2 17L3 12Q4 6 8 6ZM6 11H10M8 9V13M15 12H15.1M18 10H18.1
+apps|applications-system utilities-system|#a4cced|#375875|M3 4H21V10H3ZM3 14H21V20H3ZM7 7H8M7 17H8
+apps|applications-utilities applications-accessories|#d5d9e7|#455474|M8 12L3 17L7 21L13 15M15 13A6 6 0 0 0 21 6L17 10L14 9L13 6L16 3A6 6 0 0 0 9 10L8 12
+apps|applications-education|#ffcf84|#b76a18|M2 9L12 4L22 9L12 14ZM6 12V17Q12 21 18 17V12M21 10V16
+apps|applications-engineering|#9eafff|#4250a0|M3 20L20 3V20ZM10 17L17 10V17ZM3 4L7 8M3 4H7M3 4V8
+apps|applications-other view-app-grid view-grid|#bfa2ff|#5a45c6|M4 4H10V10H4ZM14 4H20V10H14ZM4 14H10V20H4ZM14 14H20V20H14Z
+apps|utilities-archive-manager ark org.kde.ark|#ffdb85|#b65926|M4 4H20V20H4ZM4 9H20M12 4V13M10 13H14V16H10Z
+apps|utilities-file-archiver|#ffc478|#b85230|M3 7L12 3L21 7V17L12 21L3 17ZM3 7L12 11L21 7M12 11V21M8 5L16 9V13
+apps|utilities-disk-usage filelight org.kde.filelight|#76e3c4|#006579|M9 3A9 9 0 1 0 21 15H9ZM13 3V11H21A9 9 0 0 0 13 3Z
+apps|utilities-log-viewer ksystemlog|#abc1f4|#445380|M5 4H19V20H5ZM8 8H15M8 12H16M8 16H13
+apps|utilities-time-management preferences-system-time clock|#a3caff|#304fa8|M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12ZM12 6V12L16 15
+apps|utilities-screenshot|#fa9ca9|#ad427b|M4 9V4H9M15 4H20V9M4 15V20H9M20 15V20H15M8 12H16M12 8V16
+apps|help-browser help-contents|#8acaff|#3067c6|M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12ZM9 9A3 3 0 1 1 14 11Q12 12 12 14M12 17V17.3
+apps|preferences-desktop-display preferences-desktop-display-color|#64ebed|#157583|M3 4H21V16H3ZM8 20H16M12 17V20M7 12L12 7L16 11
+apps|preferences-desktop-keyboard|#b4c8f4|#4e5774|M2 6H22V18H2ZM6 10H6.1M10 10H10.1M14 10H14.1M18 10H18.1M8 14H16
+apps|preferences-desktop-font|#ceacff|#7046b2|M4 20L11 4H13L20 20M7 14H17M3 20H7M17 20H21
+apps|preferences-desktop-wallpaper|#ffbc74|#b94642|M3 5H21V19H3ZM4 16L9 10L13 15L16 12L21 17M16 9H16.2
+apps|preferences-system-users system-users|#a6bcff|#4761ad|M13 8A4 4 0 1 1 5 8A4 4 0 1 1 13 8ZM2 20Q3 14 9 14Q15 14 16 20M17 5Q22 8 17 11M18 14Q21 15 22 19
+apps|preferences-system-bluetooth|#86c5ff|#244db1|M6 7L17 16L11 21V3L17 8L6 17
+apps|hwinfo kinfocenter org.kde.kinfocenter|#93d4ff|#2b5cbd|M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12ZM12 7V7.3M11 11H12V17M10 17H14
+devices|computer computer-laptop|#bccce5|#41557a|M5 5H19V16H5ZM5 16L2 19H22L19 16
+devices|camera-photo|#bbcbdf|#3b4866|M3 8H7L9 5H15L17 8H21V19H3ZM16 13A4 4 0 1 1 8 13A4 4 0 1 1 16 13Z
+devices|camera-web|#72e1ff|#245c86|M19 10A7 7 0 1 1 5 10A7 7 0 1 1 19 10ZM15 10A3 3 0 1 1 9 10A3 3 0 1 1 15 10ZM12 17V20M6 21H18
+devices|drive-removable-media-usb drive-removable-media-usb-pendrive|#9fd7ff|#39659a|M8 9V3H16V9M6 9H18V17Q18 21 14 21H10Q6 21 6 17ZM10 15H14
+devices|media-flash-sd media-flash-sd-mmc|#a8c7f1|#324669|M6 8L11 3H18V21H6ZM11 8V6M15 8V6M9 14H15M9 17H13
+devices|printer cupsprinter|#c0cee9|#445176|M7 8V3H17V8M7 17H3V8H21V17H17M7 14H17V21H7ZM16 11H17
+devices|audio-headphones audio-headset|#bba0ff|#6537bb|M4 14V11A8 8 0 1 1 20 11V14M4 12H8V20H6Q4 20 4 18ZM20 12H16V20H18Q20 20 20 18Z
+devices|audio-input-microphone|#ffabbf|#bf3066|M9 6A3 3 0 0 1 15 6V12A3 3 0 0 1 9 12ZM5 11A7 7 0 1 0 19 11M12 18V21M9 21H15
+devices|input-mouse|#d6dee8|#4a526c|M5 10A7 7 0 0 1 19 10V14A7 7 0 0 1 5 14ZM12 7V11
+devices|phone smartphone|#9cc4ff|#2538a0|M8 3H16Q18 3 18 5V19Q18 21 16 21H8Q6 21 6 19V5Q6 3 8 3ZM11 17H13
+devices|network-server|#7df4e4|#116c81|M7 3H17L21 12V20H3V12ZM3 12H21M7 16H8M16 16H17
+places|user-trash|#d5e1ef|#515974|M4 6H20M7 6L8 21H16L17 6M10 6V3H14V6M11 10V17M14 10V17
+places|user-trash-full|#ccdefb|#4f637d|M4 8L19 4M7 9L8 21H16L17 9M9 6L8 3H13L14 5M11 12V17M14 12V17
+places|user-home go-home|#ffcf8d|#b55726|M2 11L12 3L22 11M5 9V20H10V14H14V20H19V9
+places|user-desktop|#88dfff|#225fbc|M3 4H21V16H3ZM8 20H16M12 16V20M3 7H21
+places|folder inode-directory|#7adeff|#1371c9|M3 5H10L13 8H21V19H3ZM4 10H20
+places|folder-open|#7adeff|#166ab2|M3 18V5H10L13 8H19V10M3 19L6 11H22L19 19Z
+places|folder-documents|#96caff|#2761b5|M4 6H10L12 8H20V20H4ZM8 12H16M8 16H13
+places|folder-download download|#7ee0fe|#086ba8|M12 3V15M7 10L12 15L17 10M4 15V20H20V15
+places|folder-pictures|#c7a8ff|#6f3cbd|M4 6H10L12 8H20V20H4ZM5 18L10 12L16 19M16 12H16.1
+places|folder-music|#ff9caf|#ba315d|M4 6H10L12 8H20V20H4ZM14 15V11H17M14 15A2 2 0 1 1 10 15A2 2 0 1 1 14 15Z
+places|folder-videos|#c1a6fc|#5933bc|M4 5H10L12 7H20V20H4ZM10 10L15 13.5L10 17Z
+places|folder-publicshare folder-remote network-workgroup|#6ae0e5|#166e94|M12 3V15M8 7L12 3L16 7M7 10H4V20H20V10H17
+places|folder-templates|#94aaff|#4259bf|M4 5H10L12 7H20V20H4ZM12 10V17M9 13.5H15
+places|user-bookmarks|#ffb699|#ce384a|M6 4H18V21L12 16L6 21Z

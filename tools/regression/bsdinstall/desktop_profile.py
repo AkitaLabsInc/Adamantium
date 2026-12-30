@@ -579,6 +579,33 @@ def check_hardware(c, reader, screens, resolution):
               f"cat {log}; grep -x HW_EXIT=0 {log}", 30)
 
 
+def pulse_in_panels(path):
+    """On the monochrome Onyx desktop, Pulse adds color to both panels."""
+    from PIL import Image
+
+    with Image.open(path) as image:
+        width, height = image.size
+        center = width // 2
+
+        def has_color(x0, y0, x1, y1):
+            # Exclude the pointer, clock and wallpaper outside the dock.
+            count = 0
+            for y in range(y0, y1):
+                for x in range(x0, x1):
+                    rgb = image.getpixel((x, y))[:3]
+                    if max(rgb)-min(rgb) > 32:
+                        count += 1
+                        if count >= 80:
+                            return True
+            return False
+
+        # During a shell reload all five launchers briefly overlap on the
+        # left. Wait for color in each slot of the centered default dock.
+        return (has_color(0, 0, width - 130, 32)
+                and all(has_color(x - 21, height - 48, x + 21, height - 16)
+                        for x in range(center - 124, center + 125, 62)))
+
+
 def check_appearance(c, reader, screens, resolution):
     marker = "appearance-" + secrets.token_hex(6)
     log = f"{HOME_DIR}/{marker}.log"
@@ -588,18 +615,27 @@ def check_appearance(c, reader, screens, resolution):
                     '/usr/local/share/freebsd-desktop/xdg:/usr/local/etc/xdg:/etc/xdg"; '
                     f"( /usr/local/bin/python3 -IB /usr/local/libexec/appearance_page.py {marker}; "
                     f"echo APPEARANCE_EXIT=$? ) >{log} 2>&1 </dev/null &")
-    for name in ("Ember", "Pearl", "Halo"):
+    for name in ("Ember", "Pearl", "Halo", "Onyx", "Desktop", "Icons", "Pulse"):
         c.command(f"for i in $(jot 150); do grep -qsE '^(PREVIEW {name}|APPEARANCE_EXIT=)' {log} "
                   f"&& break; sleep 1; done; cat {log}; grep -x 'PREVIEW {name}' {log}", 165)
         try:
             reader.pointer(5, 100, 0)
             time.sleep(2)
-            snapshot(reader, screens / f"appearance-{name.lower()}.png", resolution=resolution)
+            path = screens / f"appearance-{name.lower()}.png"
+            snapshot(reader, path, resolution=resolution)
+            if name == "Pulse":
+                deadline = time.monotonic() + 12
+                while not pulse_in_panels(path):
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError("Pulse icons did not settle in the top bar and all five dock slots")
+                    time.sleep(0.5)
+                    snapshot(reader, path, resolution=resolution)
+                print("Pulse icons visible in the top bar and all five dock slots", flush=True)
         finally:
             desktop_command(c, f"touch {marker}.{name}")
     c.command(f"for i in $(jot 55); do grep -qs '^APPEARANCE_EXIT=' {log} && break; sleep 1; done; "
               f"cat {log}; grep -x APPEARANCE_PASSED {log} && grep -x APPEARANCE_EXIT=0 {log}", 65)
-    print("All eight Workstation themes and Undo passed", flush=True)
+    print("All nine Workstation themes, five icon styles and Undo passed", flush=True)
 
 
 def check_appimage(c, reader, screens):
@@ -888,7 +924,7 @@ def main():
     parser.add_argument("--default-workstation", action="store_true",
                         help="use the recommended desktop profile with automatic Plasma selection")
     parser.add_argument("--check-appearance", action="store_true",
-                        help="exercise eight themes and Undo in the disposable Plasma account")
+                        help="exercise nine themes, five icon styles and Undo in the disposable Plasma account")
     parser.add_argument("--check-hardware", action="store_true",
                         help="exercise the installed Hardware page under software rendering in Plasma")
     parser.add_argument("--appimage-window", type=Path,

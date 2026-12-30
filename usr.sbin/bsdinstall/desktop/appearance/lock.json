@@ -5,7 +5,7 @@
         "Id": "org.adamantium.eclipse",
         "Description": "A quiet backdrop for the Plasma lock screen",
         "Icon": "adamantium",
-        "Authors": [{"Name": "Adamantium"}],
+        "Authors": [{"Name": "Akita Labs Inc."}],
         "Version": "1.0",
         "License": "BSD-2-Clause"
     },

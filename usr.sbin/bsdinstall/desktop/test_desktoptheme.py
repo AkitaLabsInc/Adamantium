@@ -47,7 +47,7 @@ class Appearance(unittest.TestCase):
         default = settings(self.prefix / "etc/xdg/kdeglobals")
         self.assertEqual(default["KDE"]["LookAndFeelPackage"], "org.adamantium.desktop")
         catalog = (self.share / "adamantium/themes").read_text().splitlines()
-        self.assertEqual(len(catalog), 8)
+        self.assertEqual(len(catalog), 9)
         self.assertEqual(default["KDE"]["widgetStyle"], "Fusion")
         for row in catalog:
             variant, package, scheme, mode, description, window, view, button, accent, selection = row.split("|")
@@ -90,7 +90,7 @@ class Appearance(unittest.TestCase):
             panel = AppearanceGallery()
             self.addCleanup(panel.close)
             self.assertEqual(panel.active.name, "Ember")
-            self.assertEqual(len(panel.cards), 8)
+            self.assertEqual(len(panel.cards), 9)
             self.assertTrue(all(not card.image.isNull() for card in panel.cards.values()))
             config = Path(home) / "kdeglobals"
             with patch.object(panel, "run") as command:
@@ -120,6 +120,119 @@ class Appearance(unittest.TestCase):
                 self.assertTrue(panel.apply.isEnabled())
                 self.assertEqual(panel.active.name, "Halo")
                 self.assertIn("try again", panel.message.text())
+
+    def test_icons_and_fallbacks_across_families(self):
+        from themegallery import icon_styles
+        self.addCleanup(QIcon.setThemeName, QIcon.themeName())
+        self.addCleanup(QIcon.setThemeSearchPaths, QIcon.themeSearchPaths())
+        QIcon.setThemeSearchPaths([str(self.share / "icons")])
+        icons = (Path(__file__).parent / "appearance/icon-library").read_text().splitlines()
+        self.assertGreaterEqual(len(icons), 80)
+        self.assertEqual(len(icon_styles()), 5)
+        for style in icon_styles():
+            for light in (True, False):
+                name = style.package(light)
+                QIcon.setThemeName(name)
+                root = self.share / "icons" / name
+                for spec in icons:
+                    where, names, *_ = spec.split("|")
+                    for icon in names.split():
+                        with self.subTest(theme=name, icon=icon):
+                            path = root / "scalable" / where / (icon + ".svg")
+                            self.assertTrue(path.is_file())
+                            self.assertEqual(ElementTree.parse(path).getroot().get("viewBox"), "0 0 64 64")
+                            self.assertFalse(QIcon.fromTheme(icon).pixmap(24, 24).isNull())
+                for icon in ("go-previous", "video-display", "document-save", "system-shutdown",
+                             "media-playback-start", "edit-undo", "audio-volume-high-symbolic"):
+                    self.assertFalse(QIcon.fromTheme(icon).pixmap(16, 16).isNull(), (name, icon))
+
+    def test_symbol_catalog_and_application_mark(self):
+        icons = self.share / "icons"
+        mark = "scalable/apps/akita-wais.svg"
+        self.assertEqual(ElementTree.parse(icons / "hicolor" / mark).getroot().get("viewBox"), "0 0 177 64")
+        self.assertEqual(ElementTree.parse(icons / "Adamantium" / mark).getroot().get("viewBox"), "0 0 64 64")
+        names = set()
+        for row in (Path(__file__).parent / "appearance/symbols").read_text().splitlines():
+            aliases = row.split("|")[0].split()
+            for name in aliases:
+                self.assertNotIn(name, names)
+                names.add(name)
+                for style in ("Adamantium", "AdamantiumLight"):
+                    path = icons / style / "status"
+                    self.assertEqual((path / (name + "-symbolic.svg")).resolve(strict=True),
+                                     path / (aliases[0] + ".svg"))
+                    self.assertEqual(ElementTree.parse(path / (name + ".svg")).getroot().get("viewBox"),
+                                     "0 0 24 24")
+        self.assertGreaterEqual(len(names), 110)
+
+    def test_inset_controls_and_onyx(self):
+        decoration = self.share / "kwin/decorations/org.adamantium.window/contents/ui/main.qml"
+        text = decoration.read_text()
+        for key in ("Close", "Minimize", "MaximizeRestore"):
+            self.assertIn("DecorationOptions.DecorationButton" + key, text)
+        self.assertIn("Accessible.name: caption", text)
+        self.assertIn("frame.maximized ?", text)
+        self.assertNotIn("ctx.arc(", text)
+        for color in ("#ff655e", "#ffbf42", "#48d38b"):
+            self.assertNotIn(color, text)
+        scheme = settings(self.share / "color-schemes/AdamantiumOnyx.colors")
+        for section in ("Window", "View", "Button", "Selection", "Tooltip", "Header", "Complementary"):
+            group = scheme["Colors:" + section]
+            for key in ("BackgroundNormal", "BackgroundAlternate", "ForegroundNormal",
+                        "ForegroundInactive", "ForegroundLink", "DecorationFocus"):
+                rgb = [int(c) for c in group[key].split(",")]
+                self.assertLessEqual(max(rgb)-min(rgb), 6, (section, key))
+        self.assertLess(luminance(scheme["Colors:Window"]["BackgroundNormal"]), .005)
+
+    def test_icon_preview_and_undo_do_not_apply_another_theme(self):
+        from PyQt6.QtCore import QProcess
+        from themegallery import AppearanceGallery
+        with tempfile.TemporaryDirectory() as home, patch.object(desktoptheme, "PREFIX", self.prefix), \
+                patch.dict(os.environ, XDG_CONFIG_HOME=home):
+            self.addCleanup(QIcon.setThemeName, QIcon.themeName())
+            panel = AppearanceGallery()
+            self.addCleanup(panel.close)
+            panel.icons_tab.click()
+            icons = panel.icons
+            self.assertEqual(icons.active.name, "Studio")
+            config = Path(home) / "kdeglobals"
+            with patch.object(panel.process, "start") as start:
+                icons.rows["Pulse"].click()
+                start.assert_not_called()
+                self.assertFalse(config.exists())
+                icons.apply.click()
+                start.assert_called_once_with(str(self.prefix / "lib/libexec/plasma-changeicons"),
+                                              ["AdamantiumPulse"])
+                config.write_text("[Icons]\nTheme=AdamantiumPulse\n")
+                panel.finished(0, QProcess.ExitStatus.NormalExit)
+                self.assertEqual(icons.active.name, "Pulse")
+                self.assertEqual(panel.active.name, "Ember")
+                self.assertFalse(icons.apply.isEnabled())
+                icons.undo.click()
+                start.assert_called_with(str(self.prefix / "lib/libexec/plasma-changeicons"), ["Adamantium"])
+                panel.error(QProcess.ProcessError.FailedToStart)
+                self.assertFalse(panel.busy)
+                self.assertTrue(icons.apply.isEnabled())
+                self.assertEqual(icons.active.name, "Pulse")
+                self.assertIn("try again", icons.message.text())
+
+    def test_publisher_and_application_licenses(self):
+        from hostsettings import AKITA_ORDER, AppLicenses
+        with tempfile.TemporaryDirectory() as temp:
+            share = Path(temp)
+            shutil.copy(Path(__file__).with_name("AKITA-EVALUATION.txt"), share)
+            for app in AKITA_ORDER:
+                path = share / "akita" / app
+                path.mkdir(parents=True)
+                (path / "LICENSE").write_text(f"<{app}>")
+            dialog = AppLicenses(None, share)
+            self.addCleanup(dialog.close)
+            self.assertTrue(dialog.text.isReadOnly())
+            self.assertIn("Akita Labs Inc. publishes Adamantium", dialog.text.toPlainText())
+            self.assertEqual(dialog.choice.count(), 6)
+            for index, name in enumerate(AKITA_ORDER, 1):
+                dialog.choice.setCurrentIndex(index)
+                self.assertEqual(dialog.text.toPlainText(), f"<{name}>")
 
     def test_palette_aware_surfaces(self):
         style = self.share / "plasma/desktoptheme/adamantium"
@@ -192,7 +305,13 @@ class Appearance(unittest.TestCase):
                 }
                 while IFS='|' read -r scene id scheme mode desc window other; do
                     icons=Adamantium
-                    if test "$mode" = Light; then icons=AdamantiumLight; fi
+                    case "$scene" in
+                    Onyx) icons=AdamantiumAlloy ;;
+                    Halo) icons=AdamantiumPulse ;;
+                    Veil) icons=AdamantiumLine ;;
+                    Tide) icons=AdamantiumFormaLight ;;
+                    *) if test "$mode" = Light; then icons=AdamantiumLight; fi ;;
+                    esac
                     verify_theme "$id" "$scheme" "$window" "$icons"
                 done < "$1"
                 verify_theme org.adamantium.desktop Adamantium 24,27,33 Adamantium

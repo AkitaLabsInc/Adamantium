@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause
-// Rebuild the six original scenes in the appearance/ directory with
+// Rebuild the original scenes in the appearance/ directory with
 // c++ -O3 -std=c++17 [-fopenmp] wallpapers.cc -ljpeg -o render && ./render
 #include <algorithm>
 #include <cmath>
@@ -142,6 +142,25 @@ RGB halo(double x, double y) {
     return c;
 }
 
+// Overlapping black metal fins catch a long, narrow studio light.
+RGB onyx(double x, double y) {
+    RGB c=ramp(0x010102,0x242529,glow(3.1*(x-.67))*glow(3*(y-.18)));
+    for (int i=0;i<5;i++) {
+        double t=i/4., u=x-.57;
+        double edge=.35+.41*t-(.84-.23*t)*u-.19*sin(5.7*u-.52-2.1*t)
+                    +.34*u*u;
+        double d=y-edge, r=abs(d);
+        double key=.92*glow((u-.15+.39*t)*5.6)+.27*glow((u+.29-.65*t)*8);
+        double shine=key*(.70*glow(r/.0016)+.22*exp(-r/.008));
+        double roll=(.030+.28*key)*exp(-r/(.046+.014*t));
+        double bounce=.065*key*glow((r-.09)/.06);
+        RGB metal=color(0x040405)+color(0xe1e3ea)*(roll+bounce);
+        c=mix(c*(1-.91*exp(-r/.033)),metal,smooth(.5+960*d));
+        c=c+color(0xf5f6fa)*(shine+.08*key*exp(-r/.018));
+    }
+    return c*(1-.72*smooth((y-.64)/.42));
+}
+
 RGB bloom(double x, double y) {
     double u=(x-.64)*1.7778, v=(y-.65);
     RGB c=ramp(0xf6dfef,0xb8baf4,x-y*.7);
@@ -165,7 +184,7 @@ int main(int argc, char **argv) {
     int h=w*9/16;
     struct Scene { const char *name; RGB (*paint)(double,double); };
     const Scene scenes[]={{"Ember",ember},{"Pearl",pearl},{"Dune",dune},
-        {"Aurora",aurora},{"Halo",halo},{"Bloom",bloom}};
+        {"Aurora",aurora},{"Halo",halo},{"Bloom",bloom},{"Onyx",onyx}};
     vector<unsigned char> buf(w*h*3);
     for (auto scene: scenes) {
         #pragma omp parallel for

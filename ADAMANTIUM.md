@@ -1,9 +1,9 @@
 # Adamantium product direction
 
 **Adamantium Workstation is the flagship and the default interactive install.**
-The desktop brings settings, apps and virtual machines together. Choose a
-look under **Workstation Settings → Appearance**. Eight Adamantium themes
-ship on the image, with Ember selected for new accounts. Core shares the
+Akita Labs Inc. publishes Adamantium. The desktop brings settings, apps and virtual machines together. Choose a
+look under **Workstation Settings → Appearance**. Nine themes and five icon styles
+ship on the image. New accounts start with Ember and Studio icons. Core shares the
 same management and storage tools for hosts without a display.
 
 The Workstation milestone lets someone start a
@@ -15,10 +15,11 @@ run in CachyOS.
 
 The [release record](tools/regression/bsdinstall/VALIDATION.md) describes
 what has passed. The [engineering checklist](usr.sbin/bsdinstall/desktop/TODO.md)
-tracks outstanding work. R35 is a private amd64 preview for isolated
+tracks outstanding work. R36 is a private amd64 preview for isolated
 testing. Workstation offers five optional [Akita Labs apps](usr.sbin/bsdinstall/desktop/README.md#akita-labs-applications)
-from the ISO. Keep this image local because it includes proprietary
-Akita Labs software and a private NVIDIA package.
+from the ISO. Akita Labs Inc. licenses the bundled apps for
+[evaluation on Adamantium](usr.sbin/bsdinstall/desktop/AKITA-EVALUATION.txt).
+Keep this image local because it includes a private NVIDIA package.
 
 The [engineering roadmap reconciliation](tools/adamantium/ROADMAP.md)
 identifies the 56 phase tasks and the evidence available in this tree.

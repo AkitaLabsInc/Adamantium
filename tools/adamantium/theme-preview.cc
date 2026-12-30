@@ -2,6 +2,7 @@
 // Render the gallery miniatures in desktop/appearance after rebuilding the
 // wallpapers. c++ -std=c++17 theme-preview.cc $(pkg-config --cflags --libs
 // Qt6Gui Qt6Svg) -o preview && QT_QPA_PLATFORM=offscreen ./preview
+// Pass the staged /usr/local/share directory to show each scene's icon family.
 #include <QFile>
 #include <QGuiApplication>
 #include <QImageReader>
@@ -19,6 +20,7 @@ int
 main(int argc, char **argv)
 {
     QGuiApplication app(argc, argv);
+    const QString share = argc == 2 ? QString::fromLocal8Bit(argv[1]) : QString();
     QFile catalog("themes");
     if (!catalog.open(QFile::ReadOnly))
         return 1;
@@ -53,15 +55,41 @@ main(int argc, char **argv)
         for (int x : {45, 98, 151, 866, 913})
             rect(x, 10, 34, 5, 2, text, 145);
 
+        QString apps;
+        if (!share.isEmpty()) {
+            QFile defaults(share + "/plasma/look-and-feel/" + fields[1] + "/contents/defaults");
+            if (!defaults.open(QFile::ReadOnly))
+                return 1;
+            while (!defaults.atEnd()) {
+                const auto line = defaults.readLine().trimmed();
+                if (line.startsWith("Theme=Adamantium"))
+                    apps = share + "/icons/" + line.mid(6) + "/scalable/apps/";
+            }
+            if (apps.isEmpty())
+                return 1;
+        }
         // Two surfaces, the active row, and the three window controls.
         for (int r=24; r>0; --r)
             rect(100-r, 154-r, 390+2*r, 245+2*r, 15+r, Qt::black, 3);
         rect(100, 144, 390, 245, 15, window);
         rect(224, 174, 256, 205, 8, view);
         int left=114;
-        for (auto c : {"#ff6258", "#ffbd44", "#34c759"}) {
-            rect(left, 155, 10, 10, 5, QColor(c));
-            left+=17;
+        for (int i = 0; i < 3; ++i, left += 24) {
+            const QColor ink = i ? text : accent;
+            rect(left, 152, 20, 16, 4, ink, 35);
+            painter.setPen(QPen(ink, 1.45, Qt::SolidLine, Qt::RoundCap));
+            if (!i) {
+                painter.drawLine(left+7,157,left+13,163);
+                painter.drawLine(left+7,163,left+13,157);
+            } else if (i == 1) {
+                painter.drawLine(left+7,160,left+13,160);
+            } else {
+                painter.drawLine(left+6,161,left+6,164);
+                painter.drawLine(left+6,164,left+9,164);
+                painter.drawLine(left+11,156,left+14,156);
+                painter.drawLine(left+14,156,left+14,159);
+            }
+            painter.setPen(Qt::NoPen);
         }
         rect(110, 188, 104, 28, 7, rgb(fields[9]));
         for (int i=0; i<4; ++i) {
@@ -73,7 +101,7 @@ main(int argc, char **argv)
         rect(382, 478, 196, 51, 15, window, 218);
         left=391;
         for (auto name : {"org.kde.dolphin", "utilities-terminal", "adamantium-vm", "plasmadiscover"}) {
-            icon(name, left, 483, 41);
+            icon(apps + name, left, 483, 41);
             left+=46;
         }
         painter.end();

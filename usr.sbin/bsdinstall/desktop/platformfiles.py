@@ -62,6 +62,9 @@ _PROTECTED = {
         color-schemes/AdamantiumAurora.colors color-schemes/AdamantiumDune.colors
         color-schemes/AdamantiumHalo.colors color-schemes/AdamantiumBloom.colors
         color-schemes/AdamantiumLight.colors icons/AdamantiumLight
+        color-schemes/AdamantiumOnyx.colors wallpapers/AdamantiumOnyx
+        icons/AdamantiumForma icons/AdamantiumFormaLight icons/AdamantiumPulse icons/AdamantiumPulseLight
+        icons/AdamantiumLine icons/AdamantiumLineLight icons/AdamantiumAlloy icons/AdamantiumAlloyLight
         dbus-1/services/org.kde.kglobalaccel.service dbus-1/services/org.vm_bhyve.Plasma.service
         edk2-bhyve uefi-firmware/BHYVE_UEFI.fd uefi-firmware/BHYVE_UEFI_CODE.fd
         uefi-firmware/BHYVE_UEFI_VARS.fd
@@ -103,7 +106,7 @@ _PROTECTED = {
         look-and-feel/org.adamantium.desktop.veil look-and-feel/org.adamantium.desktop.tide
         look-and-feel/org.adamantium.desktop.aurora look-and-feel/org.adamantium.desktop.dune
         look-and-feel/org.adamantium.desktop.halo look-and-feel/org.adamantium.desktop.bloom
-        look-and-feel/org.adamantium.desktop.light
+        look-and-feel/org.adamantium.desktop.light look-and-feel/org.adamantium.desktop.onyx
         desktoptheme/adamantium look-and-feel/org.adamantium.desktop plasmoids/org.adamantium.controls
         plasmoids/org.adamantium.quicklaunch plasmoids/org.adamantium.workspace plasmoids/org.freebsd.vmbhyve
         shells/org.kde.plasma.desktop/contents/updates wallpapers/org.adamantium.eclipse

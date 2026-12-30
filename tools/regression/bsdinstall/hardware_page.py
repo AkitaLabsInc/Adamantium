@@ -52,9 +52,14 @@ def main():
                 if window.tabs.currentIndex() != pages.index(expected):
                     raise RuntimeError(f"History did not return to {expected}")
             window.show_setting("Appearance")
-            if "appearance" in pages and (window.tabs.currentIndex() != pages.index("appearance")
-                                          or len(window.gallery.cards) != 8):
-                raise RuntimeError("Missing Workstation themes")
+            if "appearance" in pages:
+                if window.tabs.currentIndex() != pages.index("appearance"):
+                    raise RuntimeError("Could not open Appearance from Settings")
+                catalog = Path("/usr/local/share/adamantium/themes")
+                names = {row.split("|", 1)[0] for row in catalog.read_text().splitlines() if row}
+                shown = set(window.gallery.cards)
+                if not names or shown != names:
+                    raise RuntimeError(f"Theme gallery mismatch. Expected {names}, found {shown}")
             for label, module in (("Displays", "kcm_kscreen"),
                                   ("Keyboard shortcuts", "kcm_keys")):
                 window.show_setting(label)

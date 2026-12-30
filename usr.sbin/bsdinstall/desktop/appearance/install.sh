@@ -38,7 +38,7 @@ for name in Eclipse $(cut -d '|' -f 1 "$src/themes"); do
     "KPlugin": {
         "Id": "Adamantium$name",
         "Name": "Adamantium $name",
-        "Authors": [{"Name": "Adamantium"}]
+        "Authors": [{"Name": "Akita Labs Inc."}]
     }
 }
 JSON
@@ -81,6 +81,40 @@ install -m 0644 "$src/QuickLaunch.qml" "$quicklaunch/contents/ui/main.qml"
 install -m 0644 "$src/network.desktop" "$share/applications/org.adamantium.network.desktop"
 install -m 0644 "$src/../adamantium-appearance.desktop" "$share/applications/org.adamantium.appearance.desktop"
 install -m 0644 "$src/adamantium-search.svg" "$share/icons/hicolor/scalable/apps/"
+# Each family owns its app, device and place icons. Its matching Studio
+# theme supplies system symbols and the platform fallback chain.
+install -m 0644 "$src/icon-styles" "$brand/"
+while IFS='|' read -r family description scenes; do
+    for mode in Dark Light; do
+        suffix=
+        light=0
+        if [ "$mode" = Light ]; then suffix=Light; light=1; fi
+        parent=Adamantium$suffix
+        id=Adamantium$family$suffix
+        if [ "$family" = Studio ]; then id=$parent; fi
+        path="$share/icons/$id"
+        install -d -m 0755 "$path"
+        if [ "$family" != Studio ]; then
+            sed -e "s/^Name=.*/Name=Adamantium $family $mode/" \
+                -e "s/^Comment=.*/Comment=$description/" \
+                -e "s/^Inherits=.*/Inherits=$parent,Adwaita,AdwaitaLegacy,hicolor/" \
+                -e 's@,status$@@' -e '/^\[status\]/,$d' "$src/index.theme" > "$path/index.theme"
+        fi
+        if [ "$mode" = Light ] && [ "$family" != Line ]; then
+            if [ "$family" = Studio ]; then continue; fi
+            ln -sfn "../Adamantium$family/scalable" "$path/scalable"
+            continue
+        fi
+        install -d -m 0755 "$path/scalable/apps" "$path/scalable/places" "$path/scalable/devices"
+        awk -v style="$family" -v light="$light" -v root="$path/scalable" \
+            -f "$src/icons.awk" "$src/icon-library"
+    done
+done < "$src/icon-styles"
+# Use just the square WAIS emblem at icon sizes. Keep the full wordmark
+# in hicolor for software that requests the original brand asset.
+sed -e '1s/177/64/g' -e '/<view /d' -e '/<g fill=/,$d' "$src/akita-wais.svg" > "$icons/scalable/apps/akita-wais.svg"
+echo '</svg>' >> "$icons/scalable/apps/akita-wais.svg"
+# Studio retains the detailed full-color illustrations for pinned apps.
 install -m 0644 "$src/adamantium-search.svg" "$icons/scalable/apps/"
 install -m 0644 "$src/index.theme" "$icons/"
 for icon in adamantium-vm org.kde.dolphin utilities-terminal utilities-system-monitor \
@@ -90,6 +124,13 @@ done
 install -m 0644 "$src/org.kde.dolphin.svg" "$icons/scalable/apps/krusader_user.svg"
 install -m 0644 "$src/adamantium-app.svg" "$icons/scalable/apps/adamantium.svg"
 install -m 0644 "$src/adamantium-vm.svg" "$share/icons/hicolor/scalable/apps/"
+install -m 0644 "$src/adamantium-vm.svg" "$icons/scalable/apps/vm-bhyve.svg"
+# Keep the publisher's silhouette in the monochrome families.
+for family in Alloy Line LineLight; do
+    sed -e 's/#ff914b/#92949a/g' -e 's/#ffc076/#d3d4d7/g' -e 's/#402538/#333338/g' \
+        -e 's/#fff5dd/#fafafa/g' -e 's/#181924/#111113/g' "$src/akita-labs.svg" \
+        > "$share/icons/Adamantium$family/scalable/apps/akita-labs.svg"
+done
 for icon in camera-photo camera-web drive-removable-media-usb media-flash-sd printer; do
     install -m 0644 "$src/$icon.svg" "$icons/scalable/devices/"
 done
@@ -173,9 +214,13 @@ while IFS='|' read -r scene id scheme mode description window view button accent
     Light) icons=AdamantiumLight ;;
     *) exit 1 ;;
     esac
+    family=$(awk -F '|' -v scene="$scene" 'index(" " $3 " ", " " scene " ") {print $1}' "$src/icon-styles")
+    [ -n "$family" ] || exit 1
+    collection=$icons
+    if [ "$family" != Studio ]; then collection=Adamantium$family${icons#Adamantium}; fi
     sed -e "s/org.adamantium.desktop/$id/" -e "s/Adamantium Ember/Adamantium $scene/" \
         -e "s/Graphite and glowing copper/$description/" "$src/metadata.json" > "$package/metadata.json"
-    sed -e "s/^Theme=Adamantium$/Theme=$icons/" -e "s/^ColorScheme=.*/ColorScheme=$scheme/" \
+    sed -e "s/^Theme=Adamantium$/Theme=$collection/" -e "s/^ColorScheme=.*/ColorScheme=$scheme/" \
         -e "s/AdamantiumEmber/Adamantium$scene/" -e "s/^Theme=org.adamantium.desktop$/Theme=$id/" \
         "$src/defaults" > "$contents/defaults"
     sed "s/AdamantiumEmber/Adamantium$scene/g" "$src/Splash.qml" > "$contents/splash/Splash.qml"

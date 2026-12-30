@@ -18,7 +18,7 @@ preserves the first fault and udev timeout, then samples live vCPU counters
 and register state twice if the VM is still present.
 
 Start with the [validation record](VALIDATION.md) for image identifiers,
-known issues and the test boundaries. Keep the R35 preview local and use disposable disks.
+known issues and the test boundaries. Keep the R36 preview local and use disposable disks.
 The procedures here describe the current checkout.
 
 | Test | Prerequisite |
@@ -183,11 +183,13 @@ desktop actions, console delegates, installed Plasma modules and public
 `adam` help. The test parses Settings and VM arguments without dispatching
 the operations. Look for `DESKTOP_LAUNCHERS_PASSED` in the guest log.
 
-Use `--default-workstation --check-appearance` on a fresh R35 installation
+Use `--default-workstation --check-appearance` on a fresh R36 installation
 to select the recommended desktop profile and let the installer choose
 the Plasma version and session for the display. The test previews and
 applies each Adamantium theme in the disposable account. It checks the
-colors, wallpaper, Undo, panel layout and pinned launchers. See
+colors, wallpaper, Undo, panel layout and pinned launchers. From Onyx,
+it also changes all five icon styles and exercises icon Undo. Inspect
+the Onyx desktop, Icons and Pulse screenshots in addition to
 `appearance-ember.png`, `appearance-pearl.png` and `appearance-halo.png`.
 
 Add `--check-hardware --resolution 1920x1080` on builds containing the

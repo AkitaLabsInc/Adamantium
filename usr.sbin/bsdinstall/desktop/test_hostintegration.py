@@ -501,6 +501,11 @@ class DesktopAuthorization(unittest.TestCase):
             admin.assert_not_called()
             window.show_setting("Appearance")
             self.assertEqual(window.tabs.currentIndex(), gui.PAGES.index("appearance"))
+            window.show_setting("Pulse")
+            self.assertTrue(window.gallery.icons_tab.isChecked())
+            self.assertFalse(window.gallery.busy)
+            window.show_setting("Black theme")
+            self.assertTrue(window.gallery.themes_tab.isChecked())
             self.assertEqual(window.gallery.process.state(), gui.QProcess.ProcessState.NotRunning)
             launch.assert_not_called()
             for term, module in (("Displays", "kcm_kscreen"),

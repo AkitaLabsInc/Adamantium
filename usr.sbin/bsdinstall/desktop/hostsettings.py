@@ -7,6 +7,7 @@ import base64
 from datetime import datetime, timezone
 import json
 import os
+from pathlib import Path
 import platform
 import re
 import shutil
@@ -348,12 +349,50 @@ def system_identity():
 
 
 def akita_icon():
-    for icon in (QIcon("/usr/local/share/icons/hicolor/scalable/apps/akita-labs.svg"),
-                 QIcon.fromTheme("akita-labs"),
+    for icon in (QIcon.fromTheme("akita-labs"),
+                 QIcon("/usr/local/share/icons/hicolor/scalable/apps/akita-labs.svg"),
                  QIcon.fromTheme("applications-utilities")):
         if not icon.isNull():
             return icon
     return QIcon()
+
+
+class AppLicenses(QDialog):
+    """Show the publisher's evaluation grant alongside the original notices."""
+    def __init__(self, parent, share=Path("/usr/local/share/adamantium")):
+        super().__init__(parent)
+        self.setWindowTitle("Akita Labs Inc. · Licenses")
+        self.resize(640, 500)
+        layout = QVBoxLayout(self)
+        self.choice = QComboBox()
+        self.choice.setAccessibleName("License or notice")
+        self.choice.addItem("Adamantium evaluation license", share / "AKITA-EVALUATION.txt")
+        for app in AKITA_ORDER:
+            folder = share / "akita" / app
+            self.choice.addItem(AKITA_NAMES[app], folder / "LICENSE")
+            if (folder / "THIRD_PARTY_NOTICES.txt").is_file():
+                self.choice.addItem(AKITA_NAMES[app] + " · Third-party notices",
+                                    folder / "THIRD_PARTY_NOTICES.txt")
+        layout.addWidget(self.choice)
+        self.text = QPlainTextEdit()
+        self.text.setReadOnly(True)
+        self.text.setFrameShape(QFrame.Shape.NoFrame)
+        self.text.document().setDocumentMargin(14)
+        self.text.setAccessibleName("License text")
+        layout.addWidget(self.text)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.choice.currentIndexChanged.connect(self.show_license)
+        self.show_license()
+
+    def show_license(self):
+        path = self.choice.currentData()
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            text = "This document is unavailable. Check the Workstation media for " + path.name + "."
+        self.text.setPlainText(text)
 
 
 def akita_brand_row(size=32):
@@ -366,13 +405,13 @@ def akita_brand_row(size=32):
         row.addWidget(mark)
     text = QVBoxLayout()
     text.setSpacing(2)
-    title = label("Akita Labs")
+    title = label("Akita Labs Inc.")
     font = title.font()
     font.setBold(True)
     title.setFont(font)
     text.addWidget(title)
-    caption = ("Install individual apps offline from this workstation. Each app has its own license."
-               if size == 46 else "Native FreeBSD applications integrated into Adamantium")
+    caption = ("Try these apps offline under the Adamantium evaluation license."
+               if size == 46 else "Publisher of Adamantium")
     text.addWidget(label(caption))
     row.addLayout(text, 1)
     return row
@@ -714,6 +753,9 @@ class Workstation(QMainWindow, NetworkPanel):
         self.search.clear()
         self.tabs.setCurrentIndex(index)
         scroll = self.tabs.currentWidget()
+        if index == PAGES.index("appearance") and self.gallery.icons:
+            icons = self.gallery.icons
+            self.gallery.show_icons(target is self.gallery.icons_tab or icons.isAncestorOf(target))
         # An unavailable adapter collapses its actions. Show its status instead.
         if not target.isVisibleTo(scroll):
             target = next((group for group in scroll.findChildren(QGroupBox)
@@ -833,6 +875,12 @@ class Workstation(QMainWindow, NetworkPanel):
         body.addWidget(self.gallery)
         for name in ("Themes", "Wallpaper", "Light mode", "Dark mode"):
             self.destinations[name] = (PAGES.index("appearance"), self.gallery)
+        if self.gallery.icons:
+            for name in ("Icons", "Icon style", "App icons", "Folder icons"):
+                self.destinations[name] = (PAGES.index("appearance"), self.gallery.icons_tab)
+            for name, row in self.gallery.icons.rows.items():
+                self.destinations[name] = (PAGES.index("appearance"), row)
+            self.destinations["Black theme"] = (PAGES.index("appearance"), self.gallery.cards["Onyx"])
         for name, card in self.gallery.cards.items():
             self.destinations[name] = (PAGES.index("appearance"), card)
 
@@ -1518,7 +1566,11 @@ class Workstation(QMainWindow, NetworkPanel):
         hub = QWidget()
         heading = QHBoxLayout(hub)
         heading.setContentsMargins(10, 4, 10, 6)
-        heading.addLayout(akita_brand_row(46))
+        heading.addLayout(akita_brand_row(46), 1)
+        licenses = self.button("Licenses", lambda: AppLicenses(self).exec(), "text-x-generic")
+        licenses.setToolTip("Read the evaluation license and the original app notices")
+        heading.addWidget(licenses)
+        self.destinations["App licenses"] = (PAGES.index("akita"), licenses)
         body.addWidget(hub)
         for term in ("Akita", "Akita Labs"):
             self.destinations[term] = (PAGES.index("akita"), hub)

@@ -5,7 +5,8 @@ or spare hardware. Disconnect unrelated storage. Keep a tested backup
 before installing. The [checklist](../../../usr.sbin/bsdinstall/desktop/TODO.md)
 records the remaining release work.
 
-See the [R35 checks](#r35-private-workstation-preview),
+See the [R36 checks](#r36-private-workstation-preview),
+[R35 checks](#r35-private-workstation-preview),
 [R34 checks](#r34-private-workstation-preview),
 [R33 checks](#r33-private-workstation-preview),
 [R32 checks](#r32-private-workstation-preview),
@@ -23,6 +24,16 @@ See the [R35 checks](#r35-private-workstation-preview),
 [R20 results](#r20-private-workstation-preview),
 [R19 results](#r19-private-workstation-preview) and
 [R18 Debian test instructions](#r18-private-workstation-preview).
+
+## R36 private Workstation preview
+
+Check the three inset title bar keys. A fresh desktop starts in Ember
+with Studio icons. Apply Onyx and verify the black surfaces, silver
+selection and Alloy icons. Compare the gallery, top bar and dock after
+switching just the icons to Pulse. Undo should restore Alloy without
+moving the dock. Open Akita Labs → Licenses in Workstation Settings and
+check the evaluation grant, all five original licenses and WAIS notices
+with the media ejected. The private NVIDIA package remains in this image.
 
 ## R35 private Workstation preview
 

@@ -662,6 +662,7 @@ if [ -r /usr/freebsd-akita/manifest.json ]; then
 		chmod 0755 "$tmp_akita"
 		mv "$tmp_akita" "$akita_cache"
 	fi
+	install -m 0444 "$assets/AKITA-EVALUATION.txt" "$localbase/share/adamantium/"
 	in_target /usr/local/bin/python3 -I /usr/local/libexec/freebsd-desktop/akitaoffline.py verify ||
 	    fail 'unable to verify Akita Labs installation files'
 fi

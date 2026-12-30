@@ -82,6 +82,7 @@ DESKTOP=	desktop/setup.sh \
 		desktop/tailscalesettings.py \
 		desktop/gnupgsettings.py \
 		desktop/akitalabs.py \
+		desktop/AKITA-EVALUATION.txt \
 		desktop/akitaoffline.py \
 		desktop/devices.py \
 		desktop/systemmonitor.py \
@@ -136,6 +137,11 @@ APPEARANCE=	desktop/appearance/Adamantium.colors \
 		desktop/appearance/akita-t150-128.png \
 		desktop/appearance/akita-wais.svg \
 		desktop/appearance/index-light.theme \
+		desktop/appearance/icon-library \
+		desktop/appearance/icon-styles \
+		desktop/appearance/icons.awk \
+		desktop/appearance/preview-Onyx.png \
+		desktop/appearance/AdamantiumOnyx-3840x2160.jpg \
 		desktop/appearance/themes \
 		desktop/appearance/symbols \
 		desktop/appearance/settings-icons \

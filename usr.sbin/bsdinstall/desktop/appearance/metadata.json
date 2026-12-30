@@ -4,7 +4,7 @@
         "Id": "org.adamantium.desktop",
         "Name": "Adamantium Ember",
         "Description": "Graphite and glowing copper",
-        "Authors": [{"Name": "Adamantium"}],
+        "Authors": [{"Name": "Akita Labs Inc."}],
         "License": "BSD-2-Clause",
         "Website": "https://akitalabsinc.github.io/Adamantium/"
     }

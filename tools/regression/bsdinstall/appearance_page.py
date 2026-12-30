@@ -36,12 +36,15 @@ def main():
         print("PREVIEW", name, flush=True)
         wait(marker.with_suffix("." + name).exists)
 
-    if not gallery.active or gallery.active.name != "Ember" or len(gallery.cards) != 8:
+    if not gallery.active or gallery.active.name != "Ember" or len(gallery.cards) != 9:
         raise RuntimeError("A fresh Workstation account must start in Ember")
     baseline = layout()
+    icons = gallery.icons
+    if len(icons.rows) != 5 or not icons.active or icons.active.name != "Studio":
+        raise RuntimeError("Missing Adamantium icon styles")
     capture("Ember")
     config = Path.home() / ".config/plasma-org.kde.plasma.desktop-appletsrc"
-    for action in ("Pearl", "Undo", "Tide", "Veil", "Dune", "Bloom", "Aurora", "Halo", "Ember"):
+    for action in ("Pearl", "Undo", "Tide", "Veil", "Dune", "Bloom", "Aurora", "Halo", "Onyx", "Ember"):
         name = "Ember" if action == "Undo" else action
         if action == "Undo":
             gallery.undo.click()
@@ -62,6 +65,9 @@ def main():
         for widget in (app, window.heading):
             if widget.palette().window().color().getRgb()[:3] != expected:
                 raise RuntimeError(f"{name} left a stale palette on {widget}")
+        expected_style = next(row.family for row in icons.rows.values() if name in row.family.themes)
+        if icons.active != expected_style:
+            raise RuntimeError(f"Wrong icons in {name}. Expected {expected_style.name}, got {icons.active}")
         print("APPLIED", action, theme.package, flush=True)
         if action == "Pearl":
             capture("Pearl")
@@ -69,6 +75,34 @@ def main():
             window.hide()
             capture("Halo")
             window.show()
+        elif action == "Onyx":
+            capture("Onyx")
+            window.hide()
+            capture("Desktop")
+            window.show()
+            gallery.icons_tab.click()
+            capture("Icons")
+            for family in ("Pulse", "Undo", "Line", "Forma", "Studio", "Alloy"):
+                previous = icons.active
+                target = "Alloy" if family == "Undo" else family
+                if family == "Undo":
+                    icons.undo.click()
+                else:
+                    icons.rows[family].click()
+                    if icons.active != previous or gallery.busy:
+                        raise RuntimeError(f"Preview applied {family} before confirmation")
+                    icons.apply.click()
+                wait(lambda: not gallery.busy)
+                if icons.active != icons.rows[target].family or icons.apply.isEnabled():
+                    raise RuntimeError(f"Failed to apply {family} icons. {icons.message.text()}")
+                if layout() != baseline or str(theme.wallpaper) not in config.read_text():
+                    raise RuntimeError("Icon style changed the layout or wallpaper")
+                if app.palette().window().color().getRgb()[:3] != expected:
+                    raise RuntimeError("Icon style changed the color scheme")
+                print("ICONS", family, icons.active.name, flush=True)
+                if family == "Pulse":
+                    capture("Pulse")
+            gallery.themes_tab.click()
     if not window.close():
         raise RuntimeError("Settings failed to close")
     print("APPEARANCE_PASSED", flush=True)

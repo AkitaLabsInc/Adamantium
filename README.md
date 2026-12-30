@@ -4,11 +4,14 @@
 
 # Adamantium
 
-**Adamantium Workstation is the flagship and the default interactive install.**
-It runs KDE Plasma directly on your hardware. Choose from [eight desktop
-themes](usr.sbin/bsdinstall/desktop/README.md#appearance) in
-**Workstation Settings → Appearance**. Open
-VM Center to start a guest in a desktop window. For Steam and Proton,
+Akita Labs Inc. publishes Adamantium. **Workstation is the flagship
+and the default interactive install.**
+It runs KDE Plasma directly on your hardware. Choose from [nine desktop
+themes and five icon styles](usr.sbin/bsdinstall/desktop/README.md#appearance) in
+**Workstation Settings → Appearance**. Try the [optional Akita Labs
+apps](usr.sbin/bsdinstall/desktop/README.md#akita-labs-applications) offline
+under the [Adamantium evaluation license](usr.sbin/bsdinstall/desktop/AKITA-EVALUATION.txt).
+Open VM Center to start a guest in a desktop window. For Steam and Proton,
 you can give a CachyOS guest a dedicated NVIDIA GPU and USB controller
 while keeping your display and keyboard on the host.
 
@@ -25,6 +28,8 @@ Source is at [AkitaLabsInc/Adamantium](https://github.com/AkitaLabsInc/Adamantiu
 [![Adamantium Workstation with the application launcher open above the floating dock](docs/images/workstation.png)](docs/images/workstation.png)
 
 [Appearance gallery](docs/images/appearance.png) ·
+[Onyx desktop](docs/images/onyx.png) ·
+[Icon styles](docs/images/icons.png) ·
 [Sign-in screen](docs/images/login.png) ·
 [Control Center](docs/images/control-center.png) ·
 [Hardware and Linux checks](docs/images/hardware.png) (R25 with updated source)

@@ -74,6 +74,11 @@ class PlatformFiles(unittest.TestCase):
                      "usr/local/etc/adamantium/vpn/Office.conf", "etc/rc.conf.d/blocky",
                      "usr/local/etc/xdg/autostart/adamantium-systemmonitor.desktop",
                      "usr/local/share/icons/AdamantiumLight/index.theme",
+                     "usr/local/share/icons/AdamantiumAlloy/scalable/apps/adamantium.svg",
+                     "usr/local/share/color-schemes/AdamantiumOnyx.colors",
+                     "usr/local/share/wallpapers/AdamantiumOnyx/metadata.json",
+                     "usr/local/share/plasma/look-and-feel/org.adamantium.desktop.onyx/contents/defaults",
+                     "usr/local/share/adamantium/AKITA-EVALUATION.txt",
                      "usr/local/share/color-schemes/AdamantiumLight.colors",
                      "usr/local/share/plasma/look-and-feel/org.adamantium.desktop.light/metadata.json",
                      "usr/local/etc/xdg/kdeglobals", "usr/local/bin/kwin_x11"):

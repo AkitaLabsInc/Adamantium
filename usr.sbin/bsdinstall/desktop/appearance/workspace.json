@@ -6,7 +6,7 @@
         "Description": "Show the active application and open the window overview",
         "Icon": "view-grid",
         "Category": "Windows and Tasks",
-        "Authors": [{"Name": "Adamantium"}],
+        "Authors": [{"Name": "Akita Labs Inc."}],
         "Version": "1.0",
         "License": "BSD-2-Clause"
     },

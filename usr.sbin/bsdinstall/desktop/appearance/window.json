@@ -3,9 +3,9 @@
     "KPlugin": {
         "Id": "org.adamantium.window",
         "Name": "Adamantium",
-        "Description": "Rounded title bars with coral, gold and mint window controls",
-        "Authors": [{"Name": "Adamantium"}],
-        "Version": "1.2",
+        "Description": "Rounded title bars with inset controls that follow the desktop palette",
+        "Authors": [{"Name": "Akita Labs Inc."}],
+        "Version": "1.3",
         "License": "BSD-2-Clause"
     }
 }

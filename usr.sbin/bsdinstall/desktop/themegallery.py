@@ -6,8 +6,9 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 
-from PyQt6.QtCore import QProcess, QRectF, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPalette, QPen, QPixmap
+from PyQt6.QtCore import QProcess, QRectF, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtDBus import QDBusConnection, QDBusMessage, QDBusPendingCallWatcher, QDBusPendingReply
+from PyQt6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPalette, QPen, QPixmap
 from PyQt6.QtWidgets import (QApplication, QButtonGroup, QFrame, QGridLayout,
                              QHBoxLayout, QLabel, QPushButton, QSizePolicy,
                              QVBoxLayout, QWidget)
@@ -64,6 +65,175 @@ def picture(painter, rect, pixmap, radius):
     painter.restore()
 
 
+@dataclass(frozen=True)
+class IconStyle:
+    name: str
+    description: str
+    themes: tuple
+
+    def package(self, light):
+        family = "" if self.name == "Studio" else self.name
+        return "Adamantium" + family + ("Light" if light else "")
+
+    def directory(self, light):
+        return desktoptheme.PREFIX / "share/icons" / self.package(light)
+
+    def samples(self, light):
+        apps = self.directory(light) / "scalable/apps"
+        return [QIcon(str(apps / (name + ".svg"))) for name in (
+            "org.kde.dolphin", "utilities-terminal", "adamantium-vm", "plasmadiscover",
+            "preferences-system", "utilities-system-monitor", "adamantium-appearance",
+            "accessories-calculator", "multimedia-audio-player", "image-viewer")]
+
+
+def icon_styles():
+    path = desktoptheme.PREFIX / "share/adamantium/icon-styles"
+    if not path.is_file():
+        path = Path(__file__).with_name("appearance") / "icon-styles"
+    styles = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        name, description, scenes = line.split("|")
+        if not re.fullmatch("[A-Za-z]+", name):
+            raise ValueError("Invalid icon family")
+        styles.append(IconStyle(name, description, tuple(scenes.split())))
+    return styles
+
+
+def current_icons():
+    config = configparser.ConfigParser(strict=False, interpolation=None, delimiters=("=",))
+    try:
+        config.read([desktoptheme.PREFIX / "etc/xdg/kdeglobals", *desktoptheme.preferences()],
+                    encoding="utf-8")
+        return config.get("Icons", "Theme", fallback="")
+    except (configparser.Error, UnicodeError, OSError):
+        return ""
+
+
+class IconRow(QPushButton):
+    """A real button so the preview also works with Tab, arrows and Space."""
+    def __init__(self, style):
+        super().__init__(style.name)
+        self.family = style
+        self.samples = []
+        self.active = False
+        self.setCheckable(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAccessibleDescription(style.description)
+        self.setToolTip(style.description)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setFixedHeight(max(60, self.fontMetrics().height()*2 + 20))
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pal = self.palette()
+        area = QRectF(self.rect()).adjusted(2, 2, -2, -2)
+        p.setBrush(pal.base() if self.underMouse() else pal.button())
+        p.setPen(QPen(pal.link().color(), 2) if self.isChecked() else Qt.PenStyle.NoPen)
+        p.drawRoundedRect(area, 12, 12)
+        if self.hasFocus():
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(pal.link().color(), 1, Qt.PenStyle.DotLine))
+            p.drawRoundedRect(area.adjusted(4, 4, -4, -4), 9, 9)
+        p.setPen(pal.buttonText().color())
+        font = p.font()
+        font.setBold(True)
+        p.setFont(font)
+        h = self.fontMetrics().height()
+        y = (self.height()-2*h-2)//2
+        p.drawText(18, y, 195, h, Qt.AlignmentFlag.AlignVCenter, self.family.name)
+        p.setFont(self.font())
+        p.setPen(pal.placeholderText().color())
+        p.drawText(18, y+h+2, 220, h, Qt.AlignmentFlag.AlignVCenter, self.family.description)
+        if self.active:
+            p.setPen(pal.link().color())
+            p.drawText(self.width()-34, 0, 24, self.height(), Qt.AlignmentFlag.AlignVCenter, "✓")
+        count = min(len(self.samples), max(0, (self.width()-262)//44))
+        left = self.width()-46-count*44
+        for i, icon in enumerate(self.samples[:count]):
+            icon.paint(p, left+44*i, (self.height()-32)//2, 32, 32)
+
+
+class IconGallery(QWidget):
+    applyRequested = pyqtSignal(object)
+
+    def __init__(self, styles):
+        super().__init__()
+        self.active = self.previous = self.selected = None
+        self.rows = {}
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        header = QFrame()
+        header.setObjectName("hardwarePanel")
+        top = QHBoxLayout(header)
+        top.setContentsMargins(16, 14, 16, 14)
+        self.samples = []
+        for index in range(5):
+            sample = QLabel()
+            sample.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.samples.append(sample)
+            top.addWidget(sample)
+        top.addStretch()
+        self.apply = QPushButton("Apply icons")
+        self.apply.setObjectName("applyTheme")
+        self.apply.clicked.connect(lambda: self.applyRequested.emit(self.selected))
+        self.undo = QPushButton("Undo")
+        self.undo.clicked.connect(lambda: self.applyRequested.emit(self.previous))
+        top.addWidget(self.apply)
+        top.addWidget(self.undo)
+        layout.addWidget(header)
+        layout.addSpacing(6)
+        self.group = QButtonGroup(self)
+        for style in styles:
+            row = IconRow(style)
+            self.rows[style.name] = row
+            self.group.addButton(row)
+            layout.addWidget(row)
+        self.group.buttonClicked.connect(lambda row: self.select(row.family))
+        self.message = QLabel()
+        self.message.setWordWrap(True)
+        self.message.setForegroundRole(QPalette.ColorRole.PlaceholderText)
+        layout.addWidget(self.message)
+
+    def sync(self, theme):
+        self.light = (theme.mode == "Light" if theme else
+                      self.palette().window().color().lightness() >= 128)
+        package = current_icons()
+        self.active = None
+        for row in self.rows.values():
+            row.samples = row.family.samples(self.light)
+            row.active = package == row.family.package(self.light)
+            if row.active:
+                self.active = row.family
+            row.setAccessibleName(row.family.name + (" (current)" if row.active else ""))
+            row.update()
+        self.select(self.active or next(iter(self.rows.values())).family)
+
+    def select(self, style):
+        self.selected = style
+        row = self.rows[style.name]
+        row.setChecked(True)
+        self.apply.setEnabled(style != self.active)
+        self.apply.setText("Current icons" if style == self.active else "Apply icons")
+        self.undo.setVisible(self.previous is not None)
+        if self.previous:
+            self.undo.setToolTip("Return to " + self.previous.name)
+        self.message.setText("Changes icons only. Applying a desktop theme loads its matching icons.")
+        self.update_samples()
+
+    def update_samples(self):
+        if not self.selected:
+            return
+        size = min(64, max(28, (self.width()-290)//5))
+        for label, icon in zip(self.samples, self.rows[self.selected.name].samples):
+            label.setPixmap(icon.pixmap(QSize(size, size), self.devicePixelRatioF()))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.update_samples()
+
+
 class Card(QPushButton):
     def __init__(self, theme):
         super().__init__(theme.name)
@@ -74,7 +244,7 @@ class Card(QPushButton):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.setMinimumWidth(120)
+        self.setMinimumWidth(168)
         self.setToolTip(f"{theme.name} · {theme.mode}\n{theme.description}")
         self.setAccessibleDescription(self.toolTip())
 
@@ -90,18 +260,21 @@ class Card(QPushButton):
             surface = surface.lighter(120) if surface.lightness() < 128 else surface.darker(105)
         p.setBrush(surface)
         p.drawRoundedRect(bounds, 12, 12)
-        inset = 6
-        frame = QRectF(inset, inset, self.width()-2*inset, (self.width()-2*inset)*9/16)
+        # Wide cards keep all nine scenes and the selected preview visible.
+        h = self.height()-12
+        w = min(self.width()-88, round(h*16/9))
+        frame = QRectF(6, (self.height()-w*9/16)/2, w, w*9/16)
         picture(p, frame, self.image, 8)
-        label = QRectF(13, frame.bottom(), self.width()-26, self.height()-frame.bottom()-2)
+        label = QRectF(w+16, 0, self.width()-w-20, self.height()/2-1)
         p.setPen(pal.buttonText().color())
         font = p.font()
-        font.setBold(self.isChecked())
+        font.setBold(True)
         p.setFont(font)
-        p.drawText(label, Qt.AlignmentFlag.AlignVCenter, self.theme.name)
-        if self.active:
-            p.setPen(pal.link().color())
-            p.drawText(label, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "✓")
+        p.drawText(label, Qt.AlignmentFlag.AlignBottom, self.theme.name)
+        p.setFont(self.font())
+        p.setPen(pal.link().color() if self.active else pal.placeholderText().color())
+        p.drawText(label.translated(0, self.height()/2+2), Qt.AlignmentFlag.AlignTop,
+                   "✓ In use" if self.active else self.theme.mode)
         if self.hasFocus():
             p.setPen(QPen(pal.link().color(), 1, Qt.PenStyle.DotLine))
             p.setBrush(Qt.BrushStyle.NoBrush)
@@ -131,6 +304,10 @@ class AppearanceGallery(QWidget):
     def __init__(self):
         super().__init__()
         self.cards = {}
+        self.icons = None
+        self.previous_icons = None
+        self.restoring_icons = None
+        self.changing_icons = False
         self.process = QProcess(self)
         self.process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         self.process.finished.connect(self.finished)
@@ -140,9 +317,12 @@ class AppearanceGallery(QWidget):
         self.timeout.timeout.connect(self.process.kill)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(12)
+        layout.setSpacing(8)
         try:
             themes = [Theme(*row) for row in desktoptheme.catalog()]
+            styles = icon_styles()
+            if sorted(t.name for t in themes) != sorted(name for style in styles for name in style.themes):
+                raise ValueError
             if not themes or not all(re.fullmatch(r"org\.adamantium\.desktop(?:\.[a-z]+)?", t.package)
                                      and re.fullmatch("[A-Za-z]+", t.name) for t in themes):
                 raise ValueError
@@ -150,10 +330,39 @@ class AppearanceGallery(QWidget):
             layout.addWidget(QLabel("The desktop theme collection is unavailable."))
             return
         self.active = current_theme(themes)
+        tabs = QHBoxLayout()
+        tabs.setSpacing(4)
+        self.switch = QButtonGroup(self)
+        self.themes_tab = QPushButton("Themes")
+        self.icons_tab = QPushButton("Icons")
+        for tab in (self.themes_tab, self.icons_tab):
+            tab.setCheckable(True)
+            tab.setCursor(Qt.CursorShape.PointingHandCursor)
+            tab.setMinimumWidth(96)
+            tab.setStyleSheet("""
+                QWidget#workstation QPushButton:checked {
+                    background: palette(highlight); color: palette(highlighted-text); font-weight: 600;
+                }
+            """)
+            self.switch.addButton(tab)
+            tabs.addWidget(tab)
+        self.themes_tab.setChecked(True)
+        self.themes_tab.clicked.connect(lambda: self.show_icons(False))
+        self.icons_tab.clicked.connect(lambda: self.show_icons(True))
+        tabs.addStretch()
+        self.summary = QLabel()
+        self.summary.setForegroundRole(QPalette.ColorRole.PlaceholderText)
+        tabs.addWidget(self.summary)
+        layout.addLayout(tabs)
+        self.icons = IconGallery(styles)
+        self.icons.sync(self.active)
+        self.icons.applyRequested.connect(self.start_icons)
+        self.icons.hide()
+        layout.addWidget(self.icons)
         self.hero = QFrame()
         self.hero.setObjectName("hardwarePanel")
         header = QHBoxLayout(self.hero)
-        header.setContentsMargins(14, 14, 18, 14)
+        header.setContentsMargins(14, 10, 18, 10)
         header.setSpacing(24)
         self.preview = Preview()
         header.addWidget(self.preview, 5)
@@ -182,9 +391,10 @@ class AppearanceGallery(QWidget):
             QWidget#workstation QPushButton#applyTheme:focus,
             QWidget#workstation QPushButton#applyTheme:hover { border-color: palette(link); }
         """)
+        self.icons.apply.setStyleSheet(self.apply.styleSheet())
         self.apply.clicked.connect(lambda: self.start(self.selected))
         self.undo = QPushButton("Undo")
-        self.undo.clicked.connect(lambda: self.start(self.previous))
+        self.undo.clicked.connect(lambda: self.start(self.previous, self.previous_icons))
         actions.addWidget(self.apply)
         actions.addWidget(self.undo)
         actions.addStretch()
@@ -193,7 +403,7 @@ class AppearanceGallery(QWidget):
         header.addLayout(info, 5)
         layout.addWidget(self.hero)
         self.grid = QGridLayout()
-        self.grid.setSpacing(10)
+        self.grid.setSpacing(7)
         self.group = QButtonGroup(self)
         for theme in themes:
             card = Card(theme)
@@ -212,15 +422,71 @@ class AppearanceGallery(QWidget):
         super().resizeEvent(event)
         if not self.cards:
             return
-        columns = 4 if self.width() >= 580 else 2
+        columns = 3 if self.width() >= 570 else 2 if self.width() >= 386 else 1
         width = (self.width()-(columns-1)*self.grid.spacing())//columns
-        self.preview.setMinimumHeight(min(180, max(120, int((self.width()-52)*.235))))
+        self.summary.setVisible(self.width() >= 465)
+        self.preview.setMinimumHeight(min(172, max(112, int((self.width()-52)*.202))))
         for index, card in enumerate(self.cards.values()):
             if columns != self.columns:
                 self.grid.removeWidget(card)
                 self.grid.addWidget(card, *divmod(index, columns))
-            card.setFixedHeight(round((width-12)*9/16)+self.fontMetrics().height()+24)
+            card.setFixedHeight(max(70, min(108, round((width-90)*9/16)+9)))
         self.columns = columns
+
+    def show_icons(self, visible):
+        if not self.icons or self.busy:
+            return
+        self.icons.setVisible(visible)
+        self.icons_tab.setChecked(visible)
+        self.themes_tab.setChecked(not visible)
+        for item in (self.hero, self.message, *self.cards.values()):
+            item.setVisible(not visible)
+        if visible:
+            self.icons.sync(self.active)
+            self.update_summary()
+
+    def update_summary(self):
+        self.summary.setText("  ·  ".join(s for s in (
+            self.active.name if self.active else "",
+            self.icons.active.name + " icons" if self.icons.active else "") if s))
+
+    def start_icons(self, style):
+        if self.busy or not style:
+            return
+        panel = self.icons
+        if not (style.directory(panel.light) / "index.theme").is_file():
+            panel.message.setText("This icon set is missing. Check the Workstation installation.")
+            return
+        panel.select(style)
+        self.busy = self.changing_icons = True
+        self.setEnabled(False)
+        panel.message.setText(f"Applying {style.name} icons…")
+        self.change_icons(style.package(panel.light))
+
+    def change_icons(self, package):
+        self.timeout.start(20000)
+        self.process.start(str(desktoptheme.PREFIX / "lib/libexec/plasma-changeicons"), [package])
+
+    def refresh_icons(self):
+        # On Plasma LTS the icon loader updates applications, but the running
+        # shell keeps old textures until its applets are refreshed. Ask Plasma
+        # to reload its current configuration without resetting the layout.
+        self.timeout.stop()
+        msg = QDBusMessage.createMethodCall("org.kde.plasmashell", "/PlasmaShell",
+                                             "org.kde.PlasmaShell", "refreshCurrentShell")
+        call = QDBusConnection.sessionBus().asyncCall(msg, 12000)
+        watcher = QDBusPendingCallWatcher(call, self)
+        label = self.icons.message if self.changing_icons else self.message
+        label.setText("Refreshing the top bar and dock…")
+
+        def done(reply):
+            error = QDBusPendingReply(reply).isError()
+            reply.deleteLater()
+            self.complete(True)
+            if error:
+                label.setText("Icons saved. If a panel still shows the previous icons, sign out and back in.")
+
+        watcher.finished.connect(done)
 
     def select(self, theme):
         self.selected = theme
@@ -249,15 +515,18 @@ class AppearanceGallery(QWidget):
         self.undo.setVisible(self.previous is not None)
         if self.previous:
             self.undo.setToolTip("Return to " + self.previous.name)
-        self.message.setText("Applies colors and wallpaper. Your panels and shortcuts stay in place.")
+        self.update_summary()
+        family = next(row.family.name for row in self.icons.rows.values() if theme.name in row.family.themes)
+        self.message.setText(f"Includes {family} icons. Your panels and shortcuts stay in place.")
 
-    def start(self, theme):
+    def start(self, theme, restore_icons=None):
         if self.busy or theme is None:
             return
         if not theme.wallpaper.is_file():
             self.message.setText(f"The {theme.name} wallpaper is missing. Check the Workstation installation.")
             return
         self.select(theme)
+        self.restoring_icons = restore_icons
         self.busy = True
         self.setEnabled(False)
         self.message.setText(f"Applying {theme.name}…")
@@ -278,19 +547,46 @@ class AppearanceGallery(QWidget):
             # packages. Apply the scene to the current desktops explicitly.
             self.run("plasma-apply-wallpaperimage", [str(self.selected.wallpaper)])
             return
+        if (ok and self.restoring_icons and self.process.program().endswith("plasma-apply-wallpaperimage")
+                and current_icons() != self.restoring_icons.package(self.selected.mode == "Light")):
+            self.change_icons(self.restoring_icons.package(self.selected.mode == "Light"))
+            return
+        if ok and self.process.program().endswith("plasma-changeicons"):
+            self.refresh_icons()
+            return
         self.complete(ok)
 
     def complete(self, ok):
         self.timeout.stop()
         self.busy = False
         self.setEnabled(True)
+        restore = self.restoring_icons
+        self.restoring_icons = None
+        if self.changing_icons:
+            self.changing_icons = False
+            panel = self.icons
+            before, wanted = panel.active, panel.selected
+            panel.sync(self.active)
+            if panel.active != before:
+                panel.previous = before
+                if panel.active:
+                    QIcon.setThemeName(panel.active.package(panel.light))
+                self.themeChanged.emit()
+                self.update_summary()
+            panel.select(wanted)
+            if not ok or panel.active != wanted:
+                panel.message.setText("Could not apply these icons. Check your Plasma session and try again.")
+            return
         actual = current_theme(item.theme for item in self.cards.values())
         if self.active != actual:
             self.previous, self.active = self.active, actual
+            self.previous_icons = self.icons.active
+            self.icons.previous = None
+            self.icons.sync(actual)
             desktoptheme.plasma_fallback(QApplication.instance(), refresh=True)
             self.themeChanged.emit()
         self.select(self.selected)
-        if not ok or self.active != self.selected:
+        if not ok or self.active != self.selected or (restore and self.icons.active != restore):
             self.message.setText(f"Could not finish applying {self.selected.name}. "
                                  "Check your Plasma session and try again.")
             self.apply.setText("Try again")

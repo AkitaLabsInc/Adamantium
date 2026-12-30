@@ -6,7 +6,7 @@
         "Description": "Audio, focus, displays and everyday workstation actions",
         "Icon": "configure",
         "Category": "System Information",
-        "Authors": [{"Name": "Adamantium"}],
+        "Authors": [{"Name": "Akita Labs Inc."}],
         "Version": "1.1",
         "License": "BSD-2-Clause"
     },

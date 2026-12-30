@@ -4,7 +4,7 @@
         "Name": "Adamantium",
         "Description": "Floating panels that follow your color scheme",
         "Version": "1.2",
-        "Authors": [{"Name": "Adamantium"}],
+        "Authors": [{"Name": "Akita Labs Inc."}],
         "License": "BSD-2-Clause"
     },
     "X-Plasma-API": "5.0"

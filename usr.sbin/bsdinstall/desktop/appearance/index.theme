@@ -1,5 +1,5 @@
 [Icon Theme]
-Name=Adamantium Dark
+Name=Adamantium Studio Dark
 Comment=Adamantium application and device icons
 Inherits=Adwaita,AdwaitaLegacy,hicolor
 Directories=scalable/apps,scalable/devices,scalable/places,status

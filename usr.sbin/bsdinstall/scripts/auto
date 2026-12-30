@@ -236,7 +236,7 @@ if [ "$BSDINSTALL_DESKTOP_PROFILE" = desktop ] && [ -r /usr/freebsd-akita/manife
 	exec 5>&1
 	BSDINSTALL_AKITA_APPS=$(bsddialog --backtitle "$OSNAME Installer" \
 	    --title "Akita Labs · Optional apps" --separate-output \
-	    --checklist "Press Space to select apps, or continue with none. You can install them offline later in Workstation Settings. App licenses apply." 0 0 5 \
+	    --checklist "Akita Labs Inc. licenses these apps for evaluation on Adamantium. Press Space to select apps or continue with none. Install offline and read licenses in Workstation Settings." 0 0 5 \
 	    wais "WAIS Catalog and local console" off \
 	    ospreyvr "OspreyVR headset streaming" off \
 	    supermodem "Akita Supermodem and local console" off \

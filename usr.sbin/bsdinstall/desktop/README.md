@@ -11,8 +11,8 @@ and install a full guest for a Linux kernel, GPU driver or gaming runtime.
 Reserve a separate host display and input path before assigning hardware
 to a guest. The kernel and package ABI remain FreeBSD.
 
-**R35 is a private amd64 preview for isolated testing.** Keep the image
-local because it includes proprietary Akita Labs and NVIDIA software. Read the
+**R36 is a private amd64 preview for isolated testing.** Keep the image
+local because it includes a private NVIDIA package. Read the
 [validation record](../../../tools/regression/bsdinstall/VALIDATION.md)
 for the image revisions, known failures and the scope of the results.
 If you are reading the installed copy in `/usr/share/bsdinstall/desktop`,
@@ -329,7 +329,7 @@ the remembered user. The login remains password-authenticated.
 
 ### Appearance
 
-[![Adamantium Appearance with all eight themes](../../../docs/images/appearance.png)](../../../docs/images/appearance.png)
+[![Adamantium Appearance with all nine themes](../../../docs/images/appearance.png)](../../../docs/images/appearance.png)
 
 Open **Workstation Settings → Appearance** or run
 `desktop-settings --page appearance`. Choose a preview to see the desktop
@@ -344,28 +344,57 @@ theme's own wallpaper, so reselect any custom image separately.
 | **Veil** · charcoal and silver | **Tide** · glacier blue and ocean |
 | **Aurora** · midnight pine and sea glass | **Dune** · warm sand and terracotta |
 | **Halo** · indigo and ultraviolet | **Bloom** · rose quartz and plum |
+| **Onyx** · carbon black and polished silver | |
 
-The six new backgrounds render directly at 3840×2160. Veil, Tide and
+The seven new backgrounds render directly at 3840×2160. Veil, Tide and
 Eclipse also include 1920×1080, 2560×1440 and 7680×4320 exports. Eclipse
 frames sign-in and locking. The splash reveals your selected scene.
 Text and the logo render separately at display scale.
 
-The three round controls on the left of the title bar close, minimize
-and maximize the window. Look for the coral ×, gold dash and mint corners.
-Click the inward corners to restore the previous size. The symbols stay
-visible without a pointer and darken when you hover over the group.
-The whole height of each button responds to clicks. Apps that draw their
-own title bars may use different controls.
+Use the inset keys on the left of the title bar to close, minimize and
+maximize. The corners point inward to restore the previous size. Each
+button responds along the full height of the title bar. Apps that draw
+their own title bars may use different controls.
+
+#### Icon styles
+
+[![The five icon styles in Workstation Settings](../../../docs/images/icons.png)](../../../docs/images/icons.png)
+
+Open **Appearance → Icons** or search Settings for **Icons**. Choose a
+row to compare the same applications side by side. **Apply icons** leaves
+the wallpaper, colors and panels alone. **Undo** switches back to the last
+Adamantium icon set. Selecting a full desktop theme loads its matching set.
+
+| Style | Appearance | Included with |
+| --- | --- | --- |
+| Studio | Color gradients and glass | Ember, Pearl, Aurora, Dune, Bloom |
+| Forma | Round tiles in soft colors | Tide |
+| Pulse | Neon outlines on graphite | Halo |
+| Line | Monochrome strokes | Veil |
+| Alloy | Titanium and silver | [Onyx](../../../docs/images/onyx.png) |
+
+The library uses [standard icon names](https://specifications.freedesktop.org/icon-naming/latest/)
+and [theme inheritance](https://specifications.freedesktop.org/icon-theme/latest/).
+Common app, device and folder designs share a 24-unit grid. The installer
+renders the variants locally from the bundled vector paths. Small actions
+and tray symbols have separate light and dark colors. Apps can supply
+their own icons.
 
 ### Akita Labs applications
+
+Akita Labs Inc. publishes Adamantium and grants permission to try the
+bundled applications on Adamantium. Open **Workstation Settings → Akita Labs
+→ Licenses** to read the [evaluation grant](AKITA-EVALUATION.txt), individual
+licenses and WAIS third-party notices before installing. The installer
+also includes the grant in `/usr/share/bsdinstall/desktop/AKITA-EVALUATION.txt`.
 
 In the Workstation installer, press **Space** to select each optional
 app. Leave all five unchecked to install none. On the installed desktop,
 open **Workstation Settings → Akita Labs** to add or remove individual apps.
 The installer saves the verified packages under
 `/usr/local/share/adamantium/akita`. The ISO and an internet connection
-are unnecessary after setup. Read each app's `LICENSE` there. Keep the
-image and cache private. Core and Base skip this cache.
+are unnecessary after setup. Each app retains its own license.
+Core and Base skip this cache.
 
 The **Akita Labs** menu opens native FreeBSD applications or their
 settings. MeshToShape requires Linux compatibility and is excluded.
