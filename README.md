@@ -244,9 +244,10 @@ GPU reset, Wi-Fi throughput, Bluetooth range, audio latency or sleep.
 ## About Akita Labs Inc.
 
 Akita Labs Inc. publishes Adamantium from Niagara Falls, Ontario, Canada.
-Visit the [project page](https://akitalabsinc.github.io/Adamantium/#about)
-for contact information and the desktop gallery. The optional applications
-have their own [evaluation terms and notices](usr.sbin/bsdinstall/desktop/AKITA-EVALUATION.txt).
+For workstation or pilot inquiries, email [info@akitalabs.ca](mailto:info@akitalabs.ca)
+or visit the [project page](https://akitalabsinc.github.io/Adamantium/#about).
+The optional applications have their own
+[evaluation terms and notices](usr.sbin/bsdinstall/desktop/AKITA-EVALUATION.txt).
 
 ## Source
 
