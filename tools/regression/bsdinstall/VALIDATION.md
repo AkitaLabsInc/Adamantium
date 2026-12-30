@@ -5,7 +5,8 @@ or spare hardware. Disconnect unrelated storage. Keep a tested backup
 before installing. The [checklist](../../../usr.sbin/bsdinstall/desktop/TODO.md)
 records the remaining release work.
 
-See the [R41 checks](#r41-private-workstation-preview),
+See the [post-R41 backports](#post-r41-backports),
+[R41 checks](#r41-private-workstation-preview),
 [R40 checks](#r40-private-workstation-preview),
 [R39 checks](#r39-private-workstation-preview),
 [R38 checks](#r38-private-workstation-preview),
@@ -29,6 +30,39 @@ See the [R41 checks](#r41-private-workstation-preview),
 [R20 results](#r20-private-workstation-preview),
 [R19 results](#r19-private-workstation-preview) and
 [R18 Debian test instructions](#r18-private-workstation-preview).
+
+## Post-R41 backports
+
+On December 30, 2026, five FreeBSD fixes were tested on a disposable,
+offline copy of R41. The amd64 build used Adamantium source `d7e824bd1b44`
+plus the changes below. The base stayed at `271753df62c4`, OSVERSION
+1600033. The existing R41 ISO and installed preview retain their original
+binaries.
+
+* **Intel Bluetooth** ([b7e8f277eb26](https://github.com/freebsd/freebsd-src/commit/b7e8f277eb262fdda9618cef1074897c74d55ecc)).
+  The rebuilt `ng_ubt` loaded and reloaded. The [iwmbtfw test](../bluetooth/iwmbtfw/)
+  checks version fields and complete DDC records. Simulated USB transfers
+  matched all 44 DDC and 46 SFI filenames, including aliases, from the
+  ISO's `iwmbt-firmware-20251111` package. Short events timed out after two
+  seconds. A forced filename allocation failure released the file mapping
+  with `munmap` and a retry succeeded. Physical adapter testing remains open.
+* **bhyve** ([99e793171465](https://github.com/freebsd/freebsd-src/commit/99e7931714653110b975b6ed70a0e3e52b616f8f)).
+  All 17 tests passed, including the [full UART FIFO test](../../../usr.sbin/bhyve/tests/uart_backend_test.c).
+  In a nested guest, a TCP client reconnected while the receive buffer was
+  full. During a 1.5-second wait the old event thread used 1.50 CPU seconds.
+  Three patched runs showed no increase at 0.01-second resolution. The
+  guest received the old and new bytes in order each time.
+* **IPFW** ([59d5629d8644](https://github.com/freebsd/freebsd-src/commit/59d5629d8644cfb817966bc74b75ec54a4a2f0ef)
+  and [fb703c8c2965](https://github.com/freebsd/freebsd-src/commit/fb703c8c2965bf2458f353d5fa95c4f0bfa8151d)).
+  The first run exposed lost prefix masks during resize. Preserving those
+  fields restored packet matches. Both [table tests](../../../tests/sys/netpfil/ipfw/table.sh)
+  passed. The resize test counts real packets in a VNET jail with 65,540
+  entries, IPv4 /24 and IPv6 /128, /64 and /73.
+* **ZFS image creation** ([7f83b72e7698](https://github.com/freebsd/freebsd-src/commit/7f83b72e76985b0b2436bc34bf6c391c3b8dd727)).
+  All 31 [makefs ZFS tests](../../../usr.sbin/makefs/tests/makefs_zfs_tests.sh)
+  passed. Before import, `zdb` reported 31 and 32 allocated dnodes in the
+  first two blocks of a 73-file image. The old tool reported zero for both.
+  This affects newly created images only.
 
 ## R41 private Workstation preview
 

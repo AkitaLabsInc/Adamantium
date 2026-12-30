@@ -556,7 +556,7 @@ indirect_dnode_array_body()
 	#
 	# Unfortunately that number of files makes the test run quite slowly,
 	# so we settle for a single indirect block for now...
-	count=$(jot -r 1 32 1024)
+	count=$(jot -r 1 64 1024)
 
 	create_test_dirs
 	cd $TEST_INPUTS_DIR
@@ -567,6 +567,13 @@ indirect_dnode_array_body()
 
 	atf_check $MAKEFS -s 10g -o rootpath=/ -o poolname=$ZFS_POOL_NAME \
 	    $TEST_IMAGE $TEST_INPUTS_DIR
+
+	# Inspect the image before import can rewrite the block pointers.
+	# Only slot zero, reserved for the meta dnode, is unused in block 0.
+	atf_check -o save:dnodes zdb -e -p "$TEST_IMAGE" -dddddd \
+	    "$ZFS_POOL_NAME/" 0
+	atf_check grep -Eq '^[[:space:]]*0 +L0 .* F=31 ' dnodes
+	atf_check grep -Eq '^[[:space:]]*4000 +L0 .* F=32 ' dnodes
 
 	import_image
 

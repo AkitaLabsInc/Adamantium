@@ -902,18 +902,18 @@ struct table_algo addr_radix = {
  *
  *
  * ti->data:
- * [inv.mask4][inv.mask6][log2hsize4][log2hsize6]
- * [        8][        8[          8][         8]
+ * [inv.mask4][v6 mask  ][log2hsize4][log2hsize6]
+ * [        8][        8][         8][         8]
  *
  * inv.mask4: 32 - mask
- * inv.mask6:
+ * v6 mask:
  * 1) _slow lookup: mask
- * 2) _aligned: (128 - mask) / 8
- * 3) _64: 8
+ * 2) _aligned: mask / 8
+ * 3) _64: unused
  *
  *
  * pflags:
- * [v4=1/v6=0][hsize]
+ * [v4 hsize][v6 hsize]
  * [       32][   32]
  */
 
@@ -1063,7 +1063,7 @@ ta_lookup_chash_slow(struct table_info *ti, void *key, uint32_t keylen,
 {
 	struct chashbhead *head;
 	struct chashentry *ent;
-	uint16_t hash, hsize;
+	uint32_t hash, hsize;
 	uint8_t imask;
 
 	if (keylen == sizeof(in_addr_t)) {
@@ -1108,7 +1108,7 @@ ta_lookup_chash_aligned(struct table_info *ti, void *key, uint32_t keylen,
 {
 	struct chashbhead *head;
 	struct chashentry *ent;
-	uint16_t hash, hsize;
+	uint32_t hash, hsize;
 	uint8_t imask;
 
 	if (keylen == sizeof(in_addr_t)) {
@@ -1157,7 +1157,7 @@ ta_lookup_chash_64(struct table_info *ti, void *key, uint32_t keylen,
 {
 	struct chashbhead *head;
 	struct chashentry *ent;
-	uint16_t hash, hsize;
+	uint32_t hash, hsize;
 	uint8_t imask;
 
 	if (keylen == sizeof(in_addr_t)) {
@@ -1726,7 +1726,7 @@ ta_need_modify_chash(void *ta_state, struct table_info *ti, uint32_t count,
 
 	data = 0;
 	if (cfg->items4 > cfg->size4 && cfg->size4 < 65536)
-		data |= (cfg->size4 * 2) << 16;
+		data |= (uint64_t)(cfg->size4 * 2) << 32;
 	if (cfg->items6 > cfg->size6 && cfg->size6 < 65536)
 		data |= cfg->size6 * 2;
 
@@ -1751,8 +1751,8 @@ ta_prepare_mod_chash(void *ta_buf, uint64_t *pflags)
 	mi = (struct mod_item *)ta_buf;
 
 	memset(mi, 0, sizeof(struct mod_item));
-	mi->size = (*pflags >> 16) & 0xFFFF;
-	mi->size6 = *pflags & 0xFFFF;
+	mi->size = *pflags >> 32;
+	mi->size6 = *pflags & 0xFFFFFFFF;
 	if (mi->size > 0) {
 		head = malloc(sizeof(struct chashbhead) * mi->size,
 		    M_IPFW, M_WAITOK | M_ZERO);
@@ -1845,8 +1845,8 @@ ta_modify_chash(void *ta_state, struct table_info *ti, void *ta_buf,
 		mi->main_ptr6 = old_head;
 	}
 
-	/* Update lower 32 bits with new values */
-	ti->data &= 0xFFFFFFFF00000000;
+	/* Replace only the hash sizes, preserving both lookup masks. */
+	ti->data &= ~0xFFFFUL;
 	ti->data |= ta_log2(cfg->size4) << 8 | ta_log2(cfg->size6);
 }
 

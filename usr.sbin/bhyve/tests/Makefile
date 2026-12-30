@@ -53,6 +53,10 @@ LIBADD.block_if_test=	pthread
 CFLAGS.mevent_test=	-I${SRCTOP}/usr.sbin/bhyve -I${SRCTOP}/sys \
 	-DWITHOUT_CAPSICUM
 LIBADD.mevent_test=	pthread
+PLAIN_TESTS_C+=	uart_backend_test
+CFLAGS.uart_backend_test=	-I${SRCTOP}/usr.sbin/bhyve -I${SRCTOP}/sys \
+	-DWITHOUT_CAPSICUM
+LIBADD.uart_backend_test=	pthread
 
 # The test compiles the same sources and headers as bhyve.
 NO_WTHREAD_SAFETY=

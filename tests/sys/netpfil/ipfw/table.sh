@@ -90,7 +90,65 @@ fuzz_cleanup()
 	firewall_cleanup $1
 }
 
+atf_test_case hash_resize cleanup
+hash_resize_head()
+{
+	atf_set descr 'Match IPv4 and IPv6 packets after addr:hash grows to 65536 buckets'
+	atf_set require.user root
+}
+
+hash_resize_body()
+{
+	local mask
+
+	firewall_init ipfw
+	vnet_mkjail grow
+	atf_check jexec grow ifconfig lo0 inet 192.0.2.1/24 up
+	atf_check jexec grow ifconfig lo0 inet6 2001:db8::1/64
+
+	# Exercise the byte-aligned, /64 and non-aligned lookup functions.
+	for mask in 128 64 73; do
+		atf_check jexec grow ipfw -q table big create type addr \
+		    algo "addr:hash masks=/24,/$mask"
+		atf_check jexec grow ipfw -q table big add 192.0.2.0/24 1 \
+		    2001:db8::1/$mask 1
+
+		# Cross the 32768-entry threshold in both families. Batch
+		# entries to stay within ipfw's input line limit.
+		awk -v mask="$mask" 'BEGIN {
+			for (i = 0; i < 32768; i++) {
+				if (i % 32 == 0)
+					printf "table big add"
+				printf " 10.%d.%d.0/24 1 2001:db8:1:%x::/%d 1", \
+				    int(i / 256), i % 256, i, mask
+				if (i % 32 == 31)
+					print ""
+			}
+		}' > entries
+		atf_check jexec grow ipfw -q "$PWD/entries"
+		atf_check jexec grow ipfw -q table big add 198.51.100.0/24 1 \
+		    2001:db8:2::/$mask 1
+		atf_check -o match:'items: 65540,' jexec grow ipfw table big info
+
+		# Control-plane lookups alone do not exercise packet matching.
+		atf_check jexec grow ipfw -q add 100 count ip4 from any to 'table(big)' out
+		atf_check jexec grow ipfw -q add 200 count ip6 from any to 'table(big)' out
+		atf_check -o ignore jexec grow ping -c 1 -t 2 192.0.2.1
+		atf_check -o ignore jexec grow ping -c 1 -t 2 2001:db8::1
+		atf_check -o match:'^00100 +[1-9]' jexec grow ipfw show 100
+		atf_check -o match:'^00200 +[1-9]' jexec grow ipfw show 200
+		atf_check jexec grow ipfw -q delete 100 200
+		atf_check jexec grow ipfw -q table big destroy
+	done
+}
+
+hash_resize_cleanup()
+{
+	firewall_cleanup ipfw
+}
+
 atf_init_test_cases()
 {
 	atf_add_test_case "fuzz"
+	atf_add_test_case hash_resize
 }
