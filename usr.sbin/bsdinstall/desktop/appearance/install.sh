@@ -100,6 +100,7 @@ ln -sfn ../Adamantium/scalable "$share/icons/AdamantiumLight/scalable"
 install -m 0644 "$src/desktoptheme.json" "$style/metadata.json"
 install -m 0644 "$src/style.conf" "$style/plasmarc"
 install -m 0644 "$src/panel.svg" "$style/widgets/panel-background.svg"
+install -m 0644 "$src/tasks.svg" "$style/widgets/tasks.svg"
 install -m 0644 "$src/opaque.svg" "$style/opaque/widgets/panel-background.svg"
 for frame in dialogs/background widgets/tooltip; do
     install -m 0644 "$src/popup.svg" "$style/$frame.svg"

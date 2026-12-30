@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="64" height="64" viewBox="0 0 64 64">
+  <title>Adamantium dock indicators</title>
+  <defs>
+    <style id="current-color-scheme" type="text/css">
+      .ColorScheme-Text { color: #eef2f7; }
+      .ColorScheme-Link { color: #ff9f70; }
+    </style>
+    <!-- Plasma stretches the middle of each FrameSvg edge between the corners. -->
+    <rect id="area" width="48" height="8" fill="none"/>
+    <g id="running">
+      <use xlink:href="#area"/>
+      <rect x="20" y="2" width="8" height="3" rx="1.5" fill="#95a6b9"/>
+    </g>
+    <g id="active">
+      <use xlink:href="#area"/>
+      <rect x="15" y="2" width="18" height="4" rx="2" fill="#ff975d"/>
+    </g>
+  </defs>
+  <rect id="normal-hint-top-margin" width="4" height="4"/>
+  <rect id="normal-hint-bottom-margin" width="4" height="4"/>
+  <rect id="normal-hint-left-margin" width="4" height="4"/>
+  <rect id="normal-hint-right-margin" width="4" height="4"/>
+  <rect id="normal-hint-stretch-borders" width="1" height="1"/>
+  <rect id="focus-hint-stretch-borders" width="1" height="1"/>
+  <rect id="minimized-hint-stretch-borders" width="1" height="1"/>
+  <rect id="attention-hint-stretch-borders" width="1" height="1"/>
+  <rect id="normal-center" width="48" height="48" fill="none"/>
+  <use id="normal-bottom" xlink:href="#running" opacity=".78"/>
+  <use id="focus-center" xlink:href="#normal-center"/>
+  <use id="focus-bottom" xlink:href="#active"/>
+  <use id="minimized-center" xlink:href="#normal-center"/>
+  <use id="minimized-bottom" xlink:href="#running" opacity=".42"/>
+  <rect id="hover-center" class="ColorScheme-Text" width="48" height="48" rx="12" fill="currentColor" fill-opacity=".11"/>
+  <rect id="attention-center" class="ColorScheme-Link" width="48" height="48" rx="12" fill="currentColor" fill-opacity=".22"/>
+  <use id="attention-bottom" xlink:href="#active"/>
+  <rect id="progress-center" class="ColorScheme-Link" width="48" height="48" rx="12" fill="currentColor" fill-opacity=".35"/>
+</svg>

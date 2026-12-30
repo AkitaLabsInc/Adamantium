@@ -34,10 +34,29 @@ def main():
             app.processEvents()
             if window.tabs.currentIndex() != index or not window.tabs.currentWidget().isVisible():
                 raise RuntimeError(f"Could not display the {name} settings page")
+            if name == "network" and hasattr(window, "back"):
+                for key in ("link", "router", "dns"):
+                    value = window.fields[key]
+                    if value.heightForWidth(value.width()) > value.height():
+                        raise RuntimeError(f"Clipped network status in {key}")
         window.show_setting("WireGuard")
         if (window.tabs.currentIndex() != pages.index("vpn") or
                 not window.add_wg.isEnabled() or not window.import_vpn.isEnabled()):
             raise RuntimeError("The VPN controls are unavailable")
+        if hasattr(window, "back"):
+            window.search.setText("wifi")
+            window.find_setting()
+            for button, expected in ((window.back, "vpn"), (window.forward, "network")):
+                button.click()
+                app.processEvents()
+                if window.tabs.currentIndex() != pages.index(expected):
+                    raise RuntimeError(f"History did not return to {expected}")
+            for label, module in (("Displays", "kcm_kscreen"), ("Appearance", "kcm_lookandfeel"),
+                                  ("Keyboard shortcuts", "kcm_keys")):
+                window.show_setting(label)
+                if window.tabs.currentIndex() != pages.index("system"):
+                    raise RuntimeError(f"Missing link to {module}")
+            print("SETTINGS_HISTORY_PASSED", flush=True)
         window.tabs.setCurrentIndex(pages.index("hardware"))
         app.processEvents()
     for field, expected in (("platform", "UEFI"), ("ports", "xhci"), ("ports", "Tablet")):

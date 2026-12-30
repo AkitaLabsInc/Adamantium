@@ -9,12 +9,15 @@ import subprocess
 import sys
 
 from PyQt6.QtCore import QProcess, QTimer, Qt, QUrl
-from PyQt6.QtGui import QDesktopServices, QIcon
+from PyQt6.QtGui import QDesktopServices, QIcon, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QHeaderView, QLabel,
                              QLineEdit, QMainWindow, QMessageBox, QProgressBar,
                              QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 LIBEXEC = "/usr/local/libexec/freebsd-desktop/"
+sys.path.append(LIBEXEC)
+from desktoptheme import WORKSTATION_STYLE, plasma_fallback
+
 CHECK = LIBEXEC + "releasecheck.py"
 PORTS = LIBEXEC + "portsapps.py"
 KDE = "/usr/local/bin/plasma-discover"
@@ -70,6 +73,8 @@ class Discover(QMainWindow):
         self.job.errorOccurred.connect(self.start_error)
 
         content = QWidget()
+        content.setObjectName("workstation")
+        content.setStyleSheet(WORKSTATION_STYLE)
         self.setCentralWidget(content)
         body = QVBoxLayout(content)
         body.setContentsMargins(24, 20, 24, 20)
@@ -111,6 +116,10 @@ class Discover(QMainWindow):
         title.addWidget(self.refresh)
         body.addLayout(title)
         self.search = QLineEdit()
+        self.search.setObjectName("search")
+        self.search.setAccessibleName("Find applications")
+        self.search.addAction(QIcon.fromTheme("edit-find"), QLineEdit.ActionPosition.LeadingPosition)
+        QShortcut(QKeySequence.StandardKey.Find, self, activated=self.focus_search)
         self.search.setPlaceholderText("Search applications and tools")
         self.search.setClearButtonEnabled(True)
         self.filter_timer = QTimer(self, singleShot=True, interval=135)
@@ -118,6 +127,8 @@ class Discover(QMainWindow):
         self.search.textChanged.connect(lambda: self.filter_timer.start())
         body.addWidget(self.search)
         self.listing = QTreeWidget()
+        self.listing.setAccessibleName("Applications")
+        self.listing.setAlternatingRowColors(True)
         self.listing.setRootIsDecorated(False)
         self.listing.setUniformRowHeights(True)
         self.listing.setHeaderLabels(["Package", "Description", "Version", "Status"])
@@ -128,9 +139,19 @@ class Discover(QMainWindow):
         self.listing.itemSelectionChanged.connect(self.selection)
         self.listing.itemActivated.connect(self.confirm)
         body.addWidget(self.listing, 1)
-        self.empty = label("Load the signed Ports catalog to find applications for this workstation.", 12)
-        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.empty.setWordWrap(True)
+        self.empty = QFrame()
+        self.empty.setObjectName("catalogPrompt")
+        self.empty.setStyleSheet("#catalogPrompt { background: palette(base); border-radius: 14px; }")
+        prompt = QVBoxLayout(self.empty)
+        prompt.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+        icon = label()
+        icon.setPixmap(self.windowIcon().pixmap(56, 56))
+        prompt.addWidget(icon, 0, Qt.AlignmentFlag.AlignHCenter)
+        prompt.addWidget(label("Get the application catalog", 14), 0, Qt.AlignmentFlag.AlignHCenter)
+        message = label("Connect to the internet, then select Refresh catalog to browse signed FreeBSD packages.")
+        message.setWordWrap(True)
+        message.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        prompt.addWidget(message)
         self.empty.hide()
         body.addWidget(self.empty, 1)
         self.progress = QProgressBar()
@@ -149,6 +170,10 @@ class Discover(QMainWindow):
         self.check_updates()
         self.run("list")
 
+    def focus_search(self):
+        self.search.setFocus()
+        self.search.selectAll()
+
     def check_updates(self):
         self.release = None
         self.review.hide()
@@ -166,13 +191,21 @@ class Discover(QMainWindow):
         output = bytes(self.checker.readAllStandardOutput())
         error = bytes(self.checker.readAllStandardError()).decode(errors="replace").strip()
         if code or status != QProcess.ExitStatus.NormalExit:
-            self.message.setText("Couldn’t check for releases. You can still browse cached applications.")
+            self.message.setText("Couldn’t check for releases. Check your connection and try again.")
             self.message.setToolTip(error)
             return
-        data = json.loads(output)
+        try:
+            data = json.loads(output)
+            identity = f'Adamantium {data["version"]}  ·  {data["channel"].title()}'
+            update = data["update"]
+            if update is not None and not all(isinstance(update[k], str) and update[k] for k in ("version", "url")):
+                raise ValueError("Incomplete update")
+        except (ValueError, TypeError, KeyError, AttributeError):
+            self.message.setText("Couldn’t read release information. Try checking again.")
+            return
         self.message.setToolTip("")
-        self.system.setText(f'Adamantium {data["version"]}  ·  {data["channel"].title()}')
-        self.release = data["update"]
+        self.system.setText(identity)
+        self.release = update
         if self.release:
             self.message.setText(f'Adamantium {self.release["version"]} is available.')
             self.review.show()
@@ -213,9 +246,10 @@ class Discover(QMainWindow):
             self.detail.setText(f'{app["origin"]}  ·  FreeBSD Ports  ·  {len(self.catalog):,} packages')
 
     def confirm(self):
-        if not self.install.isEnabled():
+        selected = self.listing.selectedItems()
+        if not self.install.isEnabled() or not selected:
             return
-        name = self.listing.selectedItems()[0].text(0)
+        name = selected[0].text(0)
         if QMessageBox.question(self, "Install application",
                                 f"Install {name} and any new dependencies from signed FreeBSD Ports?",
                                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
@@ -245,12 +279,27 @@ class Discover(QMainWindow):
         error = bytes(self.job.readAllStandardError()).decode(errors="replace").strip()
         action, self.action = self.action, ""
         self.progress.hide()
-        self.search.setEnabled(bool(self.catalog) or not code)
+        if action == "list" and not code and status == QProcess.ExitStatus.NormalExit:
+            try:
+                rows = json.loads(output)
+                if not isinstance(rows, list) or not rows:
+                    raise ValueError("Empty application catalog")
+                catalog = {}
+                for app in rows:
+                    if (not isinstance(app["installed"], bool) or
+                            not all(isinstance(app[key], str) for key in ("name", "origin", "comment", "version"))):
+                        raise ValueError("Invalid application details")
+                    app["search"] = " ".join((app["name"], app["origin"], app["comment"])).casefold()
+                    catalog[app["name"]] = app
+            except (ValueError, TypeError, KeyError) as exc:
+                code, error = 1, str(exc)
+        self.search.setEnabled(bool(self.catalog) or (action == "list" and not code))
         self.refresh.setEnabled(True)
         self.selection()
         if code or status != QProcess.ExitStatus.NormalExit:
             if action == "list":
-                self.detail.setText("Select Refresh catalog to load the signed app catalog.")
+                self.detail.setText("Showing the previous catalog. Refresh to try again." if self.catalog
+                                    else "No local catalog available.")
                 self.empty.setVisible(not self.catalog)
                 self.listing.setVisible(bool(self.catalog))
             elif code == 126:
@@ -267,9 +316,7 @@ class Discover(QMainWindow):
             return
         self.empty.hide()
         self.listing.show()
-        self.catalog = {app["name"]: app for app in json.loads(output)}
-        for app in self.catalog.values():
-            app["search"] = " ".join((app["name"], app["origin"], app["comment"])).casefold()
+        self.catalog = catalog
         self.filter()
         self.search.setFocus()
 
@@ -294,6 +341,7 @@ def main(args):
     if args not in ([], ["--updates"], ["--mode", "update"]):
         sys.exit("Open Discover to install applications from the signed Ports catalog.")
     app = QApplication([sys.argv[0]])
+    plasma_fallback(app)
     app.setDesktopFileName("org.kde.discover")
     window = Discover(updates=bool(args))
     window.show()

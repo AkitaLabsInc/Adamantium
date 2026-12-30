@@ -5,7 +5,9 @@ or spare hardware. Disconnect unrelated storage. Keep a tested backup
 before installing. The [checklist](../../../usr.sbin/bsdinstall/desktop/TODO.md)
 records the remaining release work.
 
-See the [R28 checks](#r28-private-workstation-preview),
+See the [R30 checks](#r30-private-workstation-preview),
+[R29 checks](#r29-private-workstation-preview),
+[R28 checks](#r28-private-workstation-preview),
 [R27 preview](#r27-private-workstation-preview),
 [R26 candidate](#r26-private-workstation-candidate),
 [post-R25 stability checks](#post-r25-stability-checks),
@@ -16,6 +18,52 @@ See the [R28 checks](#r28-private-workstation-preview),
 [R20 results](#r20-private-workstation-preview),
 [R19 results](#r19-private-workstation-preview) and
 [R18 Debian test instructions](#r18-private-workstation-preview).
+
+## R30 private Workstation preview
+
+R29 completed eight consecutive Plasma login, search and logout cycles at
+2560 × 1440 on Intel KVM. A separate clean ZFS installation refreshed the
+signed app catalog and returned to SDDM before a clean poweroff. These
+tests did not cover direct poweroff after the shell recovered both panels.
+
+On that installation, direct poweroff after panel recovery caused a
+`plasmashell` core dump. A second test invoked `refreshCurrentShell`
+and reproduced the fault. The new shell had init as its parent. Closing X
+while it was running triggered an X11 I/O error and a crash during
+PulseAudioQt teardown.
+
+R30 also recognizes a replacement shell when a single matching X11 login
+exists for the same user. It verifies the executable paths, local display
+and session bus before requesting termination. With this change on a
+disposable R29 guest, the replacement shell and authorization agent exited
+while Xorg and SDDM were still running. The direct poweroff finished
+without a core dump. Run `test_sddm_shutdown.py` for the process matching
+checks. For an end-to-end retest, start a disposable X11 session, run
+
+```sh
+dbus-send --session --print-reply --dest=org.kde.plasmashell /PlasmaShell \
+    org.kde.PlasmaShell.refreshCurrentShell
+```
+
+Wait for the new shell and both panels, then power down from the guest's
+root console. Check the console for signal exits and the test user's home
+for new core files. Repeat with an ordinary Plasma logout before poweroff.
+Keep the image local under the same restrictions as R29.
+
+## R29 private Workstation preview
+
+R29 carries forward the verified R28 kernel and offline package catalogues.
+It updates the desktop and the matching source set. A disposable R28 guest
+with the revised desktop opened Network and Displays through Control Center,
+followed Settings search and history, and maximized and restored a window.
+Disk Manager initially offered GPT creation on the virtual CD. The revised
+version treats optical media as inspection-only and selects the VirtIO disk.
+
+Run the [installed session checks](README.md#full-offline-desktop-installation)
+on the assembled image. The launcher check resolves command paths including
+terminal delegates. It leaves partition changes, real device pairing,
+package installs and other privileged operations to separate tests. Keep
+the image local because it includes a private NVIDIA package.
 
 ## R28 private Workstation preview
 

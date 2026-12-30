@@ -20,13 +20,14 @@ from PyQt6.QtGui import QDesktopServices, QIcon, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (QApplication, QComboBox, QCompleter, QDialog, QDialogButtonBox,
                              QFileDialog, QFormLayout, QFrame, QGridLayout, QGroupBox,
                              QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
-                             QListWidgetItem, QMainWindow,
+                             QListWidgetItem, QMainWindow, QToolButton,
                              QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
                              QScrollArea, QSizePolicy, QSpinBox, QStyle, QTabWidget, QVBoxLayout, QWidget,
                              QCheckBox)
 
 
 sys.path.append("/usr/local/libexec/freebsd-desktop")
+from desktoptheme import WORKSTATION_STYLE, plasma_fallback
 from networkpanel import NetworkPanel, note
 import gnupgsettings
 
@@ -446,7 +447,8 @@ class Workstation(QMainWindow, NetworkPanel):
         mark = QIcon("/usr/local/share/icons/hicolor/scalable/apps/adamantium.svg")
         self.setWindowIcon(mark if not mark.isNull() else QIcon.fromTheme("preferences-system"))
         self.setMinimumSize(640, 480)
-        self.resize(1010, 716)
+        available = self.screen().availableGeometry()
+        self.resize(min(1010, available.width() - 48), min(716, available.height() - 76))
         # Retain the existing preference namespace across upgrades.
         self.settings = QSettings("FreeBSD", "Workstation")
         geometry = self.settings.value("geometry")
@@ -502,46 +504,71 @@ class Workstation(QMainWindow, NetworkPanel):
         self.job.setProgram(CTL)
 
         root = QWidget()
+        root.setObjectName("workstation")
+        root.setStyleSheet(WORKSTATION_STYLE + """
+            QGroupBox, QFrame#hardwarePanel {
+                background-color: palette(button); border-radius: 14px;
+                border: 1px solid rgba(132, 146, 164, 44);
+            }
+            QGroupBox { margin-top: 0; padding-top: 24px; font-weight: 600; }
+            QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left;
+                               left: 16px; top: 12px; }
+        """)
         layout = QVBoxLayout(root)
-        layout.setContentsMargins(14, 12, 14, 10)
-        layout.setSpacing(10)
+        layout.setContentsMargins(14, 10, 14, 6)
+        layout.setSpacing(12)
         header = QHBoxLayout()
-        self.brand = label("Workstation")
-        self.brand.setWordWrap(False)
-        font = self.brand.font()
+        self.search = QLineEdit()
+        self.search.setObjectName("search")
+        self.search.setAccessibleName("Find a setting")
+        self.search.setPlaceholderText("Find a setting")
+        self.search.setClearButtonEnabled(True)
+        find = self.search.addAction(QIcon.fromTheme("edit-find"), QLineEdit.ActionPosition.LeadingPosition)
+        find.triggered.connect(self.focus_search)
+        header.addWidget(self.search)
+        header.addSpacing(12)
+
+        def direction(name, icon, fallback, key, step):
+            button = QToolButton()
+            button.setObjectName("history")
+            button.setIcon(QIcon.fromTheme(icon, self.style().standardIcon(fallback)))
+            button.setAccessibleName(name)
+            button.setToolTip(f"{name} ({key})")
+            button.setShortcut(QKeySequence(key))
+            button.clicked.connect(lambda: self.navigate(step))
+            header.addWidget(button)
+            return button
+
+        self.back = direction("Back", "go-previous", QStyle.StandardPixmap.SP_ArrowBack, "Alt+Left", -1)
+        self.forward = direction("Forward", "go-next", QStyle.StandardPixmap.SP_ArrowForward, "Alt+Right", 1)
+        header.addSpacing(6)
+        self.heading = label("")
+        self.heading.setWordWrap(False)
+        font = self.heading.font()
         font.setBold(True)
-        font.setPointSizeF(max(11, font.pointSizeF() + 3))
-        self.brand.setFont(font)
-        if not mark.isNull():
-            icon = QLabel()
-            icon.setPixmap(mark.pixmap(31, 31))
-            header.addWidget(icon)
-        header.addWidget(self.brand)
+        font.setPointSizeF(max(13, font.pointSizeF() + 4))
+        self.heading.setFont(font)
+        header.addWidget(self.heading)
         self.sections = QComboBox()
         self.sections.setAccessibleName("Settings section")
         header.addWidget(self.sections)
         header.addStretch()
-        self.search = QLineEdit()
-        self.search.setAccessibleName("Find a setting")
-        self.search.setPlaceholderText("Find a setting")
-        self.search.setClearButtonEnabled(True)
-        self.search.addAction(QIcon.fromTheme("edit-find"), QLineEdit.ActionPosition.LeadingPosition)
-        self.search.setMinimumWidth(155)
-        self.search.setMaximumWidth(300)
-        header.addWidget(self.search, 1)
-        header.addWidget(self.button("Refresh", self.refresh, "view-refresh"))
+        refresh = self.button("Refresh", self.refresh, "view-refresh")
+        refresh.setShortcut(QKeySequence("F5"))
+        refresh.setToolTip("Refresh host status (F5)")
+        header.addWidget(refresh)
         layout.addLayout(header)
         columns = QHBoxLayout()
         self.navigation = QListWidget()
         self.navigation.setAccessibleName("Settings sections")
-        self.navigation.setIconSize(QSize(21, 21))
+        self.navigation.setIconSize(QSize(24, 24))
         self.navigation.setSpacing(2)
         self.navigation.setFrameShape(QScrollArea.Shape.NoFrame)
         self.navigation.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.navigation.setStyleSheet("""
-            QListWidget { background: transparent; }
-            QListWidget::item { padding: 10px 8px; border-radius: 10px; }
-            QListWidget::item:hover:!selected { background: palette(alternate-base); }
+            QListWidget { background: palette(base); border-radius: 14px; padding: 5px; }
+            QListWidget::item { padding: 9px 8px; border-radius: 9px; }
+            QListWidget::item:hover:!selected { background: palette(button); }
             QListWidget::item:selected { background: palette(highlight); color: palette(highlighted-text); }
         """)
         columns.addWidget(self.navigation)
@@ -550,9 +577,9 @@ class Workstation(QMainWindow, NetworkPanel):
         self.tabs.tabBar().hide()
         self.destinations = {}
         for index, (title, icon, builder) in enumerate((
-            ("System", "computer", self.system_page),
+            ("System", "preferences-system", self.system_page),
             ("Hardware", "preferences-desktop-peripherals", self.hardware_page),
-            ("Network && Bluetooth", "network-wireless", self.network_page),
+            ("Network && Bluetooth", "preferences-system-network", self.network_page),
             ("Sound", "audio-volume-high", self.audio_page),
             ("Power && Storage", "preferences-system-power-management", self.power_page),
             ("Adamantium Control", "adamantium", self.control_page),
@@ -570,29 +597,35 @@ class Workstation(QMainWindow, NetworkPanel):
             scroll.setFrameShape(QScrollArea.Shape.NoFrame)
             content = QWidget()
             body = QVBoxLayout(content)
-            body.setContentsMargins(14, 6, 10, 12)
+            body.setContentsMargins(14, 0, 4, 12)
             body.setSpacing(14)
-            heading = label(section)
-            heading.setFont(font)
-            body.addWidget(heading)
             builder(body)
             body.addStretch(1)
             scroll.setWidget(content)
             self.tabs.addTab(scroll, entry, title)
-            self.destinations[section] = (index, heading)
+            self.destinations[section] = (index, content)
             # Index static names only. Host data and user input stay out of search.
             for block in content.findChildren(QGroupBox):
                 self.destinations[block.title()] = (index, block)
                 for button in block.findChildren(QPushButton):
                     if button.text():
-                        self.destinations.setdefault(button.text().rstrip("…"), (index, button))
+                        name = button.text().rstrip("…").replace("&&", "&")
+                        self.destinations.setdefault(name, (index, button))
         self.destinations["Bluetooth Low Energy (BLE)"] = self.destinations["Bluetooth"]
-        self.navigation.setFixedWidth(max(212, self.navigation.sizeHintForColumn(0) + 12))
+        for alias, target in (("WiFi", "Wi-Fi"), ("Wi Fi", "Wi-Fi"), ("VMs", "Virtual machines"),
+                              ("Audio", "Sound"), ("Resolution", "Displays"),
+                              ("Scaling", "Displays"), ("Hotkeys", "Keyboard shortcuts")):
+            self.destinations[alias] = self.destinations[target]
+        self.navigation.setFixedWidth(max(220, self.navigation.sizeHintForColumn(0) + 26))
         self.sections.currentIndexChanged.connect(self.tabs.setCurrentIndex)
         self.navigation.currentRowChanged.connect(self.tabs.setCurrentIndex)
         self.tabs.currentChanged.connect(self.navigation.setCurrentRow)
         self.tabs.currentChanged.connect(self.sections.setCurrentIndex)
         self.navigation.setCurrentRow(PAGES.index(page))
+        self.history = [self.tabs.currentIndex()]
+        self.history_index = 0
+        self.tabs.currentChanged.connect(self.page_changed)
+        self.page_changed(self.tabs.currentIndex())
         columns.addWidget(self.tabs, 1)
         layout.addLayout(columns, 1)
         matches = QCompleter(list(self.destinations), self.search)
@@ -626,9 +659,25 @@ class Workstation(QMainWindow, NetworkPanel):
         super().resizeEvent(event)
         wide = self.width() >= self.navigation.width() + 665
         self.navigation.setVisible(wide)
-        self.brand.setVisible(wide)
+        self.heading.setVisible(wide)
         self.sections.setVisible(not wide)
+        self.search.setFixedWidth(self.navigation.width() if wide else min(200, self.width() // 4))
         self.layout_hardware()
+
+    def page_changed(self, index):
+        if self.history[self.history_index] != index:
+            # A new selection after going back replaces the forward branch.
+            self.history[self.history_index + 1:] = [index]
+            self.history_index += 1
+        self.back.setEnabled(self.history_index > 0)
+        self.forward.setEnabled(self.history_index + 1 < len(self.history))
+        self.heading.setText(self.sections.itemText(index))
+
+    def navigate(self, step):
+        destination = self.history_index + step
+        if 0 <= destination < len(self.history):
+            self.history_index = destination
+            self.tabs.setCurrentIndex(self.history[destination])
 
     def focus_search(self):
         self.search.setFocus()
@@ -676,16 +725,12 @@ class Workstation(QMainWindow, NetworkPanel):
 
     def group(self, parent, title):
         box = QGroupBox(title)
-        box.setStyleSheet("""
-            QGroupBox { background-color: palette(alternate-base); border-radius: 14px;
-                        border: 1px solid rgba(132, 146, 164, 44); margin-top: 0;
-                        padding-top: 24px; font-weight: 600; }
-            QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left;
-                               left: 16px; top: 12px; }
-        """)
         form = QFormLayout(box)
         form.setContentsMargins(16, 17, 16, 15)
         form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        # Breeze can give a wrapped label its narrow size hint but only
+        # allocate the height of a single line, hiding the remaining text.
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         form.setHorizontalSpacing(18)
         form.setVerticalSpacing(8)
@@ -749,6 +794,13 @@ class Workstation(QMainWindow, NetworkPanel):
         self.actions(apps, *buttons,
                      self.button("Review app updates", self.review_packages, "system-software-update", True),
                      self.button("Update apps…", self.upgrade, "system-software-update"))
+        desktop = self.group(body, "Desktop")
+        self.actions(desktop,
+                     self.button("Appearance", lambda: self.launch("systemsettings", "kcm_lookandfeel"),
+                                 "preferences-desktop-theme"),
+                     self.button("Displays", lambda: self.launch("systemsettings", "kcm_kscreen"), "video-display"),
+                     self.button("Keyboard shortcuts", lambda: self.launch("systemsettings", "kcm_keys"),
+                                 "input-keyboard"))
         memory = self.group(body, "Memory")
         self.memory_bar = QProgressBar()
         self.memory_bar.setTextVisible(True)
@@ -781,20 +833,6 @@ class Workstation(QMainWindow, NetworkPanel):
         def panel(title, icon, tint, aliases, *, banner=False):
             box = QFrame()
             box.setObjectName("hardwarePanel")
-            box.setStyleSheet("""
-                QFrame#hardwarePanel {
-                    background: palette(alternate-base); border-radius: 16px;
-                    border: 1px solid rgba(132,146,164,46);
-                }
-                QFrame#hardwarePanel QPushButton {
-                    padding: 6px 11px; border-radius: 8px;
-                    background: rgba(118,152,196,28); border: 1px solid rgba(132,146,164,55);
-                }
-                QFrame#hardwarePanel QPushButton:hover { background: rgba(118,152,196,54); }
-                QFrame#hardwarePanel QPushButton:focus { border-color: palette(highlight); }
-                QFrame#hardwarePanel QPushButton:pressed { background: rgba(118,152,196,82); }
-                QFrame#hardwarePanel QPushButton:disabled { color: palette(mid); }
-            """)
             section = QVBoxLayout(box)
             section.setContentsMargins(18, 14, 18, 14)
             section.setSpacing(7)
@@ -1446,8 +1484,8 @@ class Workstation(QMainWindow, NetworkPanel):
         self.gpg_export = self.button("Export public key…", self.export_gpg_key, "document-save")
         self.gpg_delete = self.button("Delete public key…", self.delete_gpg_key, "user-trash")
         self.gpg_refresh = self.button("Reload keys", self.refresh_gpg, "view-refresh")
-        self.actions(keys, self.gpg_generate, self.gpg_import, self.gpg_export,
-                     self.gpg_delete, self.gpg_refresh)
+        self.actions(keys, self.gpg_generate, self.gpg_import, self.gpg_export)
+        self.actions(keys, self.gpg_refresh, self.gpg_delete)
         keys.addRow(note("Keys belong only to your user account. Secret key material and passphrases "
                          "are never displayed, logged, or sent to privileged services."))
         for control in (self.gpg_generate, self.gpg_import, self.gpg_export, self.gpg_delete):
@@ -1499,7 +1537,8 @@ class Workstation(QMainWindow, NetworkPanel):
                 uninstall = self.button(
                     "Uninstall…", lambda: self.uninstall_akita("wais"), "user-trash")
                 self.akita_uninstall_controls["wais"] = uninstall
-                self.actions(form, open_console, *controls, uninstall)
+                self.actions(form, open_console, *controls[2:])
+                self.actions(form, *controls[:2], uninstall)
             elif app_id == "t150":
                 self.akita_t150_unit = QComboBox()
                 self.akita_t150_unit.setAccessibleName("T150 wheel unit")
@@ -1539,7 +1578,8 @@ class Workstation(QMainWindow, NetworkPanel):
                 uninstall = self.button(
                     "Uninstall…", lambda: self.uninstall_akita("t150"), "user-trash")
                 self.akita_uninstall_controls["t150"] = uninstall
-                self.actions(form, *self.akita_t150_controls, uninstall)
+                self.actions(form, *self.akita_t150_controls[:2])
+                self.actions(form, *self.akita_t150_controls[2:], uninstall)
                 form.addRow(note("Test force feedback changes the wheel's test mode. "
                                  "Uninstalling unloads the module and removes the driver files."))
             else:
@@ -2761,8 +2801,6 @@ class Workstation(QMainWindow, NetworkPanel):
 
 
 def settings_application():
-    from desktoptheme import plasma_fallback
-
     app = QApplication(["freebsd-host-settings", "-name", "freebsd-host-settings"])
     plasma_fallback(app)
     app.setDesktopFileName("freebsd-host-settings")
@@ -2770,10 +2808,14 @@ def settings_application():
     return app
 
 
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--page", choices=PAGES, default="system")
-    args = parser.parse_args()
+    return parser.parse_args(argv)
+
+
+def main():
+    args = parse_args()
     app = settings_application()
     window = Workstation(args.page)
     window.show()

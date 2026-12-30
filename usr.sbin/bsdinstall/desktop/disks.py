@@ -59,8 +59,12 @@ class Disk:
     entries: int = 0
 
     @property
+    def optical(self):
+        return re.fullmatch(r"a?cd[0-9]+", self.name) is not None
+
+    @property
     def editable(self):
-        return (not self.busy and not any(p.busy for p in self.parts)
+        return (not self.optical and not self.busy and not any(p.busy for p in self.parts)
                 and self.state == "OK" and not self.modified)
 
     def signature(self):
@@ -135,7 +139,7 @@ def parse_disks(xml):
                                         text(provider, "config/rawuuid"), occupied(provider),
                                         tuple(a.text for a in provider.findall("config/attrib"))))
         disk.parts.sort(key=lambda part: part.start)
-    return sorted(disks, key=lambda disk: disk.name)
+    return sorted(disks, key=lambda disk: (disk.optical, disk.name))
 
 
 def read_disks():
@@ -216,6 +220,8 @@ def move_targets(disk, part):
 
 def operation_command(disk, operation):
     """Validate an operation against current geometry and return native tool argv."""
+    if disk.optical:
+        raise ValueError("Optical media are available for inspection only")
     if not disk.editable:
         raise ValueError("The disk is active, has pending changes, or needs partition-table recovery")
     op = operation["op"]
@@ -434,8 +440,10 @@ def human_size(size):
 
 
 def gui():
+    sys.path.append("/usr/local/libexec/freebsd-desktop")
+    from desktoptheme import WORKSTATION_STYLE, plasma_fallback
     from PyQt6.QtCore import QIODevice, QProcess, QProcessEnvironment, QRectF, QSaveFile, Qt
-    from PyQt6.QtGui import QColor, QPainter, QPalette
+    from PyQt6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPainterPath
     from PyQt6.QtWidgets import (QApplication, QComboBox, QHBoxLayout, QInputDialog,
                                  QLabel, QMainWindow, QMessageBox, QPushButton,
                                  QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
@@ -459,7 +467,11 @@ def gui():
             disk = self.disk
             width = self.width() - 4
             sectors = disk.size // disk.sector
-            painter.fillRect(QRectF(2, 5, width, 40), QColor("#363d47"))
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            track = QPainterPath()
+            track.addRoundedRect(QRectF(2, 5, width, 40), 10, 10)
+            painter.setClipPath(track)
+            painter.fillPath(track, self.palette().base())
             for first, last, part in disk.extents():
                 if part is None:
                     continue
@@ -475,12 +487,15 @@ def gui():
         def __init__(self):
             super().__init__()
             self.setWindowTitle("Adamantium Disk Manager")
+            self.setWindowIcon(QIcon.fromTheme("drive-harddisk"))
             self.resize(980, 600)
             self.disks = []
             self.rows = []
             self.disk = None
             self.process = None
             container = QWidget()
+            container.setObjectName("workstation")
+            container.setStyleSheet(WORKSTATION_STYLE)
             self.setCentralWidget(container)
             layout = QVBoxLayout(container)
             layout.setContentsMargins(24, 22, 24, 20)
@@ -488,6 +503,7 @@ def gui():
             selector = QHBoxLayout()
             selector.addWidget(QLabel("Disk"))
             self.selector = QComboBox()
+            self.selector.setAccessibleName("Disk")
             self.selector.currentIndexChanged.connect(self.select_disk)
             selector.addWidget(self.selector, 1)
             self.backup_button = QPushButton("Back up GPT…")
@@ -496,7 +512,9 @@ def gui():
             self.restore_button = QPushButton("Restore GPT…")
             self.restore_button.clicked.connect(self.restore)
             selector.addWidget(self.restore_button)
-            self.refresh_button = QPushButton("Refresh")
+            self.refresh_button = QPushButton(QIcon.fromTheme("view-refresh"), "Refresh")
+            self.refresh_button.setShortcut(QKeySequence("F5"))
+            self.refresh_button.setToolTip("Refresh disks (F5)")
             self.refresh_button.clicked.connect(self.refresh)
             selector.addWidget(self.refresh_button)
             layout.addLayout(selector)
@@ -506,6 +524,9 @@ def gui():
             self.map = DiskMap()
             layout.addWidget(self.map)
             self.table = QTableWidget(0, 6)
+            self.table.setAccessibleName("Partitions")
+            self.table.setShowGrid(False)
+            self.table.setFrameShape(QTableWidget.Shape.NoFrame)
             self.table.setHorizontalHeaderLabels(["Partition", "Type", "Label", "Size", "First sector", "Last sector"])
             self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
             self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -541,13 +562,13 @@ def gui():
                            self.shrink_button, self.move_button):
                 buttons.addWidget(button)
             buttons.addStretch(1)
-            for button in (self.delete_button, self.destroy_button):
-                buttons.addWidget(button)
             layout.addLayout(buttons)
             filesystem = QHBoxLayout()
             filesystem.addWidget(self.format_button)
             filesystem.addWidget(self.growfs_button)
             filesystem.addStretch(1)
+            filesystem.addWidget(self.delete_button)
+            filesystem.addWidget(self.destroy_button)
             layout.addLayout(filesystem)
             self.refresh()
 
@@ -562,7 +583,7 @@ def gui():
             self.selector.clear()
             selected = 0
             for index, disk in enumerate(self.disks):
-                self.selector.addItem(f"{disk.name}  ·  {human_size(disk.size)}  ·  {disk.description}")
+                self.selector.addItem("  ·  ".join(filter(None, (disk.name, human_size(disk.size), disk.description))))
                 if disk.name == previous:
                     selected = index
             self.selector.setCurrentIndex(selected if self.disks else -1)
@@ -583,13 +604,14 @@ def gui():
                 self.summary.setText(f"{human_size(disk.size)}   /   {disk.scheme or 'No partition table'}   /   "
                                      f"{disk.sector}-byte sectors")
                 for row, (first, last, part) in enumerate(self.rows):
-                    cells = (part.name if part else "Unallocated", part.type if part else "—",
+                    unused = "Optical media" if disk.optical and not disk.scheme else "Unallocated"
+                    cells = (part.name if part else unused, part.type if part else "—",
                              part.label if part else "—", human_size((last - first + 1) * disk.sector),
                              str(first), str(last))
                     for column, value in enumerate(cells):
                         item = QTableWidgetItem(value)
                         if part and column == 0:
-                            item.setForeground(QColor(colors.get(part.type, "#b4c4d5")))
+                            item.setIcon(QIcon.fromTheme("drive-harddisk"))
                         self.table.setItem(row, column, item)
             self.update_actions()
 
@@ -621,6 +643,8 @@ def gui():
                 self.status.setText("Select a disk to view its partition layout.")
             elif self.process:
                 self.status.setText("Applying disk operation…")
+            elif disk.optical:
+                self.status.setText("Optical media are available for inspection only.")
             elif not disk.editable:
                 self.status.setText("Partition editing requires an inactive disk with a healthy, committed table.")
             elif disk.scheme and disk.scheme != "GPT":
@@ -807,23 +831,9 @@ def gui():
                 event.accept()
 
     app = QApplication(sys.argv[:1])
-    # The partition utility is readable in standalone and KDE sessions.
-    app.setStyle("Fusion")
-    palette = QPalette()
-    for role, color in ((QPalette.ColorRole.Window, "#202630"),
-                        (QPalette.ColorRole.WindowText, "#e5e9ee"),
-                        (QPalette.ColorRole.Base, "#171c24"),
-                        (QPalette.ColorRole.AlternateBase, "#242c37"),
-                        (QPalette.ColorRole.Text, "#e5e9ee"),
-                        (QPalette.ColorRole.Button, "#333d4c"),
-                        (QPalette.ColorRole.ButtonText, "#e5e9ee"),
-                        (QPalette.ColorRole.Highlight, "#557dd1"),
-                        (QPalette.ColorRole.HighlightedText, "#ffffff"),
-                        (QPalette.ColorRole.ToolTipBase, "#353e4a"),
-                        (QPalette.ColorRole.ToolTipText, "#ffffff")):
-        palette.setColor(role, QColor(color))
-    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText, QColor("#8993a2"))
-    app.setPalette(palette)
+    plasma_fallback(app)
+    app.setDesktopFileName("freebsd-disks")
+    app.setApplicationDisplayName("Disk Manager")
     window = Window()
     window.show()
     return app.exec()

@@ -23,9 +23,14 @@ MIGRATION_PATHS = """
 AGENT = "\n7306 7302 1001 0 polkit-kde-authenti"
 AGENT_PATH = ("\n7306 polkit-kde-authenti 1600033 "
               "/usr/local/lib/libexec/polkit-kde-authentication-agent-1")
+RECOVERED = PROCESSES.replace("7303 7302", "7303 1")
+SESSION = """ PID COMM ENVIRONMENT
+7302 plasma_session DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/test
+7303 plasmashell DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/test DISPLAY=:0"""
 
 
-def simulate(processes=PROCESSES, paths=PATHS, shutdown="reboot", previous="", wait="0"):
+def simulate(processes=PROCESSES, paths=PATHS, shutdown="reboot", previous="", wait="0",
+             session=""):
     # The hook redirects kill diagnostics to /dev/null. Record deliveries on
     # a separate descriptor without signalling any actual system process.
     script = '''
@@ -35,7 +40,12 @@ def simulate(processes=PROCESSES, paths=PATHS, shutdown="reboot", previous="", w
         [ "$*" = "-ax -o pid,ppid,uid,jid,ucomm" ] || return 1
         printf '%s\\n' 'PID PPID UID JID UCOMM' "$PROCESSES"
     }
-    procstat() { printf '%s\\n' "$PATHS"; }
+    procstat() {
+        case "$1" in
+        -b) printf '%s\\n' "$PATHS" ;;
+        -e) [ "$*" = "-e 7303 7302" ] && printf '%s\\n' "$SESSION" ;;
+        esac
+    }
     kill() { echo "Signal $*" >&3; }
     pwait() { echo "Wait $*"; return "$WAIT"; }
     rc_shutdown=$MODE
@@ -48,11 +58,37 @@ def simulate(processes=PROCESSES, paths=PATHS, shutdown="reboot", previous="", w
     '''
     return subprocess.run(["/bin/sh", "-c", script, "test", str(HOOK)],
                           env=dict(PATH="/bin:/usr/bin", PROCESSES=processes, PATHS=paths,
-                                   MODE=shutdown, PREVIOUS=previous, WAIT=wait),
+                                   MODE=shutdown, PREVIOUS=previous, WAIT=wait, SESSION=session),
                           text=True, capture_output=True, check=True).stdout.splitlines()
 
 
 class SddmShutdownTests(unittest.TestCase):
+    def test_recovered_shell_on_the_same_session_bus_and_display(self):
+        self.assertEqual(simulate(RECOVERED, session=SESSION), simulate())
+        self.assertCountEqual(simulate(RECOVERED + AGENT, PATHS + AGENT_PATH, session=SESSION)[1:3],
+                              ["Signal -TERM 7303", "Signal -TERM 7306"])
+
+    def test_no_signal_when_detached_session_cannot_be_confirmed(self):
+        for session in ("", SESSION.splitlines()[-1], SESSION + " DISPLAY=:0",
+                        SESSION + " DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/other",
+                        SESSION.replace(":0", ":1", 1), SESSION.replace("/test", "/other", 1),
+                        SESSION.replace("unix:", "tcp:"), SESSION.replace(":0", "remote:0"),
+                        SESSION.replace("7302 ", "8002 "), SESSION.replace("plasmashell", "other")):
+            with self.subTest(session=session):
+                self.assertEqual(simulate(RECOVERED, session=session),
+                                 ["Hook adamantium_plasma_shutdown"])
+
+    def test_recovery_requires_one_verified_x11_session_of_same_user(self):
+        for table in (RECOVERED + "\n8301 8201 1001 0 startplasma-x11\n8302 8301 1001 0 plasma_session",
+                      RECOVERED.replace("1001", "1002", 1), RECOVERED.replace("1001", "0"),
+                      RECOVERED.replace("1001 0", "1001 1", 1), RECOVERED.replace("7303 1 ", "7303 5 "),
+                      RECOVERED.replace("startplasma-x11", "startplasma-wayland")):
+            self.assertEqual(simulate(table, session=SESSION), ["Hook adamantium_plasma_shutdown"])
+        for name in ("plasmashell", "plasma_session", "startplasma-x11"):
+            paths = PATHS.replace("/usr/local/bin/" + name, "/tmp/" + name)
+            self.assertEqual(simulate(RECOVERED, paths, session=SESSION),
+                             ["Hook adamantium_plasma_shutdown"])
+
     def test_direct_poweroff_gracefully_stops_shell_only(self):
         self.assertEqual(simulate(), [
             "Hook adamantium_plasma_shutdown", "Signal -TERM 7303",

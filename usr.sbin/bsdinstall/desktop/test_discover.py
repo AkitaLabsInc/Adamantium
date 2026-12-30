@@ -124,10 +124,23 @@ class DiscoverIntegration(unittest.TestCase):
             window.filter()
             self.assertEqual(window.listing.topLevelItem(0).text(0), "vim")
             self.assertTrue(window.install.isEnabled())
+            for bad in (b"", b"[]", b'[{"name":"broken"}]'):
+                window.run("list")
+                with patch.object(window.job, "readAllStandardOutput", return_value=bad):
+                    window.job_done(0, discover.QProcess.ExitStatus.NormalExit)
+                self.assertIn("previous catalog", window.detail.text())
+                self.assertEqual(window.listing.topLevelItem(0).text(0), "vim")
+                self.assertTrue(window.refresh.isEnabled())
+            with patch.object(window.checker, "readAllStandardOutput", return_value=b'{"update":{}}'):
+                window.release_ready(0, discover.QProcess.ExitStatus.NormalExit)
+            self.assertIsNone(window.release)
+            self.assertTrue(window.check.isEnabled())
+            self.assertTrue(window.review.isHidden())
             window.search.setText("FreeBSD-kernel")
             window.filter()
             self.assertFalse(window.install.isEnabled())
-            self.assertEqual(start.call_count, 2)
+            self.assertEqual([c.args[-2:] for c in start.call_args_list[2:]],
+                             [(discover.PORTS, ["list"])] * 3)
             window.run("refresh")
             self.assertEqual(start.call_args.args[1], ["--disable-internal-agent", discover.PORTS, "refresh"])
             window.job_done(126, discover.QProcess.ExitStatus.NormalExit)

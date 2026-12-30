@@ -10,7 +10,7 @@ Decoration {
     readonly property int hitSize: Math.round(barHeight * 0.64)
     readonly property bool maximized: decoration.client.maximized
     readonly property bool active: decoration.client.active
-    readonly property bool dark: options.titleBarColor.hslLightness < 0.5
+    readonly property bool reveal: leading.pointed || trailing.pointed
     FontMetrics { id: metrics; font: options.titleFont }
     function updateBorders() {
         borders.setBorders(1)
@@ -37,36 +37,52 @@ Decoration {
             visible: !decoration.client.shaded
         }
     }
-    // Keep full-height KWin targets around the smaller, inset keys.
+    // The whole strip remains clickable, including the space around each lens.
     component WindowKey: DecorationButton {
         id: key
         required property color accent
         required property string glyph
-        readonly property bool lit: enabled && (frame.active || hovered || pressed)
-        readonly property color ink: lit ? accent : Qt.tint(options.titleBarColor,
-            Qt.alpha(options.fontColor, enabled ? 0.78 : 0.32))
-        width: 2 * Math.round(frame.barHeight * 0.42)
+        readonly property bool lit: enabled && (frame.active || frame.reveal || hovered || pressed)
+        readonly property color surface: lit ? accent : Qt.tint(options.titleBarColor,
+            Qt.alpha(options.fontColor, enabled ? 0.33 : 0.14))
+        width: 2 * Math.round(frame.barHeight * 0.35)
         height: frame.barHeight
 
-        Rectangle {
+        // QPainter keeps the circular edge smooth on the software renderer too.
+        Canvas {
+            id: lens
             anchors.centerIn: parent
-            width: key.width - 6
-            height: 2 * Math.round(key.height * 0.28)
-            radius: Math.round(height * 0.32)
-            color: Qt.alpha(key.ink, key.pressed ? 0.32 : key.hovered ? 0.22 : 0.10)
-            border.color: Qt.alpha(key.ink, key.hovered || key.pressed ? 0.58 : 0.21)
-            Behavior on color { ColorAnimation { duration: 90 } }
+            width: 2 * Math.round(key.height * 0.22)
+            height: width
+            antialiasing: true
+            readonly property color face: key.pressed ? Qt.darker(key.surface, 1.26) : key.surface
+            onFaceChanged: requestPaint()
+            onPaint: {
+                const ctx = getContext("2d")
+                ctx.clearRect(0, 0, width, height)
+                const fill = ctx.createLinearGradient(0, 0, 0, height)
+                fill.addColorStop(0, Qt.lighter(face, 1.08))
+                fill.addColorStop(1, Qt.darker(face, 1.06))
+                ctx.beginPath()
+                ctx.arc(width/2, height/2, width/2 - 0.5, 0, 2 * Math.PI)
+                ctx.fillStyle = fill
+                ctx.fill()
+                ctx.strokeStyle = "rgba(0,0,0,0.16)"
+                ctx.stroke()
+            }
         }
-        // All marks share a 12-unit grid and a consistent stroke at any scale.
+        // Keep the shapes distinguishable without color or a pointing device.
         Shape {
             anchors.centerIn: parent
             width: 12
             height: 12
-            scale: frame.barHeight / 36
+            scale: lens.width / 20
+            opacity: !key.enabled ? 0 : frame.reveal || key.hovered || key.pressed ? 1 : 0.48
+            Behavior on opacity { NumberAnimation { duration: 90 } }
             preferredRendererType: Shape.CurveRenderer
             ShapePath {
-                strokeWidth: 2
-                strokeColor: key.ink
+                strokeWidth: 1.85
+                strokeColor: key.lit ? "#291d18" : options.fontColor
                 fillColor: "transparent"
                 capStyle: ShapePath.RoundCap
                 joinStyle: ShapePath.RoundJoin
@@ -87,26 +103,28 @@ Decoration {
         }
     }
     component Buttons: ButtonGroup {
+        readonly property bool pointed: hover.hovered
+        HoverHandler { id: hover }
         height: frame.barHeight
         explicitSpacer: frame.hitSize
         closeButton: Component {
             WindowKey {
                 buttonType: DecorationOptions.DecorationButtonClose
-                accent: frame.dark ? "#ff9d62" : "#aa3e0b"
+                accent: "#ff655e"
                 glyph: "M2.5 2.5L9.5 9.5 M9.5 2.5L2.5 9.5"
             }
         }
         minimizeButton: Component {
             WindowKey {
                 buttonType: DecorationOptions.DecorationButtonMinimize
-                accent: options.fontColor
+                accent: "#ffbf42"
                 glyph: "M2 6H10"
             }
         }
         maximizeButton: Component {
             WindowKey {
                 buttonType: DecorationOptions.DecorationButtonMaximizeRestore
-                accent: frame.dark ? "#89d4ff" : "#005c91"
+                accent: "#48d38b"
                 // Corners point inward to restore, outward to maximize.
                 glyph: frame.maximized ? "M8 1V4H11 M1 8H4V11"
                                        : "M7 1H11V5 M1 7V11H5"
@@ -146,6 +164,7 @@ Decoration {
             text: decoration.client.caption
             color: options.fontColor
             font: options.titleFont
+            opacity: frame.active ? 1 : 0.8
         }
     }
 }

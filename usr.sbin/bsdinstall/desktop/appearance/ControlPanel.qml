@@ -24,6 +24,7 @@ Item {
     Kicker.SimpleFavoritesModel { id: settings; favorites: ["systemsettings.desktop"] }
     Kicker.SimpleFavoritesModel { id: network; favorites: ["org.adamantium.network.desktop"] }
     Kicker.SimpleFavoritesModel { id: displays; favorites: ["kcm_kscreen.desktop"] }
+    Kicker.SimpleFavoritesModel { id: shortcuts; favorites: ["kcm_keys.desktop"] }
     Kicker.SimpleFavoritesModel { id: capture; favorites: ["org.kde.spectacle.desktop"] }
     function launch(app) {
         if (app.count > 0) {
@@ -62,17 +63,19 @@ Item {
         interval: 200
         onTriggered: notifications.save()
     }
+    // Plasma can hide the popup window while keeping this item visible.
+    property bool popupOpen: visible
     property double now: Date.now()
     readonly property bool focused: notifications.notificationsInhibitedUntil > now
     Timer {
-        running: panel.visible && panel.focused
+        running: panel.popupOpen && panel.focused
         interval: 1000
         repeat: true
         onTriggered: panel.now = Date.now()
     }
-    onVisibleChanged: {
+    onPopupOpenChanged: {
         now = Date.now()
-        if (!visible)
+        if (!popupOpen)
             pages.currentIndex = 0
     }
     Keys.onEscapePressed: {
@@ -87,6 +90,7 @@ Item {
         implicitWidth: 34
         implicitHeight: 34
         hoverEnabled: true
+        opacity: enabled ? 1 : 0.45
         Accessible.name: text
         QQC.ToolTip.text: text
         QQC.ToolTip.visible: hovered
@@ -114,6 +118,7 @@ Item {
         Layout.preferredWidth: 1
         Layout.preferredHeight: Math.max(72, details.implicitHeight + 28)
         hoverEnabled: true
+        opacity: enabled ? 1 : 0.45
         Accessible.name: text + ", " + caption
         background: Rectangle {
             radius: 16
@@ -252,7 +257,7 @@ Item {
             }
             StackLayout {
                 id: pages
-                onCurrentIndexChanged: if (panel.visible) appear.restart()
+                onCurrentIndexChanged: if (panel.popupOpen) appear.restart()
                 NumberAnimation {
                     id: appear
                     target: pages
@@ -393,6 +398,14 @@ Item {
                         Layout.topMargin: 9
                         Layout.alignment: Qt.AlignHCenter
                         opacity: 0.76
+                    }
+                    QQC.Button {
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.topMargin: 7
+                        icon.name: "input-keyboard"
+                        text: i18n("Customize Shortcuts…")
+                        enabled: shortcuts.count > 0
+                        onClicked: panel.launch(shortcuts)
                     }
                 }
                 ColumnLayout {

@@ -47,6 +47,7 @@ PlasmoidItem {
         }
     }
     fullRepresentation: ControlPanel {
+        popupOpen: applet.expanded
         onDismiss: applet.expanded = false
     }
 }

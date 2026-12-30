@@ -10,7 +10,7 @@ and install a full guest for a Linux kernel, GPU driver or gaming runtime.
 Reserve a separate host display and input path before assigning hardware
 to a guest. The kernel and package ABI remain FreeBSD.
 
-**R28 is a private amd64 preview for isolated testing.** Keep the image
+**R30 is a private amd64 preview for isolated testing.** Keep the image
 local because it includes a private NVIDIA package. Read the
 [validation record](../../../tools/regression/bsdinstall/VALIDATION.md)
 for the image revisions, known failures and the scope of the results.
@@ -336,14 +336,12 @@ Plasma wallpaper picker. Each includes 1920×1080, 2560×1440,
 3840×2160 and 7680×4320 exports upscaled from the generated artwork.
 Text and the logo render separately at display scale.
 
-In version 1.1 of the Adamantium window theme, the **copper ×** closes a
-window, the **silver dash** minimizes it and the **blue corners** maximize
-it. When the corners point inward, click to restore the previous size.
-Inactive windows keep the symbols in gray. The whole height of each
-button responds to clicks, including the space above and below its outline.
-Apps that draw their own title bars may use different controls.
-
-![Adamantium title bar preview with active, hover, maximized and inactive controls](../../../docs/images/window-controls.png)
+The three round controls on the left of the title bar close, minimize
+and maximize the window. Look for the coral ×, gold dash and mint corners.
+Click the inward corners to restore the previous size. The symbols stay
+visible without a pointer and darken when you hover over the group.
+The whole height of each button responds to clicks. Apps that draw their
+own title bars may use different controls.
 
 ### Akita Labs applications
 
@@ -408,6 +406,14 @@ follows the current output. Brightness controls appear for displays that
 report a controllable backlight. Network opens Workstation Settings,
 Displays opens the Plasma display page, and Screenshot launches Spectacle.
 The header opens Workstation Settings, System Settings or the lock screen.
+Choose **Keyboard shortcuts → Customize Shortcuts** to change Plasma bindings.
+
+In **Workstation Settings**, use **Ctrl+F** to find a setting. Entering
+**WiFi** or **Audio** takes you to its controls. **Alt+Left** and
+**Alt+Right** revisit sections, and **F5** refreshes host status.
+Under **System → Desktop** you can open Plasma's appearance, display
+and shortcut settings. Disk Manager also accepts **F5** and lists
+optical media last for inspection only.
 
 Fresh installations write `/usr/local/etc/xdg/plasmanotifyrc` once and keep
 an existing file or symlink. Banners default to the top-right corner, stay

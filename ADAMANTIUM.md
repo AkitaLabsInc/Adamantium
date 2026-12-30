@@ -11,7 +11,7 @@ run in CachyOS.
 
 The [release record](tools/regression/bsdinstall/VALIDATION.md) describes
 what has passed. The [engineering checklist](usr.sbin/bsdinstall/desktop/TODO.md)
-tracks outstanding work. R28 is a private amd64 preview for isolated
+tracks outstanding work. R30 is a private amd64 preview for isolated
 testing. It includes a private NVIDIA package. Keep the ISO local.
 
 The [engineering roadmap reconciliation](tools/adamantium/ROADMAP.md)

@@ -115,7 +115,8 @@ if [ -f /usr/share/bsdinstall/desktop/adamantium-network.desktop ]; then
     done
     timeout 25 systemsettings --list >"$HOME/settings-modules.log" 2>&1
     for module in adamantium-network adamantium-vpn adamantium-devices adamantium-workstation \
-        kcm_printer_manager kcm_device_automounter kcm_kamera kcm_proxy; do
+        kcm_printer_manager kcm_device_automounter kcm_kamera kcm_proxy \
+        kcm_about-distro kcm_lookandfeel kcm_keys kcm_kscreen kcm_pulseaudio kcm_powerdevilprofilesconfig; do
         grep -E "^$module[[:space:]]" "$HOME/settings-modules.log"
     done
     /usr/local/sbin/desktopctl workstation-json | python3 -I -c '
@@ -155,6 +156,10 @@ if [ -f /usr/share/bsdinstall/desktop/appearance/Controls.qml ]; then
         grep -Fx "plugin=$plugin" "$applets"
     done
     if [ -f /usr/share/bsdinstall/desktop/appearance/QuickLaunch.qml ]; then
+        timeout 30 python3 -I /usr/local/libexec/desktop_launchers.py
+        for action in version inventory vm plan network upgrade system update apps zfs qualify; do
+            timeout 10 adam "$action" --help >/dev/null
+        done
         # The session migrates an existing dock after the splash screen closes.
         for attempt in $(jot 60); do
             grep -qsx 'plugin=org.adamantium.quicklaunch' "$applets" && break
@@ -295,6 +300,7 @@ fi
 printf '%s\\n' 'PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin' \\
     'export PATH' 'stty rows 25 cols 80' 'PS1="# "' > /root/.profile
 install -m 0555 /mnt/profile-session /usr/local/libexec/desktop-profile-test
+install -m 0444 /mnt/desktop_launchers.py /usr/local/libexec/desktop_launchers.py
 install -d -o {USER} -g {USER} -m 0700 {HOME_DIR}/.config {HOME_DIR}/.config/autostart
 install -m 0600 -o {USER} -g {USER} /mnt/probe.desktop {HOME_DIR}/.config/autostart/
 """)
@@ -306,6 +312,7 @@ test "$(sha256 -q /boot/modules/nvidia.ko)" = de275d5f59d35ef0fa3b77d58891e0b86e
 echo NVIDIA_PACKAGE_VERIFIED
 """)
     (stage / "profile-session").write_text(SESSION_PROBE)
+    shutil.copyfile(Path(__file__).with_name("desktop_launchers.py"), stage / "desktop_launchers.py")
     (stage / "account.sh").chmod(0o600)
     if getattr(args, "check_hardware", False):
         shutil.copyfile(Path(__file__).with_name("hardware_page.py"), stage / "hardware_page.py")

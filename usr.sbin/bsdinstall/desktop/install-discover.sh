@@ -13,6 +13,7 @@ sh "$src/install-package-policy.sh" "$1"
 install -d -m 0755 "$base/bin" "$helper" "$brand/applications" "$brand/xdg/autostart" \
     "$base/share/applications" "$base/share/polkit-1/actions" "$base/etc/xdg/plasma-workspace/env"
 install -m 0555 "$src/discover.py" "$base/bin/adamantium-discover"
+install -m 0444 "$src/desktoptheme.py" "$helper/"
 install -m 0555 "$src/portsapps.py" "$src/releasecheck.py" "$src/packageguard.py" "$src/platformfiles.py" "$helper/"
 install -m 0444 "$src/org.adamantium.software.policy" "$base/share/polkit-1/actions/"
 install -m 0644 "$src/updates.desktop" "$base/share/applications/freebsd-updates.desktop"

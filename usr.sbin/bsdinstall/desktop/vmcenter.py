@@ -2281,8 +2281,10 @@ def apply_theme(app):
         }
         QDialog#quickLaunch QToolButton::menu-indicator { image: none; }
         QDialog#quickLaunch QListWidget::item { padding: 0; }
-        QLineEdit#vmSearch { font-size: 13pt; padding: 10px; border-radius: 8px;
-                             background: palette(alternate-base); }
+        QFrame#emptyWorkspace { background: palette(base); border-radius: 14px; }
+        QLineEdit#vmSearch { font-size: 13pt; padding: 10px; border-radius: 10px;
+                             background: palette(base); border: 1px solid rgba(132, 146, 164, 55); }
+        QLineEdit#vmSearch:focus { border-color: palette(link); }
         QLabel[role="title"], QLabel[role="guestTitle"] { font-size: 16pt; font-weight: 600; }
         QLabel[role="section"] { font-size: 11pt; font-weight: 600; }
         QLabel[role="status"] { padding: 5px 12px; background: palette(button); border-radius: 10px; }
@@ -2305,7 +2307,7 @@ def apply_theme(app):
     """)
 
 
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("profile", nargs="?")
     parser.add_argument("--start", action="store_true",
@@ -2322,7 +2324,7 @@ def main():
     modes.add_argument("--clean", action="store_true", help="deploy a fresh catalog VM")
     modes.add_argument("--manager", action="store_true", help="open the installed vm-bhyve management app")
     modes.add_argument("--gaming", action="store_true", help="open the configured gaming workspace")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if ((args.profile is not None or args.start) and (args.view is not None or args.open is not None
             or args.tile or args.restore or args.restore_login or args.quick or args.clean
             or args.manager or args.gaming or args.add_appimage)):
@@ -2331,6 +2333,11 @@ def main():
             or (args.view is not None and not valid_name(args.view))
             or (args.open is not None and (not valid_id(args.open) or args.open.startswith("app/")))):
         parser.error("provide a valid VM profile name")
+    return args
+
+
+def main():
+    args = parse_args()
     manager = "/usr/local/bin/vm-bhyve-plasma"
     if args.manager or args.gaming:
         if os.access(manager, os.X_OK):

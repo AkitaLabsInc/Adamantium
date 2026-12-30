@@ -204,6 +204,7 @@ APPEARANCE=	desktop/appearance/Adamantium.colors \
 		desktop/appearance/plasmanotifyrc \
 		desktop/appearance/plasmarc \
 		desktop/appearance/popup.svg \
+		desktop/appearance/tasks.svg \
 		desktop/appearance/preferences-system.svg \
 		desktop/appearance/quicklaunch.json \
 		desktop/appearance/search.desktop \

@@ -3,7 +3,7 @@
         "Id": "adamantium",
         "Name": "Adamantium",
         "Description": "Floating panels that follow your color scheme",
-        "Version": "1.1",
+        "Version": "1.2",
         "Authors": [{"Name": "Adamantium"}],
         "License": "BSD-2-Clause"
     },

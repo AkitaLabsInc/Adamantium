@@ -38,6 +38,8 @@ PlasmoidItem {
         implicitWidth: root.buttonWidth
         implicitHeight: root.buttonHeight
         hoverEnabled: true
+        enabled: launcher.count > 0
+        opacity: enabled ? 1 : 0.45
 
         Accessible.name: caption
         QQC.ToolTip.text: hint
@@ -48,6 +50,8 @@ PlasmoidItem {
             radius: 8
             color: Qt.alpha(Kirigami.Theme.textColor,
                 button.down ? 0.20 : (button.hovered || button.visualFocus ? 0.11 : 0))
+            border.color: button.visualFocus ? Kirigami.Theme.focusColor : "transparent"
+            Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
         }
 
         Kirigami.Icon {
@@ -57,10 +61,7 @@ PlasmoidItem {
             source: button.glyph
         }
 
-        onClicked: {
-            if (button.launcher.count > 0)
-                button.launcher.trigger(0, "", null)
-        }
+        onClicked: launcher.trigger(0, "", null)
     }
 
     preferredRepresentation: compactRepresentation

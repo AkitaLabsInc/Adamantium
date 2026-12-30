@@ -18,7 +18,7 @@ preserves the first fault and udev timeout, then samples live vCPU counters
 and register state twice if the VM is still present.
 
 Start with the [validation record](VALIDATION.md) for image identifiers,
-known issues and the test boundaries. Keep the R28 preview local and use disposable disks.
+known issues and the test boundaries. Keep the R30 preview local and use disposable disks.
 The procedures here describe the current checkout.
 
 | Test | Prerequisite |
@@ -177,6 +177,11 @@ python3 release/tools/verify-desktop-iso.py /path/to/disc1.iso \
 python3 -B tools/regression/bsdinstall/desktop_profile.py \
     /path/to/disc1.iso /path/to/new-profile-directory --filesystem zfs
 ```
+
+On builds with the Quick Launch panel, the session also checks menu entries,
+desktop actions, console delegates, installed Plasma modules and public
+`adam` help. The test parses Settings and VM arguments without dispatching
+the operations. Look for `DESKTOP_LAUNCHERS_PASSED` in the guest log.
 
 Add `--check-hardware --resolution 1920x1080` on builds containing the
 Hardware page and Linux X11 runtime. The normal desktop user must see

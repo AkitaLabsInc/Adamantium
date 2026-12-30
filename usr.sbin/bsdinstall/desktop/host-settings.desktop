@@ -3,13 +3,13 @@ Type=Application
 Name=Workstation Settings
 Comment=Adamantium hardware, virtual machines, recovery and power management
 Exec=/usr/local/bin/desktop-settings
-Icon=preferences-system
+Icon=adamantium
 StartupWMClass=freebsd-host-settings
 Categories=Settings;HardwareSettings;
 Keywords=Adamantium;Wi-Fi;Ethernet;Internet;DNS;VPN;OpenVPN;WireGuard;DoH;DoT;MTU;Bluetooth;Printers;Printing;Webcam;Cameras;SD cards;Audio;Power;Hibernate;Virtual Machines;USB;Vulkan;GPU;Firmware;Passthrough;Linux;Jails;
 Terminal=false
 StartupNotify=true
-Actions=Hardware;Network;VPN;Devices;Sound;Power;
+Actions=Hardware;Network;VPN;Devices;Sound;Power;Keys;
 
 [Desktop Action Hardware]
 Name=Hardware and compatibility
@@ -40,3 +40,8 @@ Icon=audio-volume-high
 Name=Power and storage
 Exec=/usr/local/bin/desktop-settings --page power
 Icon=preferences-system-power-management
+
+[Desktop Action Keys]
+Name=Encryption and keys
+Exec=/usr/local/bin/desktop-settings --page keys
+Icon=dialog-password

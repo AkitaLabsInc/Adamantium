@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import desktop_launchers
 import desktop_profile
 
 
@@ -34,10 +35,27 @@ class SessionHooks(unittest.TestCase):
                 desktop_profile.make_payload(args, "fixture")
             entry = (out / "payload/probe.desktop").read_text()
             self.assertIn(f"Exec=/usr/local/libexec/desktop-profile-test {timing}\n", entry)
+            self.assertEqual((out / "payload/desktop_launchers.py").read_bytes(),
+                             Path(desktop_launchers.__file__).read_bytes())
             self.assertFalse((out / "payload/kernel").exists())
             self.assertNotIn("/boot/kernel/", (out / "payload/account.sh").read_text())
             for script in ("profile-session", "account.sh"):
                 subprocess.run(["sh", "-n", out / "payload" / script], check=True)
+
+    def test_launcher_check_reaches_desktop_actions_and_nested_programs(self):
+        path = self.home / "example.desktop"
+        path.write_text("[Desktop Entry]\nExec=vmcenter --manager\nActions=Pair;\n"
+                        "[Desktop Action Pair]\nExec=konsole --hold -e sudo bluetooth-config scan\n")
+        with patch.object(shutil, "which", side_effect=lambda name: name):
+            self.assertEqual(list(desktop_launchers.commands(path)),
+                             [["vmcenter", "--manager"], ["bluetooth-config", "scan"]])
+        for missing in ("vmcenter", "konsole", "sudo", "bluetooth-config"):
+            with self.subTest(missing=missing), patch.object(shutil, "which", side_effect=lambda n: n != missing):
+                with self.assertRaisesRegex(ValueError, missing):
+                    list(desktop_launchers.commands(path))
+        path.write_text("[Desktop Entry]\nExec=vmcenter --manager\nActions=Unknown;\n")
+        with patch.object(shutil, "which", return_value=True), self.assertRaisesRegex(ValueError, "Unknown"):
+            list(desktop_launchers.commands(path))
 
     def test_kernel_override_requires_installed_overlay(self):
         kernel = self.home / "candidate"

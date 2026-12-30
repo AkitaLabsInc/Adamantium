@@ -34,6 +34,32 @@ class WorkspaceTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
+    def test_quick_launch_first_run_and_empty_search(self):
+        with patch("vmquick.applications", return_value=[]):
+            picker = QuickLaunch([], self.store)
+            self.addCleanup(picker.close)
+            picker.show()
+            self.assertTrue(picker.manager.isVisible())
+            self.assertFalse(picker.dock.isVisible())
+            self.assertFalse(picker.search.isVisible())
+            self.assertIn("AppImage", picker.empty_note.text())
+            picker.manager.click()
+            self.assertEqual(picker.result(), picker.DialogCode.Accepted)
+            self.assertIsNone(picker.choice)
+            self.assertFalse(picker.restore)
+            self.assertFalse(picker.health)
+        picker = QuickLaunch([self.a])
+        self.addCleanup(picker.close)
+        picker.show()
+        picker.search.setText("no-such-vm")
+        self.assertTrue(picker.search.isVisible())
+        self.assertTrue(picker.empty.isVisible())
+        self.assertFalse(picker.manager.isVisible())
+        self.assertFalse(picker.open_button.isEnabled())
+        picker.search.clear()
+        self.assertTrue(picker.results.isVisible())
+        self.assertTrue(picker.open_button.isEnabled())
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

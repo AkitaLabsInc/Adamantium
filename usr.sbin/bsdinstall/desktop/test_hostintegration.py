@@ -434,6 +434,13 @@ class DesktopAuthorization(unittest.TestCase):
             self.assertTrue(window.navigation.isVisible())
             self.assertFalse(window.sections.isVisible())
             self.assertEqual(window.navigation.currentRow(), gui.PAGES.index("network"))
+            window.connection_details()
+            app.processEvents()
+            for key in ("link", "router", "dns"):
+                field = window.fields[key]
+                self.assertEqual(field.parentWidget().layout().fieldGrowthPolicy(),
+                                 gui.QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+                self.assertGreaterEqual(field.height(), field.heightForWidth(field.width()))
             with patch.object(window, "privileged") as auth, patch.object(window, "boot_action") as boot:
                 for query, section in (("zfs", "control"), ("PipeWire", "sound"),
                                        ("stage app updates", "control"), ("bluetooth", "network"),
@@ -459,6 +466,66 @@ class DesktopAuthorization(unittest.TestCase):
             window.hide()
             window.deleteLater()
             app.processEvents()
+
+    def test_workstation_navigation_history_and_desktop_links(self):
+        gui = load("hostsettings", "hostsettings.py")
+        app = gui.QApplication.instance() or gui.QApplication([])
+        window = gui.Workstation("power", initial_refresh=False)
+        window.timer.stop()
+        self.addCleanup(window.deleteLater)
+        self.addCleanup(window.hide)
+        window.show()
+        app.processEvents()
+        self.assertFalse(window.back.isEnabled())
+        self.assertFalse(window.forward.isEnabled())
+        with patch.object(window, "launch") as launch, patch.object(window, "privileged") as admin:
+            for term in ("wifi", "Audio", "hotkeys"):
+                window.search.setText(term)
+                window.find_setting()
+            self.assertEqual(window.heading.text(), "System")
+            self.assertNotIn("VPN && DNS", window.destinations)
+            self.assertEqual(window.destinations["VPN & DNS"][0], gui.PAGES.index("vpn"))
+            window.back.click()
+            self.assertEqual(window.heading.text(), "Sound")
+            window.resize(640, 480)
+            app.processEvents()
+            window.back.click()
+            self.assertEqual(window.sections.currentText(), "Network & Bluetooth")
+            window.forward.click()
+            self.assertEqual(window.sections.currentText(), "Sound")
+            window.sections.setCurrentIndex(gui.PAGES.index("devices"))
+            self.assertFalse(window.forward.isEnabled())
+            window.back.click()
+            self.assertEqual(window.sections.currentText(), "Sound")
+            launch.assert_not_called()
+            admin.assert_not_called()
+            for term, module in (("Displays", "kcm_kscreen"), ("Appearance", "kcm_lookandfeel"),
+                                 ("Keyboard shortcuts", "kcm_keys")):
+                window.show_setting(term)
+                launch.assert_not_called()
+                window.destinations[term][1].click()
+                launch.assert_called_once_with("systemsettings", module)
+                launch.reset_mock()
+
+    def test_installed_settings_and_vm_arguments(self):
+        import configparser
+        import shlex
+        import hostsettings
+        import vmcenter
+        pages = set()
+        modes = set()
+        for path in [*ROOT.glob("*.desktop"), ROOT / "appearance/network.desktop"]:
+            data = configparser.ConfigParser(interpolation=None)
+            data.read(path)
+            for group in data.sections():
+                command, *args = shlex.split(data[group]["Exec"])
+                if command == "/usr/local/bin/desktop-settings":
+                    pages.add(hostsettings.parse_args(args).page)
+                elif command == "/usr/local/bin/vmcenter":
+                    options = vmcenter.parse_args(args)
+                    modes.update(key for key, value in vars(options).items() if value)
+        self.assertEqual(pages, set(hostsettings.PAGES))
+        self.assertEqual(modes, {"quick", "restore", "manager", "clean", "tile", "add_appimage", "gaming"})
 
     def test_menu_bar_and_dock_layout(self):
         try:
@@ -1906,6 +1973,8 @@ if root is None:
         self.assertIn('fill="white"', icon)
         self.assertIn("<path", icon)
         qml = (self.appearance / "ControlPanel.qml").read_text()
+        self.assertIn("popupOpen: applet.expanded", (self.appearance / "Controls.qml").read_text())
+        self.assertIn("onPopupOpenChanged:", qml)
         positions = re.findall(r"Notifications\.Settings\.(CloseToWidget|TopLeft|TopCenter|"
                                r"TopRight|BottomLeft|BottomCenter|BottomRight)", qml)
         self.assertEqual(positions, ["CloseToWidget", "TopLeft", "TopCenter", "TopRight",

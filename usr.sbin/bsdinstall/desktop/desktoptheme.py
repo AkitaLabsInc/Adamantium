@@ -10,6 +10,33 @@ from PyQt6.QtGui import QColor, QIcon, QPalette
 
 PREFIX = Path("/usr/local")
 
+# Scope these rules to the application content. Native confirmation dialogs
+# keep the platform's default, destructive and cancel button treatments.
+WORKSTATION_STYLE = """
+    QLineEdit#search {
+        padding: 6px 5px; border-radius: 10px; background: palette(base);
+        border: 1px solid rgba(132, 146, 164, 55);
+    }
+    QLineEdit#search:focus { border-color: palette(link); }
+    QWidget#workstation QPushButton, QWidget#workstation QToolButton#history {
+        padding: 6px 10px; border-radius: 8px;
+        background: rgba(119, 144, 178, 34); border: 1px solid rgba(127, 139, 158, 62);
+    }
+    QWidget#workstation QToolButton#history { padding: 7px; }
+    QWidget#workstation QPushButton:hover, QWidget#workstation QToolButton#history:hover {
+        background: rgba(119, 144, 178, 60);
+    }
+    QWidget#workstation QPushButton:pressed, QWidget#workstation QToolButton#history:pressed {
+        background: rgba(119, 144, 178, 88);
+    }
+    QWidget#workstation QPushButton:focus, QWidget#workstation QToolButton#history:focus {
+        border-color: palette(link);
+    }
+    QWidget#workstation QPushButton:disabled, QWidget#workstation QToolButton#history:disabled {
+        background: rgba(119, 144, 178, 14); border-color: rgba(127, 139, 158, 34);
+    }
+"""
+
 
 def plasma_fallback(app):
     """Pick up kdeglobals when Qt falls back to its generic Unix theme."""

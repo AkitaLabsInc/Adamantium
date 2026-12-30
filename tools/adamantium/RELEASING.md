@@ -10,6 +10,8 @@ Adamantium builds. A new upstream patch never silently changes an existing row.
 | Adamantium | FreeBSD base | Ports and packages | Status |
 | --- | --- | --- | --- |
 | R12, R13 | 16.0-CURRENT | Historical media | Preserve original filenames and checksums |
+| 0.1.0-dev.30 (R30) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Private preview with clean shutdown after X11 panel recovery |
+| 0.1.0-dev.29 (R29) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Private preview with revised window controls, Workstation navigation and installed launcher checks |
 | 0.1.0-dev.28 (R28) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Private preview with offline installer guidance, Quick Launch, X11 panel recovery and a VirtIO SCSI UEFI test path |
 | 0.1.0-dev.27 (R27) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Private preview with the offline Workstation and Core profiles. See the [repeat login findings](../regression/bsdinstall/VALIDATION.md#r27-repeat-logins). |
 | 0.1.0-dev.20 (R20) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Linux launchers with Flatpak and AppImage, Quick Launch, Bluetooth, virtio/bhyve and ZFS management |

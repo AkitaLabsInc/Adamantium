@@ -107,6 +107,8 @@ Rectangle {
         contentItem: Text {
             id: label
             text: picker.displayText
+            textFormat: Text.PlainText
+            horizontalAlignment: picker.count === 1 ? Text.AlignHCenter : Text.AlignLeft
             font: picker.font
             color: root.ink
             elide: Text.ElideRight
@@ -203,7 +205,9 @@ Rectangle {
             model: userModel
             textRole: "name"
             valueRole: "realName"
-            displayText: currentValue || currentText
+            // FreeBSD pw leaves an unexpanded GECOS placeholder on new accounts.
+            readonly property string fullName: (currentValue || "").trim()
+            displayText: !fullName || fullName === "User &" || fullName === "&" ? currentText : fullName
             currentIndex: userModel.lastIndex >= 0 ? userModel.lastIndex : 0
             rightPadding: count > 1 ? 32 * root.scaleUnit : leftPadding
             font.pixelSize: Math.round(17 * root.scaleUnit)

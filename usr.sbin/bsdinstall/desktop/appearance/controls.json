@@ -7,7 +7,7 @@
         "Icon": "configure",
         "Category": "System Information",
         "Authors": [{"Name": "Adamantium"}],
-        "Version": "1.0",
+        "Version": "1.1",
         "License": "BSD-2-Clause"
     },
     "X-Plasma-API-Minimum-Version": "6.0"

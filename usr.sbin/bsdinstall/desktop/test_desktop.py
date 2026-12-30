@@ -108,6 +108,15 @@ class DiskTests(unittest.TestCase):
                                             (67108864, 134217694)])
         self.assertEqual(self.blank.extents(), [(0, 1048575, None)])
 
+    def test_installer_cd_is_inspection_only_and_not_the_default_disk(self):
+        disk, cd = disks.parse_disks(GEOM_XML.replace("<name>da0</name>", "<name>cd0</name>"))
+        self.assertEqual(disk.name, "nda0")
+        self.assertEqual(cd.name, "cd0")
+        self.assertFalse(cd.editable)
+        for op in ("init", "restore", "format", "delete"):
+            with self.subTest(op=op), self.assertRaisesRegex(ValueError, "Optical"):
+                disks.operation_command(cd, {"op": op})
+
     def test_operations(self):
         self.assertEqual(disks.operation_command(self.blank, {"op": "init"}),
                          [disks.GPART, "create", "-s", "GPT", "da0"])
