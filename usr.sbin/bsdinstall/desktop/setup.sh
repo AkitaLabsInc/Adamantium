@@ -653,11 +653,6 @@ install -m 0555 "$assets/plasma-login.py" "$localbase/libexec/freebsd-desktop/pl
 if [ "$plasma" = plasma6lts ]; then
 	sh "$assets/install-plasma-x11.sh" --root "${target:-/}"
 fi
-if [ -f "$localbase/share/plasma/plasmoids/org.freebsd.vmbhyve/metadata.json" ]; then
-	updates="$localbase/share/plasma/shells/org.kde.plasma.desktop/contents/updates"
-	install -d -m 0755 "$updates"
-	install -m 0444 "$assets/plasma-panel.js" "$updates/freebsd-vmbhyve-panel.js"
-fi
 install -m 0444 "$assets/org.freebsd.desktop.policy" "$localbase/share/polkit-1/actions/org.freebsd.desktop.policy"
 install -d -m 0755 "$localbase/share/polkit-1/rules.d"
 install -m 0444 "$assets/adamantium-falkon.rules" "$localbase/share/polkit-1/rules.d/50-adamantium-falkon.rules"

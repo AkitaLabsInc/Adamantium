@@ -91,7 +91,7 @@ class PlasmaLogin(unittest.TestCase):
             config=$1
             state=$2
             XDG_CURRENT_DESKTOP=KDE
-            touch "$state/topbar-initialized"
+            touch "$state/topbar-initialized-v2"
             plasma-apply-lookandfeel() { echo "$*" >> "$state/applied"; }
         """ + block
         for path, value in (("", ""), ("kdeglobals", "LookAndFeelPackage=org.adamantium.desktop"),
@@ -196,7 +196,12 @@ class PlasmaLogin(unittest.TestCase):
                     3) echo 'string "org.kde.plasmashell" string "org.kde.KSplash"' ;;
                     4) echo 'string "org.kde.plasmashell"' ;;
                     esac ;;
-                *evaluateScript*moveLaunchersToTopBar*)
+                *evaluateScript*)
+                    case "$*" in
+                    *'string:var adamantiumTopbarMigrationOnly = true;'*)
+                        echo migration-only >> "$state/mode" ;;
+                    *) echo full >> "$state/mode" ;;
+                    esac
                     echo "$attempt"
                     return "$result" ;;
                 *) exit 2 ;;
@@ -204,15 +209,22 @@ class PlasmaLogin(unittest.TestCase):
             }
             result=1
             migrate_topbar
-            test ! -e "$state/topbar-initialized" || exit 1
+            test ! -e "$state/topbar-initialized-v2" || exit 1
             result=0
             migrate_topbar
-            test -e "$state/topbar-initialized"
+            test -e "$state/topbar-initialized-v2" || exit 1
+            rm "$state/topbar-initialized-v2"
+            touch "$state/topbar-initialized"
+            migrate_topbar
+            test -e "$state/topbar-initialized-v2"
         """
         with tempfile.TemporaryDirectory() as state:
             run = subprocess.run(["sh", "-c", migrate + fixture, "sh", state, ROOT / "appearance"],
                                  capture_output=True, text=True, check=True)
-            self.assertEqual(run.stdout.splitlines(), ["4", "4"])
+            self.assertEqual(run.stdout.splitlines(), ["4", "4", "4"])
+            with open(Path(state) / "mode") as modes:
+                self.assertEqual(modes.read().splitlines(),
+                                 ["full", "full", "migration-only"])
 
     def test_package_selection(self):
         script = '''
@@ -665,7 +677,7 @@ class DesktopAuthorization(unittest.TestCase):
             self.assertTrue(engine.evaluate("list[1].floating").toBool())
             bar = engine.evaluate("Object.keys(list[0].entries)").toVariant()
             self.assertIn("org.adamantium.controls", bar)
-            self.assertIn("org.freebsd.vmbhyve", bar)
+            self.assertNotIn("org.freebsd.vmbhyve", bar)
             self.assertIn("org.adamantium.quicklaunch", bar)
             self.assertIn("org.kde.plasma.folder", bar)
             self.assertLess(bar.index("org.adamantium.quicklaunch"),
@@ -687,9 +699,6 @@ class DesktopAuthorization(unittest.TestCase):
             if browser:
                 expected.append("org.kde.falkon")
             expected.extend(["org.kde.konsole", "freebsd-vmcenter"])
-            if monitor:
-                expected.append("org.kde.plasma-systemmonitor")
-            expected.append("freebsd-host-settings")
             if width >= 1120:
                 expected.append("org.kde.discover")
             self.assertEqual(task["launchers"], [f"applications:{name}.desktop" for name in expected])
@@ -710,7 +719,7 @@ class DesktopAuthorization(unittest.TestCase):
         app = QApplication.instance() or QApplication([])
         update = (ROOT / "appearance/dock-pins.js").read_text()
         fixture = """
-            var writes = 0, pager = true, browser = true, monitor = true;
+            var writes = 0, pager = true, browser = true;
             var task = {
                 readConfig(key) { return key === "launchers" ? pins : undefined; },
                 writeConfig(key, value) {
@@ -734,31 +743,39 @@ class DesktopAuthorization(unittest.TestCase):
                 this.readEntry = key => key === "performed" ? performed : "";
             }
             function panels() { return saved; }
-            function applicationExists(name) { return name === "falkon" ? browser : monitor; }
+            function applicationExists(name) { return name === "falkon" ? browser : false; }
             function screenGeometry() { return {width: 1920, height: compact ? 720 : 1080}; }
         """
         old = ["org.kde.dolphin", "org.kde.konsole", "freebsd-vmcenter", "org.kde.discover"]
-        previous = [old[0], "org.kde.falkon", *old[1:3], "org.kde.plasma-systemmonitor", old[3]]
+        falkon = "org.kde.falkon"
+        monitor = "org.kde.plasma-systemmonitor"
         settings = "freebsd-host-settings"
-        new = [*previous[:-1], settings, old[3]]
-        upgraded = 'performed = "/updates/adamantium-dock-pins.js,/updates/another.js"'
+        v1 = [old[0], falkon, *old[1:3], monitor, old[3]]
+        v2 = [*v1[:-1], settings, old[3]]
+        new = [old[0], falkon, *old[1:]]
+        v1_update = 'performed = "/updates/adamantium-dock-pins.js"'
+        v2_update = 'performed = "/updates/adamantium-dock-pins-v2.js,/updates/another.js"'
         compact = ["org.kde.krusader", *old[1:3]]
+        compact_new = [compact[0], falkon, *compact[1:]]
+        compact_v2 = [compact[0], falkon, *compact[1:3], monitor, settings]
         cases = [
             (old, False, "", new),
-            (previous, False, upgraded, new),
-            (old, False, upgraded, old),
-            (previous[:-1], True, upgraded, new[:-1]),
-            (compact, True, "", [compact[0], *new[1:-1]]),
-            (old, False, "browser = monitor = false", [*old[:-1], settings, old[3]]),
-            (old, False, "browser = false", [old[0], *new[2:]]),
-            (old, False, "monitor = false", [*new[:4], settings, old[3]]),
+            (old, False, v1_update, old),
+            (old, False, v2_update, old),
+            (v1, False, v1_update, new),
+            (v2, False, v2_update, new),
+            ([v2[0], *v2[2:]], False, v2_update, old),
+            (v2, False, 'performed = "/updates/adamantium-dock-pins-v3.js"; browser = false', new),
+            (old, False, "browser = false", old),
+            (compact, True, "", compact_new),
+            (compact_v2, True, v2_update, compact_new),
             (old, False, "pager = false", old),
             (old, False, "saved.push(dock)", old),
             (old, False, "saved = [dock]", old),
             (old, False, "dock.location = 'left'", old),
         ]
         for custom in ([], old[:-1], old[::-1], new, new[1:], old + ["firefox"],
-                       ["org.kde.falkon", *old], [*old, "org.kde.plasma-systemmonitor"]):
+                       [falkon, *old], [*old, monitor]):
             cases.append((custom, False, "", custom))
         for before, small, change, expected in cases:
             with self.subTest(before=before, change=change):
@@ -784,7 +801,8 @@ class DesktopAuthorization(unittest.TestCase):
         fixture = """
             var knownWidgetTypes = ['org.adamantium.quicklaunch', 'org.kde.plasma.folder',
                 'org.kde.plasma.icontasks', 'org.kde.plasma.systemtray',
-                'org.kde.plasma.marginsseparator', 'org.kde.plasma.trash'];
+                'org.kde.plasma.marginsseparator', 'org.kde.plasma.trash',
+                'org.freebsd.vmbhyve'];
             function configWidget(owner, type, config) {
                 const widget = {type, config: config || {}, _index: owner.children.length};
                 widget.readConfig = function(k, fallback) {
@@ -823,6 +841,7 @@ class DesktopAuthorization(unittest.TestCase):
             var top = makePanel(0, 'top', [
                 {type: 'org.kde.plasma.kickoff'},
                 {type: 'org.kde.plasma.panelspacer'},
+                {type: 'org.freebsd.vmbhyve'},
                 {type: 'org.kde.plasma.systemtray'},
                 {type: 'org.kde.plasma.digitalclock'}
             ]);
@@ -832,7 +851,7 @@ class DesktopAuthorization(unittest.TestCase):
                     launchers: 'applications:org.kde.dolphin.desktop,'
                         + 'applications:org.adamantium.search.desktop,'
                         + 'applications:org.kde.konsole.desktop,'
-                        + 'applications:systemsettings.desktop,'
+                        + 'applications:freebsd-vmcenter.desktop,'
                         + 'applications:firefox.desktop,'
                         + 'applications:org.kde.plasma-systemmonitor.desktop'
                 }},
@@ -856,10 +875,12 @@ class DesktopAuthorization(unittest.TestCase):
         self.assertTrue(engine.evaluate(script).isError())
         self.assertIn("applications:org.adamantium.search.desktop",
                       engine.evaluate("dock.children[1].config.launchers").toString())
+        self.assertEqual(engine.evaluate("top.widgets('org.freebsd.vmbhyve').length").toInt(), 1)
         engine.evaluate("top.addWidget = function(type) { "
                         "return type === 'org.kde.plasma.folder' ? null : add(type); };")
         self.assertTrue(engine.evaluate(script).isError())
         self.assertEqual(engine.evaluate("dock.children[3].config.url").toString(), "trash:/")
+        self.assertEqual(engine.evaluate("top.widgets('org.freebsd.vmbhyve').length").toInt(), 1)
         self.assertFalse(engine.evaluate(fixture).isError())
         for _ in range(2):
             result = engine.evaluate(script)
@@ -880,7 +901,7 @@ class DesktopAuthorization(unittest.TestCase):
                 ["applications:org.kde.dolphin.desktop",
                  "applications:org.adamantium.search.desktop",
                  "applications:org.kde.konsole.desktop",
-                 "applications:systemsettings.desktop",
+                 "applications:freebsd-vmcenter.desktop",
                  "applications:firefox.desktop",
                  "applications:org.kde.plasma-systemmonitor.desktop"])
             self.assertEqual(engine.evaluate(
@@ -895,9 +916,27 @@ class DesktopAuthorization(unittest.TestCase):
             self.assertEqual(engine.evaluate(
                 "top.widgets('org.adamantium.quicklaunch').length").toInt(), 1)
             self.assertEqual(engine.evaluate(
+                "top.widgets('org.freebsd.vmbhyve').length").toInt(), 0)
+            self.assertEqual(engine.evaluate(
                 "top.widgets('org.kde.plasma.folder').length").toInt(), 1)
             self.assertEqual(engine.evaluate(
                 "dock.widgets('org.kde.plasma.folder')[0].config.url").toString(), "file:///tmp")
+        self.assertFalse(engine.evaluate(fixture).isError())
+        engine.evaluate("var adamantiumTopbarMigrationOnly = true;")
+        result = engine.evaluate(script)
+        self.assertFalse(result.isError(), result.toString())
+        self.assertEqual(engine.evaluate(
+            "top.children.map(w => w.type).join(',')").toString(),
+            "org.kde.plasma.kickoff,org.kde.plasma.panelspacer,"
+            "org.kde.plasma.systemtray,org.kde.plasma.digitalclock")
+        self.assertEqual(engine.evaluate(
+            "top.widgets('org.adamantium.quicklaunch').length").toInt(), 0)
+        self.assertEqual(engine.evaluate(
+            "top.widgets('org.freebsd.vmbhyve').length").toInt(), 0)
+        self.assertEqual(engine.evaluate(
+            "dock.widgets('org.kde.plasma.folder')[0].config.url").toString(), "trash:/")
+        self.assertEqual(engine.evaluate(
+            "legacyDock.widgets('org.kde.plasma.trash').length").toInt(), 1)
         del engine
 
     def test_start_update_respects_existing_launcher_customizations(self):
@@ -996,35 +1035,6 @@ class DesktopAuthorization(unittest.TestCase):
         self.assertTrue(widgets[1]["useCustomIcon"])
         self.assertEqual(engine.evaluate("other.children[1].type").toString(),
                          "org.kde.plasma.trash")
-
-    def test_plasma_panel_seed(self):
-        try:
-            from PyQt6.QtQml import QJSEngine
-            from PyQt6.QtWidgets import QApplication
-        except ImportError:
-            self.skipTest("Qt QML unavailable")
-        app = QApplication.instance() or QApplication([])
-        engine = QJSEngine()
-        fixture = """
-            var knownWidgetTypes = ['org.freebsd.vmbhyve'];
-            var added = 0;
-            function panel(screen) {
-                return {screen: screen, list: [{type: 'org.kde.plasma.systemtray', index: 3}],
-                        widgets(type) { return this.list.filter(item => item.type === type); },
-                        addWidget(type) { added++; const w = {type: type, index: 0}; this.list.push(w); return w; }};
-            }
-            var primary = panel(0), secondary = panel(1);
-            function panels() { return [secondary, primary]; }
-            function desktops() { return []; }
-        """
-        self.assertFalse(engine.evaluate(fixture).isError())
-        script = (ROOT / "plasma-panel.js").read_text()
-        self.assertFalse(engine.evaluate(script).isError())
-        self.assertFalse(engine.evaluate(script).isError())
-        self.assertEqual(engine.evaluate("added").toInt(), 1)
-        self.assertEqual(engine.evaluate("primary.widgets('org.freebsd.vmbhyve')[0].index").toInt(), 3)
-        self.assertEqual(engine.evaluate("secondary.widgets('org.freebsd.vmbhyve').length").toInt(), 0)
-        del engine
 
     def test_wifi_choices_and_credentials(self):
         try:

@@ -66,7 +66,7 @@ DESKTOP_FILES = ("setup.sh", "desktop-packages", "plasma-select.sh", "plasma-log
                  "kdeglobals", "gtk-settings.ini",
                  "nvidia.conf", "wifi-loader.conf", "pulse.conf", "org.freebsd.desktop.policy",
                  "desktop-graphics.sh", "vmcenter.desktop", "session.desktop", "disks.desktop",
-                 "bluetooth.desktop", "communications.desktop", "gaming.desktop", "plasma-panel.js",
+                 "bluetooth.desktop", "communications.desktop", "gaming.desktop",
                  "disks.py", "vmcenter.py", "updates.desktop",
                  "vmworkspace.py", "vmquick.py", "quick-launch.desktop", "appimage.desktop",
                  "linuxbox.py", "linuxbox_apps.py", "linuxbox_diagnostics.py",

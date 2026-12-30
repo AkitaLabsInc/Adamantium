@@ -75,7 +75,6 @@ DESKTOP=	desktop/setup.sh \
 		desktop/install-plasma-x11.sh \
 		desktop/plasma-x11.sh \
 		desktop/plasma-agent-stop.sh \
-		desktop/plasma-panel.js \
 		desktop/consolekit-power.sh \
 		desktop/org.freebsd.desktop.policy \
 		desktop/networkpanel.py \

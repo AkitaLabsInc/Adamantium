@@ -232,13 +232,21 @@ class DesktopAppearance(unittest.TestCase):
         self.assertFalse((theme / "lockscreen").exists())
 
     def test_workstation_controls_and_window_decoration(self):
+        updates = self.local / "share/plasma/shells/org.kde.plasma.desktop/contents/updates"
+        updates.mkdir(parents=True)
+        for stale in ("adamantium-dock-pins.js", "adamantium-dock-pins-v2.js",
+                      "freebsd-vmbhyve-panel.js"):
+            (updates / stale).write_text("stale")
         self.install()
         share = self.local / "share"
-        update = share / "plasma/shells/org.kde.plasma.desktop/contents/updates/adamantium-trash-panel.js"
+        update = updates / "adamantium-trash-panel.js"
         self.assertEqual(update.read_bytes(), (self.desktop / "appearance/trash-panel.js").read_bytes())
         self.assertFalse(update.with_name("adamantium-topbar-launchers.js").exists())
-        self.assertEqual(update.with_name("adamantium-dock-pins-v2.js").read_bytes(),
+        self.assertEqual(update.with_name("adamantium-dock-pins-v3.js").read_bytes(),
                          (self.desktop / "appearance/dock-pins.js").read_bytes())
+        for stale in ("adamantium-dock-pins.js", "adamantium-dock-pins-v2.js",
+                      "freebsd-vmbhyve-panel.js"):
+            self.assertFalse(update.with_name(stale).exists())
         topbar = share / "adamantium/topbar-launchers.js"
         self.assertEqual(topbar.read_bytes(), (self.desktop / "appearance/topbar-launchers.js").read_bytes())
         self.assertEqual((share / "adamantium/panel-state.js").read_bytes(),
@@ -255,13 +263,16 @@ class DesktopAppearance(unittest.TestCase):
             source = self.desktop / "appearance" / (source_name + ".qml")
             self.assertEqual((plugin / "contents/ui/main.qml").read_bytes(), source.read_bytes())
         quicklaunch = share / "plasma/plasmoids/org.adamantium.quicklaunch/contents/ui/main.qml"
-        self.assertIn('toolTipMainText: i18n("Search")', quicklaunch.read_text())
+        self.assertIn('toolTipMainText: hoveredButton ? hoveredButton.caption : i18n("Quick Launch")',
+                      quicklaunch.read_text())
         self.assertNotIn("QQC.ToolTip", quicklaunch.read_text())
-        self.assertIn("org.adamantium.search.desktop", quicklaunch.read_text())
-        self.assertNotIn("freebsd-host-settings.desktop", quicklaunch.read_text())
+        for desktop in ("org.adamantium.search.desktop", "freebsd-host-settings.desktop",
+                        "org.kde.plasma-systemmonitor.desktop"):
+            self.assertIn(desktop, quicklaunch.read_text())
+        for caption in ("Search", "Workstation Settings", "System Monitor"):
+            self.assertIn(f'caption: i18n("{caption}")', quicklaunch.read_text())
         appearance = share / "applications/org.adamantium.appearance.desktop"
         self.assertIn("Exec=/usr/local/bin/desktop-settings --page appearance", appearance.read_text())
-        self.assertNotIn("org.kde.plasma-systemmonitor.desktop", quicklaunch.read_text())
         workspace = share / "plasma/plasmoids/org.adamantium.workspace/contents/ui"
         self.assertEqual((workspace / "display.svg").read_bytes(),
                          (self.desktop / "appearance/display.svg").read_bytes())

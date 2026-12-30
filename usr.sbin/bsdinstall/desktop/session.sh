@@ -47,9 +47,13 @@ check_panel_startup()
 # until the next login. Wait for this session's shell to finish loading.
 migrate_topbar()
 {
-	local attempt names script
+	local attempt names script migrate
 	script=/usr/local/share/adamantium/topbar-launchers.js
 	[ -r "$script" ] || return
+	migrate=$(cat "$script") || return
+	if [ -e "$state/topbar-initialized" ]; then
+		migrate="var adamantiumTopbarMigrationOnly = true; $migrate"
+	fi
 	for attempt in $(jot 45); do
 		names=$(dbus-send --session --print-reply --reply-timeout=1000 \
 		    --dest=org.freedesktop.DBus /org/freedesktop/DBus \
@@ -61,8 +65,8 @@ migrate_topbar()
 			sleep 5
 			dbus-send --session --print-reply=literal --reply-timeout=5000 \
 			    --dest=org.kde.plasmashell /PlasmaShell \
-			    org.kde.PlasmaShell.evaluateScript "string:$(cat "$script")" &&
-			    touch "$state/topbar-initialized"
+			    org.kde.PlasmaShell.evaluateScript "string:$migrate" &&
+			    touch "$state/topbar-initialized-v2"
 			return
 			;;
 		esac
@@ -122,7 +126,7 @@ case "${XDG_CURRENT_DESKTOP:-}" in
 			touch "$state/theme-initialized"
 		fi
 	fi
-	if [ ! -e "$state/topbar-initialized" ]; then
+	if [ ! -e "$state/topbar-initialized-v2" ]; then
 		migrate_topbar >> "$state/session.log" 2>&1 &
 	fi
 	;;

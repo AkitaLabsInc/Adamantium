@@ -67,12 +67,13 @@ its live plan again. Closing a guest display leaves it running.
 
 ## Appearance
 
-**Customize the dock.** System Monitor and Workstation Settings sit
-beside VM Center. Open an app, right-click its icon in the bottom
-dock and choose **Pin to Task Manager** to keep it there. Drag a pinned
-icon left or right to move it. Right-click it and choose **Unpin from
-Task Manager** to remove the shortcut. A running app stays visible until
-you close it. These choices carry over to your next sign-in.
+**Customize the dock.** The bottom dock starts with the file manager,
+Falkon, Konsole, VM Center and Discover. Open an app, right-click its
+icon in the bottom dock and choose **Pin to Task Manager** to keep it
+there. Drag a pinned icon left or right to move it. Right-click it and
+choose **Unpin from Task Manager** to remove the shortcut. A running app
+stays visible until you close it. These choices carry over to your next
+sign-in.
 
 New accounts start with **Original**, the Veil wallpaper, graphite and
 copper colors and Studio icons. Select a card to preview it. Only **Apply

@@ -22,6 +22,18 @@ function moveLaunchersToTopBar() {
     if (!top || top.widgets(dockPlugin).length > 0)
         return;
 
+    const removeTopVm = () => {
+        for (const widget of top.widgets("org.freebsd.vmbhyve"))
+            widget.remove();
+    };
+    // Existing accounts already ran the launcher migration; only drop the
+    // relocated VM widget so their top-bar and dock customizations survive.
+    if (typeof adamantiumTopbarMigrationOnly !== "undefined" &&
+        adamantiumTopbarMigrationOnly) {
+        removeTopVm();
+        return;
+    }
+
     const docks = openPanels.filter(panel => panel !== top && panel.widgets(dockPlugin).length > 0);
 
     // Top-bar shortcuts are independent of the user's task manager pins.
@@ -35,8 +47,10 @@ function moveLaunchersToTopBar() {
             added.index = insertion;
     }
 
-    if (!canTrash)
+    if (!canTrash) {
+        removeTopVm();
         return;
+    }
 
     const isTrash = widget => {
         widget.currentConfigGroup = ["General"];
@@ -86,6 +100,7 @@ function moveLaunchersToTopBar() {
         if (separator)
             separator.remove();
     }
+    removeTopVm();
 }
 
 moveLaunchersToTopBar();

@@ -167,11 +167,20 @@ cat "$HOME/vm-state.log"
 grep -Eq '"ready"[[:space:]]*:[[:space:]]*true' "$HOME/vm-state.log"
 test -s /usr/local/share/plasma/plasmoids/org.freebsd.vmbhyve/metadata.json
 applets="${XDG_CONFIG_HOME:-$HOME/.config}/plasma-org.kde.plasma.desktop-appletsrc"
-for attempt in $(jot 60); do
-    grep -qsx 'plugin=org.freebsd.vmbhyve' "$applets" && break
-    sleep 1
-done
-grep -x 'plugin=org.freebsd.vmbhyve' "$applets"
+if [ -f /usr/share/bsdinstall/desktop/appearance/install.sh ] &&
+    grep -Fq adamantium-dock-pins-v3.js /usr/share/bsdinstall/desktop/appearance/install.sh; then
+    for attempt in $(jot 60); do
+        ! grep -qsx 'plugin=org.freebsd.vmbhyve' "$applets" && break
+        sleep 1
+    done
+    ! grep -qx 'plugin=org.freebsd.vmbhyve' "$applets"
+else
+    for attempt in $(jot 60); do
+        grep -qsx 'plugin=org.freebsd.vmbhyve' "$applets" && break
+        sleep 1
+    done
+    grep -x 'plugin=org.freebsd.vmbhyve' "$applets"
+fi
 if [ -f /usr/share/bsdinstall/desktop/appearance/Controls.qml ]; then
     for plugin in org.adamantium.controls org.kde.plasma.icontasks org.kde.plasma.kickoff; do
         grep -Fx "plugin=$plugin" "$applets"
@@ -243,7 +252,12 @@ if [ -f /usr/share/bsdinstall/desktop/appearance/Controls.qml ]; then
             appearance=/usr/share/bsdinstall/desktop/appearance
             update=adamantium-dock-pins.js
             settings=
-            if grep -Fq adamantium-dock-pins-v2.js "$appearance/install.sh"; then
+            v3=
+            if grep -Fq adamantium-dock-pins-v3.js "$appearance/install.sh"; then
+                update=adamantium-dock-pins-v3.js
+                v3=1
+                cmp "$appearance/QuickLaunch.qml" /usr/local/share/plasma/plasmoids/org.adamantium.quicklaunch/contents/ui/main.qml
+            elif grep -Fq adamantium-dock-pins-v2.js "$appearance/install.sh"; then
                 update=adamantium-dock-pins-v2.js
                 settings=freebsd-host-settings
                 cmp "$appearance/QuickLaunch.qml" /usr/local/share/plasma/plasmoids/org.adamantium.quicklaunch/contents/ui/main.qml
@@ -251,8 +265,13 @@ if [ -f /usr/share/bsdinstall/desktop/appearance/Controls.qml ]; then
             cmp "$appearance/dock-pins.js" "/usr/local/share/plasma/shells/org.kde.plasma.desktop/contents/updates/$update"
             files=org.kde.krusader
             if command -v dolphin >/dev/null; then files=org.kde.dolphin; fi
+            if [ -n "$v3" ]; then
+                apps="$files org.kde.falkon org.kde.konsole freebsd-vmcenter"
+            else
+                apps="$files org.kde.falkon org.kde.konsole freebsd-vmcenter org.kde.plasma-systemmonitor $settings"
+            fi
             pins=
-            for app in "$files" org.kde.falkon org.kde.konsole freebsd-vmcenter org.kde.plasma-systemmonitor $settings; do
+            for app in $apps; do
                 test -s "/usr/local/share/applications/$app.desktop"
                 pins="${pins:+$pins,}applications:$app.desktop"
             done

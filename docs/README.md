@@ -29,10 +29,10 @@ runs without a display manager. The original desktop tour includes R38 screensho
 ## Customize the dock
 
 In the next build, **Falkon** sits beside the file manager on the
-[default dock](images/desktop.png). **System Monitor** and **Workstation
-Settings** move from the top bar to the right of VM Center. Look for
-the gear to open Workstation Settings. The sliders in the app menu open
-KDE System Settings. Search stays in the top bar.
+[default dock](images/desktop.png). **Search**, **Workstation Settings**
+and **System Monitor** stay in the top bar. Look for the gear to open
+Workstation Settings. The sliders in the app menu open KDE System
+Settings.
 
 Customized docks keep their pins. You can add any missing shortcuts yourself.
 

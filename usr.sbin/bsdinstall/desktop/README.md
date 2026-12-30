@@ -482,10 +482,11 @@ When an app is active, its name replaces the icon and opens the same overview.
 Applications that export their menus show them next to their name.
 
 The default dock contains the file manager (Krusader on Plasma LTS or
-Dolphin on Plasma), Falkon, Konsole, VM Center, System Monitor,
-Workstation Settings and Discover. Shorter or narrower displays leave
-Discover in the menu. Search stays in the top bar. The gear opens
-Workstation Settings. The sliders in the app menu open KDE System Settings.
+Dolphin on Plasma), Falkon, Konsole, VM Center and Discover. Shorter or
+narrower displays leave Discover in the menu. The top bar includes
+shortcuts for Search, Workstation Settings and System Monitor. The gear
+opens Workstation Settings. The sliders in the app menu open KDE System
+Settings.
 
 * **Add an app.** Open it, right-click its dock icon and choose **Pin to Task Manager**.
 * **Reorder pins.** Drag an icon left or right and release it in the new position.
@@ -493,8 +494,9 @@ Workstation Settings. The sliders in the app menu open KDE System Settings.
   An open window keeps its icon until it closes. The app stays installed.
 
 Plasma saves the pins and their order for your account. A one-time update
-adds the missing Falkon, System Monitor and Workstation Settings pins
-to the two previous default layouts. Custom pin lists keep their order.
+adds Falkon and removes System Monitor and Workstation Settings from
+previous default dock layouts. It also removes the VM widget from the top
+bar. Custom pin lists keep their order.
 
 Click the Trash icon on the top bar to view deleted files. Drop files onto it to move
 them to Trash. To recover a file, right-click it and choose **Restore

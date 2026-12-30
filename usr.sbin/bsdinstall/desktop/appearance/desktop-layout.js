@@ -42,8 +42,6 @@ for (const desktop of desktopsForActivity(currentActivity()))
     if (!compact && knownWidgetTypes.includes("org.kde.plasma.appmenu"))
         bar.addWidget("org.kde.plasma.appmenu");
     bar.addWidget("org.kde.plasma.panelspacer");
-    if (knownWidgetTypes.includes("org.freebsd.vmbhyve"))
-        bar.addWidget("org.freebsd.vmbhyve");
     if (knownWidgetTypes.includes("org.adamantium.quicklaunch"))
         bar.addWidget("org.adamantium.quicklaunch");
     if (knownWidgetTypes.includes("org.kde.plasma.folder")) {
@@ -86,9 +84,6 @@ for (const desktop of desktopsForActivity(currentActivity()))
     if (browser)
         apps.push("org.kde.falkon");
     apps.push("org.kde.konsole", "freebsd-vmcenter");
-    if (monitor)
-        apps.push("org.kde.plasma-systemmonitor");
-    apps.push("freebsd-host-settings");
     if (!compact)
         apps.push("org.kde.discover");
     for (const widget of dock.widgets("org.kde.plasma.icontasks")) {
