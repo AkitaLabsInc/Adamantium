@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Falkon over Tor
+Comment=Open a separate private Falkon window in a network jail
+Exec=/usr/local/libexec/freebsd-desktop/browser-action
+Icon=falkon
+Categories=Network;WebBrowser;
+Keywords=Tor;Falkon;Proxy;Adamantium;
+Terminal=false
+StartupNotify=true

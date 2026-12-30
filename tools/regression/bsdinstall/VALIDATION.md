@@ -5,7 +5,8 @@ or spare hardware. Disconnect unrelated storage. Keep a tested backup
 before installing. The [checklist](../../../usr.sbin/bsdinstall/desktop/TODO.md)
 records the remaining release work.
 
-See the [R40 checks](#r40-private-workstation-preview),
+See the [R41 checks](#r41-private-workstation-preview),
+[R40 checks](#r40-private-workstation-preview),
 [R39 checks](#r39-private-workstation-preview),
 [R38 checks](#r38-private-workstation-preview),
 [R37 checks](#r37-private-workstation-preview),
@@ -28,6 +29,27 @@ See the [R40 checks](#r40-private-workstation-preview),
 [R20 results](#r20-private-workstation-preview),
 [R19 results](#r19-private-workstation-preview) and
 [R18 Debian test instructions](#r18-private-workstation-preview).
+
+## R41 private Workstation preview
+
+**0.1.0-dev.41** adds Tor 0.4.9.18 from the same signed FreeBSD package
+catalog as R40. The previous manifest stays pinned. Core stays at 14
+packages. The two Workstation selections resolve to 1,066 and 1,088.
+
+On December 30, disposable QEMU guests with the R41 browser changes
+opened the [local apps page](../../../docs/images/falkon-apps.png),
+Adamantium Discover and the [offline guide](../../../docs/images/falkon-handbook.png).
+The [Tor shortcut](../../../docs/images/falkon-tor.png) requested confirmation
+and authorization, then started a private window. The ordinary Falkon
+process remained outside the jail. A new tab kept the private start page.
+
+The Tor Project check verified the route. After the test client stopped,
+Falkon warned about the loss and a reload failed with a SOCKS error.
+The jail had only loopback and no default route. IPv4 and IPv6 TCP
+connections and UDP sends to documentation addresses failed with no route.
+Closing the window removed the temporary jail and socket. These checks
+do not establish anonymity, fingerprint resistance or isolation of files
+opened by external applications.
 
 ## R40 private Workstation preview
 

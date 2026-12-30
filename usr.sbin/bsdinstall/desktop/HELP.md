@@ -19,6 +19,17 @@ Find the EU link under **Offline help & shortcuts**. KDE Wallet may ask
 to store passwords. You can cancel and keep browsing. To switch browsers,
 search for **Default Applications** in System Settings.
 
+Choose **Apps** on Adamantium Start for Workstation tools, **Adamantium
+Discover** and the optional Akita Labs apps. **Handbook** opens this
+guide from disk. Select the logo for the Workstation website.
+
+Choose **Tor** to start a separate, temporary Falkon window. If prompted,
+choose **Adamantium Start**, confirm **Open** and authorize the network
+jail. You can also search for **Falkon over Tor** in the desktop menu.
+Only the window marked **Tor** and **Private Browsing** uses this client.
+If Tor stops, close the window and try again. Browser fingerprints and
+sign-ins can still identify you. For anonymity, use Tor Browser.
+
 **Adamantium Updates** checks the official channel for this edition and
 architecture. In a terminal, `adam update` checks for a release and
 `adam upgrade` shows instructions. Neither command installs an update.

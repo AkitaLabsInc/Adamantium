@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Adamantium Start
+Comment=Handle Adamantium browser shortcuts
+Exec=/usr/local/libexec/freebsd-desktop/browser-action %u
+Icon=adamantium
+NoDisplay=true
+MimeType=x-scheme-handler/adamantium-browser;
+Terminal=false
+StartupNotify=true

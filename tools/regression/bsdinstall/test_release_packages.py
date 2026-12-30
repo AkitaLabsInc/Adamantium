@@ -122,7 +122,8 @@ class DesktopAppearance(unittest.TestCase):
         self.assertEqual(desktop.read_text(), "[Desktop Entry]\nExec=falkon %u\n")
         self.assertEqual(defaults.read_text().splitlines(), ["[Default Applications]"] + [
             mime + "=org.kde.falkon.desktop;" for mime in
-            ("x-scheme-handler/http", "x-scheme-handler/https", "text/html", "application/xhtml+xml")])
+            ("x-scheme-handler/http", "x-scheme-handler/https", "text/html", "application/xhtml+xml")] +
+            ["x-scheme-handler/adamantium-browser=freebsd-browser.desktop;"])
         page = (share / "adamantium/start.html").read_text()
         self.assertIn('action="https://duckduckgo.com/"', page)
         self.assertIn('src="start.js" defer', page)

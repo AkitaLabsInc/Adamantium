@@ -212,7 +212,9 @@ class WorkstationDevices(unittest.TestCase):
             (["cups"], "no", "offline", "desktop waypipe-libs waypipe"),
             (["cups", "webcamd"], "no", "offline", "desktop devices waypipe-libs waypipe"),
             ([], "yes", "", "desktop waypipe-libs waypipe"),
-            ([], "no", "", "desktop browser devices connectivity waypipe-libs waypipe"),
+            ([], "no", "", "desktop browser browser-proxy devices connectivity waypipe-libs waypipe"),
+            (["tor", "falkon"], "no", "offline", "desktop browser browser-proxy waypipe-libs waypipe"),
+            (["tor"], "no", "offline", "desktop waypipe-libs waypipe"),
             (["webcamd", "falkon"], "no", "offline", "desktop browser devices waypipe-libs waypipe"),
             (["webcamd", "blocky"], "no", "offline", "desktop devices connectivity waypipe-libs"),
         ):

@@ -2,6 +2,17 @@
 <!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN" "http://www.freedesktop.org/standards/PolicyKit/1.0/policyconfig.dtd">
 <policyconfig>
   <vendor>Adamantium</vendor>
+  <action id="org.freebsd.desktop.falkon">
+    <description>Open a network-isolated Falkon window</description>
+    <message>Authorize a temporary FreeBSD network jail for Falkon over Tor.</message>
+    <icon_name>falkon</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/libexec/freebsd-desktop/falkon-jail</annotate>
+  </action>
   <action id="org.freebsd.desktop.manage">
     <description>Manage Adamantium workstation hardware and power</description>
     <message>Authentication is required for this workstation operation.</message>

@@ -15,12 +15,12 @@ Choose [Core](#workstation-and-core) for a headless host.
 [Desktop tour](docs/README.md) ·
 [Workstation and Core guide](usr.sbin/bsdinstall/desktop/README.md) ·
 [Offline help](usr.sbin/bsdinstall/desktop/HELP.md) ·
-[Validation results](tools/regression/bsdinstall/VALIDATION.md#r40-private-workstation-preview)
+[Validation results](tools/regression/bsdinstall/VALIDATION.md#r41-private-workstation-preview)
 
-**R40 · 0.1.0-dev.40 · amd64 · Private preview**
+**R41 · 0.1.0-dev.41 · amd64 · Private preview**
 
 The [source](#source) is public. The [test ISO](#download-and-install)
-is for isolated use on the test host. There is no public R40 download.
+is for isolated use on the test host. There is no public R41 download.
 
 [![The Adamantium Original desktop with the Veil wallpaper, top menu bar and floating dock](docs/images/desktop.png)](docs/images/desktop.png)
 
@@ -35,10 +35,13 @@ any page for the [offline guide](usr.sbin/bsdinstall/desktop/HELP.md).
 - **Check the build.** Open [System](docs/images/workstation-settings.png)
   and choose [About This System](docs/images/about.png), or run `adam version`.
 - **Browse the web.** Open [Falkon](usr.sbin/bsdinstall/desktop/README.md#web-browser)
-  from the Adamantium menu. [Adamantium Start](docs/images/falkon-r40.png)
+  from the Adamantium menu. [Adamantium Start](docs/images/falkon-r41.png)
   defaults to DuckDuckGo.
   Choose Brave Search, Google, Bing or Startpage beside the search field.
-  The page also links to Bitwarden’s web vault.
+  Open [Apps](docs/images/falkon-apps.png) for local tools and Discover,
+  [Handbook](docs/images/falkon-handbook.png) for offline help or Bitwarden
+  for the web vault. [Falkon over Tor](usr.sbin/bsdinstall/desktop/README.md#falkon-over-tor)
+  opens a separate network-isolated window. Use Tor Browser for anonymity.
 - **Personalize the desktop.** Preview [ten themes](docs/images/appearance.png)
   and [five icon styles](docs/images/icons.png) under **Appearance**.
   Try [Onyx](docs/images/onyx.png) for black and silver. Previewing a
@@ -198,7 +201,7 @@ keyboard and network connection before assigning either device.
 
 ## Download and install
 
-**R40 is an internal preview for isolated tests.** The local build
+**R41 is an internal preview for isolated tests.** The local build
 includes a private NVIDIA package. Keep it on the test host. R9, R10
 and R24 are withdrawn. Use a disposable VM or spare machine with a
 blank target disk. Keep a verified backup of anything you need.

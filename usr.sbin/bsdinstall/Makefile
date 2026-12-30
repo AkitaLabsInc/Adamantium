@@ -57,6 +57,11 @@ DESKTOP=	desktop/setup.sh \
 		desktop/wifi-profiles.sh \
 		desktop/leaudio.py \
 		desktop/desktop-admin.py \
+		desktop/browser-action.py \
+		desktop/browser.desktop \
+		desktop/browserpages.py \
+		desktop/falkon-jail.py \
+		desktop/falkon-tor.desktop \
 		desktop/install-discover.sh \
 		desktop/install-package-policy.sh \
 		desktop/adamantium-packages.rules \

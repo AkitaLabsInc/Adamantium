@@ -12,7 +12,7 @@ and install a full guest for a Linux kernel, GPU driver or gaming runtime.
 Reserve a separate host display and input path before assigning hardware
 to a guest. The kernel and package ABI remain FreeBSD.
 
-**R40 is a private amd64 preview for isolated testing.** Keep the image
+**R41 is a private amd64 preview for isolated testing.** Keep the image
 local because it includes a private NVIDIA package. Read the
 [validation record](../../../tools/regression/bsdinstall/VALIDATION.md)
 for the image revisions, known failures and the scope of the results.
@@ -617,6 +617,37 @@ The page and help load from disk. DuckDuckGo is the default. Select
 field. The page saves only the provider name locally when storage is
 available. The search goes to that provider when you submit it.
 
+**Apps** lists a selection of tools found at installation. Open **Adamantium
+Discover** for the current signed catalog or **Akita Labs** for optional
+offline apps and manuals. **Handbook** opens the local Adamantium guide
+generated from [Settings help](HELP.md). The logo opens the project website.
+
+#### Falkon over Tor
+
+Choose **Tor** on Adamantium Start. Allow the browser shortcut and choose
+**Adamantium Start** if Plasma asks for an app. Alternatively, search for
+**Falkon over Tor** in the desktop menu. Confirm **Open**. The installed
+Tor client establishes a circuit before Plasma requests administrator
+authorization for a temporary FreeBSD VNET jail. Use a local X11 or XWayland
+session. Turn off [transparent routing](#transparent-tor-routing) first.
+
+Check for **Tor** and **Private Browsing** in the new window title. Use
+**Check with the Tor Project** on the purple start page to verify the route.
+Ordinary windows, applications and the host network keep their existing
+settings. The isolated browser has only loopback and a local relay to a
+private Unix socket. Loss of the client leaves the jail without an external
+route. Close the window and start another session to reconnect.
+
+The profile, including files saved inside its temporary folder, is removed
+on normal exit. Files saved elsewhere remain. Tor keeps relay selection
+state in `~/.local/state/adamantium/falkon-tor`. One session runs at a time.
+This jail isolates networking. It shares the user's files and display.
+Falkon can reveal identifying details through fingerprinting, logins and
+external applications. For anonymity, use Tor Browser as recommended by the
+[Tor Project](https://support.torproject.org/tor-browser/security/using-tor-with-other-browsers/).
+
+#### Search and passwords
+
 **Ctrl+L** focuses the address bar. Falkon manages its own search
 settings. With Adamantium Start open, click the search engine icon
 in the toolbar and choose **Add Brave Search** or **Add Bing**. Use
@@ -810,8 +841,8 @@ sudo adam network tailscale disconnect
 
 ### Transparent Tor routing
 
-Transparent Tor is optional. Install the Tor package with its `_tor` service
-user, then open **System Settings → VPN & DNS**. **Enable Tor routing** applies
+Transparent Tor is optional. R41 Workstation includes the Tor package and
+its `_tor` service user. Open **System Settings → VPN & DNS**. **Enable Tor routing** applies
 to the whole computer: outbound IPv4 TCP traffic is redirected through the local
 Tor service and DNS queries use Tor's DNSPort. Tor listens on loopback ports
 9040 and 9053, and Adamantium owns a reserved range of `ipfw` rules while

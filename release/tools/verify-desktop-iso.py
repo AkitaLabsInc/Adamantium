@@ -35,6 +35,7 @@ DESKTOP_FILES = ("setup.sh", "desktop-packages", "plasma-select.sh", "plasma-log
                  "adamantium.py", "beupdate.py", "packageguard.py", "platformfiles.py",
                  "zfsmgr.py", "hostbroker.py", "vmpressure.py",
                  "desktopctl.sh", "desktop-net.sh", "meshtastic.sh", "desktop-admin.py",
+                 "browser-action.py", "browser.desktop", "browserpages.py", "falkon-jail.py", "falkon-tor.desktop",
                  "install-discover.sh", "install-package-policy.sh", "adamantium-packages.rules",
                  "discover.py", "portsapps.py", "releasecheck.py", "org.adamantium.software.policy",
                  "networkpanel.py", "adamantium-vpn.desktop",

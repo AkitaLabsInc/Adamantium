@@ -56,6 +56,9 @@
     text-shadow: 0 1px 10px var(--field);
   }
   h1 img { display: block; margin: 0 auto .45rem; filter: drop-shadow(0 .25rem 1rem #0003); }
+  h1 a { display: inline-block; color: inherit; text-decoration: none; border-radius: 1rem; }
+  nav .tor svg { color: #bf92ff; }
+  @media (prefers-color-scheme: light) { nav .tor svg { color: #7343ab; } }
   form, nav a, details {
     background: var(--panel);
     border: 1px solid var(--edge);
@@ -143,7 +146,7 @@
 </head>
 <body>
 <main>
-  <h1><img src="../icons/hicolor/scalable/apps/adamantium.svg" width="92" height="92" alt="">Adamantium</h1>
+  <h1><a href="https://akitalabsinc.github.io/Adamantium/" title="Adamantium Workstation website"><img src="../icons/hicolor/scalable/apps/adamantium.svg" width="92" height="92" alt="">Adamantium</a></h1>
   <form action="https://duckduckgo.com/" method="get" role="search">
     <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg>
     <input type="search" name="q" aria-label="Search the web" placeholder="Search the web" required autocomplete="off" spellcheck="false">
@@ -157,21 +160,21 @@
     <button aria-label="Search" type="submit"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
   </form>
   <nav aria-label="Resources">
-    <a href="https://akitalabsinc.github.io/Adamantium/">
-      <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8m-4-3v3"/></svg>
-      Workstation
-    </a>
-    <a href="https://apps.kde.org/">
+    <a href="apps.html" title="Apps for Adamantium Workstation">
       <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>
-      KDE apps
+      Apps
     </a>
-    <a href="https://docs.freebsd.org/en/books/handbook/" aria-label="FreeBSD Handbook">
+    <a href="handbook.html" title="Adamantium Handbook · offline">
       <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></svg>
       Handbook
     </a>
     <a href="https://vault.bitwarden.com/" title="Bitwarden web vault · US">
       <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m12 2 8 3v6c0 5-4 9-8 11-4-2-8-6-8-11V5Z"/><circle cx="12" cy="10" r="1.5"/><path d="M12 12v3"/></svg>
       Bitwarden
+    </a>
+    <a class="tor" href="adamantium-browser://tor/" title="Open a separate Falkon window over Tor" aria-label="Tor · Open a separate Falkon window">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3C12 6 4 8 4 14a8 8 0 1 0 16 0c0-5-5-8-8-11ZM12 8c-1 2-4 3-4 6a4 4 0 1 0 8 0c0-3-3-4-4-6ZM12 12v10"/></svg>
+      Tor
     </a>
   </nav>
   <details>
@@ -180,6 +183,11 @@
     Change your home and new tab pages in Falkon Preferences under General.</p>
     <p>Open Workstation Settings and press <kbd>F1</kbd> for the offline guide.
     To connect to Wi-Fi, choose Network &amp; Bluetooth.</p>
+    <p><strong>Apps</strong> shows Workstation software. <strong>Handbook</strong> opens the local
+    Adamantium guide. Select the logo to visit our website.</p>
+    <p><strong>Tor</strong> opens a separate Falkon session after confirmation. This tab keeps its usual connection.
+    If the shortcut is blocked, search for <strong>Falkon over Tor</strong> in the desktop menu.
+    For anonymity, use Tor Browser. <a href="handbook.html#tor">Read the limitations</a>.</p>
     <p>Choose a search engine next to the arrow. This page remembers your choice locally when storage is available.
     Only a submitted search goes to that provider. For the toolbar, use Falkon’s search menu to add Brave Search or Bing and choose <strong>Manage Search Engines</strong>.</p>
     <p>The Bitwarden shortcut opens the US web vault. For a European account, open the

@@ -1,13 +1,13 @@
 # Adamantium Workstation tour
 
-**R40 · 0.1.0-dev.40 · amd64** is a private preview from Akita Labs Inc.
+**R41 · 0.1.0-dev.41 · amd64** is a private preview from Akita Labs Inc.
 Workstation is the default desktop. [Core](../usr.sbin/bsdinstall/desktop/README.md#headless-core)
 runs without a display manager. The original desktop tour includes R38 screenshots.
 
 [Project website](https://akitalabsinc.github.io/Adamantium/) ·
 [Installation guide](../usr.sbin/bsdinstall/desktop/README.md#installation) ·
 [Offline help](../usr.sbin/bsdinstall/desktop/HELP.md) ·
-[R40 checks](../tools/regression/bsdinstall/VALIDATION.md#r40-private-workstation-preview)
+[R41 checks](../tools/regression/bsdinstall/VALIDATION.md#r41-private-workstation-preview)
 
 ## Sign in and find your way around
 
@@ -28,11 +28,22 @@ runs without a display manager. The original desktop tour includes R38 screensho
 
 ## Open the browser
 
-[![Falkon on R40 with DuckDuckGo selected and the Bitwarden shortcut](images/falkon-r40.png)](images/falkon-r40.png)
+[![Falkon on R41 with DuckDuckGo selected and the Bitwarden shortcut](images/falkon-r41.png)](images/falkon-r41.png)
 
 Press **Meta + Space** and type **Falkon**. Adamantium Start defaults to
 DuckDuckGo. Choose Brave Search, Google, Bing or Startpage beside the
 search box. Open another tab with **Ctrl+T** to see the saved choice.
+
+**[Apps](images/falkon-apps.png)** offers shortcuts for Workstation tools found at
+setup. Choose **Open Discover** for the signed application catalog or
+**Open Akita Labs** for the optional apps and manuals. **[Handbook](images/falkon-handbook.png)**
+opens the local Adamantium guide. Click the logo for the Workstation website.
+
+**[Tor](images/falkon-tor.png)** opens a separate private Falkon session.
+Approve the browser shortcut, choose **Adamantium Start** if prompted and
+authorize the network jail. Other windows keep their usual connection.
+Read [what the jail protects](../usr.sbin/bsdinstall/desktop/README.md#falkon-over-tor)
+before browsing. For anonymity, use Tor Browser.
 
 Falkon keeps a separate toolbar setting. On Adamantium Start, open the
 search icon menu and choose **Add Brave Search** or **Add Bing** once.
@@ -102,7 +113,7 @@ installation and after removal.
 
 ## Check the host
 
-To change workspaces in R40, open **Virtual Machines → Profiles**, select
+To change workspaces, open **Virtual Machines → Profiles**, select
 **Desktop**, **Work** or **Clean**, then preview and confirm the change.
 The updated manager has a **Choose profile** menu in the header. Use
 **Profiles → Edit** to assign guests and service jails. **Work** quiets
@@ -142,7 +153,7 @@ before staging application changes on ZFS.
 ## About these screenshots
 
 Apart from the app icon preview, the views above are unedited 1920 × 1080
-captures from clean R38 and R40 Workstation installations and disposable copies,
+captures from R38 and R40 installations and disposable VMs with the R41 browser changes,
 taken on December 30, 2026. The test account used Plasma LTS on X11,
 QEMU/KVM, UEFI and ZFS. The VM had virtual Ethernet for the online checks.
 These images show the help and applications shipped on the ISO.

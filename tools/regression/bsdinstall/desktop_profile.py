@@ -184,6 +184,18 @@ if [ -f /usr/share/bsdinstall/desktop/appearance/Controls.qml ]; then
                 timeout 10 xdg-mime query default "$mime" | grep -Fx org.kde.falkon.desktop
             done
             timeout 10 xdg-settings get default-web-browser | grep -Fx org.kde.falkon.desktop
+            if [ -f /usr/share/bsdinstall/desktop/browserpages.py ]; then
+                for page in apps handbook tor-session; do
+                    test -s "/usr/local/share/adamantium/$page.html"
+                done
+                grep -q 'Adamantium Handbook' /usr/local/share/adamantium/handbook.html
+                grep -q 'adamantium-browser://discover/' /usr/local/share/adamantium/apps.html
+                timeout 10 xdg-mime query default x-scheme-handler/adamantium-browser | grep -Fx freebsd-browser.desktop
+                test -x /usr/local/libexec/freebsd-desktop/falkon-jail
+                test -x /usr/local/bin/tor
+                ! pgrep -x tor >/dev/null || exit 1
+                echo DESKTOP_BROWSER_GUIDES_PASSED
+            fi
             echo DESKTOP_BROWSER_PASSED
         fi
         if [ -f /usr/share/bsdinstall/desktop/appearance/start.js ]; then

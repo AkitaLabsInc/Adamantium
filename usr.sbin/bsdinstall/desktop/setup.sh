@@ -453,17 +453,23 @@ fi
 devices_profile=yes
 connectivity_profile=yes
 browser_profile=yes
+browser_proxy=yes
 if [ "$reuse_platform" = yes ]; then
 	devices_profile=no
 	connectivity_profile=no
 	browser_profile=no
+	browser_proxy=no
 elif [ -n "$repo_work" ]; then
 	devices_profile=$(media_package webcamd)
 	connectivity_profile=$(media_package blocky)
 	browser_profile=$(media_package falkon)
+	browser_proxy=$(media_package tor)
 fi
 if [ "$browser_profile" = yes ]; then
 	set -- "$@" $(packages_for browser)
+	if [ "$browser_proxy" = yes ]; then
+		set -- "$@" $(packages_for browser-proxy)
+	fi
 fi
 if [ "$devices_profile" = yes ]; then
 	set -- "$@" $(packages_for devices)
@@ -619,12 +625,16 @@ install -m 0555 "$assets/linuxbox-create.sh" "$localbase/libexec/freebsd-desktop
 install -m 0555 "$assets/linuxbox-net.sh" "$localbase/libexec/freebsd-desktop/linuxbox-net"
 install -m 0555 "$assets/disks.py" "$localbase/bin/desktop-disks"
 install -m 0555 "$assets/vmcenter.py" "$localbase/bin/vmcenter"
-for module in desktoptheme themegallery networkpanel vmworkspace vmquick; do
+for module in desktoptheme themegallery networkpanel vmworkspace vmquick browserpages; do
 	install -m 0444 "$assets/$module.py" "$localbase/libexec/freebsd-desktop/$module.py"
 done
 install -m 0444 "$assets/rfbclient.py" "$localbase/libexec/freebsd-desktop/rfbclient.py"
 install -m 0444 "$assets/sharedframe.py" "$localbase/libexec/freebsd-desktop/sharedframe.py"
 install -m 0555 "$assets/desktop-admin.py" "$localbase/libexec/freebsd-desktop/desktop-admin"
+install -m 0555 "$assets/browser-action.py" "$localbase/libexec/freebsd-desktop/browser-action"
+install -m 0555 "$assets/falkon-jail.py" "$localbase/libexec/freebsd-desktop/falkon-jail"
+install -m 0644 "$assets/browser.desktop" "$localbase/share/applications/freebsd-browser.desktop"
+install -m 0644 "$assets/falkon-tor.desktop" "$localbase/share/applications/freebsd-falkon-tor.desktop"
 install -m 0555 "$assets/devices.py" "$localbase/libexec/freebsd-desktop/devices.py"
 install -m 0555 "$assets/hostsettings.py" "$localbase/bin/desktop-settings"
 # Plasma discovers external System Settings modules outside the application menu.
@@ -725,6 +735,10 @@ ln -sfn FullRepresentation.qml "$face/contents/ui/CompactRepresentation.qml"
 install -m 0644 "$assets/systemmonitor.desktop" "$localbase/etc/xdg/autostart/adamantium-systemmonitor.desktop"
 install -m 0644 "$assets/pulse.conf" "$localbase/etc/pulse/client.conf.d/90-desktop.conf"
 sh "$assets/appearance/install.sh" "${target:-/}" || fail 'unable to install Adamantium desktop artwork and defaults'
+if [ -f "$localbase/share/adamantium/start.html" ]; then
+	in_target /usr/local/bin/python3 -I /usr/share/bsdinstall/desktop/browserpages.py ||
+	    fail 'unable to build the offline Adamantium browser guides'
+fi
 if [ -f "$target/usr/share/misc/adamantium-release" ]; then
 	sh "$assets/install-discover.sh" "${target:-/}" || fail 'unable to install Adamantium Discover and package policy'
 fi
