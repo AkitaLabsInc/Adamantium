@@ -1,4 +1,12 @@
-# Performance engineering for the FreeBSD bhyve workstation
+# Adamantium Workstation performance guide
+
+In R38, check **Workstation Settings → Network & Bluetooth** for the
+selected link’s average rate and **Sound** for the PipeWire override.
+**System Monitor** shows longer trends. Use a sustained transfer to a
+known peer and record both ends, the interface, MTU and any retransmits.
+Report measured throughput separately from negotiated link speed.
+Keep the same workload, guest disk, cache state and queue count when
+comparing bhyve results. For ZFS, record pool health and ARC occupancy.
 
 The target is a responsive FreeBSD host with CachyOS gaming, Fedora
 development, Debian services, Windows and OpenBSD guests. The guest owns its

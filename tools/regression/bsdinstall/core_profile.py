@@ -205,7 +205,8 @@ def check_core(args, c, password):
               'test -z "$(find /var/tmp -name desktop-ports.\\*)" && visudo -c && kldstat -q -n vmm.ko')
     c.command("grep -x 'VARIANT_ID=core' /etc/os-release && adam version | grep '^Adamantium Core ' && "
               'test "$(adam version)" = "$(adamantium version)" && '
-              'test -z "$(adam apps list)" && adam apps update')
+              'test -z "$(adam apps list)" && adam apps update && adam apps status && '
+              'desktopctl help | grep -F "Adamantium Workstation and Core"')
     c.command("pkg query '%n' >/tmp/packages && cat /tmp/packages && "
               "! grep -E '^(qt6-|plasma|sddm|xorg)' /tmp/packages && vm init && adamantiumctl --json vm list")
     c.command("test /usr/local/sbin/adamaniumctl -ef /usr/local/sbin/adamantiumctl && "
@@ -289,7 +290,7 @@ def main():
             c.command("mount -uw / && zfs mount -a && /etc/rc.d/ldconfig start && "
                       f'test "$(cat /usr/local/share/core-fixture/version)" = {version} && '
                       f"pkg info -e core-fixture-{version} && /usr/local/sbin/vm list && "
-                      f"/usr/local/sbin/adamantiumctl update {action}")
+                      f"/usr/local/bin/adam apps {action}")
         log.rename(args.output / (phase + ".log"))
         print(f"Core {phase} verified with fixture {version}", flush=True)
 

@@ -1,0 +1,12 @@
+{
+    "KPackageStructure": "KSysguard/SensorFace",
+    "KPlugin": {
+        "Authors": [{"Name": "Akita Labs Inc."}],
+        "Icon": "memory",
+        "Id": "org.adamantium.memory",
+        "License": "BSD-2-Clause",
+        "Name": "Adamantium Memory",
+        "Version": "1.0"
+    },
+    "X-KDE-ParentApp": "org.kde.plasmashell"
+}

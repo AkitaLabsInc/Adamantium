@@ -6,7 +6,11 @@
 
 Akita Labs Inc. publishes Adamantium. **Workstation is the flagship
 and the default interactive install.**
-It runs KDE Plasma directly on your hardware. New accounts start with
+The current private amd64 preview is **R38** (0.1.0-dev.38).
+Open the [offline help guide](usr.sbin/bsdinstall/desktop/HELP.md) or
+press **F1** in Workstation Settings for the current topic.
+
+Workstation runs KDE Plasma directly on your hardware. New accounts start with
 Adamantium Original and the Veil wallpaper. Choose from [ten desktop
 themes and five icon styles](usr.sbin/bsdinstall/desktop/README.md#appearance) in
 **Workstation Settings → Appearance**. Try the [optional Akita Labs
@@ -100,7 +104,25 @@ On supported ZFS installations, choose **Update apps…** or run
 `sudo adam apps upgrade` to [stage eligible updates](usr.sbin/bsdinstall/desktop/README.md#transactional-ports-updates)
 in a separate boot environment. Try it for one boot and check the desktop,
 network and guests before confirming. Restarting an unconfirmed trial
-returns to the previous default.
+returns to the previous default. Run `sudo adam apps status` to see
+the active environment. Use `sudo adam apps trial NAME` to schedule
+one boot and `sudo adam apps confirm NAME` from the trial to keep it.
+`sudo adam apps rollback NAME` restores the previous boot default.
+
+### Everyday controls
+
+| Task | Open in Workstation Settings |
+| --- | --- |
+| Inspect apps, processes and performance history | System → System Monitor |
+| Start a guest or manage a jail | System → Virtual Machines or System → Jails |
+| Check link speed, traffic, Wi-Fi, Bluetooth or BLE | Network & Bluetooth |
+| Check the output, microphone or PipeWire buffer | Sound |
+| Scrub a pool, snapshot a dataset or try an app update | Adamantium Control |
+| Check GPU, firmware and USB ownership | Hardware |
+
+Use **Ctrl+F** to find controls and **F5** to refresh. In a terminal,
+`adam --help` covers system and app management. `desktopctl help`
+lists device, audio and guest commands.
 
 ## Notable features
 
@@ -165,19 +187,20 @@ input device and the network without that device.
 
 ## Download and install
 
-R11 is an amd64 test image for a machine you can wipe. No prebuilt R11
-image is currently published. Download the source from
-[AkitaLabsInc/Adamantium](https://github.com/AkitaLabsInc/Adamantium):
+**R38 is an internal preview for isolated tests.** The local build
+includes a private NVIDIA package. Keep it on the test host. R9, R10
+and R24 are withdrawn. Use a disposable VM or spare machine with a
+blank target disk. Keep a verified backup of anything you need.
+
+Get the source from [AkitaLabsInc/Adamantium](https://github.com/AkitaLabsInc/Adamantium).
+Check the [release mapping](tools/adamantium/RELEASING.md) and
+`share/misc/adamantium-release` in your checkout before building.
 
 ```sh
 git clone https://github.com/AkitaLabsInc/Adamantium.git
 cd Adamantium
+python3 tools/adamantium/product_release.py check
 ```
-
-Build the media from that checkout, then write it to removable media and
-boot the target machine. Leave R9 and the R10 draft alone. R9 can destroy
-an imported ZFS pool that was not the install disk. R10 broke desktop
-D-Bus.
 
 1. [Build the media](usr.sbin/bsdinstall/desktop/README.md#workstation-test-installation-media)
    from the matching source revision. Unplug every drive that is not
@@ -196,16 +219,9 @@ D-Bus.
    Shut it down cleanly and check the network. Passthrough is the step
    after that.
 
-R11 has booted from BIOS and UEFI under QEMU/KVM, installed to GPT/UFS
-and ZFS, and brought up Plasma LTS, PipeWire, sudo and a minimal CachyOS
-guest on virtual storage and networking. Still open: a native game, a
-physical GPU reset, wireless, and sleep. The
-[validation record](tools/regression/bsdinstall/VALIDATION.md) is the
-list of runs, and the physical tests that have not been done sit with
-it. An existing R11 install can use the
-[Plasma LTS logout workaround](usr.sbin/bsdinstall/desktop/README.md#plasma-lts-logout-on-r11)
-and the
-[portal upgrade](usr.sbin/bsdinstall/desktop/README.md#desktop-portal-updates).
+See the [validation record](tools/regression/bsdinstall/VALIDATION.md)
+for the scope of each preview. Virtual devices cannot qualify physical
+GPU reset, Wi-Fi throughput, Bluetooth range, audio latency or sleep.
 
 ## Where to go
 

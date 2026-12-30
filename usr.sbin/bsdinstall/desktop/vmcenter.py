@@ -855,6 +855,9 @@ class VMCenter(QMainWindow):
         self.host_stats.finished.connect(self.host_finished)
         self.jail_stats = QProcess(self)
         self.jail_stats.finished.connect(self.jails_finished)
+        self.jail_stats.errorOccurred.connect(self.jails_error)
+        self.jail_rows = None
+        self.jail_retry = False
         self.refresh_timer = QTimer(self)
         self.refresh_timer.timeout.connect(self.refresh)
         if not workspace:
@@ -2014,7 +2017,13 @@ class VMCenter(QMainWindow):
             self.output.setPlainText(output)
             self.tabs.setCurrentIndex(2)
             self.update_controls()
-            self.refresh_metrics()
+            # Don't let an older in-flight sample overwrite a completed
+            # start or stop. Refresh immediately, even in adaptive mode.
+            if self.jail_stats.state() == QProcess.ProcessState.NotRunning:
+                self.refresh_jails()
+            else:
+                self.jail_retry = True
+                self.jail_controls()
             return
         target = self.guests.get(guest.key)
         if not target or target.vm != guest.vm:
@@ -2122,7 +2131,21 @@ class VMCenter(QMainWindow):
         if self.host_stats.state() == QProcess.ProcessState.NotRunning:
             self.host_stats.start("/sbin/sysctl", SYSCTLS)
         if self.jail_stats.state() == QProcess.ProcessState.NotRunning:
-            self.jail_stats.start("/usr/sbin/jls", ["-nq", "jid", "name"])
+            self.refresh_jails()
+
+    def refresh_jails(self):
+        self.jail_stats.start("/usr/sbin/jls", ["-nq", "jid", "name"])
+
+    def jails_error(self, error):
+        if error == QProcess.ProcessError.FailedToStart:
+            self.jails_unavailable()
+
+    def jails_unavailable(self):
+        self.jail_retry = False
+        self.jail_rows = None
+        self.jail_list.clear()
+        self.jail_list.addItem("Jail status unavailable")
+        self.jail_controls()
 
     def host_finished(self, code, status):
         items, self.last_cpu = host_metrics(self.host_stats, self.last_cpu)
@@ -2135,11 +2158,11 @@ class VMCenter(QMainWindow):
     def jail_controls(self):
         jail = self.jail_selection()
         self.toggle_jail.setText("Stop" if jail and jail[1] else "Start")
-        self.toggle_jail.setEnabled(bool(jail and jail[2] and self.admin_action is None))
+        self.toggle_jail.setEnabled(bool(jail and jail[2] and not self.jail_retry and self.admin_action is None))
 
     def change_jail(self):
         jail = self.jail_selection()
-        if not jail or not jail[2] or self.admin_action is not None:
+        if not jail or not jail[2] or self.jail_retry or self.admin_action is not None:
             return
         name, jid, _ = jail
         if jid and QMessageBox.question(
@@ -2188,11 +2211,14 @@ class VMCenter(QMainWindow):
         self.start_operation("jail-create", None, LINUXBOX, args)
 
     def jails_finished(self, code, status):
-        previous = self.jail_selection()
-        self.jail_list.clear()
         data = bytes(self.jail_stats.readAllStandardOutput()).decode(errors="replace")
-        if code != 0:
-            self.jail_list.addItem("Jail status unavailable")
+        self.jail_stats.readAllStandardError()
+        if self.jail_retry:
+            self.jail_retry = False
+            self.refresh_jails()
+            return
+        if code != 0 or status == QProcess.ExitStatus.CrashExit:
+            self.jails_unavailable()
             return
         running = {}
         for line in data.splitlines():
@@ -2207,11 +2233,18 @@ class VMCenter(QMainWindow):
                           if valid_name(path.stem) and not path.stem.isdigit() and path.is_file()}
         except OSError:
             configured = set()
-        for name in sorted(configured | running.keys()):
-            jid = running.get(name)
+        rows = [(name, running.get(name), name in configured)
+                for name in sorted(configured | running.keys())]
+        if rows == self.jail_rows:
+            self.jail_controls()
+            return
+        self.jail_rows = rows
+        previous = self.jail_selection()
+        self.jail_list.clear()
+        for name, jid, managed in rows:
             state = f"JID {jid}" if jid else "Stopped"
             item = QListWidgetItem(f"{name}  ·  {state}")
-            item.setData(Qt.ItemDataRole.UserRole, (name, jid, name in configured))
+            item.setData(Qt.ItemDataRole.UserRole, (name, jid, managed))
             self.jail_list.addItem(item)
             if previous and previous[0] == name:
                 self.jail_list.setCurrentItem(item)

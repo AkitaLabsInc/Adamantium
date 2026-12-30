@@ -2,7 +2,7 @@
 
 **Isolated testing only.** R9, R10 and R24 are withdrawn. Use the
 [validation record](../../../tools/regression/bsdinstall/VALIDATION.md)
-to distinguish R11 from later source changes. A checked entry records the
+for results by build, including historical R11 checks. A checked entry records the
 specific implementation or test described. Hardware and end-to-end results
 remain open until someone runs them on the target system.
 

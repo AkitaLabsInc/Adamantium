@@ -5,7 +5,18 @@ GitHub Pages publishes this directory at
 
 The operating system source is the rest of the repository.
 
+## Workstation and Core
+
+Akita Labs Inc. publishes Adamantium. R38 is a private amd64 preview.
+Workstation is the default graphical installation. Core runs headless.
+The [Workstation guide](../usr.sbin/bsdinstall/desktop/HELP.md) ships
+on the ISO and opens from Settings with **F1**.
+
 ## Workstation screenshots
+
+The [Appearance gallery](images/appearance.png) shows Original as the
+default and nine alternatives. [Onyx](images/onyx.png) and the
+[icon picker](images/icons.png) show optional customization.
 
 The [project README](https://github.com/AkitaLabsInc/Adamantium#readme)
 and [gallery](index.html) share the PNGs in `images/`.

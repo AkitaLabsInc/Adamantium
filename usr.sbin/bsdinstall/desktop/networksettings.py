@@ -91,6 +91,32 @@ def links(text):
     return rows
 
 
+def link_counters(text):
+    """Use link totals once, independent of how many addresses a port has."""
+    lines = (text or "").splitlines()
+    if not lines:
+        return {}
+    header = lines[0].split()
+    if not {"Name", "Network", "Address", "Ibytes", "Obytes"} <= set(header):
+        return {}
+    rows = {}
+    stamp = time.monotonic_ns()
+    for line in lines[1:]:
+        parts = line.split()
+        if len(parts) != len(header):
+            continue
+        row = dict(zip(header, parts))
+        if (re.fullmatch(r"<Link#[0-9]+>", row["Network"]) and
+                row["Ibytes"].isdecimal() and row["Obytes"].isdecimal()):
+            # FreeBSD netstat appends '*' to an administratively down
+            # interface. ifconfig still reports its regular device name.
+            name = row["Name"].removesuffix("*")
+            rows[name] = {"link": row["Network"], "address": row["Address"].lower(),
+                          "received": int(row["Ibytes"]), "sent": int(row["Obytes"]),
+                          "time_ns": stamp}
+    return rows
+
+
 def default_route(read):
     data = read(ROUTE, "-n", "get", "default") or ""
     fields = dict(re.findall(r"(?m)^\s*(interface|gateway):[ \t]+(\S+)", data))
@@ -117,13 +143,23 @@ def lock():
         yield
 
 
-def inventory(read):
+def inventory(read, section=None):
+    # A single-provider query must not wait for unrelated services or a
+    # package catalogue query. Use the same probes as the complete report.
+    providers = {"vpn": vpnsettings, "tor": torsettings,
+                 "mullvad": mullvadsettings, "tailscale": tailscalesettings}
+    if section is not None:
+        return {section: providers[section].inventory(read)}
     adapters = read(IFCONFIG, "-a") or ""
     rows = links(adapters)
+    counters = link_counters(read("/usr/bin/netstat", "-ibnW")) if rows else {}
     interface, gateway = default_route(read)
     for row in rows:
         pid = Path("/var/run/dhclient") / ("dhclient." + row["interface"] + ".pid")
         row["dhcp"] = pid.is_file()
+        sample = counters.get(row["interface"])
+        if sample and sample["address"] == row["mac"].lower():
+            row["traffic"] = sample
     rows.sort(key=lambda row: row["interface"] != interface)
     try:
         text = Path("/etc/resolv.conf").read_text(errors="replace")
@@ -440,19 +476,10 @@ def cli(args, as_json):
                 return run(*command, **options)
             except (ValueError, OSError, subprocess.TimeoutExpired):
                 return None
-        info = inventory(read)
-        vpn = info["vpn"]
+        section = args[0] if len(args) == 2 else None
+        info = inventory(read, section) if section else inventory(read)
         if as_json:
-            if args == ["vpn", "list"]:
-                print(json.dumps(vpn))
-            elif args == ["tor", "status"]:
-                print(json.dumps(info["tor"]))
-            elif args == ["mullvad", "status"]:
-                print(json.dumps(info["mullvad"]))
-            elif args == ["tailscale", "status"]:
-                print(json.dumps(info["tailscale"]))
-            else:
-                print(json.dumps(info))
+            print(json.dumps(info[section] if section else info))
             return 0
         if args == ["tor", "status"]:
             tor = info["tor"]
@@ -474,14 +501,20 @@ def cli(args, as_json):
             for row in info["links"]:
                 print(row["interface"], row["state"], row["address"] or "no IPv4", "MTU", row["mtu"])
                 print("  ", row["mac"], row["media"], *row["ipv6"])
+                if "traffic" in row:
+                    sample = row["traffic"]
+                    print("  ", sample["received"], "bytes received ·", sample["sent"], "bytes sent")
             print("Gateway", info["gateway"] or "none")
             dns = [info["mode"], info["provider"], *info["dns"]]
             if info["mode"] in ("doh", "dot") and not info["running"]:
                 dns.append("(service offline)")
             print("DNS", *filter(None, dns))
+        vpn = info["vpn"]
         print("VPN", *filter(None, (vpn["active"], vpn["state"])))
         for name, kind in vpn["profiles"].items():
             print(name, kind)
+        if section == "vpn":
+            return 0
         tor = info.get("tor", {})
         if isinstance(tor, dict):
             print("Tor", "enabled" if tor.get("enabled") else "off",

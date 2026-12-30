@@ -114,6 +114,13 @@ if [ -f /usr/share/bsdinstall/desktop/adamantium-network.desktop ]; then
     # Check the live layout and verify the generator's stamp on fresh files.
     defaults=$(mktemp -d "$XDG_RUNTIME_DIR/monitor-test.XXXXXXXX")
     XDG_DATA_HOME="$defaults" timeout 25 /usr/local/libexec/freebsd-desktop/systemmonitor
+    if [ -f /usr/share/bsdinstall/desktop/Memory.qml ]; then
+        test -s /usr/local/share/ksysguard/sensorfaces/org.adamantium.memory/contents/ui/MemorySample.js
+        for page in overview history; do
+            grep -Fxq 'chartFace=org.adamantium.memory' "$defaults/plasma-systemmonitor/$page.page"
+            ! grep -Fq 'memory/physical/used' "$defaults/plasma-systemmonitor/$page.page" || exit 1
+        done
+    fi
     for page in overview history applications processes; do
         grep -Fxq '[page]' \
             "${XDG_DATA_HOME:-$HOME/.local/share}/plasma-systemmonitor/$page.page"
@@ -169,6 +176,12 @@ if [ -f /usr/share/bsdinstall/desktop/appearance/Controls.qml ]; then
     done
     if [ -f /usr/share/bsdinstall/desktop/appearance/QuickLaunch.qml ]; then
         timeout 30 python3 -I /usr/local/libexec/desktop_launchers.py
+        if [ -s /usr/share/bsdinstall/desktop/HELP.md ]; then
+            /usr/local/sbin/desktopctl --help | grep 'Adamantium Workstation and Core'
+            timeout 10 /usr/local/sbin/desktopctl audio
+            timeout 10 adam apps --help | grep rollback
+            timeout 10 adam --json network vpn list | python3 -I -c 'import json, sys; assert "profiles" in json.load(sys.stdin)'
+        fi
         for action in version inventory vm plan network upgrade system update apps zfs qualify; do
             timeout 10 adam "$action" --help >/dev/null
         done
@@ -411,6 +424,11 @@ def machine(args, disk, install=False, boot_handler=None, *, headless=False):
            "-drive", f"if=pflash,format=raw,readonly=on,file={args.code}",
            "-drive", f"if=pflash,format=raw,file={firmware}",
            "-drive", f"if=virtio,format=qcow2,file={disk}"]
+    if not install and getattr(args, "isolated_link", False):
+        # An isolated virtual Ethernet segment with no path to the host or
+        # internet. Exercise the real FreeBSD ifconfig and netstat formats.
+        cmd += ["-netdev", "hubport,id=testport,hubid=0",
+                "-device", "virtio-net-pci,netdev=testport"]
     if not install and getattr(args, "resolution", None):
         cmd += ["-device", "VGA,vgamem_mb=64"]
     else:
@@ -568,7 +586,7 @@ def desktop_command(c, invocation):
     c.command(f"su - {USER} -c {shlex.quote(command)}")
 
 
-def check_hardware(c, reader, screens, resolution):
+def check_hardware(c, reader, screens, resolution, *, require_link=False):
     marker = "hardware-" + secrets.token_hex(6)
     log = f"{HOME_DIR}/{marker}.log"
     desktop_command(c, f"( /usr/local/bin/python3 -IB /usr/local/libexec/hardware_page.py {marker}; "
@@ -583,6 +601,8 @@ def check_hardware(c, reader, screens, resolution):
         desktop_command(c, f"touch {marker}")
     c.command(f"for i in $(jot 15); do grep -qs '^HW_EXIT=' {log} && break; sleep 1; done; "
               f"cat {log}; grep -x HW_EXIT=0 {log}", 30)
+    if require_link:
+        c.command(f"grep -x LINK_SAMPLE_PASSED {log}")
 
 
 def pulse_in_panels(path):
@@ -746,7 +766,8 @@ def check_session(args, c, password, screens):
                   f"grep -x DESKTOP_SESSION_PASSED {HOME_DIR}/desktop-profile.log", 330)
         snapshot(reader, screens / "plasma.png", resolution=args.resolution)
         if getattr(args, "check_hardware", False):
-            check_hardware(c, reader, screens, args.resolution)
+            check_hardware(c, reader, screens, args.resolution,
+                           require_link=getattr(args, "isolated_link", False))
         if getattr(args, "check_appearance", False):
             check_appearance(c, reader, screens, args.resolution)
         if args.appimage_window:
@@ -931,6 +952,8 @@ def main():
                         help="use the recommended desktop profile with automatic Plasma selection")
     parser.add_argument("--check-appearance", action="store_true",
                         help="exercise ten themes, five icon styles and Undo in the disposable Plasma account")
+    parser.add_argument("--isolated-link", action="store_true",
+                        help="add an isolated VirtIO interface for installed system counters")
     parser.add_argument("--check-hardware", action="store_true",
                         help="exercise the installed Hardware page under software rendering in Plasma")
     parser.add_argument("--appimage-window", type=Path,

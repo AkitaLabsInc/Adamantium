@@ -1133,6 +1133,13 @@ class DesktopAuthorization(unittest.TestCase):
         with patch.object(gui.platform, "freedesktop_os_release", side_effect=OSError):
             self.assertEqual(gui.system_identity(), ("Adamantium", "Release information unavailable"))
 
+    def test_sound_metadata_readback(self):
+        state = load("hoststate", "hoststate.py")
+        for text, expected in (("key:'clock.force-quantum' value:'128'", 128),
+                               ("key:'clock.force-quantum' value:'0'", 0), (None, None)):
+            with patch.object(state, "output", side_effect=["Server Name: PulseAudio (on PipeWire)", text]):
+                self.assertEqual(state.audio()["forced_quantum"], expected)
+
     def test_gui_updates(self):
         try:
             from PyQt6.QtWidgets import QApplication
@@ -1153,6 +1160,27 @@ class DesktopAuthorization(unittest.TestCase):
             self.assertTrue(setting.claim_button.isEnabled())
             self.assertTrue(setting.wifi_controls[0].isEnabled())
             self.assertEqual(setting.memory_bar.value(), 70)
+            with patch.object(setting, "launch") as run:
+                setting.pair()
+                self.assertEqual(run.call_args.args[-3:], ("scan", "-n", "ubt0hci"))
+                setting.destinations["Jails"][1].click()
+                run.assert_called_with("vmcenter")
+            topics = (Path(gui.__file__).with_name("HELP.md")).read_text()
+            self.assertEqual(re.findall(r"^## (.+)$", topics, re.M),
+                             [setting.sections.itemText(i) for i in range(setting.sections.count())])
+            data["audio"] = {"pipewire": True, "forced_quantum": 128}
+            setting.show_inventory(data)
+            self.assertEqual(setting.fields["quantum"].text(), "128 frames")
+            self.assertTrue(setting.apply_quantum.isEnabled())
+            with patch.object(setting, "status_process") as process:
+                process.state.return_value = gui.QProcess.ProcessState.Running
+                setting.refresh()
+                setting.refresh()
+                process.start.assert_not_called()
+                process.state.return_value = gui.QProcess.ProcessState.NotRunning
+                setting.status_ready(0, gui.QProcess.ExitStatus.NormalExit)
+                process.start.assert_called_once_with(gui.CTL, ["workstation-json"])
+                self.assertFalse(setting.refresh_pending)
             setting.clear_inventory("Disconnected")
             self.assertFalse(setting.sleep_button.isEnabled())
             self.assertFalse(setting.wifi_controls[0].isEnabled())

@@ -17,9 +17,41 @@ root_required()
 	[ "$(uname -s)" = FreeBSD ] || fail 'requires Adamantium'
 }
 
+desktop_help()
+{
+	cat <<'GUIDE'
+Adamantium Workstation and Core · Akita Labs Inc.
+Usage: desktopctl COMMAND [ARGUMENTS]
+
+Host       status | status-json | workstation-json | hardware-json | vulkan-json
+           devices | radios | graphics | workloads | vm-cache
+Sound      audio | audio-devices | audio-stats | audio-latency [auto|FRAMES]
+Wi-Fi      wifi status
+           wifi {capabilities|nearby|saved|scan|scan6|access-points} INTERFACE
+           wifi {join|connect|forget|roam|reconnect|recover} INTERFACE
+Bluetooth  ble-status NODE | ble-link NODE HANDLE
+           ble-scan NODE [auto|legacy|extended|coded [INTERVAL WINDOW [duplicates]]]
+Guests     vm PROFILE | vm-start PROFILE | vm-check PROFILE | vm-log PROFILE
+           vm-stop NAME [graceful|force] | vm-recover NAME
+           vm-agent NAME {ping|info|shutdown|reboot} | vm-pressure {check|preview|run}
+           jail start NAME | jail stop NAME JID
+Displays   monitor identify iicN | monitor VM {status|host|guest}
+Power      sleep [--guests] | hibernate [--guests] | hibernate-storage [PROVIDER|off]
+           hibernate-test {sector|image} | sleep-status | sleep-recover
+           wake-report | wake-recover
+Apps       updates (review) | upgrade (stage on ZFS)
+
+Run session audio commands as the signed-in user. Use Workstation Settings
+for interactive Wi-Fi profiles and pairing. Some actions require sudo.
+Run adam update for system releases and adam apps --help for app updates.
+Press F1 in Workstation Settings for the offline guide.
+GUIDE
+}
+
 usage()
 {
-	fail 'usage: desktopctl monitor identify iicN|monitor VM status,host,guest|jail start name|jail stop name jid|status|status-json|workstation-json|hardware-json|vulkan-json|devices|radios|wifi status|wifi access-points interface|wifi roam interface|wifi nearby interface|wifi saved interface|wifi join interface|wifi connect interface|wifi forget interface|wifi capabilities interface|wifi scan interface|wifi scan6 interface|wifi reconnect interface|wifi recover interface|ble-status node|ble-link node handle|ble-scan node [auto|legacy|extended|coded [interval window [duplicates]]]|vm-cache|workloads|vm-pressure check,preview,run|audio|audio-devices|audio-stats|audio-latency [auto|frames]|graphics|updates|upgrade|sleep [--guests]|hibernate [--guests]|hibernate-storage [provider|off]|hibernate-test sector|image|sleep-status|sleep-recover|wake-report|wake-recover|vm profile|vm-start profile|vm-check profile|vm-log profile|vm-stop name [graceful|force]|vm-recover vm-name|vm-agent vm-name action'
+	desktop_help >&2
+	exit 1
 }
 
 known_wlan()
@@ -191,6 +223,10 @@ status-json)
 	[ "$#" -eq 1 ] || usage
 	exec /usr/local/libexec/freebsd-desktop/hoststate
 	;;
+help|--help|-h)
+	[ "$#" -eq 1 ] || usage
+	desktop_help
+	;;
 workstation-json|hardware-json|vulkan-json)
 	[ "$#" -eq 1 ] || usage
 	exec /usr/local/libexec/freebsd-desktop/hoststate "--${1%-json}"
@@ -210,9 +246,11 @@ status)
 	hccontrol read_node_list 2>/dev/null || :
 	;;
 audio)
+	[ "$#" -eq 1 ] || usage
 	wpctl status
-	LC_ALL=C pactl info
-	LC_ALL=C pactl info | grep -q 'Server Name: .*PipeWire' || fail 'the PulseAudio-compatible PipeWire server is unavailable'
+	info=$(LC_ALL=C pactl info)
+	printf '%s\n' "$info"
+	printf '%s\n' "$info" | grep -q 'Server Name: .*PipeWire' || fail 'the PulseAudio-compatible PipeWire server is unavailable'
 	;;
 audio-devices)
 	[ "$#" -eq 1 ] || usage
@@ -338,7 +376,7 @@ wifi)
 		if [ "$2" = scan ] && [ "$(timeout 3 wpa_cli -i "$3" ping 2>/dev/null)" = PONG ]; then
 			[ "$(timeout 45 wpa_cli -i "$3" scan_wait 30)" = OK ] ||
 			    fail "scan did not complete on $3"
-			exec wpa_cli -i "$3" scan_results
+			exec timeout 5 wpa_cli -i "$3" scan_results
 		fi
 		exec ifconfig -v "$3" "$2"
 		;;
@@ -381,7 +419,11 @@ ble-scan)
 	coded) set -- -E -c ;;
 	*) usage ;;
 	esac
-	case "$interval:$window" in *[!0-9:]*|:*) usage ;; esac
+	case "$interval" in ''|*[!0-9]*) usage ;; esac
+	case "$window" in ''|*[!0-9]*) usage ;; esac
+	if [ "$mode" = legacy ]; then
+		[ "$interval" -le 16384 ] || fail 'legacy LE scans require an interval of 4 to 16384'
+	fi
 	[ "$interval" -ge 4 ] && [ "$interval" -le 65535 ] &&
 	    [ "$window" -ge 4 ] && [ "$window" -le "$interval" ] || usage
 	case "$duplicates" in '' ) ;; duplicates) set -- "$@" -D ;; *) usage ;; esac

@@ -126,6 +126,17 @@ class SystemMonitorTests(unittest.TestCase):
         self.assertIn('highPrioritySensorIds=["disk/(?!all).*/used"]', result)
         self.assertNotIn("/read", result)
 
+    def test_aggregate_disk_and_unrelated_history_title(self):
+        source = TEMPLATE.replace('["gpu/all/usage"]', '["disk/(?!all).*/used"]')
+        result = monitor.adapt(source, CORE | {"disk/all/read", "disk/all/write"})
+        self.assertIn('highPrioritySensorIds=["disk/all/read","disk/all/write"]', result)
+        self.assertIn("chartFace=" + monitor.TEXT, result)
+        # The unavailable Network row must not relabel the next CPU chart.
+        extra = TEMPLATE[TEMPLATE.index("[page][row-2]"):].replace("row-2", "row-3").replace("Face-3", "Face-1")
+        result = monitor.adapt(source + extra, CORE)
+        self.assertIn("row-3", result)
+        self.assertNotIn("Title=Network", result)
+
     def test_process_tables_do_not_require_linux_app_scopes(self):
         for chart in (monitor.APPLICATIONS, monitor.PROCESSES):
             source = TEMPLATE.replace("Title=Applications", "chartFace=" + chart +
@@ -176,6 +187,38 @@ class SystemMonitorTests(unittest.TestCase):
                 monitor.refresh(stock, local, CORE)
             self.assertEqual(local.read_text(), "User's page")
             self.assertEqual(set(Path(dest).iterdir()), {stock, local})
+
+    def test_memory_charts_use_native_page_counts_and_keep_swap(self):
+        sensors = CORE | {"memory/physical/total", "memory/swap/used"}
+        for ids, kept in (('"memory/physical/used"', '[]'),
+                          ('"memory/physical/used","memory/swap/used"', '["memory/swap/used"]')):
+            source = TEMPLATE.replace('["gpu/all/usage"]', '[' + ids + ']')
+            result = monitor.adapt(source, sensors)
+            self.assertIn("chartFace=org.adamantium.memory", result)
+            self.assertIn("highPrioritySensorIds=" + kept, result)
+            self.assertNotIn("memory/physical/used", result)
+        source = TEMPLATE.replace("gpu/all/usage", "memory/swap/used")
+        self.assertNotIn(monitor.MEMORY, monitor.adapt(source, sensors))
+
+    def test_freebsd_memory_sample(self):
+        try:
+            from PyQt6.QtQml import QJSEngine
+            from PyQt6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("Qt 6 required")
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        app = QApplication.instance() or QApplication([])
+        engine = QJSEngine(app)
+        script = Path(__file__).with_name("MemorySample.js").read_text()
+        parse = engine.evaluate(script + "\nparse")
+        def sample(text):
+            return parse.call([engine.toScriptValue(text)]).toVariant()
+        self.assertEqual(sample("8530890752\n4096\n1425379\n120796\n"),
+                         {"total": 8530890752, "used": 8530890752 - 4096 * (1425379 + 120796)})
+        self.assertEqual(sample("4096 4096 0 0"), {"total": 4096, "used": 4096})
+        for text in ("", "0 4096 0 0", "4096 0 0 0", "4096 4096 1 1",
+                     "4096 4096 0", "4096 4096 -1 0", "4096 4096 0 failed"):
+            self.assertIsNone(sample(text))
 
     def test_grouping_and_sorting(self):
         # Execute the same JavaScript as the sensor face in Qt's engine.

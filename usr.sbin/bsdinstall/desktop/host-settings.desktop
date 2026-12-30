@@ -6,10 +6,10 @@ Exec=/usr/local/bin/desktop-settings
 Icon=adamantium
 StartupWMClass=freebsd-host-settings
 Categories=Settings;HardwareSettings;
-Keywords=Adamantium;Themes;Appearance;Wallpaper;Wi-Fi;Ethernet;Internet;DNS;VPN;OpenVPN;WireGuard;DoH;DoT;MTU;Bluetooth;Printers;Printing;Webcam;Cameras;SD cards;Audio;Power;Hibernate;Virtual Machines;USB;Vulkan;GPU;Firmware;Passthrough;Linux;Jails;
+Keywords=Adamantium;BLE;ZFS;Updates;System Monitor;bhyve;PipeWire;Themes;Appearance;Wallpaper;Wi-Fi;Ethernet;Internet;DNS;VPN;OpenVPN;WireGuard;DoH;DoT;MTU;Bluetooth;Printers;Printing;Webcam;Cameras;SD cards;Audio;Power;Hibernate;Virtual Machines;USB;Vulkan;GPU;Firmware;Passthrough;Linux;Jails;
 Terminal=false
 StartupNotify=true
-Actions=Appearance;Hardware;Network;VPN;Devices;Sound;Power;Keys;
+Actions=Appearance;Hardware;Network;VPN;Devices;Sound;Power;Control;Keys;Akita;
 
 [Desktop Action Appearance]
 Name=Appearance
@@ -45,6 +45,16 @@ Icon=audio-volume-high
 Name=Power and storage
 Exec=/usr/local/bin/desktop-settings --page power
 Icon=preferences-system-power-management
+
+[Desktop Action Control]
+Name=ZFS and app updates
+Exec=/usr/local/bin/desktop-settings --page control
+Icon=adamantium
+
+[Desktop Action Akita]
+Name=Akita Labs
+Exec=/usr/local/bin/desktop-settings --page akita
+Icon=akita-labs
 
 [Desktop Action Keys]
 Name=Encryption and keys

@@ -1,9 +1,10 @@
-# Adamantium desktop host
+# Adamantium Workstation and Core
 
 **Adamantium Workstation is the flagship and the default interactive install.**
 It brings Plasma, Discover and Virtual Machines
 together on the desktop. Open **Workstation Settings** to manage the host.
-For a headless system, choose [Adamantium Core](#headless-core). Both
+Press **F1** for the current page of the [offline guide](HELP.md) from
+Akita Labs Inc. For a headless system, choose [Adamantium Core](#headless-core). Both
 editions support the same `adam` commands.
 
 Run services in jails, try LinuxBox for compatible userland applications,
@@ -11,7 +12,7 @@ and install a full guest for a Linux kernel, GPU driver or gaming runtime.
 Reserve a separate host display and input path before assigning hardware
 to a guest. The kernel and package ABI remain FreeBSD.
 
-**R37 is a private amd64 preview for isolated testing.** Keep the image
+**R38 is a private amd64 preview for isolated testing.** Keep the image
 local because it includes a private NVIDIA package. Read the
 [validation record](../../../tools/regression/bsdinstall/VALIDATION.md)
 for the image revisions, known failures and the scope of the results.
@@ -470,6 +471,13 @@ Choose **Keyboard shortcuts → Customize Shortcuts** to change Plasma bindings.
 In **Workstation Settings**, use **Ctrl+F** to find a setting. Entering
 **WiFi** or **Audio** takes you to its controls. **Alt+Left** and
 **Alt+Right** revisit sections, and **F5** refreshes host status.
+**Network & Bluetooth** shows the selected link's media and average
+download and upload rates since the last sample. Switching adapters,
+reconnecting or resetting the counters starts a new measurement.
+Classic pairing uses the selected controller. With no active controller,
+the pairing tool can offer to bring one up. For BLE, choose the controller
+before scanning and pairing. **System → Jails** opens VM Center directly.
+Use **System → System Monitor** to see applications and performance history.
 Under **System → Desktop** you can open Appearance, display settings
 and keyboard shortcuts. Disk Manager also accepts **F5** and lists
 optical media last for inspection only.
@@ -608,7 +616,10 @@ An SD card reader must first be recognized by the host.
 
 **System Monitor.** At sign-in, Adamantium checks which sensors KSystemStats
 provides. Overview and [History](../../../docs/images/system-monitor-history.png)
-use available readings. When a ZFS disk
+use available readings. The default memory charts read the FreeBSD page
+counters while visible. They subtract free and inactive pages from physical
+memory, matching Workstation Settings. VM Center reports free pages alone.
+When a ZFS disk
 reports only activity, Overview shows reads and writes. **Applications**
 groups your open windows with their child processes and shows CPU, memory
 and process count. Shared memory may appear in more than one process.
@@ -927,7 +938,7 @@ for the exact scope of the locally rebuilt frontend test.
 
 The session autostart launches PipeWire with the installed WirePlumber
 configuration, enables the PipeWire PulseAudio protocol server, and applies
-the dark theme for new Plasma accounts. It serializes audio startup in the
+Adamantium Original for new Plasma accounts. It serializes audio startup in the
 user's private XDG runtime directory, supervises the processes it launches,
 and stops those processes when the runtime directory is removed. The desktop
 profile uses `pipewire-spa-oss-ng` for new installations and retains an existing
@@ -936,6 +947,11 @@ by Ports. Linux applications that use PulseAudio can connect through the
 PulseAudio-compatible server when their environment grants access to its
 socket. Bluetooth audio, professional JACK/low-latency audio workloads and
 Wayland screen capture need separate end-to-end validation.
+
+Open **Sound** for the default playback and capture devices. The
+session override shows the forced graph quantum, or Automatic when the
+override is zero. Smaller buffers increase scheduling pressure. Use
+**Audio diagnostics** under load and return to **auto** if sound breaks up.
 
 Run these commands inside the graphical session.
 
@@ -1069,7 +1085,13 @@ independent console access first. In Workstation Settings, select
 `sudo adam apps upgrade` stages the updates with a generated name.
 If no apps need updates, the command reports that result and exits
 successfully without creating a boot environment. When it stages updates,
-use the name printed by the command for the trial. The older
+use the name printed by the command for the trial. On R38, run
+`sudo adam apps status` to see the active, default and trial environments.
+Run `sudo adam apps trial NAME` to schedule one boot. Restart and verify
+the updated system. Run `sudo adam apps confirm NAME` in the trial to keep
+it. Use `sudo adam apps rollback NAME` to cancel the pending trial or
+restore the former boot default. Restart to enter that environment.
+These commands never restart the computer automatically. The older
 `sudo desktopctl updates` and `sudo desktopctl upgrade` commands still
 preview and stage app updates.
 

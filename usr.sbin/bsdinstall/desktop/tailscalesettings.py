@@ -50,15 +50,17 @@ def service_running(read):
     if runner is None:
         return False
     try:
-        runner(SERVICE_CMD, SERVICE, "onestatus", timeout=10)
-        return True
+        # Inventory returns None for a failed probe. A successful rc script
+        # can produce an empty string. The admin runner raises on failure.
+        return runner(SERVICE_CMD, SERVICE, "onestatus", timeout=10) is not None
     except (ValueError, OSError, subprocess.TimeoutExpired):
         return False
 
 
 def boot_enabled(read):
+    runner = read if callable(read) else read.run
     try:
-        text = read(SYSRC, "-in", RCVAR, timeout=10, optional=True) or ""
+        text = runner(SYSRC, "-in", RCVAR, timeout=10, optional=True) or ""
     except (ValueError, OSError, subprocess.TimeoutExpired):
         return False
     return text.strip().lower() in TRUE_VALUES

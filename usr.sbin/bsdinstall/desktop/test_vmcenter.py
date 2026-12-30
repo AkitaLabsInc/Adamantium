@@ -1067,6 +1067,16 @@ class ViewerTests(unittest.TestCase):
                 window.jails_finished(0, None)
                 self.assertEqual(window.jail_selection(), ("deb", "7", True))
                 self.assertEqual(window.toggle_jail.text(), "Stop")
+                # Preserve selection and item identity between identical samples.
+                before = window.jail_list.currentItem()
+                window.jails_finished(0, None)
+                self.assertIs(window.jail_list.currentItem(), before)
+                from PyQt6.QtCore import QProcess
+                window.jails_error(QProcess.ProcessError.FailedToStart)
+                self.assertFalse(window.toggle_jail.isEnabled())
+                self.assertIsNone(window.jail_selection())
+                window.jails_finished(0, None)
+                window.jail_list.setCurrentRow(0)
                 from vmcenter import QMessageBox
 
                 def reassign(*args, **kwargs):

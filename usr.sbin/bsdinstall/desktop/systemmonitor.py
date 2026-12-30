@@ -19,6 +19,7 @@ SERVICE = "org.kde.ksystemstats1"
 SENSOR_KEYS = ("highPrioritySensorIds", "lowPrioritySensorIds", "totalSensors")
 APPLICATIONS = "org.kde.ksysguard.applicationstable"
 WINDOWS = "org.adamantium.applications"
+MEMORY = "org.adamantium.memory"
 PROCESSES = "org.kde.ksysguard.processtable"
 TEXT = "org.kde.ksysguard.textonly"
 
@@ -70,6 +71,13 @@ def disk_activity(groups, face, sensors):
     """ZFS providers can expose I/O without per-partition used space."""
     pattern = "disk/(?!all).*/"
     rates = available([pattern + "read", pattern + "write"], sensors)
+    if not rates:
+        # Some providers export only a pool-wide activity counter.
+        rates = available(["disk/all/read", "disk/all/write"], sensors)
+        if rates:
+            groups[(face, "Appearance")]["chartFace"] = TEXT
+            groups[(face, "Sensors")]["totalSensors"] = "[]"
+            return rates
     if rates:
         groups[(face, "Appearance")]["chartFace"] = TEXT
         names = available([pattern + "name"], sensors)
@@ -116,9 +124,11 @@ def layout(groups, removed):
         if columns:
             if pending_title and not history:
                 yield pending_title
-                pending_title = None
             yield row
             yield from columns
+        # A provider that disappeared must not give its heading to the
+        # next unlabelled row. This also scopes History translations.
+        pending_title = None
 
 
 def adapt(source, sensors):
@@ -142,6 +152,15 @@ def adapt(source, sensors):
             selectors = json.loads(options[key].replace("\\\\", "\\"))
             if not isinstance(selectors, list) or not all(isinstance(s, str) for s in selectors):
                 raise ValueError("Unknown System Monitor sensor list")
+            # The FreeBSD provider can report all physical memory as used
+            # even with gigabytes free. Only replace the stock RAM charts.
+            if key == "highPrioritySensorIds" and selectors in (
+                    ["memory/physical/used"], ["memory/physical/used", "memory/swap/used"]):
+                groups[(path[0], "Appearance")]["chartFace"] = MEMORY
+                options[key] = json.dumps(available(selectors[1:], sensors))
+                options["totalSensors"] = "[]"
+                changed = True
+                break
             kept = available(selectors, sensors)
             if kept == selectors:
                 continue

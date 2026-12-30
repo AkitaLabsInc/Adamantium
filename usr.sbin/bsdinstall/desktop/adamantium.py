@@ -388,7 +388,9 @@ def apps(operation, names):
 
 def main():
     public = Path(sys.argv[0]).name in ("adam", "adamantium")
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__,
+        epilog="Akita Labs Inc. · Run adam update for system releases, "
+               "sudo adam apps update for application updates or desktopctl help for device controls.")
     parser.add_argument("--json", action="store_true", help="emit the versioned local report")
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("version", help="show edition, version, channel and build" if public else
@@ -416,6 +418,11 @@ ipv4 INTERFACE dhcp | ipv4 INTERFACE manual ADDRESS/PREFIX GATEWAY
 dns automatic | dns manual SERVER [SERVER ...] | dns {doh,dot} {quad9,cloudflare,google}
 vpn list | vpn {save,replace} NAME {wireguard,openvpn} < PROFILE
 vpn {connect,disconnect,remove} NAME
+tailscale status | install | daemon {on,off} | login | logout | connect | disconnect
+mullvad status | daemon {on,off} | login | logout | connect | disconnect | reconnect
+mullvad {lockdown,auto-connect} {on,off}
+tor status | system {on,off} | vm NAME {enable,disable}
+For device scans and connection recovery, see desktopctl help.
 Use sudo for changes. Profiles are read from standard input.""")
     network.add_argument("arguments", nargs="*", metavar="ARG")
     commands.add_parser("upgrade", help="show official Adamantium upgrade instructions")
@@ -430,8 +437,12 @@ Use sudo for changes. Profiles are read from standard input.""")
     application = commands.add_parser("apps", help="manage applications separately from system releases",
                                       description="List managed apps, refresh the catalog or install an app. "
                                       "Use update to review changes and upgrade to stage them on ZFS.")
-    application.add_argument("operation", choices=("list", "install", "refresh", "update", "upgrade"))
-    application.add_argument("names", nargs="*", metavar="APP")
+    application.epilog = ("Use sudo for all operations except list. After upgrade, use status, "
+                          "trial NAME, restart, then confirm NAME or rollback NAME. "
+                          "Restart to return to the previous default after rollback.")
+    application.add_argument("operation", choices=("list", "install", "refresh", "update", "upgrade",
+                                                   "status", "trial", "confirm", "rollback"))
+    application.add_argument("names", nargs="*", metavar="NAME")
     zfs = commands.add_parser(
         "zfs", help="manage ZFS pools, datasets, snapshots and backups",
         epilog="Use 'adam zfs backup pool/data@today vault/data' for one dataset on another pool. "
@@ -468,6 +479,12 @@ Use sudo for changes. Profiles are read from standard input.""")
         if args.action == "apps":
             if args.json:
                 application.error("--json is unavailable for app commands")
+            if args.operation in ("status", "trial", "confirm", "rollback"):
+                if len(args.names) != (0 if args.operation == "status" else 1):
+                    application.error("status takes no name. trial, confirm and rollback require one name.")
+                result = beupdate.update(args.operation, args.names[0] if args.names else None)
+                display("update", result)
+                return 0
             if (args.operation == "install") != bool(args.names):
                 application.error("install requires one or more app names. Other actions take no names.")
             return apps(args.operation, args.names)
@@ -507,7 +524,7 @@ Use sudo for changes. Profiles are read from standard input.""")
         else:
             display(args.action, result)
             if args.action == "update" and args.operation == "stage":
-                print(f"Staged {args.name}. To try once, run sudo adamantiumctl update trial {args.name}")
+                print(f"Staged {args.name}. To try once, run sudo adam apps trial {args.name}")
     except (OSError, ValueError, ET.ParseError, subprocess.SubprocessError) as error:
         print(f"{parser.prog}: {error}", file=sys.stderr)
         return 1

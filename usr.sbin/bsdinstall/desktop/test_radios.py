@@ -127,6 +127,13 @@ class RadioTransactions(unittest.TestCase):
         self.assertNotIn("ping", self.log.read_text())
         self.assertNotIn("service", self.log.read_text())
 
+    def test_invalid_scan_timing_does_not_change_controller(self):
+        for mode, interval, window in (("legacy", "16385", "40"), ("auto", "10:20", "10"),
+                                       ("auto", "60", "61"), ("coded", "50", "0")):
+            result = self.run_radio("desktopctl.sh", "ble-scan", "ubt1hci", mode, interval, window, case="enabled")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(self.log.read_text(), "")
+
     def test_scan_requires_le_events_and_numeric_addresses(self):
         for case in ("disabled", "enabled"):
             with self.subTest(case=case):

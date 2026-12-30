@@ -21,7 +21,7 @@ from PyQt6.QtGui import QDesktopServices, QIcon, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (QApplication, QComboBox, QCompleter, QDialog, QDialogButtonBox,
                              QFileDialog, QFormLayout, QFrame, QGridLayout, QGroupBox,
                              QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
-                             QListWidgetItem, QMainWindow, QToolButton,
+                             QListWidgetItem, QMainWindow, QTextBrowser, QToolButton,
                              QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
                              QScrollArea, QSizePolicy, QSpinBox, QStyle, QTabWidget, QVBoxLayout, QWidget,
                              QCheckBox)
@@ -223,6 +223,26 @@ def access_point_choices(output):
         title = f"{target} · {freq} MHz · {signal} dBm"
         points.append((int(signal), title, f"{ssid} {current} {target}\n".encode()))
     return {title: request for _, title, request in sorted(points, reverse=True)}
+
+
+def traffic_summary(previous, sample):
+    if not sample:
+        return "Unavailable"
+    if (not previous or sample["link"] != previous["link"] or
+            sample["address"] != previous["address"]):
+        return "Measuring…"
+    seconds = (sample["time_ns"] - previous["time_ns"]) / 1e9
+    incoming, outgoing = (sample[key] - previous[key] for key in ("received", "sent"))
+    if seconds <= 0 or seconds > 60 or min(incoming, outgoing) < 0:
+        return "Measuring…"
+
+    def rate(count):
+        bits = count * 8 / seconds
+        for unit in ("bit/s", "kbit/s", "Mbit/s", "Gbit/s"):
+            if bits < 1000 or unit == "Gbit/s":
+                return f"{bits:.1f} {unit}"
+            bits /= 1000
+    return f"Down {rate(incoming)}  ·  Up {rate(outgoing)}"
 
 
 def size(value):
@@ -521,6 +541,8 @@ class Workstation(QMainWindow, NetworkPanel):
         self.akita_t150_populating = False
         self.akita_t150_dirty = False
         self.akita_t150_pending = False
+        self.traffic = {}
+        self.refresh_pending = False
         self.status_process = QProcess(self)
         self.status_process.finished.connect(self.status_ready)
         self.status_process.errorOccurred.connect(self.status_error)
@@ -603,6 +625,14 @@ class Workstation(QMainWindow, NetworkPanel):
         refresh = self.button("Refresh", self.refresh, "view-refresh")
         refresh.setShortcut(QKeySequence("F5"))
         refresh.setToolTip("Refresh host status (F5)")
+        help_button = QToolButton()
+        help_button.setAccessibleName("Workstation help")
+        help_button.setToolTip("Workstation help (F1)")
+        help_button.setIcon(QIcon.fromTheme("help-contents", self.style().standardIcon(
+            QStyle.StandardPixmap.SP_DialogHelpButton)))
+        help_button.setShortcut(QKeySequence("F1"))
+        help_button.clicked.connect(self.show_help)
+        header.addWidget(help_button)
         header.addWidget(refresh)
         layout.addLayout(header)
         columns = QHBoxLayout()
@@ -663,7 +693,10 @@ class Workstation(QMainWindow, NetworkPanel):
                         self.destinations.setdefault(name, (index, button))
         self.destinations["Bluetooth Low Energy (BLE)"] = self.destinations["Bluetooth"]
         for alias, target in (("WiFi", "Wi-Fi"), ("Wi Fi", "Wi-Fi"), ("VMs", "Virtual machines"),
-                              ("Audio", "Sound"), ("Resolution", "Displays"),
+                              ("Audio", "Sound"), ("VM Center", "Jails"),
+                              ("Rollback", "ZFS boot environments"),
+                              ("BLE", "Bluetooth"), ("PipeWire", "PipeWire latency"),
+                              ("Resolution", "Displays"),
                               ("Scaling", "Displays"), ("Hotkeys", "Keyboard shortcuts")):
             self.destinations[alias] = self.destinations[target]
         self.navigation.setFixedWidth(max(220, self.navigation.sizeHintForColumn(0) + 26))
@@ -700,7 +733,8 @@ class Workstation(QMainWindow, NetworkPanel):
         self.statusBar().showMessage("Reading host status…")
         self.timer = QTimer(self)
         self.timer.setInterval(15000)
-        self.timer.timeout.connect(self.refresh)
+        # Timer ticks never invalidate an in-flight read on slower hardware.
+        self.timer.timeout.connect(self.poll)
         self.timer.start()
         self.tabs.currentChanged.connect(self.refresh_hardware)
         self.update_controls()
@@ -715,6 +749,39 @@ class Workstation(QMainWindow, NetworkPanel):
         self.sections.setVisible(not wide)
         self.search.setFixedWidth(self.navigation.width() if wide else min(200, self.width() // 4))
         self.layout_hardware()
+
+    def show_help(self):
+        path = Path(__file__).with_name("HELP.md")
+        if not path.is_file():
+            path = Path("/usr/share/bsdinstall/desktop/HELP.md")
+        try:
+            guide = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            self.statusBar().showMessage("The offline Workstation guide is unavailable.")
+            return
+        topics = {part.partition("\n")[0]: part.partition("\n")[2]
+                  for part in guide.split("\n## ")[1:]}
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Adamantium Workstation Help")
+        dialog.resize(560, 410)
+        box = QVBoxLayout(dialog)
+        box.setContentsMargins(18, 16, 18, 16)
+        section = QComboBox()
+        section.setAccessibleName("Help topic")
+        section.addItems(list(topics))
+        section.setCurrentText(self.sections.currentText())
+        page = QTextBrowser()
+        page.setOpenLinks(False)
+        page.setFrameShape(QFrame.Shape.NoFrame)
+        page.document().setDocumentMargin(14)
+        section.currentTextChanged.connect(lambda topic: page.setMarkdown(topics[topic]))
+        page.setMarkdown(topics.get(section.currentText(), guide))
+        box.addWidget(section)
+        box.addWidget(page)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(dialog.reject)
+        box.addWidget(buttons)
+        dialog.exec()
 
     def page_changed(self, index):
         if self.history[self.history_index] != index:
@@ -868,6 +935,7 @@ class Workstation(QMainWindow, NetworkPanel):
         vm = self.group(body, "Virtual machines")
         self.actions(vm,
                      self.button("Virtual Machines", lambda: self.launch("vmcenter", "--manager"), "computer"),
+                     self.button("Jails", lambda: self.launch("vmcenter"), "utilities-terminal"),
                      self.button("Gaming workspace", lambda: self.launch("vmcenter", "--gaming"), "applications-games"))
 
     def appearance_page(self, body):
@@ -955,7 +1023,7 @@ class Workstation(QMainWindow, NetworkPanel):
         line(vm, "virtualization", True)
         line(vm, "ownership")
         link(vm, "Manage VMs", lambda: self.launch("vmcenter", "--manager"), "computer")
-        linux = panel("Linux and containers", "utilities-terminal", "225,163,85", ("Jails", "LinuxBox", "AppImages"))
+        linux = panel("Linux and containers", "utilities-terminal", "225,163,85", ("Jail status", "LinuxBox", "AppImages"))
         line(linux, "linux", True)
         line(linux, "jails")
         line(linux, "compatibility")
@@ -1396,7 +1464,8 @@ class Workstation(QMainWindow, NetworkPanel):
             dns = self.resolver_summary(net)
         if row.get("mtu"):
             link += f" · MTU {row['mtu']}"
-        self.set_fields({"link": link,
+        self.set_fields({"link": link, "link_media": row.get("media"),
+                         "traffic": self.traffic.get(name),
                          "ipv4": row.get("address") or "No address",
                          "router": gateway or "No default route on this interface",
                          "dns": dns})
@@ -1464,6 +1533,9 @@ class Workstation(QMainWindow, NetworkPanel):
         self.ethernet.setPlaceholderText("No network interfaces")
         form.addRow("Interface", self.ethernet)
         self.data(form, "Link", "link")
+        self.data(form, "Media", "link_media")
+        self.data(form, "Transfer rate", "traffic")
+        self.fields["traffic"].setToolTip("Average traffic since the previous reading. Press F5 to sample again.")
         self.data(form, "IPv4", "ipv4")
         self.data(form, "Gateway", "router")
         self.data(form, "DNS servers", "dns")
@@ -1474,7 +1546,7 @@ class Workstation(QMainWindow, NetworkPanel):
         self.mtu_button = self.button("Advanced…", self.edit_mtu, "configure", True)
         self.actions(form, self.mtu_button,
                      self.button("VPN && DNS", lambda: self.show_setting("VPN"), "network-vpn"))
-        for term in ("MTU", "Advanced network settings", "Ethernet", "DHCP", "IP address", "Wired network"):
+        for term in ("MTU", "Network speed", "Bandwidth", "Advanced network settings", "Ethernet", "DHCP", "IP address", "Wired network"):
             self.destinations[term] = (PAGES.index("network"), form.parentWidget())
         self.wifi_form = wifi = self.group(body, "Wi-Fi")
         self.radio_button = self.button("Enable Wi-Fi…", self.enable_radio, "network-wireless", True)
@@ -2187,8 +2259,12 @@ class Workstation(QMainWindow, NetworkPanel):
         self.quantum = QComboBox()
         self.quantum.addItems(["auto", "64", "128", "256", "512", "1024"])
         latency.addRow("Graph quantum (frames)", self.quantum)
-        self.actions(latency, self.button("Apply", lambda: self.run(CTL, "audio-latency", self.quantum.currentText())),
+        self.data(latency, "Session override", "quantum")
+        self.apply_quantum = self.button("Apply", lambda: self.run(CTL, "audio-latency", self.quantum.currentText()))
+        self.actions(latency, self.apply_quantum,
                      self.button("Current settings", lambda: self.run(CTL, "audio-latency")))
+        latency.addRow(label("Auto lets PipeWire choose. Smaller buffers reduce delay. "
+                             "If sound breaks up, choose a larger buffer or return to auto."))
 
     def power_page(self, body):
         power = self.group(body, "Host power")
@@ -2233,8 +2309,13 @@ class Workstation(QMainWindow, NetworkPanel):
         if data.get("version") != 1:
             raise ValueError("Unsupported workstation inventory")
         previous_vpn = self.inventory.get("connections", {}).get("vpn", {}).get("active")
+        previous = {r["interface"]: r.get("traffic") for r in self.inventory.get("connections", {}).get("links", [])}
+        self.traffic = {r["interface"]: traffic_summary(previous.get(r["interface"]), r.get("traffic"))
+                        for r in data.get("connections", {}).get("links", [])}
         self.inventory = data
         mem, power, graphics, audio = (data[key] for key in ("memory", "power", "graphics", "audio"))
+        frames = audio.get("forced_quantum")
+        self.set_fields({"quantum": "Automatic" if frames == 0 else f"{frames} frames" if frames else None})
         total = mem.get("total")
         available = sum(mem[key] for key in ("free", "inactive")) if all(mem.get(key) is not None for key in ("free", "inactive")) else None
         self.memory_bar.setRange(0, 100 if total and available is not None else 0)
@@ -2402,6 +2483,8 @@ class Workstation(QMainWindow, NetworkPanel):
         return self.job.state() == QProcess.ProcessState.NotRunning and os.access(ADMIN, os.X_OK)
 
     def update_controls(self):
+        self.apply_quantum.setEnabled(bool(self.inventory.get("audio", {}).get("pipewire"))
+                                      and self.job.state() == QProcess.ProcessState.NotRunning)
         self.linux_check.setEnabled(self.linux_available()
                                     and self.linux_process.state() == QProcess.ProcessState.NotRunning)
         for form, device, rows in ((self.wifi_form, self.wifi, self.wifi_rows),
@@ -2600,19 +2683,36 @@ class Workstation(QMainWindow, NetworkPanel):
         if error == QProcess.ProcessError.FailedToStart:
             self.linux_ready(1, None)
 
+    def poll(self):
+        if not self.isMinimized() and self.status_process.state() == QProcess.ProcessState.NotRunning:
+            self.refresh()
+
     def refresh(self):
         self.refresh_hardware()
         if self.status_process.state() == QProcess.ProcessState.NotRunning:
+            self.refresh_pending = False
             self.status_process.start(CTL, ["workstation-json"])
+        else:
+            # An action can complete during a probe. Coalesce requests and
+            # discard stale data before it can re-enable the old actions.
+            self.refresh_pending = True
 
     def status_ready(self, code, status):
+        if self.refresh_pending:
+            self.status_process.readAllStandardOutput()
+            self.status_process.readAllStandardError()
+            self.refresh()
+            return
         try:
             if code or status != QProcess.ExitStatus.NormalExit:
                 raise ValueError("Host inventory unavailable")
-            self.show_inventory(json.loads(bytes(self.status_process.readAllStandardOutput())))
+            report = json.loads(bytes(self.status_process.readAllStandardOutput()))
+            if not isinstance(report, dict):
+                raise ValueError("Invalid Workstation inventory")
+            self.show_inventory(report)
             if self.job.state() == QProcess.ProcessState.NotRunning:
                 self.statusBar().showMessage("Ready")
-        except (ValueError, KeyError, TypeError) as error:
+        except (ValueError, KeyError, TypeError, AttributeError) as error:
             self.clear_inventory(str(error))
         self.status_process.readAllStandardError()
 
@@ -2867,7 +2967,12 @@ class Workstation(QMainWindow, NetworkPanel):
             self.statusBar().showMessage(f"Unable to start {program}")
 
     def pair(self):
-        self.launch("konsole", "--hold", "-e", "/usr/local/bin/sudo", "/usr/sbin/bluetooth-config", "scan")
+        # Limit discovery to the selected radio. With no active node the
+        # classic setup tool can still bring up a newly attached adapter.
+        node = self.ble.currentText()
+        options = ["-n", node] if node else []
+        self.launch("konsole", "--hold", "-e", "/usr/local/bin/sudo",
+                    "/usr/sbin/bluetooth-config", "scan", *options)
 
     def pair_le(self):
         self.le_device("pair")
@@ -2946,6 +3051,8 @@ class Workstation(QMainWindow, NetworkPanel):
             event.ignore()
             self.statusBar().showMessage("Wait for the current operation to complete")
             return
+        self.timer.stop()
+        self.refresh_pending = False
         self.settings.setValue("geometry", self.saveGeometry())
         for process in (self.status_process, self.hardware_process, self.graphics_process, self.linux_process):
             if process.state() != QProcess.ProcessState.NotRunning:

@@ -6,7 +6,12 @@ Exec=/usr/local/bin/vmcenter --manager
 Icon=adamantium-vm
 Categories=System;
 Terminal=false
-Actions=Quick;Restore;Clean;Tile;
+Actions=Jails;Quick;Restore;Clean;Tile;
+
+[Desktop Action Jails]
+Name=Manage jails
+Exec=/usr/local/bin/vmcenter
+Icon=utilities-terminal
 
 [Desktop Action Quick]
 Name=Quick Launch

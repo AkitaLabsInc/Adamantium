@@ -16,7 +16,7 @@ run in CachyOS.
 
 The [release record](tools/regression/bsdinstall/VALIDATION.md) describes
 what has passed. The [engineering checklist](usr.sbin/bsdinstall/desktop/TODO.md)
-tracks outstanding work. R37 is a private amd64 preview for isolated
+tracks outstanding work. R38 is a private amd64 preview for isolated
 testing. Workstation offers five optional [Akita Labs apps](usr.sbin/bsdinstall/desktop/README.md#akita-labs-applications)
 from the ISO. Akita Labs Inc. licenses the bundled apps for
 [evaluation on Adamantium](usr.sbin/bsdinstall/desktop/AKITA-EVALUATION.txt).
@@ -35,13 +35,13 @@ name, artwork, installed commands and compatibility with earlier tests.
 | **Workstation** | Adamantium with ZFS, bhyve, jails, Plasma 6 and the companion VM manager. Prefer Wayland on qualified graphics hardware. Keep the LTS X11 fallback for the generic framebuffer. | Install offline, sign in twice, authorize a VM action, run a guest under load and recover from guest failure without losing host access. |
 | **Edge** | Minimal, board-specific selection of drivers, services, jails and optional virtualization. | Name a reference board and its storage and network devices. Test power loss, unattended boot and recovery before adding another platform. |
 
-The source installer offers **Base**, **Desktop** and **Plasma LTS**, plus
+The installer defaults to **Workstation** and offers **Base** and **Plasma LTS**, plus
 [Core](usr.sbin/bsdinstall/desktop/README.md#headless-core) when the companion
 manager sources are present. Core shares installation media with Workstation.
 Edge still needs a reference device. Installation profiles are separate
 from runtime workspaces such as Gaming and Development.
 
-## Available in source after R11
+## Implementation and validation
 
 | Area | Implemented | Next verification |
 | --- | --- | --- |
@@ -55,8 +55,8 @@ from runtime workspaces such as Gaming and Development.
 
 The [release workflow](tools/adamantium/RELEASING.md) maps Adamantium
 versions to FreeBSD, Ports and package inputs. It covers upstream review,
-branding, the proposed release calendar and promotion checks. The first
-mapped preview is **0.1.0-dev.14**. R12 and R13 retain their original IDs.
+branding, the proposed release calendar and promotion checks. The current private preview is **0.1.0-dev.38 (R38)**.
+The first mapped preview was **0.1.0-dev.14**. R12 and R13 retain their original IDs.
 
 Keep the current **16.0-CURRENT** implementation as the development and
 regression reference. The [15.2-RELEASE candidate](tools/adamantium/RELEASE_BASE.md)

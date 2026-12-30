@@ -78,6 +78,10 @@ def cycle(routes, duration):
     desktop, controller = socket.socketpair()
     with desktop, controller:
         try:
+            # A real controller produces microphone data as soon as the
+            # ISO path is up. Waiting for routing first can block pw-cat's
+            # initial read and stall graph discovery for every client.
+            threading.Thread(target=feed, args=(controller, 1), daemon=True).start()
             for direction, channels in (("playback", 2), ("capture", 1)):
                 fmt = {"rate": 48000, "duration": duration, "channels": channels}
                 name, media_class, cmd = leaudio.pipewire_command(args, fmt, direction)
@@ -94,8 +98,7 @@ def cycle(routes, duration):
             capture = subprocess.Popen(common + ["--record", "--channels=1", "--channel-map=MONO", "-"],
                                        stdout=subprocess.PIPE)
             procs.append(capture)
-            for dest, channels in ((play.stdin, 2), (controller, 1)):
-                threading.Thread(target=feed, args=(dest, channels), daemon=True).start()
+            threading.Thread(target=feed, args=(play.stdin, 2), daemon=True).start()
             check_signal(controller, 2)
             check_signal(capture.stdout, 1)
         finally:

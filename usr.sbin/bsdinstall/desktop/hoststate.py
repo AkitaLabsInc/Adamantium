@@ -231,12 +231,15 @@ def wireless():
     for name in (interfaces or "").split():
         if not INTERFACE.fullmatch(name):
             continue
-        info = output("/sbin/ifconfig", name) or ""
+        info = output("/sbin/ifconfig", name)
+        if not info:
+            # Hot-unplug between the group and interface queries.
+            continue
         # Match the station-only operations allowed by wifi-profiles.sh.
         if re.search(r"(?m)^\s*media:.*[<,](?:hostap|adhoc|ibss|monitor|mesh)[,>]", info):
             continue
         status = fields(output("/usr/sbin/wpa_cli", "-i", name, "status", timeout=2), "=")
-        match = re.search(r"^\s*status:\s*(.*)$", info, re.M)
+        match = re.search(r"^\s*status:[ \t]*(.*)$", info, re.M)
         result.append({"interface": name, "state": status.get("wpa_state", match.group(1) if match else "Unknown"),
                        "ssid": status.get("ssid", ""), "frequency": status.get("freq", ""),
                        "security": status.get("key_mgmt", ""), "bssid": status.get("bssid", ""),
@@ -260,7 +263,13 @@ def bluetooth():
 def audio():
     values = fields(output("/usr/local/bin/pactl", "info", timeout=2), ":")
     name = values.get("Server Name", "")
-    return {"server": name, "pipewire": "PipeWire" in name,
+    forced = None
+    if "PipeWire" in name:
+        settings = output("/usr/local/bin/pw-metadata", "-n", "settings", "0", timeout=2)
+        match = re.search(r"key:'clock\.force-quantum' value:'([0-9]{1,9})'", settings or "")
+        if match:
+            forced = int(match[1])
+    return {"server": name, "pipewire": "PipeWire" in name, "forced_quantum": forced,
             "sink": values.get("Default Sink", ""), "source": values.get("Default Source", "")}
 
 

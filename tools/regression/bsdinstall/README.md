@@ -18,7 +18,7 @@ preserves the first fault and udev timeout, then samples live vCPU counters
 and register state twice if the VM is still present.
 
 Start with the [validation record](VALIDATION.md) for image identifiers,
-known issues and the test boundaries. Keep the R37 preview local and use disposable disks.
+known issues and the test boundaries. Keep the R38 preview local and use disposable disks.
 The procedures here describe the current checkout.
 
 | Test | Prerequisite |
@@ -183,7 +183,12 @@ desktop actions, console delegates, installed Plasma modules and public
 `adam` help. The test parses Settings and VM arguments without dispatching
 the operations. Look for `DESKTOP_LAUNCHERS_PASSED` in the guest log.
 
-Use `--default-workstation --check-appearance` on a fresh R37 installation
+Add `--check-hardware --isolated-link` to test search, the offline help
+topics, PipeWire controls and link counters with an isolated Ethernet
+segment. The flag adds no uplink. Check for `SETTINGS_GUIDE_PASSED` and
+`LINK_SAMPLE_PASSED` in the guest log.
+
+Use `--default-workstation --check-appearance` on a fresh R38 installation
 to select the recommended desktop profile and let the installer choose
 the Plasma version and session for the display. The test previews and
 applies each Adamantium theme in the disposable account. It checks the

@@ -704,6 +704,13 @@ install -m 0644 "$assets/monitor-applications.faceproperties" "$face/contents/fa
 install -m 0644 "$assets/Applications.qml" "$face/contents/ui/FullRepresentation.qml"
 install -m 0644 "$assets/ApplicationGroups.js" "$face/contents/ui/"
 ln -sfn FullRepresentation.qml "$face/contents/ui/CompactRepresentation.qml"
+face="$localbase/share/ksysguard/sensorfaces/org.adamantium.memory"
+install -d -m 0755 "$face/contents/ui"
+install -m 0644 "$assets/monitor-memory.json" "$face/metadata.json"
+install -m 0644 "$assets/monitor-applications.faceproperties" "$face/contents/faceproperties"
+install -m 0644 "$assets/Memory.qml" "$face/contents/ui/FullRepresentation.qml"
+install -m 0644 "$assets/MemorySample.js" "$face/contents/ui/"
+ln -sfn FullRepresentation.qml "$face/contents/ui/CompactRepresentation.qml"
 install -m 0644 "$assets/systemmonitor.desktop" "$localbase/etc/xdg/autostart/adamantium-systemmonitor.desktop"
 install -m 0644 "$assets/pulse.conf" "$localbase/etc/pulse/client.conf.d/90-desktop.conf"
 sh "$assets/appearance/install.sh" "${target:-/}" || fail 'unable to install Adamantium desktop artwork and defaults'

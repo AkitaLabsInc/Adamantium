@@ -27,6 +27,7 @@
     "screenshot": [
       "https://akitalabsinc.github.io/Adamantium/images/virtual-machines.png",
       "https://akitalabsinc.github.io/Adamantium/images/workstation.png",
+      "https://akitalabsinc.github.io/Adamantium/images/appearance.png",
       "https://akitalabsinc.github.io/Adamantium/images/discover.png",
       "https://akitalabsinc.github.io/Adamantium/images/hardware.png",
       "https://akitalabsinc.github.io/Adamantium/images/about.png"
@@ -76,7 +77,7 @@
       <div class="wrap hero-grid">
         <div class="hero-copy">
           <h1 id="headline"><span>The desktop is the hypervisor.</span> <em>Pass the GPU. Keep the machine.</em></h1>
-          <p class="intro">Adamantium Workstation opens on a KDE Plasma desktop. Use VM Center to start a guest in a window. For passthrough, give the guest a dedicated GPU and USB controller. Adamantium Core runs the same guests on a headless server.</p>
+          <p class="intro">Adamantium Workstation from Akita Labs Inc. starts with a Plasma desktop and the original graphite and copper finish. Open a bhyve guest in a window, run services in jails and protect your work with ZFS. Choose Core for a headless host.</p>
           <ul class="hero-points">
             <li>GPU passthrough</li>
             <li>USB controller</li>
@@ -93,6 +94,7 @@
         <figure class="console-preview">
           <nav aria-label="Workstation screenshots" class="preview-choices">
             <a href="./images/virtual-machines.png" data-caption="Atlas and Boreal" data-alt="Two CachyOS guests with separate terminals tiled on the Adamantium desktop" aria-current="true">Guest windows</a>
+            <a href="./images/appearance.png" data-caption="Adamantium Original" data-alt="Workstation Settings shows the Veil wallpaper and ten Adamantium themes">Appearance</a>
             <a href="./images/quick-launch.png" data-caption="Quick Launch" data-alt="Quick Launch lists two running VMs and a Linux app">Quick Launch</a>
             <a href="./images/workstation.png" data-caption="Plasma desktop" data-alt="The application launcher and dock on the Adamantium desktop">Launcher</a>
             <a href="./images/discover.png" data-caption="Discover · R23 with updated source" data-alt="Discover shows the Preview channel release check, App updates and a searchable application catalog">Discover</a>
@@ -111,7 +113,7 @@
     <section class="wrap section operations" id="features" aria-labelledby="features-title">
       <div class="section-lead">
         <h2 id="features-title">A host with the hardware to back it up.</h2>
-        <p>Run your desktop and guests together. Try app updates in a separate ZFS boot environment.</p>
+        <p>Workstation is the default installation. R38 is a private preview. Press F1 in Workstation Settings for offline help.</p>
       </div>
       <dl class="operations-list">
         <div>
@@ -135,8 +137,11 @@
           <dd>Open Discover or choose Adamantium Updates in Workstation Settings. On either edition, <code>adam update</code> checks for official releases matching your edition, architecture and channel. Run <code>adam upgrade</code> for instructions. Both commands leave the system unchanged.</dd>
         </div>
         <div>
+          <dt>Personalize Workstation</dt>
+          <dd>Preview ten themes and five icon styles under Appearance. New accounts start with Original. Choose Apply theme to change the wallpaper and the next sign-in animation. The Akita Labs panel offers five optional apps for offline evaluation.</dd>
+
           <dt>Separate app updates</dt>
-          <dd>Use Discover or <code>sudo adam apps install APP</code> to install an app from an isolated, signed catalog. Installed hosts disable the general FreeBSD repositories by default. Only newly registered, independent apps qualify for separate updates. Bundled software, dependencies and older unregistered apps wait for reviewed Adamantium releases.</dd>
+          <dd>Use Discover or <code>sudo adam apps install APP</code> to install an app from an isolated, signed catalog. Installed hosts disable the general FreeBSD repositories by default. Only newly registered, independent apps qualify for separate updates. Bundled software, dependencies and older unregistered apps wait for reviewed Adamantium releases. Use <code>sudo adam apps status</code> to review ZFS boot environments between a trial, confirmation and rollback.</dd>
         </div>
         <div>
           <dt>Core for headless servers</dt>

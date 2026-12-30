@@ -46,6 +46,22 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             releases.latest({}, "0.1.0", "stable", "amd64")
 
+    def test_next_page_stays_on_project_and_errors_do_not_report_current(self):
+        with patch.object(releases.http.client, "HTTPSConnection") as connection:
+            client = connection.return_value
+            response = client.getresponse.return_value
+            response.status = 200
+            response.getheader.side_effect = ['<https://other.invalid/>; rel="next"', ""]
+            response.read.side_effect = [b"[]", json.dumps([published()]).encode()]
+            self.assertEqual(releases.published(), [published()])
+            self.assertEqual(client.request.call_args.args,
+                             ("GET", "/repos/AkitaLabsInc/Adamantium/releases?per_page=100&page=2"))
+            self.assertEqual(client.close.call_count, 2)
+            response.read.side_effect = [b"[]", b"{}"]
+            response.getheader.side_effect = ['<unused>; rel="next"']
+            with self.assertRaises(ValueError):
+                releases.published()
+
     def test_no_fallback_on_unidentified_system_or_network_failure(self):
         with patch.object(releases.platform, "freedesktop_os_release", return_value={"ID": "freebsd"}), \
                 patch.object(releases, "published") as get:

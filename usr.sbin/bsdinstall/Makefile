@@ -86,6 +86,9 @@ DESKTOP=	desktop/setup.sh \
 		desktop/akitaoffline.py \
 		desktop/devices.py \
 		desktop/systemmonitor.py \
+		desktop/Memory.qml \
+		desktop/MemorySample.js \
+		desktop/monitor-memory.json \
 		desktop/ApplicationGroups.js \
 		desktop/Applications.qml \
 		desktop/monitor-applications.faceproperties \
@@ -122,6 +125,7 @@ DESKTOP=	desktop/setup.sh \
 		desktop/vmcenter.desktop \
 		desktop/updates.desktop \
 		desktop/README.md \
+		desktop/HELP.md \
 		desktop/PERFORMANCE.md \
 		desktop/TODO.md
 

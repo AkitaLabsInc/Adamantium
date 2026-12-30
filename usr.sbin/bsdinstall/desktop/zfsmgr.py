@@ -226,8 +226,12 @@ def _be_datasets(root, datasets):
 
 
 def inside_boot_environment(name, root, datasets):
-    return any(name == item or name.startswith(item + "/")
-               for item in _be_datasets(root, datasets))
+    # Every boot environment is a child of this parent, including
+    # descendants that were created after the inventory was collected.
+    if not root or root.count("/") < 2:
+        return False
+    parent = root.rsplit("/", 1)[0]
+    return name == parent or name.startswith(parent + "/")
 
 
 def _protected(root, datasets):

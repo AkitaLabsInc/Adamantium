@@ -47,6 +47,49 @@ class Connections(unittest.TestCase):
         self.assertTrue(net.links(ETHERNET + "        inet 10.1.2.3 netmask 255.255.255.0\n")[0]["multiple"])
         self.assertEqual(net.inventory(lambda *args, **options: None)["links"], [])
 
+    def test_rate_uses_link_rows_and_restarts_after_a_counter_reset(self):
+        import hostsettings
+        text = """Name Mtu Network Address Ipkts Ierrs Idrop Ibytes Opkts Oerrs Obytes Coll
+vtnet0 1500 <Link#1> 52:54:00:12:34:56 5 0 0 1000 8 0 2000 0
+vtnet0 - 10.0.2.0/24 10.0.2.15 5 - - 1000 8 - 2000 -
+vtnet1 1500 <Link#2> 52:54:00:12:34:57 1 0 0 - 1 0 - 0
+"""
+        with patch.object(net.time, "monotonic_ns", return_value=5_000_000_000):
+            links = net.link_counters(text)
+        self.assertEqual(list(links), ["vtnet0"])
+        first = links["vtnet0"]
+        second = dict(first, time_ns=7_000_000_000, received=251000, sent=4000)
+        self.assertEqual(hostsettings.traffic_summary(first, second), "Down 1.0 Mbit/s  ·  Up 8.0 kbit/s")
+        for sample in (dict(second, time_ns=1), dict(second, sent=0), dict(second, link="<Link#3>"),
+                       dict(second, address="other"), dict(second, time_ns=99_000_000_000)):
+            self.assertEqual(hostsettings.traffic_summary(first, sample), "Measuring…")
+
+    def test_counter_identity_survives_admin_up(self):
+        header = "Name Mtu Network Address Ipkts Ierrs Idrop Ibytes Opkts Oerrs Obytes Coll\n"
+        row = "1500 <Link#1> 52:54:00:12:34:56 0 0 0 0 0 0 0 0"
+        down = net.link_counters(header + "vtnet0* " + row)
+        up = net.link_counters(header + "vtnet0 " + row)
+        self.assertEqual(list(down), ["vtnet0"])
+        self.assertEqual(down["vtnet0"]["received"], 0)
+        self.assertEqual(down["vtnet0"]["address"], up["vtnet0"]["address"])
+
+    def test_targeted_status_and_offline_daemons(self):
+        for provider in (net.mullvadsettings, net.tailscalesettings):
+            self.assertFalse(provider.service_running(lambda *a, **kw: None))
+            self.assertTrue(provider.service_running(lambda *a, **kw: ""))
+        with patch.object(net.vpnsettings, "inventory", return_value={"state": "Disconnected"}), \
+                patch.object(net.mullvadsettings, "inventory") as mullvad:
+            self.assertEqual(net.inventory(None, "vpn"), {"vpn": {"state": "Disconnected"}})
+            mullvad.assert_not_called()
+        with patch.object(net, "run", return_value="YES"):
+            self.assertTrue(net.tailscalesettings.boot_enabled(net))
+
+    def test_disappearing_wifi_does_not_leave_a_phantom_interface(self):
+        import hoststate
+        with patch.object(hoststate, "output", side_effect=["wlan0", None]) as run:
+            self.assertEqual(hoststate.wireless(), [])
+            self.assertEqual(run.call_count, 2)
+
     def test_access_point_is_neither_a_station_nor_a_free_radio(self):
         import hoststate
         ap = WIFI + "        media: IEEE 802.11 Wireless Ethernet <hostap>\n"
@@ -200,6 +243,7 @@ class ControlPages(unittest.TestCase):
                 window.jobs.click()
                 launch.assert_called_once_with("/usr/local/bin/plasma-print-queue", "USB")
             self.assertEqual(window.fields["media"].text(), "FAT")
+            self.assertEqual(window.fields["link_media"].text(), "Ethernet autoselect")
             window.show_setting("Ethernet")
             self.assertEqual(window.tabs.currentIndex(), gui.PAGES.index("network"))
             self.assertTrue(window.ip_button.isEnabled())

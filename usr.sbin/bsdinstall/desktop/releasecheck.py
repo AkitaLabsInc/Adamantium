@@ -72,19 +72,34 @@ def latest(releases, version, channel, architecture, edition="workstation"):
 
 def published():
     # A fixed TLS origin. Do not follow redirects to mirrors or other projects.
-    client = http.client.HTTPSConnection("api.github.com", timeout=8)
-    try:
-        client.request("GET", f"/repos/{PROJECT}/releases?per_page=100",
-                       headers={"Accept": "application/vnd.github+json", "User-Agent": "Adamantium-Discover"})
-        response = client.getresponse()
-        if response.status != 200:
-            raise ValueError(f"Release service returned HTTP {response.status}")
-        data = response.read(LIMIT + 1)
-        if len(data) > LIMIT:
-            raise ValueError("Release list is too large")
-        return json.loads(data)
-    finally:
-        client.close()
+    releases = []
+    remaining = LIMIT
+    for page in range(1, 9):
+        client = http.client.HTTPSConnection("api.github.com", timeout=8)
+        try:
+            path = f"/repos/{PROJECT}/releases?per_page=100"
+            if page > 1:
+                path += f"&page={page}"
+            client.request("GET", path, headers={"Accept": "application/vnd.github+json",
+                                                 "User-Agent": "Adamantium-Discover"})
+            response = client.getresponse()
+            if response.status != 200:
+                raise ValueError(f"Release service returned HTTP {response.status}")
+            data = response.read(remaining + 1)
+            remaining -= len(data)
+            if remaining < 0:
+                raise ValueError("Release list is too large")
+            rows = json.loads(data)
+            if not isinstance(rows, list):
+                raise ValueError("Invalid Adamantium release list")
+            releases.extend(rows)
+            # Use only the relation. Construct the next request on our own
+            # origin and never follow URLs supplied in the response.
+            if 'rel="next"' not in response.getheader("Link", ""):
+                return releases
+        finally:
+            client.close()
+    raise ValueError("Incomplete release list. Check the Adamantium releases page.")
 
 
 def check():

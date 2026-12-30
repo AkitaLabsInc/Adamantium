@@ -66,6 +66,47 @@ def main():
                 if window.tabs.currentIndex() != pages.index("system"):
                     raise RuntimeError(f"Missing link to {module}")
             print("SETTINGS_HISTORY_PASSED", flush=True)
+        if hasattr(window, "show_help"):
+            from PyQt6.QtWidgets import QComboBox, QTextBrowser
+            from PyQt6.QtCore import QTimer
+
+            for term, page in (("Jails", "system"), ("Network speed", "network"),
+                               ("BLE", "network"), ("Rollback", "control"),
+                               ("System Monitor", "system"), ("PipeWire", "sound")):
+                window.show_setting(term)
+                app.processEvents()
+                if window.tabs.currentIndex() != pages.index(page):
+                    raise RuntimeError(f"Misrouted search result for {term}")
+
+            topics = []
+
+            def inspect_help():
+                dialog = app.activeModalWidget()
+                if dialog:
+                    try:
+                        selector = dialog.findChild(QComboBox)
+                        article = dialog.findChild(QTextBrowser)
+                        if selector and article and selector.currentText() == "Sound":
+                            for i in range(selector.count()):
+                                selector.setCurrentIndex(i)
+                                if article.toPlainText().strip():
+                                    topics.append(selector.currentText())
+                    finally:
+                        dialog.reject()
+
+            QTimer.singleShot(250, inspect_help)
+            window.show_help()
+            if topics != [window.sections.itemText(i) for i in range(len(pages))]:
+                raise RuntimeError("Missing Workstation help topics")
+            if not window.apply_quantum.isEnabled():
+                raise RuntimeError("No PipeWire session override control")
+            if window.ethernet.count():
+                window.refresh()
+                window.refresh()
+                wait(lambda: not window.refresh_pending and
+                     window.fields["traffic"].text().startswith("Down "), 30)
+                print("LINK_SAMPLE_PASSED", flush=True)
+            print("SETTINGS_GUIDE_PASSED", len(topics), flush=True)
         window.tabs.setCurrentIndex(pages.index("hardware"))
         app.processEvents()
     for field, expected in (("platform", "UEFI"), ("ports", "xhci"), ("ports", "Tablet")):

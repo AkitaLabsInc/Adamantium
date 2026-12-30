@@ -105,6 +105,21 @@ class Channels(unittest.TestCase):
         self.call.assert_not_called()
         self.stage.assert_not_called()
 
+    def test_app_trial_commands_reuse_the_guarded_backend(self):
+        self.stage.return_value = dict(active="old", default="old", trial=None, entries={})
+        for action in ("status", "trial", "confirm", "rollback"):
+            names = [] if action == "status" else ["candidate"]
+            code, out, err = self.command("apps", action, *names)
+            self.assertEqual((code, err), (0, ""))
+            self.assertIn("Running old", out)
+            self.stage.assert_called_with(action, names[0] if names else None)
+        self.stage.reset_mock()
+        for args in (("trial",), ("status", "foo"), ("rollback", "a", "b")):
+            with self.assertRaises(SystemExit):
+                self.command("apps", *args)
+        self.stage.assert_not_called()
+        self.published.assert_not_called()
+
     def test_automatic_stage_only_treats_empty_preview_as_success(self):
         def control(*args):
             return self.command(*args, program="adamantiumctl")
