@@ -5,7 +5,8 @@ or spare hardware. Disconnect unrelated storage. Keep a tested backup
 before installing. The [checklist](../../../usr.sbin/bsdinstall/desktop/TODO.md)
 records the remaining release work.
 
-See the [R36 checks](#r36-private-workstation-preview),
+See the [R37 checks](#r37-private-workstation-preview),
+[R36 checks](#r36-private-workstation-preview),
 [R35 checks](#r35-private-workstation-preview),
 [R34 checks](#r34-private-workstation-preview),
 [R33 checks](#r33-private-workstation-preview),
@@ -24,6 +25,16 @@ See the [R36 checks](#r36-private-workstation-preview),
 [R20 results](#r20-private-workstation-preview),
 [R19 results](#r19-private-workstation-preview) and
 [R18 Debian test instructions](#r18-private-workstation-preview).
+
+## R37 private Workstation preview
+
+On a new account, check the Adamantium boot mark and Eclipse sign-in
+screen. Watch the splash transition to Veil and verify that Appearance
+shows Original with Studio icons. Lock the screen and check for Eclipse.
+Preview another theme and close Settings without applying it. The desktop
+should remain unchanged. Apply a different theme and restart. Verify the
+new splash and desktop persist, then select Original to restore the Veil
+wallpaper, graphite and copper palette and Studio icons.
 
 ## R36 private Workstation preview
 

@@ -32,6 +32,34 @@ state = load("hoststate", "hoststate.py")
 
 
 class PlasmaLogin(unittest.TestCase):
+    def test_first_login_only_sets_original_on_unconfigured_accounts(self):
+        source = (ROOT / "session.sh").read_text()
+        start = source.index("# The first-login theme")
+        block = source[start:source.index('[ -n "${XDG_RUNTIME_DIR:-}"', start)]
+        script = """
+            config=$1
+            state=$2
+            XDG_CURRENT_DESKTOP=KDE
+            touch "$state/topbar-initialized"
+            plasma-apply-lookandfeel() { echo "$*" >> "$state/applied"; }
+        """ + block
+        for path, value in (("", ""), ("kdeglobals", "LookAndFeelPackage=org.adamantium.desktop"),
+                            ("kdedefaults/kdeglobals", "ColorScheme=AdamantiumOnyx")):
+            with self.subTest(path=path), tempfile.TemporaryDirectory() as home:
+                state = Path(home)
+                config = state / "config"
+                if path:
+                    (config / path).parent.mkdir(parents=True)
+                    (config / path).write_text(value + "\n")
+                for _ in range(2):
+                    subprocess.run(["sh", "-ec", script, "sh", config, state], check=True)
+                self.assertTrue((state / "theme-initialized").exists())
+                if path:
+                    self.assertFalse((state / "applied").exists())
+                    self.assertEqual((config / path).read_text(), value + "\n")
+                else:
+                    self.assertEqual((state / "applied").read_text(), "-a org.adamantium.desktop.original\n")
+
     def test_reload_requires_two_matching_reports_from_the_original_shell(self):
         source = (ROOT / "session.sh").read_text()
         check = re.search(r"^check_panel_startup\(\)\n\{.*?^\}", source, re.M | re.S).group()

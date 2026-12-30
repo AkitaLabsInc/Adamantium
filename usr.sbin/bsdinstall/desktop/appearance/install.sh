@@ -23,7 +23,8 @@ install -d -m 0755 \
 
 # Plasma selects a resolution using the package's display geometry.
 install -m 0644 "$src/themes" "$brand/"
-for name in Eclipse $(cut -d '|' -f 1 "$src/themes"); do
+# The optional last column shares one artwork package across palettes.
+for name in Eclipse $(awk -F '|' '{ n = $11 ? $11 : $1; if (!seen[n]++) print n }' "$src/themes"); do
     wallpaper="$share/wallpapers/Adamantium$name"
     install -d -m 0755 "$wallpaper/contents/images"
     case "$name" in
@@ -205,7 +206,9 @@ install -m 0644 "$src/Signature.qml" "$login/"
 # The original IDs remain valid for existing dark and light accounts.
 # Each package supplies its own splash destination. Applying a look never
 # requires replacing an existing panel layout.
-while IFS='|' read -r scene id scheme mode description window view button accent selection; do
+install -m 0644 "$src/Adamantium.colors" "$share/color-schemes/"
+while IFS='|' read -r scene id scheme mode description window view button accent selection artwork; do
+    artwork=${artwork:-$scene}
     package="$share/plasma/look-and-feel/$id"
     contents="$package/contents"
     install -d -m 0755 "$contents/layouts" "$contents/previews" "$contents/splash"
@@ -218,23 +221,22 @@ while IFS='|' read -r scene id scheme mode description window view button accent
     [ -n "$family" ] || exit 1
     collection=$icons
     if [ "$family" != Studio ]; then collection=Adamantium$family${icons#Adamantium}; fi
-    sed -e "s/org.adamantium.desktop/$id/" -e "s/Adamantium Ember/Adamantium $scene/" \
-        -e "s/Graphite and glowing copper/$description/" "$src/metadata.json" > "$package/metadata.json"
+    sed -e "s/org.adamantium.desktop.original/$id/" -e "s/Adamantium Original/Adamantium $scene/" \
+        -e "s/Veil with graphite and copper/$description/" "$src/metadata.json" > "$package/metadata.json"
     sed -e "s/^Theme=Adamantium$/Theme=$collection/" -e "s/^ColorScheme=.*/ColorScheme=$scheme/" \
-        -e "s/AdamantiumEmber/Adamantium$scene/" -e "s/^Theme=org.adamantium.desktop$/Theme=$id/" \
+        -e "s/^Image=.*/Image=Adamantium$artwork/" -e "s/^Theme=org.adamantium.desktop.original$/Theme=$id/" \
         "$src/defaults" > "$contents/defaults"
-    sed "s/AdamantiumEmber/Adamantium$scene/g" "$src/Splash.qml" > "$contents/splash/Splash.qml"
+    sed "s/readonly property string scene: .*/readonly property string scene: \"$artwork\"/" \
+        "$src/Splash.qml" > "$contents/splash/Splash.qml"
     install -m 0644 "$src/Signature.qml" "$contents/splash/"
     install -m 0644 "$src/desktop-layout.js" "$contents/layouts/org.kde.plasma.desktop-layout.js"
     install -m 0644 "$src/preview-$scene.png" "$contents/previews/preview.png"
-    ln -sfn "../../../../../wallpapers/Adamantium$scene/contents/images/3840x2160.jpg" \
+    ln -sfn "../../../../../wallpapers/Adamantium$artwork/contents/images/3840x2160.jpg" \
         "$contents/previews/fullscreenpreview.jpg"
 
     # Reuse the light and dark contrast rules and accessibility colors.
     # Keep the default scheme byte-identical to the system-wide kdeglobals.
-    if [ "$scheme" = Adamantium ]; then
-        install -m 0644 "$src/Adamantium.colors" "$share/color-schemes/"
-    else
+    if [ "$scheme" != Adamantium ]; then
         awk -v scene="$scene" -v scheme="$scheme" -v window="$window" -v view="$view" \
             -v button="$button" -v accent="$accent" -v selection="$selection" \
             -f "$src/palette.awk" "$src/$icons.colors" > "$share/color-schemes/$scheme.colors"
@@ -255,7 +257,7 @@ absent()
 {
     [ ! -e "$1" ] && [ ! -L "$1" ]
 }
-for name in kscreenlockerrc plasmarc kcminputrc kwinrc krunnerrc plasmanotifyrc; do
+for name in kscreenlockerrc ksplashrc plasmarc kcminputrc kwinrc krunnerrc plasmanotifyrc; do
     if absent "$xdg/$name"; then
         install -m 0644 "$src/$name" "$xdg/$name"
     fi

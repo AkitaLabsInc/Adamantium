@@ -80,7 +80,13 @@ fi
 if [ -d /usr/share/bsdinstall/desktop/appearance ]; then
     scheme=Adamantium
     kreadconfig6 --file kcm-about-distrorc --group General --key Name | grep -x Adamantium
-    kreadconfig6 --group KDE --key LookAndFeelPackage | grep -Fx org.adamantium.desktop
+    package=org.adamantium.desktop
+    if [ -d /usr/local/share/plasma/look-and-feel/org.adamantium.desktop.original ]; then
+        package=org.adamantium.desktop.original
+        kreadconfig6 --file ksplashrc --group KSplash --key Theme | grep -Fx "$package"
+        kreadconfig6 --file kscreenlockerrc --group Greeter --key WallpaperPlugin | grep -Fx org.adamantium.eclipse
+    fi
+    kreadconfig6 --group KDE --key LookAndFeelPackage | grep -Fx "$package"
     test -s /usr/local/share/sddm/themes/adamantium/Main.qml
     for scene in Veil Eclipse Tide; do
         if [ -r /usr/share/misc/adamantium-release ]; then
@@ -615,7 +621,7 @@ def check_appearance(c, reader, screens, resolution):
                     '/usr/local/share/freebsd-desktop/xdg:/usr/local/etc/xdg:/etc/xdg"; '
                     f"( /usr/local/bin/python3 -IB /usr/local/libexec/appearance_page.py {marker}; "
                     f"echo APPEARANCE_EXIT=$? ) >{log} 2>&1 </dev/null &")
-    for name in ("Ember", "Pearl", "Halo", "Onyx", "Desktop", "Icons", "Pulse"):
+    for name in ("Original", "Pearl", "Ember", "Halo", "Onyx", "Desktop", "Icons", "Pulse"):
         c.command(f"for i in $(jot 150); do grep -qsE '^(PREVIEW {name}|APPEARANCE_EXIT=)' {log} "
                   f"&& break; sleep 1; done; cat {log}; grep -x 'PREVIEW {name}' {log}", 165)
         try:
@@ -635,7 +641,7 @@ def check_appearance(c, reader, screens, resolution):
             desktop_command(c, f"touch {marker}.{name}")
     c.command(f"for i in $(jot 55); do grep -qs '^APPEARANCE_EXIT=' {log} && break; sleep 1; done; "
               f"cat {log}; grep -x APPEARANCE_PASSED {log} && grep -x APPEARANCE_EXIT=0 {log}", 65)
-    print("All nine Workstation themes, five icon styles and Undo passed", flush=True)
+    print("All ten Workstation themes, five icon styles and Undo passed", flush=True)
 
 
 def check_appimage(c, reader, screens):
@@ -924,7 +930,7 @@ def main():
     parser.add_argument("--default-workstation", action="store_true",
                         help="use the recommended desktop profile with automatic Plasma selection")
     parser.add_argument("--check-appearance", action="store_true",
-                        help="exercise nine themes, five icon styles and Undo in the disposable Plasma account")
+                        help="exercise ten themes, five icon styles and Undo in the disposable Plasma account")
     parser.add_argument("--check-hardware", action="store_true",
                         help="exercise the installed Hardware page under software rendering in Plasma")
     parser.add_argument("--appimage-window", type=Path,

@@ -42,7 +42,7 @@ _PROTECTED = {
         rc.d/vm rc.d/vm_network
     """,
     "usr/local/etc/xdg": """
-        kcminputrc kdeglobals krunnerrc kscreenlockerrc kwinrc plasmanotifyrc plasmarc
+        kcminputrc kdeglobals krunnerrc kscreenlockerrc ksplashrc kwinrc plasmanotifyrc plasmarc
         autostart/adamantium-systemmonitor.desktop
         autostart/freebsd-desktop.desktop autostart/org.kde.discover.notifier.desktop
         autostart/polkit-kde-authentication-agent-1.desktop autostart/vm-bhyve-tray.desktop
@@ -103,6 +103,7 @@ _PROTECTED = {
         adamantium-devices.desktop adamantium-network.desktop adamantium-vpn.desktop adamantium-workstation.desktop
     """,
     "usr/local/share/plasma": """
+        look-and-feel/org.adamantium.desktop.original
         look-and-feel/org.adamantium.desktop.veil look-and-feel/org.adamantium.desktop.tide
         look-and-feel/org.adamantium.desktop.aurora look-and-feel/org.adamantium.desktop.dune
         look-and-feel/org.adamantium.desktop.halo look-and-feel/org.adamantium.desktop.bloom

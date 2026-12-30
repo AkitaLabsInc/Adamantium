@@ -59,14 +59,23 @@ class DesktopAppearance(unittest.TestCase):
                 image = package / "contents/images" / (size + ".jpg")
                 self.assertEqual(verify.digest(image), verify.digest(
                     self.desktop / "appearance" / f"Adamantium{scene}-{size}.jpg"))
-        theme = share / "plasma/look-and-feel/org.adamantium.desktop/contents"
-        self.assertTrue((theme / "previews/fullscreenpreview.jpg").is_file())
-        self.assertIn("Image=AdamantiumEmber", (theme / "defaults").read_text())
-        self.assertTrue((theme / "splash/Splash.qml").is_file())
+        package = "org.adamantium.desktop.original"
+        self.assertIn("LookAndFeelPackage=" + package, (self.xdg / "kdeglobals").read_text())
+        self.assertIn("Theme=" + package, (self.xdg / "ksplashrc").read_text())
+        theme = share / "plasma/look-and-feel" / package / "contents"
+        self.assertEqual((theme / "previews/fullscreenpreview.jpg").resolve(strict=True),
+                         share / "wallpapers/AdamantiumVeil/contents/images/3840x2160.jpg")
+        self.assertIn("Image=AdamantiumVeil", (theme / "defaults").read_text())
+        self.assertIn("defaultWallpaperTheme=AdamantiumVeil",
+                      (share / "plasma/desktoptheme/adamantium/plasmarc").read_text())
+        splash = (theme / "splash/Splash.qml").read_text()
+        self.assertIn("AdamantiumEclipse", splash)
+        self.assertIn('readonly property string scene: "Veil"', splash)
         login = share / "sddm/themes/adamantium"
         self.assertTrue((login / "preview.jpg").is_file())
         self.assertIn("QtVersion=6", (login / "metadata.desktop").read_text())
         self.assertIn("Current=adamantium", self.sddm.read_text())
+        self.assertIn("AdamantiumEclipse", (login / "theme.conf").read_text())
         self.assertIn("AdamantiumEclipse", (self.xdg / "kscreenlockerrc").read_text())
         self.assertIn("ColorScheme=Adamantium", (self.xdg / "kdeglobals").read_text())
         self.assertIn("Name=Adamantium", (share / "adamantium/xdg/kcm-about-distrorc").read_text())
@@ -103,7 +112,7 @@ class DesktopAppearance(unittest.TestCase):
     def test_shared_signature_and_native_unlock(self):
         self.install()
         share = self.local / "share"
-        theme = share / "plasma/look-and-feel/org.adamantium.desktop/contents"
+        theme = share / "plasma/look-and-feel/org.adamantium.desktop.original/contents"
         login = share / "sddm/themes/adamantium"
         self.assertEqual((theme / "splash/Signature.qml").read_bytes(), (login / "Signature.qml").read_bytes())
         layout = theme / "layouts/org.kde.plasma.desktop-layout.js"

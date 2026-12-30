@@ -11,7 +11,7 @@ and install a full guest for a Linux kernel, GPU driver or gaming runtime.
 Reserve a separate host display and input path before assigning hardware
 to a guest. The kernel and package ABI remain FreeBSD.
 
-**R36 is a private amd64 preview for isolated testing.** Keep the image
+**R37 is a private amd64 preview for isolated testing.** Keep the image
 local because it includes a private NVIDIA package. Read the
 [validation record](../../../tools/regression/bsdinstall/VALIDATION.md)
 for the image revisions, known failures and the scope of the results.
@@ -329,7 +329,13 @@ the remembered user. The login remains password-authenticated.
 
 ### Appearance
 
-[![Adamantium Appearance with all nine themes](../../../docs/images/appearance.png)](../../../docs/images/appearance.png)
+[![Adamantium Appearance with all ten themes](../../../docs/images/appearance.png)](../../../docs/images/appearance.png)
+
+New accounts start with **Original**. The sign-in screen uses Eclipse.
+As Plasma starts, the Adamantium mark stays in place and Eclipse fades
+into the Veil wallpaper. Original pairs Veil with graphite surfaces,
+copper accents and Studio icons. The separate **Veil** theme pairs the
+same wallpaper with silver accents and Line icons.
 
 Open **Workstation Settings → Appearance** or run
 `desktop-settings --page appearance`. Choose a preview to see the desktop
@@ -337,13 +343,18 @@ and its palette. **Apply theme** updates your colors, icons, wallpaper and
 splash. It keeps the panel layout and shortcuts. **Undo** restores the
 previous Adamantium theme while the window is open. It restores the
 theme's own wallpaper, so reselect any custom image separately.
+Select **Original → Apply theme** any time to return to the default.
+Each account keeps its selection across restarts. The system boot
+artwork and shared sign-in screen stay the same. The lock screen keeps
+Eclipse unless you change its wallpaper in Plasma.
 
 | Dark | Light |
 | --- | --- |
-| **Ember** · graphite and copper, the default | **Pearl** · porcelain and steel |
+| **Original** · Veil with graphite and copper, the default | **Pearl** · porcelain and steel |
+| **Ember** · glowing copper | **Bloom** · rose quartz and plum |
 | **Veil** · charcoal and silver | **Tide** · glacier blue and ocean |
 | **Aurora** · midnight pine and sea glass | **Dune** · warm sand and terracotta |
-| **Halo** · indigo and ultraviolet | **Bloom** · rose quartz and plum |
+| **Halo** · indigo and ultraviolet | |
 | **Onyx** · carbon black and polished silver | |
 
 The seven new backgrounds render directly at 3840×2160. Veil, Tide and
@@ -367,7 +378,7 @@ Adamantium icon set. Selecting a full desktop theme loads its matching set.
 
 | Style | Appearance | Included with |
 | --- | --- | --- |
-| Studio | Color gradients and glass | Ember, Pearl, Aurora, Dune, Bloom |
+| Studio | Color gradients and glass | Original, Ember, Pearl, Aurora, Dune, Bloom |
 | Forma | Round tiles in soft colors | Tide |
 | Pulse | Neon outlines on graphite | Halo |
 | Line | Monochrome strokes | Veil |
@@ -534,8 +545,8 @@ Routine service start messages are reduced on new graphical installations.
 Boot warnings, login prompts and diagnostic output may still appear.
 
 The installer leaves existing local KDE, lock-screen and SDDM preferences
-in place. The original dark and light package IDs now identify Ember
-and Pearl. Adamantium uses the Fusion widget style and the Adwaita
+in place. Original has a separate package ID so existing Ember and
+Pearl selections keep their meaning. Adamantium uses the Fusion widget style and the Adwaita
 cursor. Plasma's dependencies still supply their own resources for
 compatibility. In **Workstation Settings → System**,
 check the edition, product version, channel and build. Select

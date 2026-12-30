@@ -78,6 +78,8 @@ class PlatformFiles(unittest.TestCase):
                      "usr/local/share/color-schemes/AdamantiumOnyx.colors",
                      "usr/local/share/wallpapers/AdamantiumOnyx/metadata.json",
                      "usr/local/share/plasma/look-and-feel/org.adamantium.desktop.onyx/contents/defaults",
+                     "usr/local/share/plasma/look-and-feel/org.adamantium.desktop.original/contents/defaults",
+                     "usr/local/etc/xdg/ksplashrc",
                      "usr/local/share/adamantium/AKITA-EVALUATION.txt",
                      "usr/local/share/color-schemes/AdamantiumLight.colors",
                      "usr/local/share/plasma/look-and-feel/org.adamantium.desktop.light/metadata.json",

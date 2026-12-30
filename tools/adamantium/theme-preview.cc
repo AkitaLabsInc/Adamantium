@@ -26,12 +26,13 @@ main(int argc, char **argv)
         return 1;
     while (!catalog.atEnd()) {
         const auto fields = catalog.readLine().trimmed().split('|');
-        if (fields.size() != 10)
+        if (fields.size() != 10 && fields.size() != 11)
             return 1;
         const auto scene = QString::fromUtf8(fields[0]);
         const auto window = rgb(fields[5]), view = rgb(fields[6]), accent = rgb(fields[8]);
         const auto text = fields[3] == "Dark" ? QColor("#eff5ff") : QColor("#1a2131");
-        QImageReader wall("Adamantium" + scene + "-3840x2160.jpg");
+        const auto wallpaper = fields.size() == 11 ? QString::fromUtf8(fields[10]) : scene;
+        QImageReader wall("Adamantium" + wallpaper + "-3840x2160.jpg");
         wall.setScaledSize(QSize(960, 540));
         QImage desktop = wall.read();
         if (desktop.isNull())

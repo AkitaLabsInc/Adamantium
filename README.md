@@ -6,7 +6,8 @@
 
 Akita Labs Inc. publishes Adamantium. **Workstation is the flagship
 and the default interactive install.**
-It runs KDE Plasma directly on your hardware. Choose from [nine desktop
+It runs KDE Plasma directly on your hardware. New accounts start with
+Adamantium Original and the Veil wallpaper. Choose from [ten desktop
 themes and five icon styles](usr.sbin/bsdinstall/desktop/README.md#appearance) in
 **Workstation Settings → Appearance**. Try the [optional Akita Labs
 apps](usr.sbin/bsdinstall/desktop/README.md#akita-labs-applications) offline

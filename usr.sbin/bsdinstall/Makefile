@@ -146,6 +146,7 @@ APPEARANCE=	desktop/appearance/Adamantium.colors \
 		desktop/appearance/symbols \
 		desktop/appearance/settings-icons \
 		desktop/appearance/palette.awk \
+		desktop/appearance/preview-Original.png \
 		desktop/appearance/preview-Ember.png \
 		desktop/appearance/preview-Pearl.png \
 		desktop/appearance/preview-Veil.png \
@@ -211,6 +212,7 @@ APPEARANCE=	desktop/appearance/Adamantium.colors \
 		desktop/appearance/kcm-about-distrorc \
 		desktop/appearance/krunnerrc \
 		desktop/appearance/kscreenlockerrc \
+		desktop/appearance/ksplashrc \
 		desktop/appearance/kwin-framebuffer.sh \
 		desktop/appearance/kwinrc \
 		desktop/appearance/lock.json \

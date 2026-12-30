@@ -71,7 +71,7 @@ DESKTOP_FILES = ("setup.sh", "desktop-packages", "plasma-select.sh", "plasma-log
                      "akita-t150-128.png", "akita-wais.svg", "themes", "palette.awk", "symbols", "settings-icons",
                      "icon-library", "icon-styles", "icons.awk",
                      "index-light.theme", *(f"preview-{scene}.png" for scene in
-                         ("Ember", "Pearl", "Veil", "Tide", "Aurora", "Dune", "Halo", "Onyx", "Bloom")),
+                         ("Original", "Ember", "Pearl", "Veil", "Tide", "Aurora", "Dune", "Halo", "Onyx", "Bloom")),
                      *(f"Adamantium{scene}-3840x2160.jpg" for scene in
                          ("Ember", "Pearl", "Aurora", "Dune", "Halo", "Onyx", "Bloom")),
                      "camera-web.svg", "camera-photo.svg", "drive-removable-media-usb.svg",
@@ -84,7 +84,7 @@ DESKTOP_FILES = ("setup.sh", "desktop-packages", "plasma-select.sh", "plasma-log
                      "adamantium-vm.svg", "adamantium.svg", "kcminputrc", "capture.svg",
                      "controls.json", "defaults", "desktop-layout.js", "desktoptheme.json",
                      "display.svg", "focus.svg", "index.theme", "install.sh", "kcm-about-distrorc",
-                     "krunnerrc", "kscreenlockerrc", "kwin-framebuffer.sh", "kwinrc", "lock.json",
+                     "krunnerrc", "kscreenlockerrc", "ksplashrc", "kwin-framebuffer.sh", "kwinrc", "lock.json",
                      "metadata.desktop", "metadata.json", "network.desktop", "notifications.svg",
                      "opaque.svg",
                      "org.kde.dolphin.svg", "org.kde.kglobalaccel.service", "panel-state.js", "panel.svg",

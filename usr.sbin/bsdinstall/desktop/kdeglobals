@@ -1,6 +1,6 @@
 [KDE]
 widgetStyle=Fusion
-LookAndFeelPackage=org.adamantium.desktop
+LookAndFeelPackage=org.adamantium.desktop.original
 contrast=4
 
 [Icons]

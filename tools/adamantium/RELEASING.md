@@ -10,6 +10,7 @@ Adamantium builds. A new upstream patch never silently changes an existing row.
 | Adamantium | FreeBSD base | Ports and packages | Status |
 | --- | --- | --- | --- |
 | R12, R13 | 16.0-CURRENT | Historical media | Preserve original filenames and checksums |
+| 0.1.0-dev.37 (R37) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Private Workstation preview with the original Veil desktop and Eclipse startup sequence restored for new accounts |
 | 0.1.0-dev.36 (R36) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Workstation preview with Onyx, icon families, inset keys and the Akita Labs Inc. evaluation license |
 | 0.1.0-dev.35 (R35) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Private Workstation preview with palette-aware Control Center symbols |
 | 0.1.0-dev.34 (R34) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Private Workstation preview with corrected Control Center and Settings icons |

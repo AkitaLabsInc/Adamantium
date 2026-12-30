@@ -13,7 +13,7 @@ remain open until someone runs them on the target system.
 - [x] Print a PDF to an emulated IPP Everywhere printer as a desktop user
   and compare the received text. Mount and unmount a virtual FAT USB drive
   through the desktop storage service.
-- [x] Offer nine coordinated themes and five icon styles through Workstation Settings → Appearance.
+- [x] Start with Original and offer nine additional themes and five icon styles through Workstation Settings → Appearance.
   Adapt System Monitor pages to the sensors reported by the host.
 - [x] Group open windows and child processes in System Monitor. Verify
   live readings, search, sorting, activation and History on Plasma LTS.

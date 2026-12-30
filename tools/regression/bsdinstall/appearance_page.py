@@ -3,6 +3,7 @@
 
 from pathlib import Path
 import runpy
+import subprocess
 import sys
 import time
 
@@ -36,16 +37,16 @@ def main():
         print("PREVIEW", name, flush=True)
         wait(marker.with_suffix("." + name).exists)
 
-    if not gallery.active or gallery.active.name != "Ember" or len(gallery.cards) != 9:
-        raise RuntimeError("A fresh Workstation account must start in Ember")
+    if not gallery.active or gallery.active.name != "Original" or len(gallery.cards) != 10:
+        raise RuntimeError("A fresh Workstation account must start in Original")
     baseline = layout()
     icons = gallery.icons
     if len(icons.rows) != 5 or not icons.active or icons.active.name != "Studio":
         raise RuntimeError("Missing Adamantium icon styles")
-    capture("Ember")
+    capture("Original")
     config = Path.home() / ".config/plasma-org.kde.plasma.desktop-appletsrc"
-    for action in ("Pearl", "Undo", "Tide", "Veil", "Dune", "Bloom", "Aurora", "Halo", "Onyx", "Ember"):
-        name = "Ember" if action == "Undo" else action
+    for action in ("Pearl", "Undo", "Ember", "Tide", "Veil", "Dune", "Bloom", "Aurora", "Halo", "Onyx", "Original"):
+        name = "Original" if action == "Undo" else action
         if action == "Undo":
             gallery.undo.click()
         else:
@@ -59,6 +60,10 @@ def main():
         if not theme or theme.name != name or gallery.apply.isEnabled():
             raise RuntimeError(f"Failed to apply {name}. {gallery.message.text()}")
         wait(lambda: str(theme.wallpaper) in config.read_text(), 10)
+        splash = subprocess.check_output(["kreadconfig6", "--file", "ksplashrc", "--group", "KSplash",
+                                          "--key", "Theme"], text=True).strip()
+        if splash != theme.package:
+            raise RuntimeError(f"{name} left the session splash set to {splash}")
         if layout() != baseline:
             raise RuntimeError(f"Changing to {name} moved panels or changed pinned launchers")
         expected = tuple(map(int, theme.window.split(",")))
@@ -69,8 +74,8 @@ def main():
         if icons.active != expected_style:
             raise RuntimeError(f"Wrong icons in {name}. Expected {expected_style.name}, got {icons.active}")
         print("APPLIED", action, theme.package, flush=True)
-        if action == "Pearl":
-            capture("Pearl")
+        if action in ("Pearl", "Ember"):
+            capture(action)
         elif action == "Halo":
             window.hide()
             capture("Halo")

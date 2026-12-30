@@ -4,22 +4,25 @@ import QtQuick
 Rectangle {
     id: root
     property int stage
+    readonly property string scene: "Veil"
     readonly property real unit: Math.max(0.8, Math.min(width / 1500, height / 1080))
     color: "#060c13"
     Image {
         id: eclipse
         anchors.fill: parent
         readonly property real pixels: Math.max(width, height * 16 / 9) * Screen.devicePixelRatio
-        source: "file:///usr/local/share/wallpapers/AdamantiumEclipse/contents/images/" +
-                (pixels > 3840 ? "7680x4320.jpg" : pixels > 2560 ? "3840x2160.jpg" :
-                 pixels > 1920 ? "2560x1440.jpg" : "1920x1080.jpg")
+        readonly property string resolution: pixels > 3840 ? "7680x4320.jpg" :
+                pixels > 2560 ? "3840x2160.jpg" : pixels > 1920 ? "2560x1440.jpg" : "1920x1080.jpg"
+        source: "file:///usr/local/share/wallpapers/AdamantiumEclipse/contents/images/" + resolution
         fillMode: Image.PreserveAspectCrop
     }
     // The first frame keeps the sign-in mark in place. Reveal the desktop
     // wallpaper as Plasma starts, even when KWin is using software rendering.
     Image {
         anchors.fill: parent
-        source: root.stage >= 2 ? "file:///usr/local/share/wallpapers/AdamantiumEmber/contents/images/3840x2160.jpg" : ""
+        source: root.stage >= 2 ? "file:///usr/local/share/wallpapers/Adamantium" + root.scene +
+                "/contents/images/" + (root.scene === "Veil" || root.scene === "Tide"
+                ? eclipse.resolution : "3840x2160.jpg") : ""
         asynchronous: true
         fillMode: Image.PreserveAspectCrop
         opacity: status === Image.Ready && root.stage >= 3 ? 1 : 0

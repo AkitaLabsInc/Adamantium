@@ -74,10 +74,10 @@ migrate_topbar()
 case "${XDG_CURRENT_DESKTOP:-}" in
 *KDE*)
 	if [ ! -e "$state/theme-initialized" ]; then
-		if [ ! -r "$config/kdeglobals" ] ||
-		    ! grep -Eq '^(ColorScheme|LookAndFeelPackage)=' "$config/kdeglobals"; then
+		if ! grep -Eqs '^(ColorScheme|LookAndFeelPackage)=' \
+		    "$config/kdeglobals" "$config/kdedefaults/kdeglobals"; then
 			mkdir -p "$config/kdedefaults" &&
-			    plasma-apply-lookandfeel -a org.adamantium.desktop >> "$state/session.log" 2>&1 &&
+			    plasma-apply-lookandfeel -a org.adamantium.desktop.original >> "$state/session.log" 2>&1 &&
 			    touch "$state/theme-initialized"
 		else
 			touch "$state/theme-initialized"

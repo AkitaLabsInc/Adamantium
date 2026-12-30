@@ -45,12 +45,13 @@ class Appearance(unittest.TestCase):
 
     def test_global_theme_dependencies_and_contrast(self):
         default = settings(self.prefix / "etc/xdg/kdeglobals")
-        self.assertEqual(default["KDE"]["LookAndFeelPackage"], "org.adamantium.desktop")
+        self.assertEqual(default["KDE"]["LookAndFeelPackage"], "org.adamantium.desktop.original")
         catalog = (self.share / "adamantium/themes").read_text().splitlines()
-        self.assertEqual(len(catalog), 9)
+        self.assertEqual(len(catalog), 10)
         self.assertEqual(default["KDE"]["widgetStyle"], "Fusion")
         for row in catalog:
-            variant, package, scheme, mode, description, window, view, button, accent, selection = row.split("|")
+            variant, package, scheme, mode, description, window, view, button, accent, selection, *art = row.split("|")
+            scene = art[0] if art else variant
             theme = self.share / "plasma/look-and-feel" / package
             metadata = json.loads((theme / "metadata.json").read_text())["KPlugin"]
             self.assertEqual(metadata["Id"], theme.name)
@@ -58,20 +59,24 @@ class Appearance(unittest.TestCase):
             contents = theme / "contents"
             self.assertTrue((contents / "previews/preview.png").read_bytes().startswith(b"\x89PNG"))
             options = settings(contents / "defaults")
-            self.assertEqual(options["Wallpaper"]["Image"], "Adamantium" + variant)
+            self.assertEqual(options["Wallpaper"]["Image"], "Adamantium" + scene)
             self.assertEqual(options["kdeglobals][KDE"]["widgetStyle"], "Fusion")
             self.assertEqual(options["kcminputrc][Mouse"]["cursorTheme"], "Adwaita")
             self.assertEqual(metadata["Description"], description)
-            self.assertTrue((contents / "previews/fullscreenpreview.jpg").is_file())
+            self.assertEqual((contents / "previews/fullscreenpreview.jpg").resolve(strict=True),
+                             self.share / f"wallpapers/Adamantium{scene}/contents/images/3840x2160.jpg")
             splash = options["ksplashrc][KSplash"]["Theme"]
-            self.assertTrue((theme.parent / splash / "contents/splash/Splash.qml").is_file())
+            self.assertEqual(splash, package)
+            self.assertIn(f'readonly property string scene: "{scene}"',
+                          (contents / "splash/Splash.qml").read_text())
             name = options["kdeglobals][General"]["ColorScheme"]
             colors = settings(self.share / "color-schemes" / (name + ".colors"))
             self.assertEqual(name, scheme)
             self.assertEqual(colors["Colors:Window"]["BackgroundNormal"], window)
             self.assertEqual(colors["Colors:Window"]["ForegroundLink"], accent)
             self.assertEqual(colors["Colors:Selection"]["BackgroundNormal"], selection)
-            self.assertEqual(colors["General"]["Name"], metadata["Name"])
+            self.assertEqual(colors["General"]["Name"],
+                             "Adamantium Dark" if scheme == "Adamantium" else metadata["Name"])
             self.assertEqual(colors["General"]["ColorScheme"], name)
             for section in ("Window", "View", "Button", "Selection", "Tooltip", "Header", "Complementary"):
                 group = colors["Colors:" + section]
@@ -89,8 +94,10 @@ class Appearance(unittest.TestCase):
             self.addCleanup(QIcon.setThemeName, QIcon.themeName())
             panel = AppearanceGallery()
             self.addCleanup(panel.close)
-            self.assertEqual(panel.active.name, "Ember")
-            self.assertEqual(len(panel.cards), 9)
+            self.assertEqual(panel.active.name, "Original")
+            self.assertEqual(panel.active.wallpaper, panel.cards["Veil"].theme.wallpaper)
+            self.assertNotEqual(panel.active.scheme, panel.cards["Veil"].theme.scheme)
+            self.assertEqual(len(panel.cards), 10)
             self.assertTrue(all(not card.image.isNull() for card in panel.cards.values()))
             config = Path(home) / "kdeglobals"
             with patch.object(panel, "run") as command:
@@ -113,7 +120,7 @@ class Appearance(unittest.TestCase):
                 self.assertEqual(panel.active.name, "Halo")
                 self.assertEqual(self.app.palette().window().color(), QColor(21, 21, 43))
                 panel.undo.click()
-                command.assert_called_with("plasma-apply-lookandfeel", ["-a", "org.adamantium.desktop"])
+                command.assert_called_with("plasma-apply-lookandfeel", ["-a", "org.adamantium.desktop.original"])
                 panel.error(QProcess.ProcessError.FailedToStart)
                 self.assertFalse(panel.busy)
                 self.assertTrue(panel.isEnabled())
@@ -206,7 +213,7 @@ class Appearance(unittest.TestCase):
                 config.write_text("[Icons]\nTheme=AdamantiumPulse\n")
                 panel.finished(0, QProcess.ExitStatus.NormalExit)
                 self.assertEqual(icons.active.name, "Pulse")
-                self.assertEqual(panel.active.name, "Ember")
+                self.assertEqual(panel.active.name, "Original")
                 self.assertFalse(icons.apply.isEnabled())
                 icons.undo.click()
                 start.assert_called_with(str(self.prefix / "lib/libexec/plasma-changeicons"), ["Adamantium"])
@@ -302,6 +309,7 @@ class Appearance(unittest.TestCase):
                     test "$(kreadconfig6 --group Icons --key Theme)" = "$4"
                     test "$(kreadconfig6 --group General --key ColorScheme)" = "$2"
                     test "$(kreadconfig6 --group Colors:Window --key BackgroundNormal)" = "$3"
+                    test "$(kreadconfig6 --file ksplashrc --group KSplash --key Theme)" = "$1"
                 }
                 while IFS='|' read -r scene id scheme mode desc window other; do
                     icons=Adamantium
@@ -315,6 +323,7 @@ class Appearance(unittest.TestCase):
                     verify_theme "$id" "$scheme" "$window" "$icons"
                 done < "$1"
                 verify_theme org.adamantium.desktop Adamantium 24,27,33 Adamantium
+                verify_theme org.adamantium.desktop.original Adamantium 24,27,33 Adamantium
             """, "verify", self.share / "adamantium/themes"], env=env, cwd=temp, timeout=45, text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

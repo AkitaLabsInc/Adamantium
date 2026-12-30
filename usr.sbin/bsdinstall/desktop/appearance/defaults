@@ -11,7 +11,7 @@ Theme=Adamantium
 name=adamantium
 
 [Wallpaper]
-Image=AdamantiumEmber
+Image=AdamantiumVeil
 
 [kcminputrc][Mouse]
 cursorTheme=Adwaita
@@ -21,4 +21,4 @@ library=org.kde.kwin.aurorae
 theme=org.adamantium.window
 
 [ksplashrc][KSplash]
-Theme=org.adamantium.desktop
+Theme=org.adamantium.desktop.original

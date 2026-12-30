@@ -1,9 +1,9 @@
 {
     "KPackageStructure": "Plasma/LookAndFeel",
     "KPlugin": {
-        "Id": "org.adamantium.desktop",
-        "Name": "Adamantium Ember",
-        "Description": "Graphite and glowing copper",
+        "Id": "org.adamantium.desktop.original",
+        "Name": "Adamantium Original",
+        "Description": "Veil with graphite and copper",
         "Authors": [{"Name": "Akita Labs Inc."}],
         "License": "BSD-2-Clause",
         "Website": "https://akitalabsinc.github.io/Adamantium/"

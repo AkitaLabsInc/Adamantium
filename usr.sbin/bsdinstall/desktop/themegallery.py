@@ -28,6 +28,7 @@ class Theme:
     button: str
     accent: str
     selection: str
+    scene: str = ""
 
     @property
     def artwork(self):
@@ -39,7 +40,7 @@ class Theme:
 
     @property
     def wallpaper(self):
-        return (desktoptheme.PREFIX / "share/wallpapers" / ("Adamantium" + self.name)
+        return (desktoptheme.PREFIX / "share/wallpapers" / ("Adamantium" + (self.scene or self.name))
                 / "contents/images/3840x2160.jpg")
 
 
@@ -244,7 +245,7 @@ class Card(QPushButton):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.setMinimumWidth(168)
+        self.setMinimumWidth(120)
         self.setToolTip(f"{theme.name} · {theme.mode}\n{theme.description}")
         self.setAccessibleDescription(self.toolTip())
 
@@ -260,21 +261,26 @@ class Card(QPushButton):
             surface = surface.lighter(120) if surface.lightness() < 128 else surface.darker(105)
         p.setBrush(surface)
         p.drawRoundedRect(bounds, 12, 12)
-        # Wide cards keep all nine scenes and the selected preview visible.
-        h = self.height()-12
-        w = min(self.width()-88, round(h*16/9))
-        frame = QRectF(6, (self.height()-w*9/16)/2, w, w*9/16)
+        # Two rows of five previews fit alongside the Settings sidebar.
+        caption = self.fontMetrics().height() + 12
+        w = min(self.width()-12, (self.height()-caption-6)*16/9)
+        frame = QRectF((self.width()-w)/2, 6, w, w*9/16)
         picture(p, frame, self.image, 8)
-        label = QRectF(w+16, 0, self.width()-w-20, self.height()/2-1)
+        label = QRectF(10, self.height()-caption-1, self.width()-20, caption)
         p.setPen(pal.buttonText().color())
         font = p.font()
         font.setBold(True)
         p.setFont(font)
-        p.drawText(label, Qt.AlignmentFlag.AlignBottom, self.theme.name)
+        align = Qt.AlignmentFlag.AlignVCenter
+        room = label.width() - p.fontMetrics().horizontalAdvance(self.theme.name) - 6
+        p.drawText(label, align | Qt.AlignmentFlag.AlignLeft, self.theme.name)
         p.setFont(self.font())
         p.setPen(pal.link().color() if self.active else pal.placeholderText().color())
-        p.drawText(label.translated(0, self.height()/2+2), Qt.AlignmentFlag.AlignTop,
-                   "✓ In use" if self.active else self.theme.mode)
+        detail = "Default" if self.theme.name == "Original" else self.theme.mode
+        if self.active:
+            detail = "✓ In use" if p.fontMetrics().horizontalAdvance("✓ In use") <= room else "✓"
+        if p.fontMetrics().horizontalAdvance(detail) <= room:
+            p.drawText(label, align | Qt.AlignmentFlag.AlignRight, detail)
         if self.hasFocus():
             p.setPen(QPen(pal.link().color(), 1, Qt.PenStyle.DotLine))
             p.setBrush(Qt.BrushStyle.NoBrush)
@@ -324,7 +330,8 @@ class AppearanceGallery(QWidget):
             if sorted(t.name for t in themes) != sorted(name for style in styles for name in style.themes):
                 raise ValueError
             if not themes or not all(re.fullmatch(r"org\.adamantium\.desktop(?:\.[a-z]+)?", t.package)
-                                     and re.fullmatch("[A-Za-z]+", t.name) for t in themes):
+                                     and re.fullmatch("[A-Za-z]+", t.name)
+                                     and re.fullmatch("[A-Za-z]+", t.scene or t.name) for t in themes):
                 raise ValueError
         except (OSError, ValueError, TypeError):
             layout.addWidget(QLabel("The desktop theme collection is unavailable."))
@@ -422,7 +429,7 @@ class AppearanceGallery(QWidget):
         super().resizeEvent(event)
         if not self.cards:
             return
-        columns = 3 if self.width() >= 570 else 2 if self.width() >= 386 else 1
+        columns = min(5, max(1, (self.width()+self.grid.spacing())//(132+self.grid.spacing())))
         width = (self.width()-(columns-1)*self.grid.spacing())//columns
         self.summary.setVisible(self.width() >= 465)
         self.preview.setMinimumHeight(min(172, max(112, int((self.width()-52)*.202))))
@@ -430,7 +437,7 @@ class AppearanceGallery(QWidget):
             if columns != self.columns:
                 self.grid.removeWidget(card)
                 self.grid.addWidget(card, *divmod(index, columns))
-            card.setFixedHeight(max(70, min(108, round((width-90)*9/16)+9)))
+            card.setFixedHeight(min(106, round((width-12)*9/16))+card.fontMetrics().height()+18)
         self.columns = columns
 
     def show_icons(self, visible):
@@ -491,7 +498,8 @@ class AppearanceGallery(QWidget):
     def select(self, theme):
         self.selected = theme
         self.title.setText(theme.name)
-        self.description.setText(f"{theme.mode} · {theme.description}")
+        kind = "Default" if theme.name == "Original" else theme.mode
+        self.description.setText(f"{kind} · {theme.description}")
         card = self.cards[theme.name]
         card.setChecked(True)
         self.preview.image = card.image
