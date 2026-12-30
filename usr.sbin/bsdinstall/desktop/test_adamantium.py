@@ -17,6 +17,26 @@ import zfsmgr as zfs
 
 
 class Management(unittest.TestCase):
+    def test_offline_manual_command(self):
+        import akitalabs
+        with patch.object(akitalabs, "inventory") as inventory, patch.object(akitalabs, "_main") as run:
+            for app in akitalabs.APP_ORDER:
+                for section in ([], ["setup"], ["user"]):
+                    argv = ["adam", "akita", "manual", app, *section]
+                    with self.subTest(argv=argv), patch.object(control.sys, "argv", argv), \
+                         redirect_stdout(io.StringIO()) as output:
+                        self.assertEqual(control.main(), 0)
+                        self.assertEqual(output.getvalue(), "\n".join(
+                            akitalabs.read_manual(app, part) for part in section or ("setup", "user")))
+            for args in ("akita manual", "akita manual wais other", "akita install wais user",
+                         "--json akita manual wais"):
+                with patch.object(control.sys, "argv", ["adam", *args.split()]), \
+                     redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                    control.main()
+                self.assertEqual(error.exception.code, 2)
+            inventory.assert_not_called()
+            run.assert_not_called()
+
     @patch.object(control.os, "geteuid", return_value=0)
     @patch.object(control.subprocess, "check_output", return_value='[{"NAME": "gaming"}]')
     def test_vm_tables(self, output, uid):

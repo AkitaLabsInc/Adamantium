@@ -26,6 +26,23 @@ class SessionHooks(unittest.TestCase):
         self.env = {"HOME": tmp.name, "PATH": "/bin:/usr/bin", "USER_ID": "1001",
                     "XDG_SESSION_TYPE": "x11", "DBUS_SESSION_BUS_ADDRESS": "fixture"}
 
+    def make_payload(self, args):
+        with (patch.object(subprocess, "run"),
+              patch.object(desktop_profile, "password_hash", return_value="user-fixture") as hashed):
+            desktop_profile.make_payload(args, "root-fixture")
+        hashed.assert_called_once_with("password")
+
+    def test_password_is_only_for_the_disposable_desktop_user(self):
+        self.make_payload(SimpleNamespace(output=self.home, filesystem="zfs", early_logout=False))
+        payload = self.home / "payload"
+        account = (payload / "account.sh").read_text()
+        self.assertIn("root-fixture | pw usermod root -H 0", account)
+        self.assertEqual(account.count("root-fixture"), 1)
+        self.assertIn("user-fixture | pw usermod desktoptest -H 0", account)
+        self.assertIn("user-fixture | pw useradd -n desktoptest", account)
+        self.assertNotIn("password", account)
+        self.assertNotIn("desktoptest", (payload / "install.conf").read_text())
+
     def test_interactive_default_and_profile_cancellation(self):
         source = (DESKTOP.parent / "scripts/auto").read_text()
         start = source.index("# The desktop profile is the default")
@@ -53,8 +70,7 @@ class SessionHooks(unittest.TestCase):
     def test_recommended_profile_uses_automatic_plasma_selection(self):
         args = SimpleNamespace(output=self.home, filesystem="zfs", default_workstation=True,
                                check_appearance=True, early_logout=False)
-        with patch.object(subprocess, "run"):
-            desktop_profile.make_payload(args, "fixture")
+        self.make_payload(args)
         payload = self.home / "payload"
         script = (payload / "install.conf").read_text()
         self.assertIn("export BSDINSTALL_DESKTOP_PROFILE=desktop\n", script)
@@ -69,8 +85,7 @@ class SessionHooks(unittest.TestCase):
             out.mkdir()
             args = SimpleNamespace(output=out, filesystem="zfs", early_logout=False,
                                    akita_apps=selection)
-            with patch.object(subprocess, "run"):
-                desktop_profile.make_payload(args, "fixture")
+            self.make_payload(args)
             config = (out / "payload/install.conf").read_text()
             if selection is None:
                 self.assertNotIn("BSDINSTALL_AKITA_APPS", config)
@@ -100,8 +115,7 @@ class SessionHooks(unittest.TestCase):
             out = self.home / timing
             out.mkdir()
             args = SimpleNamespace(output=out, filesystem="zfs", early_logout=early)
-            with patch.object(subprocess, "run"):
-                desktop_profile.make_payload(args, "fixture")
+            self.make_payload(args)
             entry = (out / "payload/probe.desktop").read_text()
             self.assertIn(f"Exec=/usr/local/libexec/desktop-profile-test {timing}\n", entry)
             self.assertEqual((out / "payload/desktop_launchers.py").read_bytes(),
@@ -137,8 +151,7 @@ class SessionHooks(unittest.TestCase):
         self.assertIn("--test-kernel needs a disposable", str(stderr.write.call_args))
         args = SimpleNamespace(output=self.home, filesystem="zfs", early_logout=False,
                                test_kernel=kernel)
-        with patch.object(subprocess, "run"):
-            desktop_profile.make_payload(args, "fixture")
+        self.make_payload(args)
         self.assertEqual((self.home / "payload/kernel").read_bytes(), kernel.read_bytes())
         script = self.home / "payload/account.sh"
         subprocess.run(["sh", "-n", script], check=True)
@@ -149,8 +162,7 @@ class SessionHooks(unittest.TestCase):
         image.write_bytes(b"fixture")
         args = SimpleNamespace(output=self.home, filesystem="zfs", early_logout=False,
                                appimage_window=image)
-        with patch.object(subprocess, "run"):
-            desktop_profile.make_payload(args, "fixture")
+        self.make_payload(args)
         payload = self.home / "payload"
         self.assertEqual((payload / "Window.AppImage").read_bytes(), image.read_bytes())
         account = (payload / "account.sh").read_text()
@@ -213,8 +225,7 @@ class SessionHooks(unittest.TestCase):
             args = SimpleNamespace(output=out, filesystem="zfs", early_logout=False, display_samples=32,
                                    display_pair=(None, firmware), display_pin_vcpus=pinned,
                                    display_bhyve=firmware if pinned else None)
-            with patch.object(subprocess, "run"):
-                desktop_profile.make_payload(args, "fixture")
+            self.make_payload(args)
             self.assertEqual((out / "payload/display-pin-vcpus").exists(), pinned)
             subprocess.run(["sh", "-n", out / "payload/display_pair.sh"], check=True)
             # Exercise only the test-kit installation, including reusing a

@@ -185,7 +185,10 @@ install -m 0644 "$src/desktoptheme.json" "$style/metadata.json"
 install -m 0644 "$src/style.conf" "$style/plasmarc"
 install -m 0644 "$src/panel.svg" "$style/widgets/panel-background.svg"
 install -m 0644 "$src/tasks.svg" "$style/widgets/tasks.svg"
-install -m 0644 "$src/opaque.svg" "$style/opaque/widgets/panel-background.svg"
+# Use the same corners, floating insets and transparent shadow tiles when
+# Plasma disables translucency. Only the panel background becomes opaque.
+sed '/class="ColorScheme-Background"/s/ fill-opacity="[^"]*"//g' \
+    "$src/panel.svg" > "$style/opaque/widgets/panel-background.svg"
 for frame in dialogs/background widgets/tooltip; do
     install -m 0644 "$src/popup.svg" "$style/$frame.svg"
     install -m 0644 "$src/opaque.svg" "$style/opaque/$frame.svg"

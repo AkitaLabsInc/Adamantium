@@ -232,8 +232,12 @@ quota even when system memory remains available.
 The profile regression boots a new isolated 48 GiB virtual disk, installs
 Plasma LTS from the medium with its network adapter disabled, compiles and
 runs 64-bit and 32-bit C programs, and checks the ZFS guest datastore. It
-creates a temporary password-authenticated wheel user and uses the local
-RFB client to log into SDDM. The session probe checks KDE, its runtime
+creates the temporary wheel user `desktoptest` with the password `password`
+and uses the local RFB client to log into SDDM. The root console uses a
+separate, randomly generated password. Keep these disposable disks offline.
+The regular installer has no preset desktop password.
+
+The session probe checks KDE, its runtime
 directory, the dark theme, WirePlumber, the PipeWire PulseAudio server,
 Python Qt bindings, VM manager D-Bus and sudo. The test also checks
 the D-Bus activation helper's owner, group and mode inside the installed

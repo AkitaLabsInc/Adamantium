@@ -56,6 +56,10 @@ DESKTOP_FILES = ("setup.sh", "desktop-packages", "plasma-select.sh", "plasma-log
                  "consolekit-power.sh",
                  "sudo-wheel.conf", "install-plasma-x11.sh", "plasma-x11.sh",
                  "plasma-agent-stop.sh", "README.md", "HELP.md", "PERFORMANCE.md", "TODO.md",
+                 "manuals/README.md",
+                 *(f"manuals/{app}-{guide}.md"
+                   for app in ("wais", "ospreyvr", "supermodem", "decepticon", "t150")
+                   for guide in ("setup", "user")),
                  "session.sh", "sddm.conf", "sddm-egl.sh", "sddm-shutdown.sh",
                  "kdeglobals", "gtk-settings.ini",
                  "nvidia.conf", "wifi-loader.conf", "pulse.conf", "org.freebsd.desktop.policy",
@@ -495,6 +499,7 @@ def main():
                             "-extract", "/usr/freebsd-akita", cache], check=True,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             apps = akitaoffline.verify(cache)
+            akitaoffline.verify_publisher(cache)
             akita = {"manifest_sha256": digest(cache / "manifest.json"),
                      "files": {app: len(files) for app, files in apps.items()}}
         firmware_root = root / "freebsd-firmware"

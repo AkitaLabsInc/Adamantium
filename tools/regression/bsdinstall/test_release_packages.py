@@ -192,6 +192,24 @@ class DesktopAppearance(unittest.TestCase):
                      share / "icons/hicolor/scalable/apps/adamantium-search.svg"):
             self.assertEqual(path.read_bytes(), (self.desktop / search).read_bytes())
 
+    def test_floating_panel_keeps_its_inset_without_a_shadow(self):
+        self.install()
+        style = self.local / "share/plasma/desktoptheme/adamantium"
+        for prefix in ("", "opaque"):
+            panel = ET.parse(style / prefix / "widgets/panel-background.svg")
+            center = panel.find(".//*[@id='center']")
+            self.assertEqual(center.get("fill-opacity", "1"), "1" if prefix else "0.81")
+            for edge, size in (("left", 4), ("top", 4), ("right", 4), ("bottom", 8)):
+                hint = panel.find(f".//*[@id='shadow-hint-{edge}-margin']")
+                self.assertEqual(hint.get("width" if edge in ("left", "right") else "height"), str(size))
+            for part in ("center", "left", "right", "top", "bottom", "topright", "topleft",
+                         "bottomright", "bottomleft"):
+                tile = panel.find(f".//*[@id='shadow-{part}']")
+                self.assertEqual((tile[0] if len(tile) else tile).get("fill-opacity"), "0", part)
+            for frame in ("dialogs/background.svg", "widgets/tooltip.svg"):
+                popup = ET.parse(style / prefix / frame)
+                self.assertGreater(float(popup.find(".//*[@id='shadow-center']").get("fill-opacity")), 0)
+
     def test_shared_signature_and_native_unlock(self):
         self.install()
         share = self.local / "share"
@@ -228,6 +246,8 @@ class DesktopAppearance(unittest.TestCase):
             source = self.desktop / "appearance" / (source_name + ".qml")
             self.assertEqual((plugin / "contents/ui/main.qml").read_bytes(), source.read_bytes())
         quicklaunch = share / "plasma/plasmoids/org.adamantium.quicklaunch/contents/ui/main.qml"
+        self.assertIn("hoveredButton.caption", quicklaunch.read_text())
+        self.assertNotIn("QQC.ToolTip", quicklaunch.read_text())
         self.assertIn("org.adamantium.search.desktop", quicklaunch.read_text())
         self.assertIn("freebsd-host-settings.desktop", quicklaunch.read_text())
         appearance = share / "applications/org.adamantium.appearance.desktop"
@@ -777,6 +797,10 @@ class ReleasePackages(unittest.TestCase):
         makefile = (installer / "Makefile").read_text().split()
         packaged = {token.removeprefix("desktop/") for token in makefile
                     if token.startswith("desktop/")}
+        manuals = installer / "desktop/manuals"
+        self.assertEqual({"manuals/" + path.name for path in manuals.glob("*.md")},
+                         {name for name in packaged if name.startswith("manuals/")})
+        self.assertIn("${DESKTOPDIR}/manuals", makefile)
         self.assertEqual(packaged, set(verify.DESKTOP_FILES))
         for filename in verify.DESKTOP_FILES:
             with self.subTest(filename=filename):

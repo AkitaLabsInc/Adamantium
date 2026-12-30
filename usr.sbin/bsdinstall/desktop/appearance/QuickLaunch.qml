@@ -24,9 +24,11 @@ PlasmoidItem {
 
     readonly property int buttonWidth: Math.round(Kirigami.Units.gridUnit * 1.8)
     readonly property int buttonHeight: buttonWidth
+    property var hoveredButton: null
 
     Layout.minimumWidth: buttonWidth * 3
     Layout.preferredWidth: buttonWidth * 3
+    Layout.maximumWidth: buttonWidth * 3
 
     component LaunchButton: QQC.AbstractButton {
         id: button
@@ -42,16 +44,19 @@ PlasmoidItem {
         opacity: enabled ? 1 : 0.45
 
         Accessible.name: caption
-        QQC.ToolTip.text: hint
-        QQC.ToolTip.visible: hovered
-        QQC.ToolTip.delay: Kirigami.Units.toolTipDelay
+        Accessible.description: hint
+        onHoveredChanged: {
+            if (hovered)
+                root.hoveredButton = button
+            else if (root.hoveredButton === button)
+                root.hoveredButton = null
+        }
 
         background: Rectangle {
             radius: 8
             color: Qt.alpha(Kirigami.Theme.textColor,
                 button.down ? 0.20 : (button.hovered || button.visualFocus ? 0.11 : 0))
             border.color: button.visualFocus ? Kirigami.Theme.focusColor : "transparent"
-            Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
         }
 
         Kirigami.Icon {
@@ -65,8 +70,9 @@ PlasmoidItem {
     }
 
     preferredRepresentation: compactRepresentation
-    toolTipMainText: i18n("Quick Launch")
-    toolTipSubText: i18n("Search, settings and system monitor")
+    // Let Plasma position one tooltip outside the panel for the whole group.
+    toolTipMainText: hoveredButton ? hoveredButton.caption : i18n("Quick Launch")
+    toolTipSubText: hoveredButton ? hoveredButton.hint : ""
 
     // Plasma treats an applet without a full representation as permanently expanded;
     // the empty full representation keeps this applet in its compact top-bar form.

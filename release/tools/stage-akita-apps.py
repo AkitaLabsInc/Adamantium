@@ -43,6 +43,7 @@ def stage(payload, root):
         doc = {"format": 1, "abi": kit.ABI, "kernel": kit.KERNEL, "apps": apps}
         (tmp / "manifest.json").write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n")
         kit.verify(tmp)
+        kit.verify_publisher(tmp)
         shutil.copytree(tmp, dest)
     with metalog.open("a") as stream:
         for path in (dest, *sorted(dest.rglob("*"))):

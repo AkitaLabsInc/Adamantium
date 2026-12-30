@@ -50,7 +50,8 @@ any page for the [offline guide](usr.sbin/bsdinstall/desktop/HELP.md).
   unchecked. Open [Akita Labs](docs/images/akita-labs.png) to install
   individual apps offline, even after ejecting the ISO. Review the
   [evaluation terms](usr.sbin/bsdinstall/desktop/AKITA-EVALUATION.txt)
-  under **Licenses**.
+  under **Licenses**. The [setup and user manuals](usr.sbin/bsdinstall/desktop/manuals/README.md)
+  cover all five apps. The next build includes them in Workstation Settings.
 
 ## Everyday controls
 

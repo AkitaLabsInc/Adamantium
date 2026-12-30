@@ -17,7 +17,7 @@ import sys
 
 from PyQt6.QtCore import (QEasingCurve, QPropertyAnimation, QProcess, QSettings, QSize,
                           QStorageInfo, Qt, QTimer, QUrl)
-from PyQt6.QtGui import QDesktopServices, QIcon, QKeySequence, QShortcut
+from PyQt6.QtGui import QDesktopServices, QIcon, QKeySequence, QShortcut, QTextCursor
 from PyQt6.QtWidgets import (QApplication, QComboBox, QCompleter, QDialog, QDialogButtonBox,
                              QFileDialog, QFormLayout, QFrame, QGridLayout, QGroupBox,
                              QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
@@ -28,6 +28,8 @@ from PyQt6.QtWidgets import (QApplication, QComboBox, QCompleter, QDialog, QDial
 
 
 sys.path.append("/usr/local/libexec/freebsd-desktop")
+from akitalabs import (APP_NAMES as AKITA_NAMES, APP_ORDER as AKITA_ORDER,
+                       MANUAL_SECTIONS, read_manual)
 from desktoptheme import WORKSTATION_STYLE, plasma_fallback
 from networkpanel import NetworkPanel, note
 from themegallery import AppearanceGallery
@@ -39,19 +41,11 @@ PORTS = "/usr/local/libexec/freebsd-desktop/portsapps.py"
 CONTROL = "/usr/local/sbin/adamantiumctl"
 AKITA = "/usr/local/libexec/freebsd-desktop/akitalabs.py"
 PAGES = ("system", "appearance", "hardware", "network", "sound", "power", "control", "devices", "vpn", "keys", "akita")
-AKITA_ORDER = ("wais", "ospreyvr", "supermodem", "decepticon", "t150")
-AKITA_NAMES = {
-    "wais": "WAIS Catalog",
-    "ospreyvr": "OspreyVR",
-    "supermodem": "Akita Supermodem",
-    "decepticon": "Areios Decepticon",
-    "t150": "T150 Wheel Driver",
-}
 AKITA_NOTES = {
     "wais": "Search and share a catalog. The local web console and catalog service run independently.",
     "ospreyvr": "Stream your desktop to a compatible VR headset.",
     "supermodem": "Manage the modem and transfers in a local console on this computer.",
-    "decepticon": "Open Areios files in reader mode. Creating files requires a licensed build.",
+    "decepticon": "Read Decepticon files offline. Creating files requires a licensed build.",
     "t150": "Add support for Thrustmaster T150 and TMX wheels. Restart after installing or removing the driver.",
 }
 AKITA_UNINSTALL_NOTES = {
@@ -375,6 +369,88 @@ def akita_icon():
         if not icon.isNull():
             return icon
     return QIcon()
+
+
+class AppManuals(QDialog):
+    """Read app guides even when the offline package cache is unavailable."""
+
+    def __init__(self, parent, app_id=AKITA_ORDER[0], installed=False):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.setWindowIcon(akita_icon())
+        self.setWindowTitle("Akita Labs · App manuals")
+        self.setObjectName("workstation")
+        self.setStyleSheet(WORKSTATION_STYLE)
+        self.resize(680, 580)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 16)
+        header = QHBoxLayout()
+        self.choice = QComboBox()
+        self.choice.setAccessibleName("Application")
+        for app in AKITA_ORDER:
+            self.choice.addItem(QIcon.fromTheme("akita-" + app, akita_icon()), AKITA_NAMES[app], app)
+        self.choice.setCurrentIndex(self.choice.findData(app_id))
+        header.addWidget(self.choice, 1)
+        self.search = QLineEdit()
+        self.search.setObjectName("search")
+        self.search.setAccessibleName("Find in this guide")
+        self.search.setPlaceholderText("Find in this guide (Ctrl+F)")
+        self.search.setClearButtonEnabled(True)
+        self.search.returnPressed.connect(self.find_next)
+        QShortcut(QKeySequence.StandardKey.Find, self, activated=self.focus_search)
+        header.addWidget(self.search, 1)
+        layout.addLayout(header)
+        self.tabs = QTabWidget()
+        for title in ("Setup", "User manual"):
+            page = QTextBrowser()
+            page.setAccessibleName(title)
+            page.setFrameShape(QFrame.Shape.NoFrame)
+            page.document().setDocumentMargin(16)
+            page.setOpenLinks(False)
+            page.anchorClicked.connect(self.open_reference)
+            self.tabs.addTab(page, title)
+        self.tabs.setCurrentIndex(1 if installed else 0)
+        layout.addWidget(self.tabs, 1)
+        footer = QHBoxLayout()
+        self.message = QLabel()
+        footer.addWidget(self.message, 1)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.button(QDialogButtonBox.StandardButton.Close).setAutoDefault(False)
+        buttons.rejected.connect(self.reject)
+        footer.addWidget(buttons)
+        layout.addLayout(footer)
+        self.search.textChanged.connect(self.message.clear)
+        self.choice.currentIndexChanged.connect(self.load_guides)
+        self.tabs.currentChanged.connect(self.message.clear)
+        self.load_guides()
+
+    def load_guides(self):
+        self.message.clear()
+        for index, section in enumerate(MANUAL_SECTIONS):
+            page = self.tabs.widget(index)
+            try:
+                page.setMarkdown(read_manual(self.choice.currentData(), section))
+            except ValueError as error:
+                page.setPlainText(str(error))
+            page.moveCursor(QTextCursor.MoveOperation.Start)
+
+    def focus_search(self):
+        self.search.setFocus()
+        self.search.selectAll()
+
+    def find_next(self):
+        page = self.tabs.currentWidget()
+        query = self.search.text().strip()
+        self.message.clear()
+        if query and not page.find(query):
+            page.moveCursor(QTextCursor.MoveOperation.Start)
+            if not page.find(query):
+                self.message.setText("No matches in this guide")
+
+    def open_reference(self, url):
+        if url.scheme() == "https" and url.host() == "ts.thrustmaster.com":
+            if not QDesktopServices.openUrl(url):
+                self.message.setText("Could not open the manufacturer's website.")
 
 
 class AppLicenses(QDialog):
@@ -779,6 +855,8 @@ class Workstation(QMainWindow, NetworkPanel):
         box.addWidget(section)
         box.addWidget(page)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        manuals = buttons.addButton("App manuals…", QDialogButtonBox.ButtonRole.ActionRole)
+        manuals.clicked.connect(lambda: AppManuals(dialog).exec())
         buttons.rejected.connect(dialog.reject)
         box.addWidget(buttons)
         dialog.exec()
@@ -1656,14 +1734,14 @@ class Workstation(QMainWindow, NetworkPanel):
             "wais": "Search and share a catalog from a local console.",
             "ospreyvr": "Stream your Plasma desktop to a VR headset.",
             "supermodem": "Manage your modem and transfers.",
-            "decepticon": "Open Areios files in reader mode.",
+            "decepticon": "Read Decepticon files offline.",
             "t150": "Connect a T150 or TMX wheel. Restart required.",
         }
         terms = {
             "wais": ("WAIS", "WAIS Catalog"),
             "ospreyvr": ("OspreyVR", "VR"),
             "supermodem": ("Supermodem", "Akita Supermodem", "Modem"),
-            "decepticon": ("Decepticon", "Areios Decepticon"),
+            "decepticon": ("Decepticon", "Akita Decepticon"),
             "t150": ("T150", "T150 Wheel Driver", "Thrustmaster", "Force feedback",
                      "Wheel", "Driving wheel"),
         }
@@ -1698,6 +1776,12 @@ class Workstation(QMainWindow, NetworkPanel):
             self.fields[f"akita_{app_id}_status"] = status
             self.akita_status_fields[app_id] = status
             row.addWidget(status)
+            manuals = self.button("Manuals…", lambda app_id=app_id: AppManuals(
+                self, app_id, self.akita_apps.get(app_id, {}).get("installed")).exec())
+            manuals.setAccessibleName("Manuals for " + AKITA_NAMES[app_id])
+            manuals.setToolTip("Read the setup guide and user manual offline")
+            self.destinations[AKITA_NAMES[app_id] + " manuals"] = (PAGES.index("akita"), manuals)
+            row.addWidget(manuals)
             install = self.button("Install…", lambda app_id=app_id: self.install_akita(app_id),
                                   "download")
             install.setAccessibleName("Install " + AKITA_NAMES[app_id])

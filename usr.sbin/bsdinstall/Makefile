@@ -14,7 +14,7 @@ UPDATE_DEPENDFILE= no
 
 FILESDIR=	${SHAREDIR}/bsdinstall
 FILES=		FreeBSD-base.conf
-FILESGROUPS=	FILES DESKTOP APPEARANCE
+FILESGROUPS=	FILES DESKTOP MANUALS APPEARANCE
 DESKTOPDIR=	${SHAREDIR}/bsdinstall/desktop
 DESKTOP=	desktop/setup.sh \
 		desktop/desktop-packages \
@@ -128,6 +128,19 @@ DESKTOP=	desktop/setup.sh \
 		desktop/HELP.md \
 		desktop/PERFORMANCE.md \
 		desktop/TODO.md
+
+MANUALSDIR=	${DESKTOPDIR}/manuals
+MANUALS=	desktop/manuals/README.md \
+		desktop/manuals/wais-setup.md \
+		desktop/manuals/wais-user.md \
+		desktop/manuals/ospreyvr-setup.md \
+		desktop/manuals/ospreyvr-user.md \
+		desktop/manuals/supermodem-setup.md \
+		desktop/manuals/supermodem-user.md \
+		desktop/manuals/decepticon-setup.md \
+		desktop/manuals/decepticon-user.md \
+		desktop/manuals/t150-setup.md \
+		desktop/manuals/t150-user.md
 
 APPEARANCEDIR=	${DESKTOPDIR}/appearance
 APPEARANCE=	desktop/appearance/Adamantium.colors \

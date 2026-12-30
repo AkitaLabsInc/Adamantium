@@ -3,7 +3,7 @@
         "Id": "adamantium",
         "Name": "Adamantium",
         "Description": "Panels, tooltips and dialogs shared by the Adamantium themes",
-        "Version": "1.3",
+        "Version": "1.4",
         "Website": "https://akitalabsinc.github.io/Adamantium/",
         "Authors": [{"Name": "Akita Labs Inc."}],
         "License": "BSD-2-Clause"

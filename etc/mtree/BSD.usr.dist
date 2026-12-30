@@ -235,6 +235,8 @@
             desktop
                 appearance
                 ..
+                manuals
+                ..
             ..
         ..
         calendar

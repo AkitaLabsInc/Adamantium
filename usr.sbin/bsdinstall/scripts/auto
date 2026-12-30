@@ -240,7 +240,7 @@ if [ "$BSDINSTALL_DESKTOP_PROFILE" = desktop ] && [ -r /usr/freebsd-akita/manife
 	    wais "WAIS Catalog and local console" off \
 	    ospreyvr "OspreyVR headset streaming" off \
 	    supermodem "Akita Supermodem and local console" off \
-	    decepticon "Areios Decepticon reader" off \
+	    decepticon "Akita Decepticon reader" off \
 	    t150 "T150 / TMX wheel driver (kernel module)" off \
 	    2>&1 1>&5) || BSDINSTALL_AKITA_APPS=
 	exec 5>&-

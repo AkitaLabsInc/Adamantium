@@ -64,7 +64,7 @@ APP_NAMES = {
     "wais": "WAIS Catalog",
     "ospreyvr": "OspreyVR",
     "supermodem": "Akita Supermodem",
-    "decepticon": "Areios Decepticon",
+    "decepticon": "Akita Decepticon",
     "t150": "T150 Wheel Driver",
 }
 APP_NOTES = {
@@ -74,6 +74,26 @@ APP_NOTES = {
     "decepticon": "The bundled reader preserves licensing state on removal.",
     "t150": "Restart after adding or removing the T150/TMX wheel driver.",
 }
+
+
+MANUALS = Path(__file__).resolve().with_name("manuals")
+if not MANUALS.is_dir():
+    MANUALS = Path("/usr/share/bsdinstall/desktop/manuals")
+MANUAL_SECTIONS = ("setup", "user")
+
+
+def read_manual(app_id, section):
+    """Read shipped documentation independently of installation or inventory."""
+    if app_id not in APP_ORDER or section not in MANUAL_SECTIONS:
+        raise ValueError("Unknown Akita Labs manual")
+    try:
+        text = (MANUALS / f"{app_id}-{section}.md").read_text(encoding="utf-8")
+        if text.strip():
+            return text
+    except (OSError, UnicodeError):
+        pass
+    raise ValueError(f"The {APP_NAMES[app_id]} {section} guide is unavailable. "
+                     "Check the manuals on the Adamantium installation media.")
 
 
 def _home():
@@ -751,12 +771,12 @@ def launch_app(app_id, browser=None):
     if app_id == "decepticon":
         path = _discover_decepticon()
         if path is None:
-            return False, "Areios Decepticon is not installed as a native FreeBSD application."
+            return False, "Akita Decepticon is not installed as a native FreeBSD application."
         try:
             detached_launch([str(path)], cwd=path.parent)
         except OSError as error:
-            return False, f"Could not start Areios Decepticon: {error}"
-        return True, "Started Areios Decepticon"
+            return False, f"Could not start Akita Decepticon: {error}"
+        return True, "Started Akita Decepticon"
     path = _discover_supermodem()
     if path is None:
         return False, "Akita Supermodem is not installed as a native FreeBSD application."

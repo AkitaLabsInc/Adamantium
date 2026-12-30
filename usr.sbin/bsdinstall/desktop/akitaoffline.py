@@ -128,6 +128,32 @@ def verify(root, app=None, system=False):
     return apps
 
 
+def verify_publisher(root):
+    """Inspect release inputs after verification, without changing installed media."""
+    import zipfile
+
+    def check(label, data):
+        if b"akitaengineering.com" in data.lower():
+            raise ValueError(f"Outdated Akita Labs contact in {label}")
+
+    for app in REQUIRED:
+        for path in (root / app).iterdir():
+            label = f"{app}/{path.name}"
+            if path.suffix == ".whl":
+                if path.name.startswith("akita_"):
+                    with zipfile.ZipFile(path) as wheel:
+                        for member in wheel.infolist():
+                            check(f"{label}/{member.filename}", wheel.read(member))
+            elif path.name != "source.tar.gz":
+                data = path.read_bytes()
+                check(label, data)
+                # Retain the executable name and format identifiers for existing users.
+                if app == "decepticon" and path.name == "AreiosDecepticon":
+                    for value in (b"Akita Decepticon", b"Akita Labs Inc.", b"info@akitalabs.ca"):
+                        if value not in data:
+                            raise ValueError("Rebuild the Akita Decepticon reader with current publisher details")
+
+
 def available():
     try:
         return {app for app in index(CACHE, system=True) if (CACHE / app).is_dir()}

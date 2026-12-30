@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import zipfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -26,6 +27,75 @@ admin = load("akita_admin", HERE / "desktop-admin.py")
 media = load("akita_media", HERE.parents[2] / "release/tools/stage-akita-apps.py")
 
 
+class OfflineManuals(unittest.TestCase):
+    def test_every_bundled_app_has_both_guides(self):
+        self.assertEqual(set(kit.REQUIRED), set(akitalabs.APP_ORDER))
+        index = (HERE / "manuals/README.md").read_text()
+        for app in kit.REQUIRED:
+            for section in ("setup", "user"):
+                with self.subTest(app=app, section=section):
+                    self.assertIn(f"]({app}-{section}.md)", index)
+                    guide = akitalabs.read_manual(app, section)
+                    self.assertTrue(guide.startswith("# " + akitalabs.APP_NAMES[app]))
+                    self.assertIn("## ", guide)
+
+    def test_invalid_or_missing_guide(self):
+        for app, section in (("../wais", "user"), ("t150", "../README")):
+            with self.assertRaises(ValueError):
+                akitalabs.read_manual(app, section)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(akitalabs, "MANUALS", Path(tmp)):
+            for content in (None, b"", b"\xff"):
+                if content is not None:
+                    (Path(tmp) / "wais-user.md").write_bytes(content)
+                with self.assertRaisesRegex(ValueError, "WAIS Catalog.*unavailable"):
+                    akitalabs.read_manual("wais", "user")
+
+    def test_manual_buttons_and_search_without_admin(self):
+        try:
+            from PyQt6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("PyQt6 unavailable")
+        import hostsettings as gui
+        self.qt_application = QApplication.instance() or QApplication([])
+        window = gui.Workstation("akita", initial_refresh=False)
+        window.timer.stop()
+        self.addCleanup(window.close)
+        window.show()
+        opened = []
+        with patch.object(gui.AppManuals, "exec", lambda dialog: opened.append(dialog)), \
+             patch.object(window, "privileged") as privileged:
+            for installed in (False, True):
+                rows = {key: {"installed": installed} for key in kit.REQUIRED}
+                window.update_akita_inventory({"version": 1, "apps": rows})
+                window.update_akita_controls(admin=False)
+                for key, title in akitalabs.APP_NAMES.items():
+                    button = window.destinations[title + " manuals"][1]
+                    self.assertTrue(button.isVisible() and button.isEnabled())
+                    button.click()
+                    reader = opened.pop()
+                    self.assertEqual(reader.choice.currentData(), key)
+                    self.assertEqual(reader.tabs.currentIndex(), int(installed))
+                    self.assertIn(title, reader.tabs.currentWidget().toPlainText())
+            with patch.object(gui.QDialog, "exec", lambda dialog: opened.append(dialog)):
+                window.show_help()
+            buttons = opened.pop().findChild(gui.QDialogButtonBox).buttons()
+            next(b for b in buttons if b.text() == "App manuals…").click()
+            reader = opened.pop()
+            privileged.assert_not_called()
+        reader.choice.setCurrentIndex(reader.choice.findData("t150"))
+        reader.tabs.setCurrentIndex(1)
+        reader.search.setText("Autocenter strength")
+        for _ in range(2):
+            reader.search.returnPressed.emit()
+            self.assertEqual(reader.tabs.currentWidget().textCursor().selectedText(), reader.search.text())
+        reader.search.setText("no such phrase")
+        reader.search.returnPressed.emit()
+        self.assertIn("No matches", reader.message.text())
+        reader.tabs.setCurrentIndex(0)
+        self.assertFalse(reader.message.text())
+        self.assertIn("Verify detection", reader.tabs.currentWidget().toPlainText())
+
+
 class OfflineApps(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -38,7 +108,10 @@ class OfflineApps(unittest.TestCase):
             for name in required | {"LICENSE"}:
                 (folder / name).write_text(key)
             for prefix in kit.WHEELS.get(key, ()):
-                (folder / (prefix + "1.whl")).write_text(key)
+                with zipfile.ZipFile(folder / (prefix + "1.whl"), "w") as wheel:
+                    wheel.writestr("METADATA", key)
+        (payload / "decepticon/AreiosDecepticon").write_text(
+            "Akita Decepticon by Akita Labs Inc. · info@akitalabs.ca")
         (self.root / "usr").mkdir()
         (self.root / "METALOG").touch()
         media.stage(payload, self.root)
@@ -88,6 +161,27 @@ class OfflineApps(unittest.TestCase):
         self.assertEqual((self.cache / "wais/install.py").stat().st_mode & 0o777, 0o444)
         self.assertIn("mode=444 gid=0 uid=0 type=file", (self.root / "METALOG").read_text())
         self.assertNotIn("usr/local", (self.root / "METALOG").read_text())
+
+    def test_current_app_contacts_in_release_inputs(self):
+        payload = self.root / "payload"
+        kit.verify_publisher(payload)
+        for file in ("ospreyvr/ospreyvr", "ospreyvr/ospreyvr-app.py", "t150/LICENSE"):
+            path = payload / file
+            original = path.read_bytes()
+            path.write_bytes(b"info@AkitaEngineering.com")
+            with self.assertRaisesRegex(ValueError, "Outdated Akita Labs contact"):
+                kit.verify_publisher(payload)
+            path.write_bytes(original)
+        reader = payload / "decepticon/AreiosDecepticon"
+        original = reader.read_bytes()
+        reader.write_bytes(b"Old reader")
+        with self.assertRaisesRegex(ValueError, "Rebuild the Akita Decepticon reader"):
+            kit.verify_publisher(payload)
+        reader.write_bytes(original)
+        with zipfile.ZipFile(next((payload / "supermodem").glob("akita_*.whl")), "a") as wheel:
+            wheel.writestr("app/index.html", "https://www.akitaengineering.com")
+        with self.assertRaisesRegex(ValueError, "index.html"):
+            kit.verify_publisher(payload)
 
     def test_modified_missing_and_extra_files(self):
         file = self.cache / "wais/install.py"

@@ -397,10 +397,14 @@ def main():
                         "show product, upstream, kernel and Ports identity")
     commands.add_parser("inventory", help="show hardware and available host tools")
     akita = commands.add_parser("akita", help="manage optional Akita Labs applications",
-                                description="Use sudo for offline installation and removal.")
-    akita.add_argument("operation", choices=("list", "install", "uninstall", "launch"))
+                                description="Use sudo for offline installation and removal.",
+                                epilog="Read both guides with adam akita manual wais or "
+                                       "choose one with adam akita manual wais setup.")
+    akita.add_argument("operation", choices=("list", "install", "uninstall", "launch", "manual"))
     akita.add_argument("app", nargs="?", choices=("wais", "ospreyvr", "supermodem",
                                                   "decepticon", "t150"))
+    akita.add_argument("section", nargs="?", choices=("setup", "user"),
+                       help="select one offline guide for the manual command")
     vm = commands.add_parser("vm", help="delegate to the installed vm-bhyve manager")
     vm.add_argument("operation", choices=("list", "plan", "start", "stop"))
     vm.add_argument("name", nargs="?")
@@ -465,10 +469,16 @@ Use sudo for changes. Profiles are read from standard input.""")
             import akitalabs
             if (args.operation == "list") != (args.app is None):
                 akita.error("list takes no app ID. Other actions require one app ID.")
+            if args.section and args.operation != "manual":
+                akita.error("Only manual takes a guide name.")
             if args.json:
                 if args.operation != "list":
                     akita.error("--json is only available for list")
                 print(json.dumps(akitalabs.inventory(), sort_keys=True))
+                return 0
+            if args.operation == "manual":
+                sections = (args.section,) if args.section else akitalabs.MANUAL_SECTIONS
+                print("\n".join(akitalabs.read_manual(args.app, part) for part in sections), end="")
                 return 0
             if args.operation == "launch" and os.geteuid() == 0:
                 akita.error("Launch applications as your desktop user")

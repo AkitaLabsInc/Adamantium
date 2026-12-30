@@ -34,10 +34,16 @@ Control** for a trial boot, confirmation or rollback.
 and inactive memory as available, just like Settings. VM Center shows
 free pages separately.
 
-**Virtual Machines** opens the bhyve manager. Choose **Jails** to
-manage services or create a Debian jail in VM Center. A guest keeps
-running when you close its display. Shut it down from inside the guest
-or use a graceful stop.
+**Virtual Machines** opens the bhyve manager. Use **Choose profile** in
+the header or **Profiles** to preview a workspace. Check which guests
+and jails will start or stop, then confirm **Apply profile**. The header
+shows the active name. Click it to switch again. Profile selection is
+local to this boot.
+
+On a new host, try **Desktop**, **Work** or **Clean** first. **Dev** and
+**Gaming** need configured guests and devices. A blocked preview lists
+the missing requirements. Choose **Jails** to manage services. Closing a
+guest display leaves it running. Use a graceful shutdown to stop it.
 
 ## Appearance
 
@@ -165,8 +171,15 @@ Disk encryption is configured separately from the personal keyring.
 The installer leaves all five evaluation apps unchecked. Workstation
 keeps a local copy so you can add an app after ejecting the ISO. Open
 **Licenses** for the Adamantium evaluation terms and included notices.
+Choose **Manuals** beside any app or **App manuals** in this help window.
+Switch between **Setup** and **User manual** and press **Ctrl+F** to
+search the current guide. Press **Enter** to find the next match.
+You can read both guides before installing the app.
+
 Choose **Install** beside an app to try it. Run `adam akita list` in
 Konsole to check which apps are installed and which are available offline.
+For a terminal copy of both guides, run `adam akita manual wais`,
+substituting the app ID you want.
 
 WAIS Catalog has separate service controls. The T150 / TMX driver needs a
 restart after installation or removal. A compatible headset, wheel or

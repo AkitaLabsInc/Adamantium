@@ -422,6 +422,12 @@ bundled applications on Adamantium. Open **Workstation Settings → Akita Labs
 licenses and WAIS third-party notices before installing. The installer
 also includes the grant in `/usr/share/bsdinstall/desktop/AKITA-EVALUATION.txt`.
 
+Open [setup and user manuals for all five apps](manuals/README.md) from
+**Manuals** beside each app or **F1 → App manuals** in Workstation
+Settings. The reader opens **Setup** before installation and **User
+manual** afterward. Both tabs stay available offline. Press **Ctrl+F**
+and then **Enter** to find text in the open guide.
+
 In the Workstation installer, press **Space** to select each optional
 app. Leave all five unchecked to install none. On the installed desktop,
 open [**Workstation Settings → Akita Labs**](../../../docs/images/akita-labs.png)
@@ -440,7 +446,7 @@ settings. MeshToShape requires Linux compatibility and is excluded.
 | WAIS Catalog | **Network**, WAIS logo | Reports the native service and manages enable, disable, start and stop. Open the separate local console at `127.0.0.1:5000`. State under `/var/db/akita-wais` is preserved by uninstall. |
 | OspreyVR | **Utility**, OspreyVR logo | Launches the native `ospreyvr` build. Uninstall removes the user or system installation and its autostart entry while preserving `~/.config/ospreyvr`. |
 | Akita Supermodem | **Network**, modem logo | Launches the loopback console. Uninstall removes only the dedicated virtual environment; sibling data and keys remain. |
-| Areios Decepticon | **Utility** and **Security**, Decepticon logo | Launches the native reader. Authoring requires a licensed build. Uninstall removes a dedicated directory or flat executable and preserves licensing state under `~/.local/state/AreiosDecepticon`. |
+| Akita Decepticon | **Utility** and **Security**, Decepticon logo | Launches the native reader. Authoring requires a licensed build. Uninstall removes a dedicated directory or flat executable and preserves licensing state under `~/.local/state/AreiosDecepticon`. |
 | T150 Wheel Driver | **Games**, steering-wheel icon | Configures wheel units, presets, force feedback and tests. Restart after installing or removing the module and its hotplug configuration. |
 
 For a scripted Workstation install, set
@@ -454,6 +460,10 @@ peer and its shared secret separately. The image contains no pairing secret.
 The wheel module is built for the kernel shipped on this ISO.
 
 Use `adam akita list` or `adam --json akita list` to see availability and installation status.
+Read `adam akita manual ospreyvr setup` before installing or
+`adam akita manual ospreyvr user` to look up the headset controls.
+Omit the section to print both guides. Reading requires no administrator
+privileges or installed app.
 For example, run `sudo adam akita install ospreyvr`, then
 `adam akita launch ospreyvr` as your desktop user. Run
 `sudo adam akita uninstall ospreyvr` to remove that copy.
@@ -889,6 +899,20 @@ when the widget is installed. The widget and the manager tray receive live guest
 updates from the same session D-Bus service. They invoke the manager's
 validated guest and workspace actions through its PolicyKit path. Existing
 widgets are detected and Plasma records execution of the update script.
+
+Use **Choose profile** in the manager header or **Switch workspace** in
+the top panel to review a workspace. Moving between workspaces can
+start and stop guests or jails and reassign devices. Review the plan,
+then confirm **Apply profile**. The active name replaces **Choose profile**.
+Open it to switch again. The active marker lasts until reboot. A
+**degraded** profile has drifted from its configured guest or device state.
+Open **Profiles → Check** for details.
+
+On a fresh host, **Desktop**, **Work** and **Clean** work without guests.
+The example **Dev** and **Gaming** profiles require Fedora and CachyOS
+respectively, along with their configured devices. Preview before applying.
+In Konsole, use `sudo vm profile list`, `sudo vm profile plan desktop`,
+`sudo vm profile apply desktop` and `sudo vm profile status`.
 
 **Workstation Settings** opens native system, network, Bluetooth, audio, power,
 hibernation storage and ZFS storage controls. It refreshes host metrics

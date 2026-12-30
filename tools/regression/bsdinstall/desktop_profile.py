@@ -20,6 +20,8 @@ from rfbclient import ConsoleSession
 
 USER = "desktoptest"
 HOME_DIR = "/home/" + USER
+# Only for the desktop user on the isolated, disposable test disk.
+TEST_PASSWORD = "password"
 DISPLAY_KIT = "/usr/local/libexec/desktop-profile-pair"
 
 SESSION_PROBE = """#!/bin/sh
@@ -199,6 +201,15 @@ if [ -f /usr/share/bsdinstall/desktop/appearance/Controls.qml ]; then
             timeout 10 adam apps --help | grep rollback
             timeout 10 adam --json network vpn list | python3 -I -c 'import json, sys; assert "profiles" in json.load(sys.stdin)'
         fi
+        manuals=/usr/share/bsdinstall/desktop/manuals
+        if [ -d "$manuals" ]; then
+            test -s "$manuals/README.md"
+            for app in wais ospreyvr supermodem decepticon t150; do
+                for guide in setup user; do
+                    timeout 10 adam akita manual "$app" "$guide" | cmp - "$manuals/$app-$guide.md"
+                done
+            done
+        fi
         for action in version inventory vm plan network upgrade system update apps zfs qualify; do
             timeout 10 adam "$action" --help >/dev/null
         done
@@ -301,10 +312,16 @@ echo DESKTOP_SESSION_PASSED
 """
 
 
-def make_payload(args, password_hash):
+def password_hash(password):
+    return subprocess.check_output(["openssl", "passwd", "-6", "-stdin"],
+                                   input=password + "\n", text=True).strip()
+
+
+def make_payload(args, root_hash):
     out = args.output
     stage = out / "payload"
     stage.mkdir()
+    desktop_hash = password_hash(TEST_PASSWORD)
     if args.filesystem == "zfs":
         partition = """export nonInteractive=YES
 export ZFSBOOT_DISKS=vtbd0
@@ -336,11 +353,11 @@ touch /root/workstation-iso-test
     (stage / "account.sh").write_text(f"""#!/bin/sh
 set -eu
 test -f /root/workstation-iso-test
-printf '%s\\n' {shlex.quote(password_hash)} | pw usermod root -H 0
+printf '%s\\n' {shlex.quote(root_hash)} | pw usermod root -H 0
 if pw usershow {USER} >/dev/null 2>&1; then
-    printf '%s\\n' {shlex.quote(password_hash)} | pw usermod {USER} -H 0
+    printf '%s\\n' {shlex.quote(desktop_hash)} | pw usermod {USER} -H 0
 else
-    printf '%s\\n' {shlex.quote(password_hash)} | pw useradd -n {USER} \\
+    printf '%s\\n' {shlex.quote(desktop_hash)} | pw useradd -n {USER} \\
         -d {HOME_DIR} -m -s /bin/sh -G wheel,video,audio,dialer -H 0
 fi
 # Use a fixed serial terminal size on the disposable root account.
@@ -837,7 +854,7 @@ def set_resolution(c, resolution):
     c.start_kernel()
 
 
-def check_login(args, disk, password):
+def check_login(args, disk, root_password):
     with machine(args, disk) as c:
         c.command("mount -uw / && test -f /root/workstation-iso-test")
         if args.filesystem == "zfs":
@@ -879,7 +896,7 @@ def check_login(args, disk, password):
         c.expect(rb"login: ", 300)
         c.send("root")
         c.expect(rb"[Pp]assword:")
-        c.send(password)
+        c.send(root_password)
         c.expect(rb"# ")
         # In the disposable guest, keep the first fault if KDE restarts a
         # process that crashes again after the display has disconnected.
@@ -892,7 +909,7 @@ def check_login(args, disk, password):
             if cycle > 1:
                 screens = screens / f"login-{cycle:02d}"
                 screens.mkdir()
-            check_session(args, c, password, screens)
+            check_session(args, c, TEST_PASSWORD, screens)
             print(f"Returned to SDDM after login {cycle}/{args.login_cycles}", flush=True)
     print("Authenticated Plasma login, portals, audio, sudo, VM D-Bus and logout passed",
           flush=True)
@@ -1021,10 +1038,8 @@ def main():
     if any("," in str(p) for p in (args.output, args.iso, args.code, args.vars)):
         parser.error("QEMU paths must not contain commas")
     args.output.mkdir(mode=0o700)
-    password = secrets.token_hex(10)
-    hashed = subprocess.check_output(["openssl", "passwd", "-6", "-stdin"],
-                                     input=password + "\n", text=True).strip()
-    make_payload(args, hashed)
+    root_password = secrets.token_hex(10)
+    make_payload(args, password_hash(root_password))
     disk = args.output / "disk.qcow2"
     if args.installed_disk:
         subprocess.run(["qemu-img", "create", "-f", "qcow2", "-F", "qcow2",
@@ -1043,7 +1058,7 @@ def main():
             if args.filesystem == "zfs":
                 check_other_disks(c)
         print("Full desktop profile was installed", flush=True)
-    check_login(args, disk, password)
+    check_login(args, disk, root_password)
     if args.display_pair:
         log = (args.output / "installed.log").read_text(errors="replace")
         report = display_latencies(log, args.display_samples)

@@ -92,10 +92,21 @@ open **Workstation Settings → Akita Labs → Licenses** to read the
 [evaluation terms](../usr.sbin/bsdinstall/desktop/AKITA-EVALUATION.txt).
 Choose **Install** beside an app or run `adam akita list` to check its
 status. The [application guide](../usr.sbin/bsdinstall/desktop/README.md#akita-labs-applications)
-covers WAIS Catalog, OspreyVR, Akita Supermodem, Areios Decepticon
+covers WAIS Catalog, OspreyVR, Akita Supermodem, Akita Decepticon
 and the T150 Wheel Driver. Some features need compatible hardware.
 
+Read the [setup and user manuals for all five apps](../usr.sbin/bsdinstall/desktop/manuals/README.md).
+The next build adds **Manuals** beside each app and **F1 → App manuals**
+in Workstation Settings. Both guides remain available offline before
+installation and after removal.
+
 ## Check the host
+
+To change workspaces in R40, open **Virtual Machines → Profiles**, select
+**Desktop**, **Work** or **Clean**, then preview and confirm the change.
+The updated manager also has a **Choose profile** menu in the header.
+Profile selection lasts until reboot. **Dev** and **Gaming** need the
+guests and devices named in their previews.
 
 | Open in Workstation Settings | What to check |
 | --- | --- |

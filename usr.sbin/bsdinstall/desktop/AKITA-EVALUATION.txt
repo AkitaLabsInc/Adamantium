@@ -1,11 +1,12 @@
 Adamantium application evaluation license
 Akita Labs Inc.
+https://akitalabs.ca · info@akitalabs.ca
 
 Akita Labs Inc. publishes Adamantium. We give you permission to install
 and run our bundled applications on Adamantium for evaluation.
 
 This permission covers the included builds of WAIS Catalog, Akita
-Supermodem, the Areios Decepticon reader, OspreyVR and the T150 / TMX
+Supermodem, the Akita Decepticon reader, OspreyVR and the T150 / TMX
 wheel driver. You can try the features available in each build.
 
 Commercial orders and paid features have separate terms. Each app's
