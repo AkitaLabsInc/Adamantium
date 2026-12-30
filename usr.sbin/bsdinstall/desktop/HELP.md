@@ -54,7 +54,12 @@ Explorer** to inspect panel and widget artwork. Select a card and open
 **Plasma Global Theme Explorer** to inspect its complete look. Choose
 **Apply theme** to use it.
 
-**Icons** changes the icons independently. **Undo** is available while
+Open **Icons → Browse app icons** to compare an app in all five styles.
+Search for its name or choose a category. **Copy icon name** gives you
+the name to use on a custom launcher, such as `chatgpt` or `bitwarden`.
+Browsing leaves your desktop unchanged and installs no apps.
+
+**Apply icons** changes the icons independently. **Undo** is available while
 Settings stays open. Reapply a custom wallpaper after a full theme change.
 The boot logo and sign-in screen are shared. Set a different lock wallpaper
 in Plasma System Settings.

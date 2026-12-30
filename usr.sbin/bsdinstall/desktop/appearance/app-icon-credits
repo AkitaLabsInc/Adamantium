@@ -1,0 +1,348 @@
+Adamantium application icon credits
+
+These icons identify applications and services. Their names, logos and
+trademarks belong to their respective owners. Inclusion does not imply
+endorsement, installation or availability for FreeBSD.
+
+The application silhouettes use Simple Icons 16.42.0 (SI) and 11.15.0
+(SI11), with sources listed below. The Simple Icons collection uses CC0
+1.0. Individual marks can carry their own terms. The palettes, tile
+materials, sizes and selected color layers have been adapted for
+Adamantium. Identified third-party licenses continue to apply to the
+corresponding artwork, including its themed variants.
+
+https://github.com/simple-icons/simple-icons/tree/16.42.0
+https://github.com/simple-icons/simple-icons/tree/11.15.0
+https://github.com/simple-icons/simple-icons/blob/16.42.0/DISCLAIMER.md
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Akita Labs Inc. supplies the themes and the WAIS Catalog, OspreyVR,
+SuperModem, Decepticon and T150 emblems. Falkon, Betterbird, Google Chrome
+and Chromium use purpose-drawn shapes on the Adamantium icon grid.
+The original Akita Labs publisher logo is separate from these themes.
+
+Attributions for artwork with individual license metadata
+
+Vivaldi Technologies, Vivaldi logo, CC BY 4.0
+https://creativecommons.org/licenses/by/4.0/
+Jason Long, Git logo, CC BY 3.0
+https://creativecommons.org/licenses/by/3.0/
+Aryeom Han, GIMP Wilber, CC BY-SA 4.0
+https://www.gimp.org/about/linking.html
+https://creativecommons.org/licenses/by-sa/4.0/
+Inkscape project, Inkscape logo, CC BY-SA 3.0
+https://creativecommons.org/licenses/by-sa/3.0/
+
+GitHub Copilot, Primer Octicons
+https://github.com/primer/octicons/blob/main/LICENSE
+MIT License
+
+Copyright (c) 2026 GitHub Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Application / collection and slug / source and guidelines
+
+Firefox / SI firefoxbrowser
+https://mozilla.design/firefox/logos-usage/
+
+Brave / SI brave
+https://brave.com/brave-branding-assets
+
+Vivaldi / SI vivaldi
+https://vivaldi.com/press
+
+Tor Browser / SI torbrowser
+https://styleguide.torproject.org/brand-assets
+
+LibreWolf / SI librewolf
+https://librewolf.net
+
+Opera / SI opera
+https://brand.opera.com/1472-2/opera-logos/
+https://brand.opera.com
+
+Microsoft Edge / SI11 microsoftedge
+https://support.microsoft.com/en-us/help/17171/microsoft-edge-get-to-know
+https://www.microsoft.com/en-us/legal/intellectualproperty/trademarks
+
+ChatGPT / SI11 openai
+https://openai.com
+
+Claude / SI claude
+https://claude.ai
+
+Gemini / SI googlegemini
+https://gemini.google.com
+
+GitHub Copilot / SI githubcopilot
+https://primer.style/foundations/icons/copilot-24
+
+Perplexity / SI perplexity
+https://www.perplexity.ai
+
+DeepSeek / SI deepseek
+https://www.deepseek.com
+
+Mistral AI / SI mistralai
+https://chat.mistral.ai
+
+Ollama / SI ollama
+https://github.com/ollama/ollama/issues/2152#issuecomment-1905286922
+
+Hugging Face / SI huggingface
+https://huggingface.co/brand
+
+Anthropic / SI anthropic
+https://www.anthropic.com
+
+Visual Studio Code / SI11 visualstudiocode
+https://commons.wikimedia.org/wiki/File:Visual_Studio_Code_1.35_icon.svg
+
+GitHub / SI github
+https://github.com/logos
+
+GitLab / SI gitlab
+https://about.gitlab.com/press/press-kit/
+https://about.gitlab.com/handbook/marketing/corporate-marketing/brand-activation/trademark-guidelines/
+
+Git / SI git
+https://git-scm.com/community/logos
+
+Docker / SI11 docker
+https://www.docker.com/company/newsroom/media-resources
+
+VSCodium / SI vscodium
+https://github.com/VSCodium/vscodium.github.io/blob/ed028c57f10e6432ec55dfc34d4db1a83fba941d/img/codium_cnl.svg
+
+PyCharm / SI pycharm
+https://www.jetbrains.com/company/brand/logos/
+https://www.jetbrains.com/company/brand/
+
+Postman / SI postman
+https://www.getpostman.com/resources/media-assets/
+
+Zed / SI zedindustries
+https://github.com/zed-industries/zed/blob/ccc939124fa2f366b3029926447fd0a0c46a85c7/assets/icons/logo_96.svg
+
+Cursor / SI cursor
+https://cursor.com/brand
+
+Python / SI python
+https://www.python.org/community/logos/
+
+Node.js / SI nodedotjs
+https://nodejs.org/en/about/branding
+
+Kubernetes / SI kubernetes
+https://github.com/kubernetes/kubernetes/tree/cac53883f4714452f3084a22e4be20d042a9df33/logo
+
+Redis / SI redis
+https://redis.io/brand-guidelines
+
+PostgreSQL / SI postgresql
+https://wiki.postgresql.org/wiki/Logo
+https://www.postgresql.org/about/policies/trademarks/
+
+Thunderbird / SI thunderbird
+https://design.thunderbird.net/resources/logo
+
+WhatsApp / SI whatsapp
+https://about.meta.com/brand/resources/whatsapp/whatsapp-brand
+
+Signal / SI signal
+https://signal.org/brand
+
+Telegram / SI telegram
+https://telegram.org/tour/screenshots
+
+Discord / SI discord
+https://discord.com/branding
+
+Slack / SI11 slack
+https://slack.com/brand-guidelines
+
+Zoom / SI zoom
+https://brand.zoom.us/media-library/
+https://brand.zoom.us/usage-legal/
+
+Element / SI element
+https://element.io
+
+Messenger / SI messenger
+https://about.meta.com/brand/resources/facebook/messenger-icon
+
+Mullvad VPN / SI mullvad
+https://mullvad.net/press#logos
+https://mullvad.net/press
+
+Bitwarden / SI bitwarden
+https://bitwarden.com/brand
+
+Proton VPN / SI protonvpn
+https://proton.me/media/kit
+
+Proton Mail / SI protonmail
+https://proton.me/media/kit
+
+KeePassXC / SI keepassxc
+https://github.com/keepassxreboot/keepassxc/tree/3fdafc6d25e85050976e0cc645db579086db3f45
+
+1Password / SI 1password
+https://1password.com/press
+
+WireGuard / SI wireguard
+https://www.wireguard.com
+https://www.wireguard.com/trademark-policy
+
+Tailscale / SI tailscale
+https://tailscale.com/press
+
+DuckDuckGo / SI duckduckgo
+https://github.com/duckduckgo/duckduckgo-privacy-extension/blob/5c6ac8d6a07421adbfb97ee2ff855dd7655f8d71/shared/img/logo-small-grayscale.svg
+https://duckduckgo.com/press#press-materials
+
+Syncthing / SI syncthing
+https://github.com/syncthing/syncthing/blob/bdfd0f0548d2f6fc4b5500690dbd383baa3b0561/assets/logo-only.svg
+
+Google / SI google
+https://partnermarketinghub.withgoogle.com
+https://about.google/brand-resource-center/brand-elements/
+
+Google Drive / SI googledrive
+https://developers.google.com/drive/web/branding
+
+Gmail / SI gmail
+https://fonts.gstatic.com/s/i/productlogos/gmail_2020q4/v8/192px.svg
+
+Google Maps / SI googlemaps
+https://commons.wikimedia.org/wiki/File:Google_Maps_icon.svg
+
+Google Calendar / SI googlecalendar
+https://fonts.gstatic.com/s/i/productlogos/calendar_2020q4/v8/192px.svg
+
+Google Meet / SI googlemeet
+https://about.google/brand-resource-center/logos-list/
+
+Google Photos / SI googlephotos
+https://partnermarketinghub.withgoogle.com/brands/google-photos/visual-identity/visual-identity/icon/
+
+YouTube / SI youtube
+https://www.youtube.com/howyoutubeworks/resources/brand-resources/#logos-icons-and-colors
+
+Dropbox / SI dropbox
+https://www.dropbox.com/branding
+
+Nextcloud / SI nextcloud
+https://nextcloud.com/press/
+https://nextcloud.com/trademarks/
+
+Notion / SI notion
+https://www.notion.so
+
+Asana / SI asana
+https://asana.com/brand
+
+Trello / SI trello
+https://atlassian.design/resources/logo-library
+https://atlassian.design/foundations/logos
+
+Jira / SI jira
+https://atlassian.design/resources/logo-library
+https://atlassian.design/foundations/logos/
+
+Linear / SI linear
+https://linear.app
+
+Todoist / SI todoist
+https://doist.com/press
+
+Figma / SI figma
+https://www.figma.com/using-the-figma-brand/
+
+Obsidian / SI obsidian
+https://obsidian.md
+https://obsidian.md/brand
+
+Salesforce / SI11 salesforce
+https://brand.salesforce.com/content/logo-guidelines
+
+Canva / SI11 canva
+https://www.canva.com
+
+GIMP / SI gimp
+https://gitlab.gnome.org/GNOME/gimp-data/-/blob/e62f1905dcef7ec831ea6c052bb035eb37eaa69e/images/logo/gimp-logo-unicolor.svg
+
+Blender / SI blender
+https://www.blender.org/about/logo
+
+FreeCAD / SI freecad
+https://fpa.freecad.org/handbook/process/logo.html
+
+Krita / SI krita
+https://krita.org/en/about/press/
+
+Inkscape / SI inkscape
+https://inkscape.org/gallery/=inkscape-branding/inkscape-brand-assets/
+
+OpenSCAD / SI openscad
+https://commons.wikimedia.org/wiki/File:Openscad.svg
+
+Kdenlive / SI kdenlive
+https://kdenlive.org/trademark-logo/
+
+OBS Studio / SI obsstudio
+https://commons.wikimedia.org/wiki/File:OBS.svg
+
+Audacity / SI audacity
+https://github.com/audacity/audacity/blob/c818449c69193f5311b430fbf600d8d6cbe49047/images/audacity.svg
+
+VLC / SI vlcmediaplayer
+https://code.videolan.org/videolan/vlc/-/blob/1ce7f686ee17a028d2d79627ae69f22d905f2e23/extras/package/macosx/asset_sources/vlc_app_icon.svg
+
+Spotify / SI spotify
+https://developer.spotify.com/documentation/general/design-and-branding/#using-our-logo
+
+Steam / SI steam
+https://partner.steamgames.com/doc/marketing/branding
+
+mpv / SI mpv
+https://github.com/mpv-player/mpv/blob/da400ed3a9b54408d1b5112855a7281380a1ef52/etc/mpv.svg
+
+Plex / SI plex
+https://brand.plex.tv
+
+SoundCloud / SI soundcloud
+https://press.soundcloud.com
+
+Jellyfin / SI jellyfin
+https://jellyfin.org/docs/general/contributing/branding.html
+
+Twitch / SI twitch
+https://brand.twitch.tv
+
+Reddit / SI reddit
+https://www.redditinc.com/brand
+
+Mastodon / SI mastodon
+https://github.com/mastodon/mastodon/blob/7ccf7a73f1c47a8c03712c39f7c591e837cf6d08/app/javascript/images/logo-symbol-icon.svg
+https://joinmastodon.org/branding
+
+Bluesky / SI bluesky
+https://bsky.social/about/blog/press-faq

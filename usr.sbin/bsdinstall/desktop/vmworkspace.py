@@ -130,11 +130,13 @@ class WorkspaceStore:
             self.autostart.unlink(missing_ok=True)
 
 
-class LinuxApp(namedtuple("LinuxApp", "name title profile kind", defaults=("Linux app",))):
+class LinuxApp(namedtuple("LinuxApp", "name title profile kind theme_icon", defaults=("Linux app", ""))):
     __slots__ = ()
 
     @property
     def icon(self):
+        if self.theme_icon:
+            return self.theme_icon
         if self.kind == "Linux app":
             return "adamantium"
         path = xdg("DATA", ".local/share") / "linuxbox/icons" / (self.name + ".svg")
@@ -178,7 +180,10 @@ def applications():
         if not isinstance(title, str) or not title.strip():
             title = path.stem
         kind = "AppImage" if entry.get("image") else "Flatpak" if entry.get("flatpak") else "Linux app"
-        yield LinuxApp(path.stem, " ".join(title.split())[:80], profile, kind)
+        icon = entry.get("theme_icon")
+        if not isinstance(icon, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", icon):
+            icon = ""
+        yield LinuxApp(path.stem, " ".join(title.split())[:80], profile, kind, icon)
 
 
 def flatpak_profiles():

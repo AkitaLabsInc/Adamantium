@@ -43,6 +43,8 @@ any page for the [offline guide](usr.sbin/bsdinstall/desktop/HELP.md).
   and [five icon styles](docs/images/icons.png) under **Appearance**.
   Try [Onyx](docs/images/onyx.png) for black and silver. Previewing a
   theme leaves the desktop unchanged until you choose **Apply theme**.
+  The next build adds [100 app icons per style](docs/README.md#app-icon-preview)
+  with a [side-by-side browser](docs/images/app-icons.png).
 - **Try the bundled apps.** The installer leaves all five
   [Akita Labs apps](usr.sbin/bsdinstall/desktop/README.md#akita-labs-applications)
   unchecked. Open [Akita Labs](docs/images/akita-labs.png) to install

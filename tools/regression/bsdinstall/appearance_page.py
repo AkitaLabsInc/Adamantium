@@ -43,6 +43,16 @@ def main():
     icons = gallery.icons
     if len(icons.rows) != 5 or not icons.active or icons.active.name != "Studio":
         raise RuntimeError("Missing Adamantium icon styles")
+    if hasattr(icons, "browse"):
+        from PyQt6.QtGui import QIcon
+        if icons.browse.isHidden():
+            raise RuntimeError("Missing application icon catalog")
+        for row in icons.rows.values():
+            for light in (False, True):
+                directory = row.family.directory(light) / "scalable/apps"
+                for name in ("org.kde.falkon", "chatgpt", "bitwarden", "org.gimp.GIMP", "akita-wais"):
+                    if QIcon(str(directory / (name + ".svg"))).pixmap(24, 24).isNull():
+                        raise RuntimeError(f"Cannot render {name} in {directory}")
     capture("Original")
     config = Path.home() / ".config/plasma-org.kde.plasma.desktop-appletsrc"
     for action in ("Pearl", "Undo", "Ember", "Tide", "Veil", "Dune", "Bloom", "Aurora", "Halo", "Onyx", "Original"):

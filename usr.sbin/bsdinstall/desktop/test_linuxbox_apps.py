@@ -70,6 +70,39 @@ class LinuxAppTests(unittest.TestCase):
         self.cli("appimage", str(self.source), "--launcher", "second")
         self.assertEqual(len(list(library[0].parent.iterdir())), 2)
 
+    def test_exported_icons_follow_the_theme_in_plasma_and_quick_launch(self):
+        index = self.root / "app-icons"
+        index.write_text("freecad FreeCAD|FreeCAD|Design\n"
+                         "spotify com.spotify.Client|Spotify|Media\n"
+                         "vscode code|Visual Studio Code|Development\n")
+        self.enterContext(patch.object(apps, "ICON_CATALOG", index))
+        image = self.source.rename(self.root / "FreeCAD-1.0-x86_64.AppImage")
+        self.cli("appimage", str(image), "--launcher", "cad", "--title", "Draw")
+        self.cli("export", "Studio", "editor", "Edit", "/usr/bin/code", "--new-window")
+        self.cli("export", "Studio", "other", "FreeCAD", "/usr/bin/unrelated")
+        with patch("subprocess.run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, "com.spotify.Client\tMusic\n")
+            self.cli("flatpak", "Studio", "com.spotify.Client", "--launcher", "music")
+        expected = {"cad": "freecad", "editor": "vscode", "music": "spotify", "other": "adamantium"}
+        self.assertEqual({app.name: app.icon for app in applications()}, expected)
+        for name, icon in expected.items():
+            entry = (box.DATA / f"applications/linuxbox-{name}.desktop").read_text()
+            self.assertIn(f"Icon={icon}\n", entry)
+            flag = "--desktop " if name in ("cad", "music") else ""
+            self.assertIn(f"Exec=/usr/local/bin/linuxbox launch {flag}{name}\n", entry)
+        self.assertFalse((box.DATA / "linuxbox/icons").exists())
+
+    def test_legacy_or_invalid_icon_names_keep_the_fallback(self):
+        index = self.root / "app-icons"
+        self.enterContext(patch.object(apps, "ICON_CATALOG", index))
+        self.assertFalse(apps.themed_icon("code"))
+        index.write_text("../outside code|Editor|Development\n")
+        self.assertFalse(apps.themed_icon("code"))
+        self.cli("export", "Studio", "editor", "Edit", "code")
+        launch = box.CONFIG / "launchers/editor.json"
+        launch.write_text(json.dumps(dict(json.loads(launch.read_text()), theme_icon="/tmp/image.svg")))
+        self.assertEqual(next(applications()).icon, "adamantium")
+
     def test_parallel_import_and_damaged_copy(self):
         with ThreadPoolExecutor(max_workers=4) as pool:
             identities = set(pool.map(lambda _: apps.import_image(box.DATA, self.source), range(8)))

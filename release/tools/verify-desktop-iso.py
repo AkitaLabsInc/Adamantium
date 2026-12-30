@@ -70,7 +70,7 @@ DESKTOP_FILES = ("setup.sh", "desktop-packages", "plasma-select.sh", "plasma-log
                      "AdamantiumLight.colors", "Akita-Logo.png", "akita-decepticon.svg", "akita-ospreyvr.svg",
                      "akita-supermodem.png", "akita-t150-24.png", "akita-t150-48.png",
                      "akita-t150-128.png", "akita-wais.svg", "themes", "palette.awk", "symbols", "settings-icons",
-                     "icon-library", "icon-styles", "icons.awk",
+                     "app-icons", "app-icon-credits", "icon-library", "icon-styles", "icons.awk",
                      "index-light.theme", *(f"preview-{scene}.png" for scene in
                          ("Original", "Ember", "Pearl", "Veil", "Tide", "Aurora", "Dune", "Halo", "Onyx", "Bloom")),
                      *(f"Adamantium{scene}-3840x2160.jpg" for scene in

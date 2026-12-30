@@ -174,6 +174,116 @@ class Appearance(unittest.TestCase):
                              "media-playback-start", "edit-undo", "audio-volume-high-symbolic"):
                     self.assertFalse(QIcon.fromTheme(icon).pixmap(16, 16).isNull(), (name, icon))
 
+    def test_app_icons_by_launcher_name_and_style(self):
+        from themegallery import icon_styles
+        self.addCleanup(QIcon.setThemeName, QIcon.themeName())
+        self.addCleanup(QIcon.setThemeSearchPaths, QIcon.themeSearchPaths())
+        QIcon.setThemeSearchPaths([str(self.share / "icons")])
+        catalog = (self.share / "adamantium/app-icons").read_text().splitlines()
+        apps = [row.split("|")[0].split() for row in catalog]
+        self.assertGreaterEqual(len(apps), 100)
+        aliases = [name for names in apps for name in names]
+        self.assertEqual(len(aliases), len(set(aliases)))
+        self.assertTrue(set("""
+            google-chrome chromium-browser org.kde.falkon brave-browser firefox vivaldi
+            claude gemini chatgpt github org.mozilla.Thunderbird code mullvad-vpn
+            com.bitwarden.desktop torbrowser betterbird whatsapp spotify org.telegram.desktop
+            signal-desktop org.gimp.GIMP org.freecad.FreeCAD org.blender.Blender
+            akita-wais akita-ospreyvr akita-supermodem akita-decepticon akita-t150
+        """.split()).issubset(aliases))
+        artwork = {names[0]: set() for names in apps}
+        for style in icon_styles():
+            for light in (False, True):
+                theme = style.package(light)
+                QIcon.setThemeName(theme)
+                directory = self.share / "icons" / theme / "scalable/apps"
+                shapes = set()
+                for names in apps:
+                    with self.subTest(theme=theme, app=names[0]):
+                        path = directory / (names[0] + ".svg")
+                        content = path.read_bytes()
+                        paths = ElementTree.fromstring(content).findall(".//{*}path")
+                        shapes.add(tuple(p.get("d") for p in paths))
+                        artwork[names[0]].add(content)
+                        for name in names:
+                            self.assertEqual((directory / (name + ".svg")).read_bytes(), content, name)
+                            self.assertFalse(QIcon.fromTheme(name).pixmap(16, 16).isNull(), name)
+                        image = QIcon.fromTheme(names[0]).pixmap(64, 64).toImage()
+                        self.assertFalse(image.isNull())
+                        self.assertTrue(any(image.pixelColor(x, y).alpha() > 128
+                                            for y in range(0, image.height(), 4)
+                                            for x in range(0, image.width(), 4)))
+                self.assertEqual(len(shapes), len(apps), theme)
+        for name, designs in artwork.items():
+            # Five different families, with an inverted Line mark on light backgrounds.
+            self.assertEqual(len(designs), 6, name)
+
+    def test_app_icon_browser_search_and_copy_without_applying(self):
+        from themegallery import AppearanceGallery, AppIconBrowser
+        with tempfile.TemporaryDirectory() as home, patch.object(desktoptheme, "PREFIX", self.prefix), \
+                patch.dict(os.environ, XDG_CONFIG_HOME=home):
+            panel = AppearanceGallery()
+            self.addCleanup(panel.close)
+            panel.icons_tab.click()
+            icons = panel.icons
+            self.assertFalse(icons.browse.isHidden())
+            icons.rows["Alloy"].click()
+            opened = []
+            with patch.object(AppIconBrowser, "exec", lambda dialog: opened.append(dialog)):
+                icons.browse.click()
+            dialog, = opened
+            self.assertEqual(dialog.table.columnCount(), 6)
+            self.assertGreaterEqual(dialog.table.rowCount(), 100)
+            self.assertFalse(dialog.grab().isNull())
+            dialog.search.setText(" ORG.Telegram.Desktop ")
+            self.assertEqual(dialog.name.text(), "telegram")
+            for col in range(1, 6):
+                item = dialog.table.item(dialog.table.currentRow(), col)
+                self.assertFalse(item.icon().pixmap(32, 32).isNull())
+            with patch.object(QApplication, "clipboard") as clipboard:
+                dialog.copy.click()
+                clipboard.return_value.setText.assert_called_once_with("telegram")
+            dialog.category.setCurrentText("Akita Labs")
+            self.assertFalse(dialog.copy.isEnabled())
+            self.assertEqual(dialog.name.text(), "")
+            dialog.search.clear()
+            self.assertTrue(dialog.copy.isEnabled())
+            self.assertTrue(dialog.count.text().startswith("5 of "))
+            self.assertEqual(icons.active.name, "Studio")
+            self.assertEqual(icons.selected.name, "Alloy")
+            self.assertFalse((Path(home) / "kdeglobals").exists())
+
+    def test_icon_picker_survives_missing_or_damaged_app_index(self):
+        from themegallery import IconGallery, icon_styles
+        with tempfile.TemporaryDirectory() as directory, patch.object(desktoptheme, "PREFIX", Path(directory)):
+            gallery = IconGallery(icon_styles())
+            self.addCleanup(gallery.close)
+            self.assertTrue(gallery.browse.isHidden())
+            catalog = Path(directory) / "share/adamantium/app-icons"
+            catalog.parent.mkdir(parents=True)
+            catalog.write_text("../invalid|Example|Tools\n")
+            with patch("themegallery.AppIconBrowser") as browser:
+                gallery.browse_icons()
+                browser.assert_not_called()
+            self.assertIn("unavailable", gallery.message.text())
+            self.assertEqual(len(gallery.rows), 5)
+
+    def test_settings_finds_the_icon_browser_without_opening_it(self):
+        from hostsettings import Workstation
+        with tempfile.TemporaryDirectory() as home, patch.object(desktoptheme, "PREFIX", self.prefix), \
+                patch.dict(os.environ, XDG_CONFIG_HOME=home):
+            window = Workstation("system", initial_refresh=False)
+            self.addCleanup(window.deleteLater)
+            self.addCleanup(window.close)
+            window.timer.stop()
+            with patch("themegallery.AppIconBrowser") as browser:
+                window.search.setText("Browse app icons")
+                window.find_setting()
+                self.assertTrue(window.gallery.icons_tab.isChecked())
+                self.assertIs(window.destinations["Browse app icons"][1], window.gallery.icons.browse)
+                browser.assert_not_called()
+            self.assertFalse((Path(home) / "kdeglobals").exists())
+
     def test_symbol_catalog_and_application_mark(self):
         icons = self.share / "icons"
         mark = "scalable/apps/akita-wais.svg"

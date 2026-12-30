@@ -10,9 +10,11 @@ import shutil
 from PyQt6.QtCore import QProcess, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtDBus import QDBusConnection, QDBusMessage, QDBusPendingCallWatcher, QDBusPendingReply
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPalette, QPen, QPixmap
-from PyQt6.QtWidgets import (QApplication, QButtonGroup, QFrame, QGridLayout,
-                             QHBoxLayout, QLabel, QMenu, QPushButton, QSizePolicy,
-                             QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QComboBox,
+                             QDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
+                             QLabel, QLineEdit, QMenu, QPushButton, QSizePolicy,
+                             QStyle, QStyledItemDelegate, QTableWidget,
+                             QTableWidgetItem, QVBoxLayout, QWidget)
 
 import desktoptheme
 
@@ -82,10 +84,14 @@ class IconStyle:
 
     def samples(self, light):
         apps = self.directory(light) / "scalable/apps"
-        return [QIcon(str(apps / (name + ".svg"))) for name in (
-            "org.kde.dolphin", "utilities-terminal", "adamantium-vm", "plasmadiscover",
-            "preferences-system", "utilities-system-monitor", "adamantium-appearance",
-            "accessories-calculator", "multimedia-audio-player", "image-viewer")]
+        if (apps / "falkon.svg").is_file():
+            names = ("org.kde.dolphin", "falkon", "utilities-terminal", "akita-wais", "spotify",
+                     "adamantium-vm", "github", "chatgpt", "blender", "preferences-system")
+        else:
+            names = ("org.kde.dolphin", "utilities-terminal", "adamantium-vm", "plasmadiscover",
+                     "preferences-system", "utilities-system-monitor", "adamantium-appearance",
+                     "accessories-calculator", "multimedia-audio-player", "image-viewer")
+        return [QIcon(str(apps / (name + ".svg"))) for name in names]
 
 
 def icon_styles():
@@ -156,6 +162,116 @@ class IconRow(QPushButton):
             icon.paint(p, left+44*i, (self.height()-32)//2, 32, 32)
 
 
+class AppIconDelegate(QStyledItemDelegate):
+    def paint(self, painter, option, index):
+        if not index.column():
+            return super().paint(painter, option, index)
+        # Keep the artwork centered and in normal mode even on the selected row.
+        if option.state & QStyle.StateFlag.State_Selected:
+            painter.fillRect(option.rect, option.palette.base())
+            tint = option.palette.highlight().color()
+            tint.setAlpha(36)
+            painter.fillRect(option.rect, tint)
+        rect = QStyle.alignedRect(option.direction, Qt.AlignmentFlag.AlignCenter,
+                                  option.decorationSize, option.rect)
+        index.data(Qt.ItemDataRole.DecorationRole).paint(painter, rect)
+
+
+class AppIconBrowser(QDialog):
+    """Compare installed artwork without applying an icon theme or launching apps."""
+    def __init__(self, catalog, styles, light, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("App icons")
+        self.resize(780, 580)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 18, 18, 16)
+        layout.setSpacing(12)
+        filters = QHBoxLayout()
+        self.search = QLineEdit()
+        self.search.setObjectName("search")
+        self.search.setPlaceholderText("Find an app or launcher icon…")
+        self.search.setAccessibleName("Search app icons")
+        self.search.setClearButtonEnabled(True)
+        self.category = QComboBox()
+        self.category.setAccessibleName("Icon category")
+        self.category.addItem("All categories")
+        self.category.addItems(sorted({group for _, _, group in catalog}))
+        filters.addWidget(self.search, 1)
+        filters.addWidget(self.category)
+        layout.addLayout(filters)
+
+        self.catalog = catalog
+        self.table = table = QTableWidget(len(catalog), 1 + len(styles))
+        table.setAccessibleName("App icons by style")
+        table.setItemDelegate(AppIconDelegate(table))
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        table.setShowGrid(False)
+        table.setAlternatingRowColors(True)
+        table.setIconSize(QSize(40, 40))
+        table.verticalHeader().hide()
+        table.verticalHeader().setDefaultSectionSize(54)
+        table.setHorizontalHeaderLabels(["Application"] + [s.name for s in styles])
+        header = table.horizontalHeader()
+        header.setMinimumSectionSize(62)
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        paths = [s.directory(light) / "scalable/apps" for s in styles]
+        for row, (names, title, group) in enumerate(catalog):
+            label = QTableWidgetItem(title)
+            label.setToolTip(group + "\n" + names)
+            table.setItem(row, 0, label)
+            filename = names.split()[0] + ".svg"
+            for col, path in enumerate(paths, 1):
+                icon = QIcon(str(path / filename))
+                item = QTableWidgetItem(icon, "")
+                item.setToolTip(title + " · " + styles[col - 1].name)
+                item.setData(Qt.ItemDataRole.AccessibleTextRole, item.toolTip())
+                table.setItem(row, col, item)
+        layout.addWidget(table)
+
+        footer = QHBoxLayout()
+        self.count = QLabel()
+        self.name = QLabel()
+        self.name.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.copy = QPushButton("Copy icon name")
+        self.copy.clicked.connect(lambda: QApplication.clipboard().setText(self.name.text()))
+        close = QPushButton("Close")
+        close.clicked.connect(self.accept)
+        for button in (self.copy, close):
+            button.setAutoDefault(False)
+        footer.addWidget(self.count)
+        footer.addStretch()
+        footer.addWidget(self.name)
+        footer.addWidget(self.copy)
+        footer.addWidget(close)
+        layout.addLayout(footer)
+        self.search.textChanged.connect(self.filter_rows)
+        self.category.currentIndexChanged.connect(self.filter_rows)
+        table.currentCellChanged.connect(self.selection_changed)
+        self.filter_rows()
+
+    def filter_rows(self):
+        query = self.search.text().casefold().strip()
+        group = self.category.currentText() if self.category.currentIndex() else ""
+        visible = []
+        for row, (names, title, category) in enumerate(self.catalog):
+            show = (not group or group == category) and query in (title + " " + names).casefold()
+            self.table.setRowHidden(row, not show)
+            if show:
+                visible.append(row)
+        self.count.setText(f"{len(visible)} of {len(self.catalog)} apps" if visible else "No matching icons")
+        self.table.setCurrentCell(visible[0] if visible else -1, 0)
+        self.table.scrollToTop()
+
+    def selection_changed(self, row):
+        self.copy.setEnabled(row >= 0)
+        self.name.setText(self.catalog[row][0].split()[0] if row >= 0 else "")
+
+
 class IconGallery(QWidget):
     applyRequested = pyqtSignal(object)
 
@@ -196,7 +312,31 @@ class IconGallery(QWidget):
         self.message = QLabel()
         self.message.setWordWrap(True)
         self.message.setForegroundRole(QPalette.ColorRole.PlaceholderText)
-        layout.addWidget(self.message)
+        footer = QHBoxLayout()
+        footer.addWidget(self.message, 1)
+        self.browse = QPushButton("Browse app icons…")
+        self.browse.clicked.connect(self.browse_icons)
+        self.browse.setVisible((desktoptheme.PREFIX / "share/adamantium/app-icons").is_file())
+        footer.addWidget(self.browse)
+        layout.addLayout(footer)
+
+    def browse_icons(self):
+        path = desktoptheme.PREFIX / "share/adamantium/app-icons"
+        try:
+            catalog = []
+            for line in path.read_text(encoding="utf-8").splitlines():
+                names, title, group = line.split("|")
+                if not title or not group or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._ -]*", names):
+                    raise ValueError
+                catalog.append((names, title, group))
+            if not catalog:
+                raise ValueError
+        except (OSError, ValueError):
+            self.message.setText("The app icon catalog is unavailable.")
+            return
+        dialog = AppIconBrowser(catalog, [row.family for row in self.rows.values()], self.light, self)
+        dialog.exec()
+        dialog.deleteLater()
 
     def sync(self, theme):
         self.light = (theme.mode == "Light" if theme else

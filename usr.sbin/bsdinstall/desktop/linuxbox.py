@@ -481,13 +481,20 @@ def export_application(args, **metadata):
     launch = CONFIG / "launchers" / (args.launcher + ".json")
     entry = DATA / "applications" / ("linuxbox-" + args.launcher + ".desktop")
     name = desktop_string(args.title)
-    icon = "adamantium"
-    if metadata:
+    if "image" in metadata:
+        icon = apps.themed_icon(args.path.stem, appimage=True)
+    else:
+        icon = apps.themed_icon(metadata.get("flatpak") or Path(args.command[0]).name)
+    shortcut = {"profile": args.profile, "argv": args.command, "title": args.title, **metadata}
+    if icon:
+        shortcut["theme_icon"] = icon
+    elif metadata:
         path = DATA / "linuxbox/icons" / (args.launcher + ".svg")
         write_file(path, apps.launcher_icon(args.title, "flatpak" in metadata))
         icon = desktop_string(str(path))
-    write_file(launch, json.dumps({"profile": args.profile, "argv": args.command,
-                                   "title": args.title, **metadata}, indent=2) + "\n")
+    else:
+        icon = "adamantium"
+    write_file(launch, json.dumps(shortcut, indent=2) + "\n")
     desktop = "--desktop " if metadata else ""
     write_file(entry, f"[Desktop Entry]\nType=Application\nName={name}\n"
                       f"Exec=/usr/local/bin/linuxbox launch {desktop}{args.launcher}\n"

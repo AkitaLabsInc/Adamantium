@@ -949,6 +949,9 @@ class Workstation(QMainWindow, NetworkPanel):
                     self.destinations[action.text()] = (PAGES.index("appearance"), self.gallery.tools)
             for name in ("Icons", "Icon style", "App icons", "Folder icons"):
                 self.destinations[name] = (PAGES.index("appearance"), self.gallery.icons_tab)
+            if not self.gallery.icons.browse.isHidden():
+                for name in ("App icons", "Browse app icons", "Launcher icons"):
+                    self.destinations[name] = (PAGES.index("appearance"), self.gallery.icons.browse)
             for name, row in self.gallery.icons.rows.items():
                 self.destinations[name] = (PAGES.index("appearance"), row)
             self.destinations["Black theme"] = (PAGES.index("appearance"), self.gallery.cards["Onyx"])

@@ -337,7 +337,7 @@ class QuickLaunch(QDialog):
             if index < len(rank):
                 self.has_recent = True
                 icon = "document-open-recent"
-            if app and item.kind in ("AppImage", "Flatpak"):
+            if app and (item.theme_icon or item.kind in ("AppImage", "Flatpak")):
                 icon = item.icon
             row = QListWidgetItem()
             row.setData(Qt.ItemDataRole.AccessibleTextRole, f"{title}, {profile}, {status}")

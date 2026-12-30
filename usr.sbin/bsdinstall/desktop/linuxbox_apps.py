@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 import stat
 
+ICON_CATALOG = Path("/usr/local/share/adamantium/app-icons")
+
 
 def normal_user():
     if os.geteuid() == 0:
@@ -28,6 +30,26 @@ def image_path(data, digest):
     if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
         raise ValueError("Invalid AppImage identity")
     return private_dir(data / "linuxbox/images") / (digest + ".AppImage")
+
+
+def themed_icon(identity, *, appimage=False):
+    """Match a command, Flatpak ID or local AppImage stem to bundled artwork."""
+    if appimage:
+        # Common filenames include a version and architecture after the name.
+        identity = re.split(r"[-_][vV]?\d", identity, maxsplit=1)[0].casefold()
+    try:
+        for row in ICON_CATALOG.read_text(encoding="utf-8").splitlines():
+            names, title, _ = row.split("|")
+            aliases = names.split()
+            if appimage:
+                matches = identity in (text.casefold() for text in [title, *aliases])
+            else:
+                matches = identity in aliases
+            if matches and aliases and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", aliases[0]):
+                return aliases[0]
+    except (OSError, ValueError):
+        pass
+    return ""
 
 
 def launcher_icon(title, flatpak):

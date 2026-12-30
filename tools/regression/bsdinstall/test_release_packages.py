@@ -48,6 +48,31 @@ class DesktopAppearance(unittest.TestCase):
     def install(self):
         subprocess.run(["sh", self.desktop / "appearance/install.sh", self.target], check=True)
 
+    def test_app_icon_catalog_and_credits(self):
+        self.install()
+        assets = self.desktop / "appearance"
+        installed = self.local / "share/adamantium"
+        self.assertEqual((installed / "app-icon-credits").read_bytes(),
+                         (assets / "app-icon-credits").read_bytes())
+        index = []
+        for line in (assets / "app-icons").read_text().splitlines():
+            context, names, bright, shade, path, title, category, *_ = line.split("|")
+            self.assertEqual(context, "apps")
+            index.append("|".join((names, title, category)))
+        self.assertEqual((installed / "app-icons").read_text().splitlines(), index)
+
+    def test_invalid_icon_data_is_rejected(self):
+        (self.target / "apps").mkdir(parents=True)
+        spec = 'apps|example|#ffaaee|#003344|M0 0H1V1Z|Example|Tools'
+        for record in (spec.replace("example", "../outside"), spec + "\n" + spec,
+                       spec.replace("M0", 'M0"/>'), spec + '|#123456;url(other)',
+                       spec + '|#123456;#ffffff@invalid'):
+            with self.subTest(record=record):
+                result = subprocess.run(["awk", "-v", "style=Studio", "-v", f"root={self.target}",
+                                         "-f", self.desktop / "appearance/icons.awk"],
+                                        input=record + "\n", text=True)
+                self.assertNotEqual(result.returncode, 0)
+
     def test_theme_assets_and_identity(self):
         self.install()
         share = self.local / "share"

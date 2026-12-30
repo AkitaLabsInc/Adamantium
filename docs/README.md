@@ -67,6 +67,21 @@ Theme Explorer** to inspect that look without applying it. [Icon
 Explorer](images/icon-explorer.png) shows the available icons at
 different sizes. Use **Apply theme** to switch looks.
 
+### App icon preview
+
+The next build adds 100 app designs to each style. These previews come
+from the staged desktop after R40. Open **Appearance → Icons → Browse app
+icons** to compare the five versions of a single app. Find an app by name
+or filter by category. Try **AI**, **Browsers** or **Akita Labs**.
+
+[![Falkon, Firefox, Chrome, Chromium and other browsers in the five icon styles](images/app-icons.png)](images/app-icons.png)
+
+See all 100 icons in [Studio](images/app-icons-studio.png),
+[Forma](images/app-icons-forma.png), [Pulse](images/app-icons-pulse.png),
+[Line](images/app-icons-line.png) or [Alloy](images/app-icons-alloy.png).
+Use **Copy icon name** to reuse the artwork on a custom launcher. Adding an
+icon does not install the app or create a shortcut.
+
 ## Try the Akita Labs apps offline
 
 [![The Akita Labs page with all five optional apps available offline](images/akita-labs.png)](images/akita-labs.png)
@@ -111,8 +126,8 @@ before staging application changes on ZFS.
 
 ## About these screenshots
 
-The views above are unedited 1920 × 1080 captures from clean R38 and R40
-Workstation installations and disposable copies of those installations,
+Apart from the app icon preview, the views above are unedited 1920 × 1080
+captures from clean R38 and R40 Workstation installations and disposable copies,
 taken on December 30, 2026. The test account used Plasma LTS on X11,
 QEMU/KVM, UEFI and ZFS. The VM had virtual Ethernet for the online checks.
 These images show the help and applications shipped on the ISO.

@@ -141,6 +141,8 @@ APPEARANCE=	desktop/appearance/Adamantium.colors \
 		desktop/appearance/akita-t150-128.png \
 		desktop/appearance/akita-wais.svg \
 		desktop/appearance/index-light.theme \
+		desktop/appearance/app-icons \
+		desktop/appearance/app-icon-credits \
 		desktop/appearance/icon-library \
 		desktop/appearance/icon-styles \
 		desktop/appearance/icons.awk \

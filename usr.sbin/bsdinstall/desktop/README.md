@@ -388,11 +388,24 @@ Adamantium icon set. Selecting a full desktop theme loads its matching set.
 
 | Style | Appearance | Included with |
 | --- | --- | --- |
-| Studio | Color gradients and glass | Original, Ember, Pearl, Aurora, Dune, Bloom |
-| Forma | Round tiles in soft colors | Tide |
-| Pulse | Neon outlines on graphite | Halo |
-| Line | Monochrome strokes | Veil |
-| Alloy | Titanium and silver | [Onyx](../../../docs/images/onyx.png) |
+| [Studio](../../../docs/images/app-icons-studio.png) | Color gradients and glass | Original, Ember, Pearl, Aurora, Dune, Bloom |
+| [Forma](../../../docs/images/app-icons-forma.png) | Round tiles in soft colors | Tide |
+| [Pulse](../../../docs/images/app-icons-pulse.png) | Neon outlines on graphite | Halo |
+| [Line](../../../docs/images/app-icons-line.png) | Monochrome strokes and silhouettes | Veil |
+| [Alloy](../../../docs/images/app-icons-alloy.png) | Titanium and silver | [Onyx](../../../docs/images/onyx.png) |
+
+In builds after R40, [Browse app icons](../../../docs/images/app-icons.png)
+compares 100 applications and services across all five styles. Search for
+a display name or a launcher name such as `org.kde.falkon`. Filter by
+category to see browsers, AI services, creative tools or the five Akita Labs
+apps. **Copy icon name** gives you the primary name for a custom launcher.
+For example, use `Icon=claude` in a local web shortcut's `.desktop` file.
+
+The [catalog](appearance/app-icons) covers 340 launcher names. It adds
+artwork only. Programs with embedded icons, absolute image paths or
+browser-generated shortcut names may keep their original artwork. See
+the [icon credits](appearance/app-icon-credits) or read
+`/usr/local/share/adamantium/app-icon-credits` offline.
 
 The library uses [standard icon names](https://specifications.freedesktop.org/icon-naming/latest/)
 and [theme inheritance](https://specifications.freedesktop.org/icon-theme/latest/).
@@ -1813,6 +1826,12 @@ LinuxBox offers a common application launch and package installation command
 for the Linux ABI, Linux jails and Linux guests accessible over SSH. Each
 profile stores an isolated guest user and package manager. The host never
 shares an entire home directory or all of `/dev` with a guest automatically.
+
+In builds after R40, new shortcuts use the current [icon style](#icon-styles)
+in Plasma and Quick Launch when the command name, Flatpak ID or local
+AppImage filename matches the catalog. For example, `/usr/bin/code` gets
+the Visual Studio Code icon. Unknown apps keep a generic icon or a
+monogram. Existing shortcuts stay as you saved them.
 
 ### AppImages and Flatpaks
 

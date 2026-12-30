@@ -86,7 +86,9 @@ install -m 0644 "$src/../adamantium-appearance.desktop" "$share/applications/org
 install -m 0644 "$src/adamantium-search.svg" "$share/icons/hicolor/scalable/apps/"
 # Each family owns its app, device and place icons. Its matching Studio
 # theme supplies system symbols and the platform fallback chain.
-install -m 0644 "$src/icon-styles" "$brand/"
+install -m 0644 "$src/icon-styles" "$src/app-icon-credits" "$brand/"
+# Keep only the launcher names, display name and group in the gallery index.
+cut -d '|' -f 2,6,7 "$src/app-icons" > "$brand/app-icons"
 while IFS='|' read -r family description scenes; do
     for mode in Dark Light; do
         suffix=
@@ -110,13 +112,11 @@ while IFS='|' read -r family description scenes; do
         fi
         install -d -m 0755 "$path/scalable/apps" "$path/scalable/places" "$path/scalable/devices"
         awk -v style="$family" -v light="$light" -v root="$path/scalable" \
-            -f "$src/icons.awk" "$src/icon-library"
+            -f "$src/icons.awk" "$src/icon-library" "$src/app-icons"
     done
 done < "$src/icon-styles"
-# Use just the square WAIS emblem at icon sizes. Keep the full wordmark
-# in hicolor for software that requests the original brand asset.
-sed -e '1s/177/64/g' -e '/<view /d' -e '/<g fill=/,$d' "$src/akita-wais.svg" > "$icons/scalable/apps/akita-wais.svg"
-echo '</svg>' >> "$icons/scalable/apps/akita-wais.svg"
+# Each family includes the five app emblems. The original Akita artwork
+# (including the full WAIS wordmark) stays in hicolor.
 # Studio retains the detailed full-color illustrations for pinned apps.
 install -m 0644 "$src/adamantium-search.svg" "$icons/scalable/apps/"
 install -m 0644 "$src/index.theme" "$icons/"

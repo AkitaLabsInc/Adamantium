@@ -212,7 +212,9 @@ to select the recommended desktop profile and let the installer choose
 the Plasma version and session for the display. The test previews and
 applies each Adamantium theme in the disposable account. It checks the
 colors, wallpaper, session splash, Undo, panel layout and pinned launchers. From Onyx,
-it also changes all five icon styles and exercises icon Undo. Inspect
+it also changes all five icon styles and exercises icon Undo. On builds
+with **Browse app icons**, it checks that the catalog is installed and
+renders sample launcher icons in all ten light and dark packages. Inspect
 the Onyx desktop, Icons and Pulse screenshots in addition to
 `appearance-original.png`, `appearance-ember.png`, `appearance-pearl.png` and `appearance-halo.png`.
 
