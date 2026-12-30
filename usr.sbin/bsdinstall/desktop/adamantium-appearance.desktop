@@ -9,5 +9,5 @@ X-KDE-Weight=1
 Terminal=false
 StartupNotify=true
 Categories=Settings;DesktopSettings;
-Keywords=Wallpaper;Themes;Colors;Dark;Light;Original;Ember;Pearl;Tide;Veil;Halo;Bloom;Dune;Aurora;Onyx;
+Keywords=Wallpaper;Themes;Theme Explorer;Icons;Colors;Dark;Light;Original;Ember;Pearl;Veil;Tide;Aurora;Dune;Halo;Bloom;Onyx;
 StartupWMClass=freebsd-host-settings

@@ -9,13 +9,19 @@ screens are generated from the Lua harness.
 
 | Asset | Use |
 | --- | --- |
+| [Akita Labs logo](Akita-Logo.png) | Publisher mark in Workstation Settings, the applications menu and the website. |
 | [Logo kit](Adamantium-Logo-Kit.zip) | Dark, light and single-colour variants, icons and console artwork. |
 | [Outlined SVG](Adamantium-Logo.svg) | Print and scalable display artwork. |
 | [Boot art](Adamantium-Boot.txt) | Colour-independent console banner. |
 | [Boot menu preview](Adamantium-Boot-Screen.png) | Simulated 80×25 menu. |
 | [Lua loader kit](Adamantium-Loader.zip) | Source and helper for a disposable staging root. |
 
-The source files are in `build.py` and `loader/`. The original geometric
+The [original Akita Labs PNG](https://akitaengineering.com/Akita-Logo.png)
+is a separate 1500 × 1500 asset. The website and offline installer each
+carry a byte-identical copy. Keep the publisher logo in color across
+icon styles. The Adamantium symbol identifies the operating system.
+
+The Adamantium source files are in `build.py` and `loader/`. The original geometric
 symbol and palette are retained. The vector alphabet includes the
 additional T required for the ten-letter name. Rebuild the PNG and ZIP
 exports with Python 3, librsvg's `rsvg-convert`, DejaVu Sans Mono and a

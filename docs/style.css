@@ -489,6 +489,11 @@ h2 {
   color: var(--button-text);
 }
 
+.publisher-logo {
+  display: block;
+  margin: -1rem 0 .35rem -1.5rem;
+}
+
 .inquiry-copy p {
   margin-top: .9rem;
   max-width: 42ch;

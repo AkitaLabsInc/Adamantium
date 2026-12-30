@@ -12,10 +12,12 @@ Check your edition, version and build here or run `adam version` in
 Konsole. **About This System** also shows the Plasma and kernel versions.
 
 Press **Meta + Space** and type **Falkon** to browse the web. **Ctrl+T**
-opens a new tab. The Adamantium start page includes offline help and a
-Brave Search box. KDE Wallet may ask to store passwords. You can cancel
-and keep browsing. To switch browsers, open **System Settings** and
-search for **Default Applications**.
+opens a new tab. Adamantium Start uses DuckDuckGo. Choose Brave Search,
+Google, Bing or Startpage next to the arrow. The toolbar has its own
+**Manage Search Engines** menu. **Bitwarden** opens the US web vault.
+Find the EU link under **Offline help & shortcuts**. KDE Wallet may ask
+to store passwords. You can cancel and keep browsing. To switch browsers,
+search for **Default Applications** in System Settings.
 
 **Adamantium Updates** checks the official channel for this edition and
 architecture. In a terminal, `adam update` checks for a release and
@@ -46,6 +48,11 @@ theme** changes your desktop and next sign-in animation.
 Choose **Original → Apply theme** to return to the factory look. The
 separate **Veil** theme uses the same artwork with silver accents and Line
 icons. Try **Onyx** for black and silver.
+
+**Tools** opens the Plasma theme and icon inspectors. Use **Plasma Theme
+Explorer** to inspect panel and widget artwork. Select a card and open
+**Plasma Global Theme Explorer** to inspect its complete look. Choose
+**Apply theme** to use it.
 
 **Icons** changes the icons independently. **Undo** is available while
 Settings stays open. Reapply a custom wallpaper after a full theme change.

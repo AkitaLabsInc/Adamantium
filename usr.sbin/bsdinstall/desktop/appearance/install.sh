@@ -45,7 +45,9 @@ for name in Eclipse $(awk -F '|' '{ n = $11 ? $11 : $1; if (!seen[n]++) print n 
 JSON
 done
 install -m 0644 "$src/adamantium.svg" "$share/icons/hicolor/scalable/apps/"
-for icon in akita-labs akita-decepticon akita-ospreyvr akita-wais; do
+# Use a new icon ID so earlier monochrome variants cannot mask the publisher's mark.
+install -m 0644 "$src/Akita-Logo.png" "$share/icons/hicolor/256x256/apps/akita-labs-inc.png"
+for icon in akita-decepticon akita-ospreyvr akita-wais; do
     install -m 0644 "$src/$icon.svg" "$share/icons/hicolor/scalable/apps/"
 done
 for size in 24 48 128; do
@@ -126,12 +128,6 @@ install -m 0644 "$src/org.kde.dolphin.svg" "$icons/scalable/apps/krusader_user.s
 install -m 0644 "$src/adamantium-app.svg" "$icons/scalable/apps/adamantium.svg"
 install -m 0644 "$src/adamantium-vm.svg" "$share/icons/hicolor/scalable/apps/"
 install -m 0644 "$src/adamantium-vm.svg" "$icons/scalable/apps/vm-bhyve.svg"
-# Keep the publisher's silhouette in the monochrome families.
-for family in Alloy Line LineLight; do
-    sed -e 's/#ff914b/#92949a/g' -e 's/#ffc076/#d3d4d7/g' -e 's/#402538/#333338/g' \
-        -e 's/#fff5dd/#fafafa/g' -e 's/#181924/#111113/g' "$src/akita-labs.svg" \
-        > "$share/icons/Adamantium$family/scalable/apps/akita-labs.svg"
-done
 for icon in camera-photo camera-web drive-removable-media-usb media-flash-sd printer; do
     install -m 0644 "$src/$icon.svg" "$icons/scalable/devices/"
 done
@@ -255,8 +251,20 @@ install -m 0644 "$src/kcm-about-distrorc" "$brand/xdg/"
 if [ -x "$base/bin/falkon" ] && [ -f "$share/applications/org.kde.falkon.desktop" ]; then
     install -d -m 0755 "$brand/applications"
     install -m 0644 "$src/mimeapps.list" "$brand/applications/"
-    install -m 0644 "$src/start.html" "$brand/"
+    install -m 0644 "$src/start.html" "$src/start.js" "$src/brave-search.xml" \
+        "$src/bing-search.xml" "$brand/"
 fi
+# Open our style and global theme by ID. Keep KDE's translations and
+# the original package launchers intact.
+explorer_launcher()
+{
+    entry="$share/applications/org.kde.plasma.$1.desktop"
+    [ -x "$base/bin/$2" ] && grep -qsx "Exec=$2" "$entry" || return 0
+    install -d -m 0755 "$brand/applications"
+    sed "s/^Exec=$2$/Exec=$2 $3/" "$entry" > "$brand/applications/${entry##*/}"
+}
+explorer_launcher themeexplorer plasmathemeexplorer "--theme adamantium"
+explorer_launcher lookandfeelexplorer lookandfeelexplorer "--lookandfeel org.adamantium.desktop.original"
 install -d -m 0755 "$base/libexec/freebsd-desktop"
 install -m 0555 "$src/kwin-framebuffer.sh" "$base/libexec/freebsd-desktop/kwin-framebuffer"
 install -m 0644 "$src/adamantium-env.sh" "$xdg/plasma-workspace/env/"

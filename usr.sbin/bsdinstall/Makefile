@@ -132,7 +132,7 @@ DESKTOP=	desktop/setup.sh \
 APPEARANCEDIR=	${DESKTOPDIR}/appearance
 APPEARANCE=	desktop/appearance/Adamantium.colors \
 		desktop/appearance/AdamantiumLight.colors \
-		desktop/appearance/akita-labs.svg \
+		desktop/appearance/Akita-Logo.png \
 		desktop/appearance/akita-decepticon.svg \
 		desktop/appearance/akita-ospreyvr.svg \
 		desktop/appearance/akita-supermodem.png \
@@ -216,6 +216,9 @@ APPEARANCE=	desktop/appearance/Adamantium.colors \
 		desktop/appearance/kcm-about-distrorc \
 		desktop/appearance/mimeapps.list \
 		desktop/appearance/start.html \
+		desktop/appearance/start.js \
+		desktop/appearance/brave-search.xml \
+		desktop/appearance/bing-search.xml \
 		desktop/appearance/krunnerrc \
 		desktop/appearance/kscreenlockerrc \
 		desktop/appearance/ksplashrc \

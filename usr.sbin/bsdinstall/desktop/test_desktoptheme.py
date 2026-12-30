@@ -85,6 +85,27 @@ class Appearance(unittest.TestCase):
                         lo, hi = sorted(luminance(group[key]) for key in ("BackgroundNormal", role))
                         self.assertGreaterEqual((hi + 0.05) / (lo + 0.05), 4.5)
 
+    def test_theme_inspection_tools_preserve_selection(self):
+        from themegallery import AppearanceGallery
+        with tempfile.TemporaryDirectory() as home, patch.object(desktoptheme, "PREFIX", self.prefix), \
+                patch.dict(os.environ, XDG_CONFIG_HOME=home), patch("themegallery.shutil.which") as which:
+            which.side_effect = lambda program: program if program != "iconexplorer" else None
+            calls = []
+            panel = AppearanceGallery(lambda *args: calls.append(args))
+            self.addCleanup(panel.close)
+            actions = panel.tools.menu().actions()
+            self.assertEqual([a.text() for a in actions],
+                             ["Plasma Theme Explorer", "Plasma Global Theme Explorer"])
+            for action in actions:
+                action.trigger()
+            panel.cards["Onyx"].click()
+            actions[1].trigger()
+            self.assertEqual(calls, [("plasmathemeexplorer", "--theme", "adamantium"),
+                                     ("lookandfeelexplorer", "--lookandfeel", "org.adamantium.desktop.original"),
+                                     ("lookandfeelexplorer", "--lookandfeel", "org.adamantium.desktop.onyx")])
+            self.assertEqual(panel.active.name, "Original")
+            self.assertFalse((Path(home) / "kdeglobals").exists())
+
     def test_gallery_preview_apply_undo_and_failure(self):
         from PyQt6.QtCore import QProcess
         from themegallery import AppearanceGallery

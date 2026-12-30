@@ -378,12 +378,15 @@ class OtherApplicationUninstall(unittest.TestCase):
 class DesktopIntegration(unittest.TestCase):
     def test_akita_icons_are_installed_and_referenced(self):
         appearance = ROOT / "appearance"
-        self.assertIn("<svg", (appearance / "akita-labs.svg").read_text())
+        logo = (appearance / "Akita-Logo.png").read_bytes()
+        self.assertTrue(logo.startswith(b"\x89PNG\r\n\x1a\n"))
+        for source in ("logos/Akita-Logo.png", "docs/images/Akita-Logo.png"):
+            self.assertEqual(logo, (ROOT.parents[2] / source).read_bytes())
         wais_logo = (appearance / "akita-wais.svg").read_text()
         self.assertIn('viewBox="0 0 177 64"', wais_logo)
         self.assertIn('id="wordmark"', wais_logo)
         icons = {
-            "akita-labs.desktop": ["akita-labs.svg"],
+            "akita-labs.desktop": ["Akita-Logo.png"],
             "akita-wais.desktop": ["akita-wais.svg"],
             "akita-ospreyvr.desktop": ["akita-ospreyvr.svg"],
             "akita-decepticon.desktop": ["akita-decepticon.svg"],
@@ -401,27 +404,29 @@ class DesktopIntegration(unittest.TestCase):
             next(line.split("=", 1)[1] for line in
                  (ROOT / "akita-labs.directory").read_text().splitlines()
                  if line.startswith("Icon=")),
-            "akita-labs")
+            "akita-labs-inc")
+        for entry in ("akita-labs.desktop", "host-settings.desktop"):
+            self.assertIn("Icon=akita-labs-inc\n", (ROOT / entry).read_text())
         t150 = (ROOT / "akita-t150.desktop").read_text()
         self.assertIn("Categories=Game;X-Akita-Labs;", t150)
         menu = (ROOT / "akita-labs.menu").read_text()
         self.assertIn("X-Akita-Labs", menu)
         self.assertIn("akita-labs.directory", menu)
         install = (appearance / "install.sh").read_text()
-        self.assertIn("akita-labs akita-decepticon akita-ospreyvr akita-wais", install)
+        self.assertIn("akita-decepticon akita-ospreyvr akita-wais", install)
         makefile = (ROOT.parent / "Makefile").read_text()
-        self.assertIn("desktop/appearance/akita-labs.svg", makefile)
+        self.assertIn("desktop/appearance/Akita-Logo.png", makefile)
         verify = (ROOT.parents[2] / "release/tools/verify-desktop-iso.py").read_text()
-        self.assertIn("akita-labs.svg", verify)
+        self.assertIn("Akita-Logo.png", verify)
         platform = (ROOT / "platformfiles.py").read_text()
-        self.assertIn("icons/hicolor/scalable/apps/akita-labs.svg", platform)
+        self.assertIn("icons/hicolor/256x256/apps/akita-labs-inc.png", platform)
 
     def test_workstation_settings_use_akita_branding(self):
         source = (ROOT / "hostsettings.py").read_text()
         self.assertIn('("Akita Labs", "akita-labs", self.akita_page)', source)
         self.assertIn("akita_brand_row()", source)
         self.assertIn("akita_brand_row(46)", source)
-        self.assertIn("akita-labs.svg", source)
+        self.assertIn("akita-labs-inc.png", source)
         self.assertNotIn("_internal directory", source)
         self.assertIn("open_akita_wais", source)
         self.assertIn("Open web console", source)

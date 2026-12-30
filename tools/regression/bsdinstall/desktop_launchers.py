@@ -59,6 +59,10 @@ def installed_entries(source, prefix):
            "org.kde.dolphin.desktop" if shutil.which("dolphin") else "org.kde.krusader.desktop"}
     if (source / "appearance/start.html").is_file():
         ids.add("org.kde.falkon.desktop")
+    if (source / "appearance/start.js").is_file():
+        ids.add("org.kde.iconexplorer.desktop")
+        yield share / "adamantium/applications/org.kde.plasma.themeexplorer.desktop"
+        yield share / "adamantium/applications/org.kde.plasma.lookandfeelexplorer.desktop"
     for name in ("QuickLaunch.qml", "ControlPanel.qml"):
         qml = (source / "appearance" / name).read_text()
         ids.update(re.findall(r'"([\w.-]+\.desktop)"', qml))

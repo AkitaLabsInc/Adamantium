@@ -10,6 +10,7 @@ Adamantium builds. A new upstream patch never silently changes an existing row.
 | Adamantium | FreeBSD base | Ports and packages | Status |
 | --- | --- | --- | --- |
 | R12, R13 | 16.0-CURRENT | Historical media | Preserve original filenames and checksums |
+| 0.1.0-dev.40 (R40) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Private preview with DuckDuckGo, a search picker, Bitwarden web vault links, Plasma theme tools and the Akita Labs logo |
 | 0.1.0-dev.39 (R39) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Private preview with KDE Falkon and an offline start page on both Workstation profiles |
 | 0.1.0-dev.38 (R38) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Private Workstation and Core preview with offline help, network and audio status, jail controls and app trial commands |
 | 0.1.0-dev.37 (R37) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Private Workstation preview with the original Veil desktop and Eclipse startup sequence restored for new accounts |

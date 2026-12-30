@@ -12,7 +12,7 @@ and install a full guest for a Linux kernel, GPU driver or gaming runtime.
 Reserve a separate host display and input path before assigning hardware
 to a guest. The kernel and package ABI remain FreeBSD.
 
-**R39 is a private amd64 preview for isolated testing.** Keep the image
+**R40 is a private amd64 preview for isolated testing.** Keep the image
 local because it includes a private NVIDIA package. Read the
 [validation record](../../../tools/regression/bsdinstall/VALIDATION.md)
 for the image revisions, known failures and the scope of the results.
@@ -22,7 +22,7 @@ source distribution for links to the build and test tools.
 
 | Goal | Guide |
 | --- | --- |
-| Explore the desktop | [R38 tour](../../../docs/README.md) · [Workstation controls](#workstation-controls) · [Appearance](#appearance) · [Offline help](HELP.md) |
+| Explore the desktop | [Desktop tour](../../../docs/README.md) · [Workstation controls](#workstation-controls) · [Appearance](#appearance) · [Offline help](HELP.md) |
 | Manage Workstation and Core | [Install apps](#discover-and-adamantium-updates) · [System releases](#system-releases) · [ZFS app updates](#transactional-ports-updates) · [Adamantium Control](#adamantium-control) · [Headless installation](#headless-core) |
 | Install and verify the machine | [Media](#workstation-test-installation-media) · [First boot](#first-boot) · [Audio and updates](#audio-graphics-and-updates) |
 | Run a guest | [Profiles](#native-and-virtual-desktops) · [VM Center](#vm-center-and-guest-display) · [Monitor switching](#switching-a-physical-monitor) |
@@ -350,6 +350,14 @@ Each account keeps its selection across restarts. The system boot
 artwork and shared sign-in screen stay the same. The lock screen keeps
 Eclipse unless you change its wallpaper in Plasma.
 
+For theme authors, **Appearance → Tools** lists the installed Plasma SDK
+utilities. **Plasma Theme Explorer** starts on the shared Adamantium
+panel and widget style. Its green dots mark artwork supplied by Adamantium
+and red dots mark elements inherited from Plasma. Select a card and open
+**Plasma Global Theme Explorer** to inspect that look without applying it.
+From the application menu it opens Original. **Icon Explorer** shows the
+available icons. Opening a tool leaves your desktop unchanged.
+
 | Dark | Light |
 | --- | --- |
 | **Original** · Veil with graphite and copper, the default | **Pearl** · porcelain and steel |
@@ -568,7 +576,7 @@ FreeBSD. Core installs no graphical theme.
 
 [![Workstation Settings with Adamantium release details and application controls](../../../docs/images/workstation-settings.png)](../../../docs/images/workstation-settings.png)
 
-For a terminal check, run `adam version`. The [R38 screenshots](../../../docs/README.md)
+For a terminal check, run `adam version`. The [desktop screenshots](../../../docs/README.md)
 show the installed Workstation edition in a QEMU/KVM guest. The reported
 graphics adapter, display protocol and memory reflect that test machine.
 
@@ -581,10 +589,23 @@ another browser. To switch, open **System Settings → Default Applications
 → Web Browser**. Core stays headless.
 
 New profiles open **Adamantium Start** at launch and on **Ctrl+T**.
-The page and its help load from disk. Submitting a search sends the
-query to Brave Search. **Ctrl+L** focuses the address bar, which uses
-Falkon's own search settings. KDE Wallet may offer to store passwords.
-You can cancel the prompt and continue browsing.
+The page and help load from disk. DuckDuckGo is the default. Select
+**Brave Search**, **Google**, **Bing** or **Startpage** beside the search
+field. The page saves only the provider name locally when storage is
+available. The search goes to that provider when you submit it.
+
+**Ctrl+L** focuses the address bar. Falkon manages its own search
+settings. With Adamantium Start open, click the search engine icon
+in the toolbar and choose **Add Brave Search** or **Add Bing**. Use
+**Manage Search Engines** to change the browser default.
+
+**Bitwarden** opens the [US web vault](https://vault.bitwarden.com/).
+The [EU vault](https://vault.bitwarden.eu/) is under **Offline help &
+shortcuts**. For self-hosted accounts, use your own vault address.
+Falkon can open the [web app](https://bitwarden.com/help/getting-started-webvault/).
+Bitwarden’s [extension and autofill](https://bitwarden.com/download/)
+require a supported browser. KDE Wallet remains available separately.
+You can cancel its setup prompt and continue browsing.
 
 In Falkon, open **Preferences → General** to change the home page or
 new tab page. To restore either one, enter

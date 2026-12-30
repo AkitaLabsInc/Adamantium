@@ -18,7 +18,7 @@ preserves the first fault and udev timeout, then samples live vCPU counters
 and register state twice if the VM is still present.
 
 Start with the [validation record](VALIDATION.md) for image identifiers,
-known issues and the test boundaries. Keep the R39 preview local and use disposable disks.
+known issues and the test boundaries. Keep the R40 preview local and use disposable disks.
 The procedures here describe the current checkout.
 
 | Test | Prerequisite |
@@ -190,12 +190,24 @@ disposable account and check **Ctrl+T** and the offline help. Open a
 local HTML file and a loopback URL with `xdg-open`. Check the tab titles
 and the server request. Use a networked guest for HTTPS and Brave Search.
 
+From R40, check `DESKTOP_EXPLORER_PASSED` and open **Appearance → Tools**.
+Check the Adamantium style in Plasma Theme Explorer. In Global Theme
+Explorer, check Original and then the Onyx preview without applying it.
+Verify that Original remains active. Check the publisher mark in Icon
+Explorer under `akita-labs-inc`.
+
+In a fresh Falkon profile, check DuckDuckGo on the start page and in
+the toolbar. Switch providers on the page and open another tab to
+check the selection. Add Brave Search and Bing from the toolbar and
+verify that they remain available after restarting Falkon. Check both
+Bitwarden regions up to the sign-in screen without entering credentials.
+
 Add `--check-hardware --isolated-link` to test search, the offline help
 topics, PipeWire controls and link counters with an isolated Ethernet
 segment. The flag adds no uplink. Check for `SETTINGS_GUIDE_PASSED` and
 `LINK_SAMPLE_PASSED` in the guest log.
 
-Use `--default-workstation --check-appearance` on a fresh R39 installation
+Use `--default-workstation --check-appearance` on a fresh R40 installation
 to select the recommended desktop profile and let the installer choose
 the Plasma version and session for the display. The test previews and
 applies each Adamantium theme in the disposable account. It checks the

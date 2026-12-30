@@ -2,8 +2,9 @@
     "KPlugin": {
         "Id": "adamantium",
         "Name": "Adamantium",
-        "Description": "Floating panels that follow your color scheme",
-        "Version": "1.2",
+        "Description": "Panels, tooltips and dialogs shared by the Adamantium themes",
+        "Version": "1.3",
+        "Website": "https://akitalabsinc.github.io/Adamantium/",
         "Authors": [{"Name": "Akita Labs Inc."}],
         "License": "BSD-2-Clause"
     },

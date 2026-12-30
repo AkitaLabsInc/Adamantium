@@ -184,6 +184,15 @@ if [ -f /usr/share/bsdinstall/desktop/appearance/Controls.qml ]; then
             timeout 10 xdg-settings get default-web-browser | grep -Fx org.kde.falkon.desktop
             echo DESKTOP_BROWSER_PASSED
         fi
+        if [ -f /usr/share/bsdinstall/desktop/appearance/start.js ]; then
+            for asset in start.js brave-search.xml bing-search.xml; do
+                cmp "/usr/share/bsdinstall/desktop/appearance/$asset" "/usr/local/share/adamantium/$asset"
+            done
+            cmp /usr/share/bsdinstall/desktop/appearance/Akita-Logo.png /usr/local/share/icons/hicolor/256x256/apps/akita-labs-inc.png
+            grep -Fx 'Exec=plasmathemeexplorer --theme adamantium' /usr/local/share/adamantium/applications/org.kde.plasma.themeexplorer.desktop
+            grep -Fx 'Exec=lookandfeelexplorer --lookandfeel org.adamantium.desktop.original' /usr/local/share/adamantium/applications/org.kde.plasma.lookandfeelexplorer.desktop
+            echo DESKTOP_EXPLORER_PASSED
+        fi
         if [ -s /usr/share/bsdinstall/desktop/HELP.md ]; then
             /usr/local/sbin/desktopctl --help | grep 'Adamantium Workstation and Core'
             timeout 10 /usr/local/sbin/desktopctl audio

@@ -6,9 +6,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; form-action https://search.brave.com; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; script-src 'self'; style-src 'unsafe-inline'; form-action https://duckduckgo.com https://search.brave.com https://www.google.com https://www.bing.com https://www.startpage.com; base-uri 'none'">
 <title>Adamantium Start</title>
 <link rel="icon" href="../icons/hicolor/scalable/apps/adamantium.svg">
+<link rel="search" type="application/opensearchdescription+xml" title="Brave Search" href="brave-search.xml">
+<link rel="search" type="application/opensearchdescription+xml" title="Bing" href="bing-search.xml">
+<script src="start.js" defer></script>
 <style>
   :root {
     font: 100%/1.5 system-ui, sans-serif;
@@ -43,7 +46,7 @@
     color: var(--ink);
     background: linear-gradient(var(--wash),var(--wash)), var(--wallpaper) center/cover fixed var(--field);
   }
-  main { width: min(100%, 38rem); min-width: 0; text-align: center; }
+  main { width: min(100%, 42rem); min-width: 0; text-align: center; }
   h1 {
     margin: 0 0 2rem;
     font-size: clamp(.9rem, 3vw, 1.12rem);
@@ -71,6 +74,17 @@
   form > svg { color: var(--hint); flex-shrink: 0; }
   input { min-width: 0; width: 100%; font: inherit; background: transparent; color: inherit; outline: none; border: none; }
   input::placeholder { color: var(--hint); opacity: 1; }
+  select {
+    padding: .4rem .3rem .4rem .8rem;
+    border: 0;
+    border-left: 1px solid var(--edge);
+    background: var(--field);
+    font: inherit;
+    font-size: .9rem;
+    color: var(--ink);
+    cursor: pointer;
+  }
+  select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   button {
     display: grid;
     place-items: center;
@@ -83,11 +97,10 @@
     color: var(--field);
     cursor: pointer;
   }
-  nav { display: flex; gap: .7rem; margin: 1.15rem 0 .7rem; }
+  nav { display: grid; grid-template-columns: repeat(4, 1fr); gap: .7rem; margin: 1.15rem 0 .7rem; }
   nav a, summary { font-size: .9rem; font-weight: 550; }
   nav a {
     display: flex;
-    flex: 1;
     align-items: center;
     justify-content: center;
     gap: .55rem;
@@ -100,6 +113,7 @@
   summary { cursor: pointer; padding: .82rem; border-radius: inherit; color: var(--hint); }
   summary::marker { color: var(--accent); }
   details p { text-align: left; margin: 0 1.25rem 1.1rem; font-size: .9rem; }
+  details a { color: var(--accent); }
   kbd { color: var(--accent); font-weight: 600; }
   nav a:hover, summary:hover { color: var(--accent); background: var(--field); }
   button:hover { filter: brightness(1.1); }
@@ -107,33 +121,57 @@
     outline: 2px solid var(--accent);
     outline-offset: 3px;
   }
-  @media (max-width: 34rem) {
-    nav { flex-direction: column; }
-    nav a { justify-content: flex-start; padding-inline: 1.25rem; min-height: 3rem; }
+  @media (max-width: 40rem) {
+    nav { grid-template-columns: repeat(2, 1fr); }
+    nav a { min-height: 3rem; }
     form { padding-left: .8rem; gap: .45rem; }
+  }
+  @media (max-width: 28rem) {
+    form > svg { display: none; }
+    select { padding-left: .3rem; }
+    nav a { gap: .3rem; }
+  }
+  @media (max-width: 24rem) {
+    form { flex-wrap: wrap; border-radius: 1rem; }
+    input { padding-block: .5rem; }
+    select { border: none; margin-right: auto; }
+  }
+  @media (max-width: 21rem) {
+    nav { grid-template-columns: 1fr; }
   }
 </style>
 </head>
 <body>
 <main>
   <h1><img src="../icons/hicolor/scalable/apps/adamantium.svg" width="92" height="92" alt="">Adamantium</h1>
-  <form action="https://search.brave.com/search" method="get" role="search">
+  <form action="https://duckduckgo.com/" method="get" role="search">
     <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg>
-    <input type="search" name="q" aria-label="Search the web with Brave" placeholder="Brave Search" required autocomplete="off" spellcheck="false">
+    <input type="search" name="q" aria-label="Search the web" placeholder="Search the web" required autocomplete="off" spellcheck="false">
+    <select id="provider" aria-label="Search engine" title="Search engine for this start page" hidden>
+      <option value="duckduckgo" data-url="https://duckduckgo.com/">DuckDuckGo</option>
+      <option value="brave" data-url="https://search.brave.com/search">Brave Search</option>
+      <option value="google" data-url="https://www.google.com/search">Google</option>
+      <option value="bing" data-url="https://www.bing.com/search">Bing</option>
+      <option value="startpage" data-url="https://www.startpage.com/sp/search" data-query="query">Startpage</option>
+    </select>
     <button aria-label="Search" type="submit"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
   </form>
   <nav aria-label="Resources">
     <a href="https://akitalabsinc.github.io/Adamantium/">
       <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8m-4-3v3"/></svg>
-      Workstation tour
+      Workstation
     </a>
     <a href="https://apps.kde.org/">
       <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>
       KDE apps
     </a>
-    <a href="https://docs.freebsd.org/en/books/handbook/">
+    <a href="https://docs.freebsd.org/en/books/handbook/" aria-label="FreeBSD Handbook">
       <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></svg>
-      FreeBSD Handbook
+      Handbook
+    </a>
+    <a href="https://vault.bitwarden.com/" title="Bitwarden web vault · US">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m12 2 8 3v6c0 5-4 9-8 11-4-2-8-6-8-11V5Z"/><circle cx="12" cy="10" r="1.5"/><path d="M12 12v3"/></svg>
+      Bitwarden
     </a>
   </nav>
   <details>
@@ -142,7 +180,10 @@
     Change your home and new tab pages in Falkon Preferences under General.</p>
     <p>Open Workstation Settings and press <kbd>F1</kbd> for the offline guide.
     To connect to Wi-Fi, choose Network &amp; Bluetooth.</p>
-    <p>This page loads from your computer. Submitting a search sends your query to Brave Search.</p>
+    <p>Choose a search engine next to the arrow. This page remembers your choice locally when storage is available.
+    Only a submitted search goes to that provider. For the toolbar, use Falkon’s search menu to add Brave Search or Bing and choose <strong>Manage Search Engines</strong>.</p>
+    <p>The Bitwarden shortcut opens the US web vault. For a European account, open the
+    <a href="https://vault.bitwarden.eu/">EU web vault</a>. Sign in only on your vault’s website.</p>
   </details>
 </main>
 </body>

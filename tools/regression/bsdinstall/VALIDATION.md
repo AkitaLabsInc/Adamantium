@@ -5,7 +5,8 @@ or spare hardware. Disconnect unrelated storage. Keep a tested backup
 before installing. The [checklist](../../../usr.sbin/bsdinstall/desktop/TODO.md)
 records the remaining release work.
 
-See the [R39 checks](#r39-private-workstation-preview),
+See the [R40 checks](#r40-private-workstation-preview),
+[R39 checks](#r39-private-workstation-preview),
 [R38 checks](#r38-private-workstation-preview),
 [R37 checks](#r37-private-workstation-preview),
 [R36 checks](#r36-private-workstation-preview),
@@ -28,13 +29,55 @@ See the [R39 checks](#r39-private-workstation-preview),
 [R19 results](#r19-private-workstation-preview) and
 [R18 Debian test instructions](#r18-private-workstation-preview).
 
+## R40 private Workstation preview
+
+**0.1.0-dev.40** retains the R39 kernel, drivers and package snapshot.
+On December 30, 489 desktop tests and 185 installer and release tests
+passed. The saved amd64 ISO passed SHA-256 and SHA-512 verification.
+PC and Q35 virtual machines reached the installer with both BIOS and
+UEFI and detected the USB tablet.
+
+| Area | Verified in the private R40 builds |
+| --- | --- |
+| Media | The verifier checked the live installer, 1,151 desktop archives, 53 firmware archives and all five optional Akita Labs payloads. Both desktop profiles include Falkon and the Plasma SDK. Core stays headless. |
+| Installation | The default offline Workstation install on ZFS selected Plasma LTS on X11. The five optional apps remained available after ejecting the ISO. |
+| Desktop | Login, audio, logout, 43 launchers, 84 commands, 11 help topics, ten themes, five icon styles and Undo passed at 1920 × 1080. |
+| [Falkon](../../../docs/images/falkon-r40.png) | DuckDuckGo appeared in a fresh profile. A new tab remembered Brave Search. Offline help, a local HTML file and an HTTP request to a loopback server opened in Falkon. An isolated networked guest reached DuckDuckGo and Brave Search results and the US and EU Bitwarden sign-in screens. |
+| [Akita Labs](../../../docs/images/akita-labs.png) | The original publisher PNG matched the installer, installed icon and website assets byte for byte. The menu and Settings displayed the new mark. |
+| [Appearance tools](../../../docs/images/appearance-tools.png) | Plasma Theme Explorer opened the Adamantium style. Global Theme Explorer showed Original and the selected Onyx preview while Original stayed active. [Icon Explorer](../../../docs/images/icon-explorer.png) displayed the installed icons. |
+
+On the host, Chromium checked all five search destinations, preference
+persistence, unavailable storage and the DuckDuckGo fallback with scripts
+disabled. The network tests used the first R40 build. The browser and
+start page were unchanged in the rebuild for Global Theme Explorer.
+On the rebuilt image, adding Brave Search and Bing from the toolbar
+worked offline. Both entries remained after restarting Falkon and
+DuckDuckGo stayed selected.
+No Bitwarden credentials were entered. Extension autofill, native GPU
+performance and physical devices remain outside this run. See the
+[browser and theme checks](README.md#full-offline-desktop-installation)
+to repeat the tests.
+
 ## R39 private Workstation preview
 
-The **0.1.0-dev.39** package snapshot adds Falkon 26.12.0 to both
-Workstation profiles and leaves Core headless. The ISO uses the R38
-kernel and drivers. For acceptance, check the [installed browser and
-desktop](README.md#full-offline-desktop-installation) on a clean disk.
-Keep the private image and test logs on the test host.
+The **0.1.0-dev.39** amd64 image adds [Falkon 26.12.0](../../../docs/images/falkon.png)
+to both Workstation package plans and leaves Core headless. The kernel
+and drivers are unchanged from R38. The December 30 run passed 672
+automated tests across the desktop, installer and release tools. Both
+image checksums verified.
+
+| Area | What passed in QEMU/KVM |
+| --- | --- |
+| Media | The verifier checked 1,151 desktop archives, 53 firmware archives and all five Akita Labs payloads. PC and Q35 reached the installer with BIOS and UEFI. |
+| Installation | The default offline Workstation install on ZFS selected Plasma LTS on X11. All five optional apps remained available after ejecting the ISO. |
+| Desktop | Login, audio, logout, 40 launchers with 81 commands, 11 help topics, ten themes, five icon styles and Undo passed at 1920 × 1080. |
+| Browser | Plasma selected Falkon for HTTP, HTTPS, HTML and XHTML. With networking disabled, the home page, new tab and expandable help opened. The test dismissed the KDE Wallet setup prompt. A saved HTML file and an HTTP request to a loopback server opened in Falkon through `xdg-open`. |
+| Network | A separate guest opened the Akita Labs project site over HTTPS through `xdg-open`. Submitting a query from Adamantium Start returned live Brave Search results. |
+
+See the [installed browser checks](README.md#full-offline-desktop-installation)
+for the test procedure. These results cover the virtual display. Native
+Wayland, physical GPU video playback and wallet enrollment remain untested
+in this run. Keep the private image and test logs on the test host.
 
 ## R38 private Workstation preview
 

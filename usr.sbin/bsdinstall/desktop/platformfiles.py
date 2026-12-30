@@ -71,7 +71,7 @@ _PROTECTED = {
         icons/Adamantium icons/hicolor/scalable/apps/adamantium.svg
         icons/hicolor/scalable/apps/adamantium-search.svg
         icons/hicolor/scalable/apps/adamantium-vm.svg icons/hicolor/scalable/apps/vm-bhyve.svg
-        icons/hicolor/scalable/apps/akita-labs.svg
+        icons/hicolor/256x256/apps/akita-labs-inc.png
         icons/hicolor/scalable/apps/akita-decepticon.svg icons/hicolor/scalable/apps/akita-ospreyvr.svg
         icons/hicolor/scalable/apps/akita-wais.svg
         icons/hicolor/24x24/apps/akita-t150.png icons/hicolor/48x48/apps/akita-t150.png

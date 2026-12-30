@@ -5,12 +5,13 @@ import configparser
 from dataclasses import dataclass
 from pathlib import Path
 import re
+import shutil
 
 from PyQt6.QtCore import QProcess, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtDBus import QDBusConnection, QDBusMessage, QDBusPendingCallWatcher, QDBusPendingReply
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPalette, QPen, QPixmap
 from PyQt6.QtWidgets import (QApplication, QButtonGroup, QFrame, QGridLayout,
-                             QHBoxLayout, QLabel, QPushButton, QSizePolicy,
+                             QHBoxLayout, QLabel, QMenu, QPushButton, QSizePolicy,
                              QVBoxLayout, QWidget)
 
 import desktoptheme
@@ -307,9 +308,10 @@ class AppearanceGallery(QWidget):
     selected = None
     columns = 0
 
-    def __init__(self):
+    def __init__(self, launch=None):
         super().__init__()
         self.cards = {}
+        self.tools = None
         self.icons = None
         self.previous_icons = None
         self.restoring_icons = None
@@ -360,6 +362,23 @@ class AppearanceGallery(QWidget):
         self.summary = QLabel()
         self.summary.setForegroundRole(QPalette.ColorRole.PlaceholderText)
         tabs.addWidget(self.summary)
+        if launch:
+            menu = QMenu(self)
+            if shutil.which("plasmathemeexplorer"):
+                menu.addAction("Plasma Theme Explorer").triggered.connect(
+                    lambda: launch("plasmathemeexplorer", "--theme", "adamantium"))
+            if shutil.which("lookandfeelexplorer"):
+                # Inspect the preview without applying it or changing the user's layout.
+                menu.addAction("Plasma Global Theme Explorer").triggered.connect(
+                    lambda: launch("lookandfeelexplorer", "--lookandfeel", self.selected.package))
+            if shutil.which("iconexplorer"):
+                menu.addAction("Icon Explorer").triggered.connect(lambda: launch("iconexplorer"))
+            if not menu.isEmpty():
+                self.tools = QPushButton("Tools")
+                self.tools.setMenu(menu)
+                self.tools.setToolTip("Inspect Plasma styles, global themes and icons")
+                tabs.addSpacing(8)
+                tabs.addWidget(self.tools)
         layout.addLayout(tabs)
         self.icons = IconGallery(styles)
         self.icons.sync(self.active)
@@ -431,7 +450,7 @@ class AppearanceGallery(QWidget):
             return
         columns = min(5, max(1, (self.width()+self.grid.spacing())//(132+self.grid.spacing())))
         width = (self.width()-(columns-1)*self.grid.spacing())//columns
-        self.summary.setVisible(self.width() >= 465)
+        self.summary.setVisible(self.width() >= 465 + (self.tools.sizeHint().width() + 16 if self.tools else 0))
         self.preview.setMinimumHeight(min(172, max(112, int((self.width()-52)*.202))))
         for index, card in enumerate(self.cards.values()):
             if columns != self.columns:

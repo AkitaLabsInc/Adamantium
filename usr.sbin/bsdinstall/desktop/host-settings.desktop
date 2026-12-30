@@ -54,7 +54,7 @@ Icon=adamantium
 [Desktop Action Akita]
 Name=Akita Labs
 Exec=/usr/local/bin/desktop-settings --page akita
-Icon=akita-labs
+Icon=akita-labs-inc
 
 [Desktop Action Keys]
 Name=Encryption and keys

@@ -1,13 +1,13 @@
 # Adamantium Workstation tour
 
-**R38 · 0.1.0-dev.38 · amd64** is a private preview from Akita Labs Inc.
+**R40 · 0.1.0-dev.40 · amd64** is a private preview from Akita Labs Inc.
 Workstation is the default desktop. [Core](../usr.sbin/bsdinstall/desktop/README.md#headless-core)
-runs without a display manager.
+runs without a display manager. The original desktop tour includes R38 screenshots.
 
 [Project website](https://akitalabsinc.github.io/Adamantium/) ·
 [Installation guide](../usr.sbin/bsdinstall/desktop/README.md#installation) ·
 [Offline help](../usr.sbin/bsdinstall/desktop/HELP.md) ·
-[R38 test results](../tools/regression/bsdinstall/VALIDATION.md#r38-private-workstation-preview)
+[R40 checks](../tools/regression/bsdinstall/VALIDATION.md#r40-private-workstation-preview)
 
 ## Sign in and find your way around
 
@@ -26,6 +26,23 @@ runs without a display manager.
 4. Click the switches beside the clock to open [Control Center](images/control-center.png).
    Adjust the volume, enable Focus or open display settings.
 
+## Open the browser
+
+[![Falkon on R40 with DuckDuckGo selected and the Bitwarden shortcut](images/falkon-r40.png)](images/falkon-r40.png)
+
+Press **Meta + Space** and type **Falkon**. Adamantium Start defaults to
+DuckDuckGo. Choose Brave Search, Google, Bing or Startpage beside the
+search box. Open another tab with **Ctrl+T** to see the saved choice.
+
+Falkon keeps a separate toolbar setting. On Adamantium Start, open the
+search icon menu and choose **Add Brave Search** or **Add Bing** once.
+Afterward, pick the engine by name above the **Add** entries. Use
+**Manage Search Engines** to change the browser default.
+
+**Bitwarden** opens the US web vault. For the EU vault, expand **Offline
+help & shortcuts**. See the [browser guide](../usr.sbin/bsdinstall/desktop/README.md#web-browser)
+for details on web access and extension support.
+
 ## Try a different look
 
 Open [Appearance](images/appearance.png) to preview ten themes.
@@ -41,6 +58,14 @@ the lock wallpaper have their own settings.
 
 Use [Icons](images/icons.png) to switch between Studio, Forma, Pulse,
 Line and Alloy without applying a new desktop theme.
+
+[Appearance → Tools](images/appearance-tools.png) opens KDE’s inspectors.
+**Plasma Theme Explorer** shows the panel and widget artwork shared by
+all ten themes. Green dots mark Adamantium artwork and red dots mark
+elements inherited from Plasma. Select a card and open **Plasma Global
+Theme Explorer** to inspect that look without applying it. [Icon
+Explorer](images/icon-explorer.png) shows the available icons at
+different sizes. Use **Apply theme** to switch looks.
 
 ## Try the Akita Labs apps offline
 
@@ -86,8 +111,8 @@ before staging application changes on ZFS.
 
 ## About these screenshots
 
-The views above are unedited 1920 × 1080 captures from a clean R38
-Workstation installation and disposable copies of that installation,
+The views above are unedited 1920 × 1080 captures from clean R38 and R40
+Workstation installations and disposable copies of those installations,
 taken on December 30, 2026. The test account used Plasma LTS on X11,
 QEMU/KVM, UEFI and ZFS. The VM had virtual Ethernet for the online checks.
 These images show the help and applications shipped on the ISO.

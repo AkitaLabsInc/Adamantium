@@ -99,8 +99,44 @@ class DesktopAppearance(unittest.TestCase):
             mime + "=org.kde.falkon.desktop;" for mime in
             ("x-scheme-handler/http", "x-scheme-handler/https", "text/html", "application/xhtml+xml")])
         page = (share / "adamantium/start.html").read_text()
-        self.assertIn('action="https://search.brave.com/search"', page)
-        self.assertNotIn("<script", page)
+        self.assertIn('action="https://duckduckgo.com/"', page)
+        self.assertIn('src="start.js" defer', page)
+        self.assertIn('script-src \'self\'', page)
+        self.assertEqual((share / "adamantium/start.js").read_bytes(),
+                         (self.desktop / "appearance/start.js").read_bytes())
+        for host in ("duckduckgo.com", "search.brave.com", "www.google.com",
+                     "www.bing.com", "www.startpage.com"):
+            self.assertIn(f'data-url="https://{host}/', page)
+        for region in ("com", "eu"):
+            self.assertIn(f'href="https://vault.bitwarden.{region}/"', page)
+        for name, host in (("brave-search", "search.brave.com"), ("bing-search", "www.bing.com")):
+            self.assertIn(f'href="{name}.xml"', page)
+            engine = ET.parse(share / f"adamantium/{name}.xml")
+            self.assertEqual(engine.find("{*}Url").get("template"),
+                             f"https://{host}/search?q={{searchTerms}}")
+
+    def test_theme_explorer_selects_our_style_without_editing_the_sdk(self):
+        share = self.local / "share"
+        name = "org.kde.plasma.themeexplorer.desktop"
+        overlay = share / "adamantium/applications" / name
+        self.install()
+        self.assertFalse(overlay.exists())
+        self.assertEqual((share / "icons/hicolor/256x256/apps/akita-labs-inc.png").read_bytes(),
+                         (self.desktop / "appearance/Akita-Logo.png").read_bytes())
+        binary = self.local / "bin/plasmathemeexplorer"
+        binary.parent.mkdir(exist_ok=True)
+        binary.touch(mode=0o755)
+        original = share / "applications" / name
+        contents = "[Desktop Entry]\nName=Plasma Theme Explorer\nName[fr]=Thèmes\nExec=plasmathemeexplorer\n"
+        original.write_text(contents)
+        global_name = "org.kde.plasma.lookandfeelexplorer.desktop"
+        (binary.parent / "lookandfeelexplorer").touch(mode=0o755)
+        (original.parent / global_name).write_text("[Desktop Entry]\nExec=lookandfeelexplorer\n")
+        self.install()
+        self.assertEqual(original.read_text(), contents)
+        self.assertEqual(overlay.read_text(), contents.rstrip() + " --theme adamantium\n")
+        self.assertIn("Exec=lookandfeelexplorer --lookandfeel org.adamantium.desktop.original\n",
+                      (overlay.parent / global_name).read_text())
 
     def test_appearance_packaging_and_frame_slices(self):
         assets = self.desktop / "appearance"

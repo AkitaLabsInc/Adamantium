@@ -67,7 +67,7 @@ DESKTOP_FILES = ("setup.sh", "desktop-packages", "plasma-select.sh", "plasma-log
                  "linuxbox_exchange.py", "linuxbox-create.sh", "linuxbox-net.sh",
                  "rfbclient.py", "sharedframe.py",
                  *("appearance/" + file for file in (
-                     "AdamantiumLight.colors", "akita-labs.svg", "akita-decepticon.svg", "akita-ospreyvr.svg",
+                     "AdamantiumLight.colors", "Akita-Logo.png", "akita-decepticon.svg", "akita-ospreyvr.svg",
                      "akita-supermodem.png", "akita-t150-24.png", "akita-t150-48.png",
                      "akita-t150-128.png", "akita-wais.svg", "themes", "palette.awk", "symbols", "settings-icons",
                      "icon-library", "icon-styles", "icons.awk",
@@ -85,7 +85,7 @@ DESKTOP_FILES = ("setup.sh", "desktop-packages", "plasma-select.sh", "plasma-log
                      "adamantium-vm.svg", "adamantium.svg", "kcminputrc", "capture.svg",
                      "controls.json", "defaults", "desktop-layout.js", "desktoptheme.json",
                      "display.svg", "focus.svg", "index.theme", "install.sh", "kcm-about-distrorc",
-                     "mimeapps.list", "start.html",
+                     "mimeapps.list", "start.html", "start.js", "brave-search.xml", "bing-search.xml",
                      "krunnerrc", "kscreenlockerrc", "ksplashrc", "kwin-framebuffer.sh", "kwinrc", "lock.json",
                      "metadata.desktop", "metadata.json", "network.desktop", "notifications.svg",
                      "opaque.svg",

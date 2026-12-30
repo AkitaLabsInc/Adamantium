@@ -369,8 +369,8 @@ def system_identity():
 
 
 def akita_icon():
-    for icon in (QIcon.fromTheme("akita-labs"),
-                 QIcon("/usr/local/share/icons/hicolor/scalable/apps/akita-labs.svg"),
+    for icon in (QIcon.fromTheme("akita-labs-inc"),
+                 QIcon("/usr/local/share/icons/hicolor/256x256/apps/akita-labs-inc.png"),
                  QIcon.fromTheme("applications-utilities")):
         if not icon.isNull():
             return icon
@@ -939,11 +939,14 @@ class Workstation(QMainWindow, NetworkPanel):
                      self.button("Gaming workspace", lambda: self.launch("vmcenter", "--gaming"), "applications-games"))
 
     def appearance_page(self, body):
-        self.gallery = AppearanceGallery()
+        self.gallery = AppearanceGallery(self.launch)
         body.addWidget(self.gallery)
         for name in ("Themes", "Wallpaper", "Light mode", "Dark mode"):
             self.destinations[name] = (PAGES.index("appearance"), self.gallery)
         if self.gallery.icons:
+            if self.gallery.tools:
+                for action in self.gallery.tools.menu().actions():
+                    self.destinations[action.text()] = (PAGES.index("appearance"), self.gallery.tools)
             for name in ("Icons", "Icon style", "App icons", "Folder icons"):
                 self.destinations[name] = (PAGES.index("appearance"), self.gallery.icons_tab)
             for name, row in self.gallery.icons.rows.items():
