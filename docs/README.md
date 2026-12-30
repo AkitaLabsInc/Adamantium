@@ -104,9 +104,13 @@ installation and after removal.
 
 To change workspaces in R40, open **Virtual Machines → Profiles**, select
 **Desktop**, **Work** or **Clean**, then preview and confirm the change.
-The updated manager also has a **Choose profile** menu in the header.
-Profile selection lasts until reboot. **Dev** and **Gaming** need the
-guests and devices named in their previews.
+The updated manager has a **Choose profile** menu in the header. Use
+**Profiles → Edit** to assign guests and service jails. **Work** quiets
+noncritical notifications. **Desktop** restores normal notifications.
+**Clean** ends the configured workloads and leaves files and personal
+settings intact. Saving rules and applying them are separate steps.
+Rules persist across restarts. The active selection lasts until reboot.
+**Dev** and **Gaming** need the guests and devices named in their previews.
 
 | Open in Workstation Settings | What to check |
 | --- | --- |

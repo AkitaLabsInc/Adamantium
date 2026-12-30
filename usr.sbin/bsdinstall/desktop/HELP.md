@@ -40,10 +40,18 @@ and jails will start or stop, then confirm **Apply profile**. The header
 shows the active name. Click it to switch again. Profile selection is
 local to this boot.
 
-On a new host, try **Desktop**, **Work** or **Clean** first. **Dev** and
-**Gaming** need configured guests and devices. A blocked preview lists
-the missing requirements. Choose **Jails** to manage services. Closing a
-guest display leaves it running. Use a graceful shutdown to stop it.
+**Desktop** uses your normal notification settings. **Work** quiets
+noncritical notifications while the profile is active. **Clean** releases
+the workspace's quiet setting and stops only the guests and jails on its
+stop list. It leaves your files and personal settings alone. **Dev** and
+**Gaming** require configured guests and devices.
+
+In **Profiles**, select a row and choose **Edit**. The editor shows the
+current state of each guest and service jail. Choose **Start**, **Stop**
+or **Leave alone**. For example, start a development service in Work and
+stop it in Clean. **Save settings** stores the rules without running them.
+Use **Preview** and **Apply** to switch. If a profile needs review, check
+its live plan again. Closing a guest display leaves it running.
 
 ## Appearance
 

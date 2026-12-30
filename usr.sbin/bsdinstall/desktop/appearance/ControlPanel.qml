@@ -68,6 +68,8 @@ Item {
     property bool popupOpen: visible
     property double now: Date.now()
     readonly property bool focused: notifications.notificationsInhibitedUntil > now
+    readonly property bool appFocus: notifications.notificationsInhibitedByApplication
+    readonly property bool workspaceFocus: appFocus && notifications.notificationInhibitionReasons.indexOf("Quiet workspace notifications") >= 0
     Timer {
         running: panel.popupOpen && panel.focused
         interval: 1000
@@ -290,10 +292,26 @@ Item {
                             text: i18n("Focus")
                             glyph: "focus"
                             tint: panel.dark ? "#c0a4ff" : "#6331a3"
-                            checked: panel.focused
-                            caption: checked ? i18n("Until %1", Qt.formatTime(notifications.notificationsInhibitedUntil, "hh:mm")) : i18n("Quiet for 1 hr")
+                            checked: panel.focused || panel.appFocus
+                            caption: panel.focused ? i18n("Until %1", Qt.formatTime(notifications.notificationsInhibitedUntil, "hh:mm"))
+                                   : panel.workspaceFocus ? i18n("Workspace settings")
+                                   : panel.appFocus ? i18n("Held by an app") : i18n("Quiet for 1 hr")
                             onClicked: {
                                 panel.now = Date.now()
+                                // App holds are separate from the user's one-hour timer.
+                                if (!panel.focused && panel.appFocus) {
+                                    if (panel.workspaceFocus) {
+                                        DBus.SessionBus.asyncCall({
+                                            service: "org.vm_bhyve.Plasma", path: "/org/vm_bhyve/Plasma",
+                                            iface: "org.vm_bhyve.Plasma", member: "Activate",
+                                            signature: "(ss)", arguments: ["show", "profiles"]
+                                        }, reply => { if (reply.value) panel.dismiss(); else pages.currentIndex = 2 },
+                                           () => { pages.currentIndex = 2 })
+                                    } else {
+                                        pages.currentIndex = 2
+                                    }
+                                    return
+                                }
                                 if (panel.focused)
                                     notifications.notificationsInhibitedUntil = undefined
                                 else

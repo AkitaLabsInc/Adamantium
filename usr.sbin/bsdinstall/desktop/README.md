@@ -905,8 +905,24 @@ the top panel to review a workspace. Moving between workspaces can
 start and stop guests or jails and reassign devices. Review the plan,
 then confirm **Apply profile**. The active name replaces **Choose profile**.
 Open it to switch again. The active marker lasts until reboot. A
-**degraded** profile has drifted from its configured guest or device state.
-Open **Profiles → Check** for details.
+**degraded** profile means its saved rules, guests, jails or devices no
+longer match what was applied. Use **Profiles → Preview** to review the
+current plan before applying it again.
+
+**Desktop** returns to the normal notification policy. **Work** requests
+quiet notifications from Plasma while active. **Clean** releases that
+request and stops the guests and services assigned to its stop list.
+Clean never deletes files or resets your desktop. Your own Focus timer
+and requests from other applications remain independent.
+
+Select a profile and choose **Edit** to see the current guest and jail
+inventory. Assign **Start**, **Stop** or **Leave alone** to each resource.
+For example, assign a build jail to **Start** in Work and **Stop** in Clean.
+Choose whether to snapshot assigned guests on ZFS before switching.
+**Save settings** records the rules. **Preview** checks those rules
+against the host. **Apply** asks for confirmation and authorization.
+Unconfigured stop targets are skipped. Missing start targets are reported.
+The manager, tray and panel follow live changes to the profile list.
 
 On a fresh host, **Desktop**, **Work** and **Clean** work without guests.
 The example **Dev** and **Gaming** profiles require Fedora and CachyOS
