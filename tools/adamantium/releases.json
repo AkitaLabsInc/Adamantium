@@ -15,7 +15,7 @@
       "packages": "latest",
       "bundles": {
         "base": {
-          "manifest": "e4988195bc1078d91c03c9d192bb4d62e0cd768bba360083f35c8e3b8172af80",
+          "manifest": "9deb2ffaf4bedf406d531b13051baede23f50a0fc682fc3e2a065954f1341a4a",
           "ports_commits": [
             "468dc1e444f78fc6100244e439abec4b74089aaa",
             "8cee5f649968f6cd9dab53e0b2caa8b9d185a650",

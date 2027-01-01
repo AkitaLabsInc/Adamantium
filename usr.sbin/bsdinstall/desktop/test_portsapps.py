@@ -77,6 +77,15 @@ class PortsApps(unittest.TestCase):
         self.assertEqual(remote.args[0][-1], "%n\t%v\t%o\t%p\t%C%{%Cn%| %}\t%c")
         self.assertEqual(local.args[0][-3:], ["query", "-a", "%n"])
 
+    def test_eva_python_is_resolved_from_the_signed_catalog(self):
+        rows = ("python314\t3.14.11\tlang/python314\t/usr/local\tlang python\tPython 3.14\n"
+                "py314-sqlite3\t3.14.11_10\tdatabases/py-sqlite3\t/usr/local\tdatabases python\tSQLite module\n"
+                "uv\t0.14.0\tdevel/uv\t/usr/local\tdevel\tPython package manager\n")
+        with patch.object(portsapps, "pkg", side_effect=[rows, ""]):
+            apps = portsapps.catalog()
+        self.assertEqual(set(apps), {"python314", "py314-sqlite3", "uv"})
+        self.assertTrue(all(not app["installed"] for app in apps.values()))
+
     def test_missing_catalog_requires_explicit_refresh(self):
         with patch.object(portsapps.guard, "verify_repository"), \
                 patch.object(portsapps, "pkg", side_effect=subprocess.CalledProcessError(1, "pkg")) as run:

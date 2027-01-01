@@ -10,7 +10,7 @@ Adamantium builds. A new upstream patch never silently changes an existing row.
 | Adamantium | FreeBSD base | Ports and packages | Status |
 | --- | --- | --- | --- |
 | R12, R13 | 16.0-CURRENT | Historical media | Preserve original filenames and checksums |
-| 0.1.0-dev.42 (R42) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Private preview with Intel Bluetooth, bhyve serial, IPFW table and ZFS image fixes on the R41 package catalog |
+| 0.1.0-dev.42 (R42) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Private preview with Intel Bluetooth, bhyve serial, IPFW table and ZFS image fixes on the R41 package catalog, which now includes Python 3.14, py314-sqlite3 and uv for Akita Labs Eva |
 | 0.1.0-dev.41 (R41) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Private preview with local Workstation apps and Handbook, a dedicated Falkon network jail and Tor 0.4.9.18 from the R40 catalog |
 | 0.1.0-dev.40 (R40) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Private preview with DuckDuckGo, a search picker, Bitwarden web vault links, Plasma theme tools and the Akita Labs logo |
 | 0.1.0-dev.39 (R39) | 16.0-CURRENT, 1600033 | main, latest, FreeBSD:16:amd64 | Private preview with KDE Falkon and an offline start page on both Workstation profiles |

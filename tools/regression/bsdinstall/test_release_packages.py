@@ -577,6 +577,21 @@ class ReleasePackages(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unnecessary"):
             fetch.desktop_profiles(packages | {"waypipe": waypipe}, waypipe=waypipe)
 
+    def test_eva_python_is_in_core_and_desktop_profiles(self):
+        groups = {name: names for name, names in fetch.package_groups().items()
+                  if name != "waypipe"}
+        self.assertEqual(groups["eva"], ["python314", "py314-sqlite3", "uv"])
+        catalogue = {name: {"version": "1"} for names in groups.values() for name in names}
+        catalogue["python312"] = {"version": "1"}
+        catalogue["python3"]["deps"] = {"python312": {"version": "1"}}
+        for group in ("python", "python-extra"):
+            for name in groups[group]:
+                catalogue["py312-" + name] = catalogue.pop(name)
+        profiles = fetch.desktop_profiles(catalogue, groups)
+        self.assertEqual(set(profiles), {"desktop", "desktop-lts"})
+        for selected in (*profiles.values(), fetch.core_selection(catalogue, groups)):
+            self.assertTrue({"python314", "py314-sqlite3", "uv"} <= selected)
+
     def test_waypipe_supplement_is_checked_separately(self):
         abi = "FreeBSD:16:amd64"
         with tempfile.TemporaryDirectory() as folder:

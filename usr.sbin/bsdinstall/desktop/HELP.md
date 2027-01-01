@@ -37,6 +37,11 @@ architecture. In a terminal, `adam update` checks for a release and
 If the check fails, reconnect and choose **Check again**. Release
 availability stays unknown until a check succeeds.
 
+Both editions include Python 3.14 (`python3.14`) with its `sqlite3`
+module and `uv` beside the system Python 3.12. To install Eva's build
+tools, run `sudo adam apps install NAME` in Konsole for each tool and
+follow the Eva checkout instructions in the workstation guide.
+
 **Review app updates** checks eligible registered apps. **Update apps…**
 stages changes in a separate ZFS boot environment. Open **Adamantium
 Control** for a trial boot, confirmation or rollback.

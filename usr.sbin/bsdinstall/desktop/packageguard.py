@@ -39,10 +39,14 @@ PLATFORM = re.compile(
     r"nvidia|linux-nvidia|gpu-firmware|drm|wifi|wifibox|wpa_supplicant|hostapd|"
     r"bhyve|vm-bhyve|edk2|grub2-bhyve|openzfs|zfs|python3\d*|py\d+-pyqt6)(?:-|$)"
     r"|(?:^|-)(?:kmod|bhyve|firmware)(?:-|$)", re.I)
+# Akita Labs Eva needs the standalone Python 3.14 runtime and its sqlite3
+# module as installable applications. The default python3 and python312
+# platform packages stay protected.
+EXTRA_ALLOWED = frozenset({"python314", "py314-sqlite3"})
 
 
 def allowed(name):
-    return bool(NAME.fullmatch(name) and not PLATFORM.search(name))
+    return bool(NAME.fullmatch(name) and (name in EXTRA_ALLOWED or not PLATFORM.search(name)))
 
 
 def linux_app(name, origin):

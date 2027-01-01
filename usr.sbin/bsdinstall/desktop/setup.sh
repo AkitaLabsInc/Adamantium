@@ -378,6 +378,7 @@ if [ "$graphics" = core ]; then
 	if [ "$arch" = amd64 ]; then
 		install_packages $(packages_for guest)
 	fi
+	install_packages $(packages_for eva)
 	install_host_tools
 	if [ -f "$target/usr/share/misc/adamantium-release" ]; then
 		sh "$assets/install-package-policy.sh" "${target:-/}" core || fail 'unable to install Core package policy'
@@ -510,6 +511,9 @@ if [ "$arch" = amd64 ]; then
 		set -- "$@" $(packages_for linux-x11)
 	fi
 fi
+# Akita Labs Eva: Python 3.14 beside the system python3 (3.12), its
+# sqlite3 module and uv. The group is installed literally, not prefixed.
+set -- "$@" $(packages_for eva)
 required_packages="$*"
 extra_packages="$(packages_for extra) $(packages_for python-extra "$python_flavor-")"
 if [ "$arch" = amd64 ]; then

@@ -405,6 +405,23 @@ class UpgradePolicy(unittest.TestCase):
         self.assertTrue(guard.eligible("qemu-tools", "emulators/qemu", "/usr/local", ["emulators"]))
         self.assertTrue(guard.eligible("linux-rl9-curl", "ftp/linux-rl9-curl", "/compat/linux", ["linux"]))
 
+    def test_eva_python_is_an_installable_application(self):
+        # Eva needs its own Python 3.14 runtime and sqlite3 module from the
+        # signed Ports catalog. The default python3 and python312 stay protected.
+        for name in ("python314", "py314-sqlite3", "uv"):
+            with self.subTest(name=name):
+                self.assertTrue(guard.allowed(name))
+        for name, origin, categories in (
+                ("python314", "lang/python314", ["lang", "python"]),
+                ("py314-sqlite3", "databases/py-sqlite3", ["databases", "python"]),
+                ("uv", "devel/uv", ["devel"])):
+            with self.subTest(origin=origin):
+                self.assertTrue(guard.eligible(name, origin, "/usr/local", categories))
+        for name in ("python3", "python312"):
+            with self.subTest(name=name):
+                self.assertFalse(guard.allowed(name))
+        self.assertFalse(guard.eligible("python312", "lang/python312", "/usr/local", ["lang", "python"]))
+
     def test_only_registered_manual_unlocked_apps_without_consumers(self):
         self.assertEqual(guard.independent_apps(FLAGS, RECORDS), RECORDS)
         self.assertEqual(guard.independent_apps(FLAGS, {}), {})

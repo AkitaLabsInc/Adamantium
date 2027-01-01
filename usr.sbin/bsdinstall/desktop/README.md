@@ -471,6 +471,47 @@ The native installations keep user settings and WAIS data on removal.
 The menu and `desktop-settings --page akita` also recognize supported
 manual installations.
 
+### Eva
+
+[Eva](https://github.com/AkitaLabsInc/eva) is Akita Labs' agent platform.
+Both Workstation and Core include `/usr/local/bin/python3.14` with its
+`sqlite3` module and `uv` beside the system Python. `/usr/local/bin/python3`
+remains the system Python 3.12 that Adamantium's own host tools use.
+
+The general FreeBSD package repositories stay disabled, so install Eva's
+remaining build tools as managed applications from the signed Ports
+catalog. Install each name separately:
+
+```sh
+sudo adam apps refresh
+sudo adam apps install git
+sudo adam apps install curl
+sudo adam apps install rust
+sudo adam apps install pkgconf
+sudo adam apps install libffi
+sudo adam apps install jpeg-turbo
+sudo adam apps install libheif
+sudo adam apps install ripgrep
+sudo adam apps install gmake
+sudo adam apps install cmake-core
+```
+
+Then install Eva from a checkout:
+
+```sh
+git clone https://github.com/AkitaLabsInc/eva
+cd eva
+for stage in prerequisites venv python-deps config products complete; do
+  bash scripts/install.sh --dir "$PWD" --stage "$stage"
+done
+eva --version
+```
+
+Run `sh tools/regression/bsdinstall/eva_prerequisites.sh` as root on the
+installed image to check the bundled Python 3.14 with `sqlite3` and SSL,
+`uv`, Python 3.12 as the system `python3` and the signed catalog entries
+for these tool names.
+
 ### Workstation controls
 
 The [default desktop](../../../docs/images/workstation.png) has a top

@@ -15,6 +15,8 @@ linux linux_base-rl9
 linux-x11 linux-rl9-xorg-libs linux-rl9-python39
 python qt6-pyqt pyside6
 python-extra pip pyserial meshcore_cli pipx tkinter pillow cryptography sqlite3 flask waitress
+# Akita Labs Eva: Python 3.14 beside the system python3 (3.12), sqlite3 module and uv.
+eva python314 py314-sqlite3 uv
 extra e2fsprogs-core wl-clipboard xclip wireshark reticulum socat dejavu gstreamer1 gstreamer1-plugins-core gstreamer1-plugins-good gstreamer1-plugins-bad gstreamer1-plugins-ugly gstreamer1-plugins-x264 gstreamer1-plugins-x265 gstreamer1-plugins-pulse gstreamer1-plugins-opus libva
 # A separate signed waypipe catalogue must only supply the Waypipe executable.
 waypipe-libs liblz4 mesa-libs zstd

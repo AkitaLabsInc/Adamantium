@@ -196,7 +196,8 @@ def package_groups(text=None):
 def core_selection(packages, groups=None):
     if groups is None:
         groups = package_groups()
-    return dependency_closure(packages, set(groups["bootstrap"] + groups["guest"] + ["python3"]))
+    return dependency_closure(packages, set(groups["bootstrap"] + groups["guest"] +
+                                            groups.get("eva", []) + ["python3"]))
 
 
 def firmware_selection(packages):

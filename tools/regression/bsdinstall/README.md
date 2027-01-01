@@ -1015,6 +1015,17 @@ after poweroff, checks the restored shell PID and in-memory marker and
 verifies writes on both mounted filesystems. Repeat on the target hardware
 before relying on firmware wake or physical device restoration.
 
+## Eva prerequisites
+
+Run `sh tools/regression/bsdinstall/eva_prerequisites.sh` as root on an
+installed Workstation or Core image. It fails unless
+`/usr/local/bin/python3.14 -I -c 'import sqlite3, ssl'` succeeds, `uv` is
+on the PATH and `/usr/local/bin/python3` still reports Python 3.12. It
+also loads the signed Ports catalog through `portsapps.catalog()` and
+checks that Eva's documented FreeBSD tools are eligible installable
+apps. Refresh the catalog first with `sudo adam apps refresh`. The test
+exits 77 on a non-FreeBSD or unprivileged host.
+
 ## Testing VNET separately
 
 To run only the VNET regression on a disposable FreeBSD system, leave
