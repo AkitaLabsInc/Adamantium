@@ -100,6 +100,11 @@ device workers. An explicit io.cpuset overrides that selection. The normal
 host scheduler may schedule other work on guest CPUs. Omit host_cores to
 configure vcpu.N.cpuset manually.
 
+Pinning vCPUs alone can leave guest RAM on a different NUMA node if an
+I/O thread touches it first. In Adamantium, Shaun Ollivierre added a
+locality preference to the guest RAM object itself. See local_mem_affinity()
+in usr.sbin/bhyve/bhyverun.c for the CPU and memory policy checks.
+
 On a multi-domain host, host_cores prefers the domain with the most
 estimated memory headroom among those with enough eligible physical cores.
 The estimate uses free and inactive pages above the domain's free target.

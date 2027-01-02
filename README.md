@@ -13,6 +13,7 @@ Choose [Core](#workstation-and-core) for a headless host.
 
 [Project website](https://akitalabsinc.github.io/Adamantium/) ·
 [Desktop tour](docs/README.md) ·
+[Engineering decisions](docs/ENGINEERING.md) ·
 [Workstation and Core guide](usr.sbin/bsdinstall/desktop/README.md) ·
 [Offline help](usr.sbin/bsdinstall/desktop/HELP.md) ·
 [Validation results](tools/regression/bsdinstall/VALIDATION.md#r42-private-workstation-preview)
@@ -270,6 +271,11 @@ GPU reset, Wi-Fi throughput, Bluetooth range, audio latency or sleep.
 <img src="logos/Akita-Logo.png" width="112" height="112" alt="Akita Labs logo">
 
 Akita Labs Inc. publishes Adamantium from Niagara Falls, Ontario, Canada.
+**Shaun Ollivierre**, CEO of Akita Labs Inc., leads Adamantium development.
+The [engineering notes](docs/ENGINEERING.md) trace his work on bhyve
+networking, guest memory management and one-boot ZFS trials from the
+original commits through the tests.
+
 For workstation or pilot inquiries, email [info@akitalabs.ca](mailto:info@akitalabs.ca)
 or visit the [project page](https://akitalabsinc.github.io/Adamantium/#about).
 The optional applications have their own

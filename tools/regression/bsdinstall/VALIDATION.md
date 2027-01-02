@@ -140,7 +140,10 @@ binaries.
   seconds. A forced filename allocation failure released the file mapping
   with `munmap` and a retry succeeded. Physical adapter testing remains open.
 * **bhyve** ([99e793171465](https://github.com/freebsd/freebsd-src/commit/99e7931714653110b975b6ed70a0e3e52b616f8f)).
-  All 17 tests passed, including the [full UART FIFO test](../../../usr.sbin/bhyve/tests/uart_backend_test.c).
+  Shaun Ollivierre added a [full UART FIFO regression](../../../usr.sbin/bhyve/tests/uart_backend_test.c)
+  for this FreeBSD fix. It checks that the event loop stops polling a
+  full receive buffer and delivers the waiting byte when space opens up.
+  All 17 tests passed.
   In a nested guest, a TCP client reconnected while the receive buffer was
   full. During a 1.5-second wait the old event thread used 1.50 CPU seconds.
   Three patched runs showed no increase at 0.01-second resolution. The

@@ -1278,6 +1278,11 @@ builds bypass the managed app checks.
 
 ### Transactional Ports updates
 
+In [Shaun Ollivierre's update design](../../../docs/ENGINEERING.md#make-an-unsuccessful-update-recoverable-on-reboot),
+booting a trial and accepting it are separate decisions. If the trial
+boots but Plasma fails to start, restart without confirming. ZFS keeps
+the previous boot environment as the default.
+
 In **Workstation Settings → System**, choose **Review app updates**.
 On either edition, `sudo adam apps update` shows the same preview.
 A registered app must still be marked as explicitly installed, unlocked

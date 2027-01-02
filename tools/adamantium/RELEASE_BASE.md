@@ -77,11 +77,12 @@ the logout, portal and hardware driver checks before approval.
 
 ## Integration ledger
 
-The [backport ledger](backport-15.2.json) records all 98 non-merge
-commits, 13 merge commits and 607 changed paths of the evaluated fork.
-The tool uses Git's three-way merge with the explicit development
-upstream baseline in a temporary object directory. It retains the
-source working tree, index and refs. The result identified 53 conflicts.
+Shaun Ollivierre built the [backport planner](backport_plan.py) to
+identify conflicts before changing the development checkout. It runs
+Git's three-way merge against an explicit upstream baseline in a
+temporary object directory, leaving the working tree, index and refs
+intact. The [ledger](backport-15.2.json) covers 98 non-merge commits,
+13 merge commits and 607 changed paths. It identified 53 conflicts.
 
 | Review area | Conflicting paths |
 | --- | ---: |

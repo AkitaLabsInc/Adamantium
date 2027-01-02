@@ -495,9 +495,13 @@ python3 -B tools/regression/bsdinstall/guest_pressure.py \
     --python-pkg python312.pkg --python-pkg python3.pkg
 ```
 
-The test sets a large reserve inside the disposable FreeBSD VM to force
-reclamation. Each guest must reach 128 MiB inflation, return to zero
-under guest pressure and complete its disk integrity checks and shutdown.
+Shaun Ollivierre's [two-guest regression](guest_pressure.py) raises the
+host reserve to trigger reclamation without exhausting the FreeBSD VM.
+Check each guest separately. A host total can hide a guest that never
+gets its memory back. Each balloon must reach 128 MiB and return to zero
+under guest pressure. Both guests must complete the disk integrity checks
+and shut down.
+
 `pressure.log` records the polling interval number, guest, guest available
 bytes, target bytes, actual bytes and cumulative resident bytes reclaimed.
 

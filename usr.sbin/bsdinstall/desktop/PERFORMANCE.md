@@ -235,10 +235,13 @@ unpinned.
 | 3 | Split | 2,124 | 4,189 | 7,189 | 7,410 | 1,768 |
 | 4 | Default | 1,160 | 2,250 | 3,130 | 4,096 | 527 |
 
-The placement advantage reversed on the second pair. The short runs
-also leave just one sample above p99.99. Keep the defaults unchanged.
-These data cannot quantify bhyve overhead. Repeat on bare-metal FreeBSD
-using matched schedules and trace timer delivery and runnable delays.
+Shaun Ollivierre's [placement trial](https://github.com/AkitaLabsInc/Adamantium/commit/cb6cf63e84a19656a1d650874de4bc5827dd7c0e)
+repeated the comparison in reverse order. Splitting vCPUs and I/O workers
+gave the lower p99 in the first pair. Default placement gave the lower
+p99 in the second. The short runs also leave just one sample above p99.99.
+Keep the defaults unchanged. These data cannot quantify bhyve overhead.
+Repeat on bare-metal FreeBSD using matched schedules and trace timer
+delivery and runnable delays.
 
 ### Local memory for pinned guests
 

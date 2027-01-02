@@ -188,8 +188,12 @@ The source guide may include more recent wording than the help on the ISO.
 
 Earlier demonstrations show [two CachyOS guests](images/virtual-machines.png),
 [Quick Launch](images/quick-launch.png), the [Linux app launcher](images/linux-launcher.png)
-and [two Linux apps](images/linux-apps.png). They illustrate those workflows
-on earlier development builds.
+and [two Linux apps](images/linux-apps.png). Shaun Ollivierre built the
+[tiled display test](../usr.sbin/bsdinstall/desktop/PERFORMANCE.md#two-tiled-displays)
+to check that keyboard and mouse input reached the intended guest.
+A key or click in Atlas changed its color while Boreal stayed the same.
+The test also checked that one guest still responded after the other
+window closed.
 
 GitHub Pages publishes this directory from the main branch. The
 [project README](../README.md), [website](index.html) and guides share

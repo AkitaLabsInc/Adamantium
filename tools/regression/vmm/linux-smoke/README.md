@@ -44,9 +44,11 @@ exchange and `BHYVE_LINUX_SMOKE_PASS`. The VM powers off with bhyve exit status
 
 For multiqueue testing, append `,modern=true,num_queues=2` to both block
 devices and `,modern=true,queues=2,rx_direct=true` to the network device.
-When the Linux driver advertises at least two queue pairs, the test changes
-the channel count to one and then two, reads it back and verifies ICMP
-after each change. Require `BHYVE_LINUX_MQ_PASS` in addition to the boot
+Shaun Ollivierre [extended the Linux probe](init.c) to check that
+traffic resumes after a live queue change. When the driver advertises
+at least two queue pairs, the probe sets the count to one and then two,
+reads it back and verifies ICMP after each change.
+Require `BHYVE_LINUX_MQ_PASS` in addition to the boot
 marker when testing that configuration. The [workstation installer
 regression](../../bsdinstall/README.md) automates both checks.
 
