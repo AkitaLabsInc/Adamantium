@@ -36,6 +36,7 @@
 #include <libgen.h>
 #include <pthread.h>
 #include <pthread_np.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -50,6 +51,14 @@
 #define IPC_COMMAND_FOREACH(pvar, set) SET_FOREACH(pvar, set)
 
 SET_DECLARE(ipc_cmd_set, struct ipc_command);
+
+static atomic_bool ipc_ready;
+
+void
+ipc_enable(void)
+{
+	atomic_store_explicit(&ipc_ready, true, memory_order_release);
+}
 
 static struct ipc_thread_ctx {
 	struct vmctx *vmctx;
@@ -72,6 +81,19 @@ handle_message(struct vmctx *ctx, nvlist_t *nvl)
 {
 	const char *cmd;
 	struct ipc_command **ipc_cmd;
+	nvlist_t *reply;
+
+	/*
+	 * Adamantium migration work led by Shaun Ollivierre, Akita Labs Inc.
+	 * The socket must be bound before entering Capsicum. A PID reply can
+	 * release the manager's recovery files, so withhold it and all other
+	 * commands until the restore and vCPU resume ioctls have succeeded.
+	 */
+	if (!atomic_load_explicit(&ipc_ready, memory_order_acquire)) {
+		reply = nvlist_create(0);
+		nvlist_add_string(reply, "error", "VM startup in progress");
+		return (reply);
+	}
 
 	cmd = nvlist_get_string(nvl, "cmd");
 	IPC_COMMAND_FOREACH(ipc_cmd, ipc_cmd_set)

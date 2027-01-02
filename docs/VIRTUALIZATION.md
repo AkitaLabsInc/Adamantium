@@ -138,6 +138,30 @@ the FPU state. Active MPX state is unsupported. Older checkpoints lack
 this section and reset those registers on restore. A new receiver cannot
 reconstruct register contents that the sender omitted.
 
+On Intel hosts, the [VMX checkpoint](../sys/amd64/vmm/intel/vmx.c)
+stores a versioned `VMXEVT1` section after the existing vCPU records.
+This includes events accepted for the next guest entry and the guest
+interrupt status when virtual interrupt delivery is enabled. Use the
+same interrupt delivery mode on both hosts. A new receiver can load an
+older image but cannot recover pending events omitted by the sender.
+The updated bhyve rejects a restore when the loaded `vmm.ko` leaves any
+of the vCPU checkpoint unread. An older bhyve lacks this check. Update
+the receiver's userland and kernel module together before migrating.
+
+The [local APIC](../sys/amd64/vmm/io/vlapic.c) saves the timer count
+and pending interrupts together. A one-shot timer that is due and
+still armed gets one tick on restore. An expired timer whose interrupt
+has already been posted stays disarmed. The receiver waits for the
+interrupt state and guest clocks before rearming timers.
+
+During restore, bhyve holds vCPU threads at registration so they cannot
+enter the kernel with a partially loaded checkpoint. Control commands,
+including `bhyvectl --get-vm-pid`, return a startup error until bhyve
+has restored guest time and released every vCPU. The manager uses a
+successful PID reply when deciding whether to remove the active
+receiver's restore files. Check the application
+separately before retiring the source checkpoint.
+
 After restore, [VirtIO net](../usr.sbin/bhyve/pci_virtio_net.c) sends a
 broadcast RARP request for an active NIC. This lets switches learn the
 new port even when the guest is waiting for incoming traffic. If a
@@ -540,6 +564,55 @@ on the repeated disk with 40 ms added RTT and no rate cap. Adding
 workload checks the counter and recovered memory and disk contents.
 It has no application TCP session.
 
+### Interrupt and readiness checks
+
+The 60-second timeout above did not recur in three reruns on the prior
+build. The longest gaps were 1.300, 2.477 and 4.377 seconds. To test
+readiness separately, a disposable build delayed guest clock restore
+by 12 seconds. The old manager check accepted a PID while the guest
+was still paused. A six-second observer timeout caught 12 unacknowledged
+bytes and five TCP retransmissions. After the first RARP the link
+carried seven TCP frames toward the guest and none back.
+
+With the new startup check, a separate four-second delay caused 14
+early PID requests to fail before startup succeeded. All 47 writes
+verified with the usual observer timeout. These injected delays exercise
+startup ordering. The cause of the original timeout remains unknown.
+
+A separate test paired updated bhyve on both hosts with the previous
+kernel module on the destination. The receiver rejected the unread
+VMX event section. The source stayed blocked, the destination retained
+the checkpoint and the manager did not confirm the handoff.
+
+The following Linux trials used 384 MiB of RAM and 128 KiB ZFS records
+under nested Intel KVM. The first six alternated between default and
+early network announcement, starting with the default. Host load varied.
+Each gap is the longest interval between application replies in one run.
+
+| vCPUs | Link | Mode | Early announcement | Gaps in run order | Verified writes |
+| ---: | --- | --- | --- | --- | --- |
+| 1 | Uncapped | `-lDMC` | Off | 3.322 s, 1.745 s, 3.684 s | 47, 41, 95 |
+| 1 | Uncapped | `-lDMC` | On | 2.123 s, 0.944 s, 1.163 s | 49, 46, 45 |
+| 2 | Uncapped | `-lDMC` | Off | 1.470 s, 1.733 s | 41, 38 |
+| 1 | 20 Mbit/s, 40 ms RTT | `-lDMCZ` | Off | 3.460 s | 280 |
+| 2 | 20 Mbit/s, 40 ms RTT | `-lDMCZ` | Off | 2.033 s | 286 |
+
+All ten TCP sessions survived. Each completed eight new writes after
+confirmed restore. Both the guest and the stopped disk check verified
+all 968 writes across the ten trials. Only one run stayed below a
+one-second gap. These trials span incremental builds. The two-vCPU
+repeat on the uncapped link used the final build in this series.
+The two-vCPU worker alternated CPUs on every write and reported both
+CPUs in use after migration. The [VMX probe](../tools/regression/vmm/snapshot-precopy/vmx_event_probe.c)
+also passed with two vCPUs. This lab had virtual interrupt delivery
+disabled. The APICv checks used simulated VMCS fields.
+
+In the first default run, the first TCP frame toward the guest arrived
+1.449 seconds after the first RARP and the first return frame followed
+49 ms later. The trace includes ACKs. It shows how long the link waited
+for traffic, without identifying which frame carried a particular write.
+Early announcement remains experimental and off by default.
+
 ### Transfer designs considered for live migration
 
 Shaun Ollivierre, CEO of Akita Labs Inc., directed the Adamantium
@@ -565,7 +638,7 @@ test. The `-lM`, `-lC`, `-lMC` and `-lDMC` runs also passed.
 The separate [two-vCPU format test](../tools/regression/vmm/snapshot-precopy/fpu_test.c)
 preserved distinct XMM and upper YMM values for each vCPU and checked
 legacy reset behavior. That test exercises the kernel serializer.
-The live Linux workload used one vCPU.
+The later two-vCPU Linux trials also exercised both CPUs during migration.
 
 ### Memory and architecture
 

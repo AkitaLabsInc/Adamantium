@@ -47,5 +47,6 @@ struct ipc_command {
 	DATA_SET(ipc_cmd_set, name##_ipc_command)
 
 int init_ipc_thread(struct vmctx *ctx, const char *bhyve_run_dir);
+void ipc_enable(void);
 
 #endif /* _IPC_H_ */

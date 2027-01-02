@@ -90,6 +90,39 @@ that both sets of registers return to their reset values. Look for
 `FPUPROBE PASS cpus=2`. The field `avx=1` confirms YMM coverage.
 Run the interrupt-driven ROM separately to check execution after resume.
 
+## Interrupts and restore readiness
+
+Run the following checks from this directory with a C compiler and
+POSIX threads. They exercise the production functions in user space.
+
+```sh
+sh lapic_test.sh
+sh vmx_event_test.sh
+sh startup_test.sh
+```
+
+The [LAPIC test](lapic_test.c) expires a one-shot timer while the saved
+page is being copied out. It checks both ordinary and posted interrupts,
+overdue timers, divider changes and delayed rearming. The [VMX test](vmx_event_test.c)
+checks pending delivery, incompatible interrupt modes, malformed records
+and the legacy format. The [startup test](startup_test.c) holds two vCPU
+threads at registration and checks that the IPC handler withholds the
+PID until startup completes.
+
+On a disposable FreeBSD Intel VMX host, also test the kernel interface
+against matching libvmmapi and a snapshot-enabled module.
+
+```sh
+cc -O2 -Wall -Wextra -o "$lab/vmx_event_probe" vmx_event_probe.c -lvmmapi
+"$lab/vmx_event_probe"
+```
+
+Look for `VMXEVENT PASS cpus=2`. The [probe](vmx_event_probe.c) checks
+two distinct pending events against the VMCS fields and rejects a
+malformed second record and a truncated image. The vCPUs never execute
+guest instructions. Use the Linux application test to measure service
+continuity across an actual move.
+
 ## ZFS and timer checks
 
 To measure RAM writes independently of SSH and ZFS replication, build

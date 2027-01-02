@@ -78,9 +78,26 @@ with `migration clock` on that same host. Both use monotonic nanoseconds.
 Where available, `APP TCP` reports the connection's cumulative sender
 retransmissions before the readback request.
 
-The Python test checks the verifier against temporary files without
-booting a guest. It covers stale run IDs, wrong counts, corruption of the
-last acknowledged byte, short images and invalid file types.
+With two online vCPUs the guest pins the write worker to CPU 0 for
+odd-numbered requests and CPU 1 for even-numbered requests. The worker
+checks the selected CPU after each change. On successful readback it
+prints `BHYVE_MIGRATION_SMP` with the count and run ID to the console.
+Use `APP_CPUS=2` in the manager lab to require this result. Rebuild
+both the EFI image and observer when changing the workload.
+
+On a short or failed exchange the observer reports `APP FAILURE` before
+closing the connection. Record zero denotes the readback request.
+`remaining` counts the outstanding bytes in that operation and
+`elapsed_ms` measures time since the request began. On supported FreeBSD
+hosts, `unacked_bytes` counts TCP sequence space awaiting acknowledgement,
+`retransmits` counts retransmitted packets on this connection and
+`rto_us` gives the current retransmission timeout. A TCP acknowledgement
+alone cannot establish whether the application synced the write.
+
+The Python tests exercise good, partial and mismatched replies over
+a local socket pair. They also check the verifier against temporary
+files with stale run IDs, wrong counts, corruption of the last
+acknowledged byte, short images and invalid file types.
 
 ### Balloon test
 

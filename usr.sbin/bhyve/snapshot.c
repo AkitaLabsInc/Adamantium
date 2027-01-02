@@ -975,6 +975,10 @@ vm_restore_kern_structs(struct vmctx *ctx, struct restore_state *rstate)
 		if (vm_snapshot_req(ctx, meta))
 			err(EX_DATAERR, "Failed to restore %s",
 			    info->struct_name);
+		/* Older modules can silently ignore pending VM-entry events. */
+		if (info->req == STRUCT_VMCX && meta->buffer.buf_rem != 0)
+			errx(EX_DATAERR, "VMM did not consume the full vCPU "
+			    "checkpoint. Check the loaded vmm.ko version");
 	}
 	return (0);
 }
@@ -1349,6 +1353,22 @@ snapshot_err:
 	if (buffer != NULL)
 		free(buffer);
 	return (ret);
+}
+
+/*
+ * A suspended vCPU can still enter VM_RUN and poll for debug exits.
+ * Park the new threads at registration while the restore ioctls replace
+ * interrupt and CPU state. IPC is still disabled during this interval.
+ */
+void
+checkpoint_restore_hold(bool hold)
+{
+	pthread_mutex_lock(&vcpu_lock);
+	assert(checkpoint_active != hold);
+	checkpoint_active = hold;
+	if (!hold)
+		pthread_cond_broadcast(&vcpus_can_run);
+	pthread_mutex_unlock(&vcpu_lock);
 }
 
 void

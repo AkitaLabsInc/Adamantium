@@ -319,6 +319,17 @@ SDT_PROBE_DEFINE4(vmm, vmx, exit, return,
  */
 #define	APIC_ACCESS_ADDRESS	0xFFFFF000
 
+struct vlapic_vtx {
+	struct vlapic	vlapic;
+	struct pir_desc	*pir_desc;
+	struct vmx_vcpu	*vcpu;
+	u_int	pending_prio;
+#ifdef BHYVE_SNAPSHOT
+	uint8_t	saved_pir[sizeof(struct pir_desc)];
+	bool	saved_pir_valid;
+#endif
+};
+
 static int vmx_getdesc(void *vcpui, int reg, struct seg_desc *desc);
 static int vmx_getreg(void *vcpui, int reg, uint64_t *retval);
 static int vmxctx_setreg(struct vmxctx *vmxctx, int reg, uint64_t val);
@@ -3075,6 +3086,7 @@ vmx_run(void *vcpui, register_t rip, pmap_t pmap, struct vm_eventinfo *evinfo)
 	struct vmcs *vmcs;
 	struct vm_exit *vmexit;
 	struct vlapic *vlapic;
+	bool debugged;
 	uint32_t exit_reason;
 	struct region_descriptor gdtr, idtr;
 	uint16_t ldt_sel;
@@ -3086,6 +3098,10 @@ vmx_run(void *vcpui, register_t rip, pmap_t pmap, struct vm_eventinfo *evinfo)
 	vlapic = vm_lapic(vcpu->vcpu);
 	vmexit = vm_exitinfo(vcpu->vcpu);
 	launched = 0;
+#ifdef BHYVE_SNAPSHOT
+	/* Discard a latch left behind by an interrupted save. */
+	((struct vlapic_vtx *)vlapic)->saved_pir_valid = false;
+#endif
 
 	KASSERT(vmxctx->pmap == pmap,
 	    ("pmap %p different than ctx pmap %p", pmap, vmxctx->pmap));
@@ -3130,7 +3146,14 @@ vmx_run(void *vcpui, register_t rip, pmap_t pmap, struct vm_eventinfo *evinfo)
 		 * pmap_invalidate_ept().
 		 */
 		disable_intr();
-		vmx_inject_interrupts(vcpu, vlapic, rip);
+		/*
+		 * A stopped vCPU can poll here between restore ioctls. Do not
+		 * consume interrupts or modify the partially restored LAPIC.
+		 * Use the same sample below, even if the debugger resumes it.
+		 */
+		debugged = vcpu_debugged(vcpu->vcpu);
+		if (!debugged)
+			vmx_inject_interrupts(vcpu, vlapic, rip);
 
 		/*
 		 * Check for vcpu suspension after injecting events because
@@ -3163,7 +3186,7 @@ vmx_run(void *vcpui, register_t rip, pmap_t pmap, struct vm_eventinfo *evinfo)
 			break;
 		}
 
-		if (vcpu_debugged(vcpu->vcpu)) {
+		if (debugged) {
 			enable_intr();
 			vm_exit_debug(vcpu->vcpu, rip);
 			break;
@@ -3765,13 +3788,6 @@ vmx_vmspace_free(struct vmspace *vmspace)
 	ept_vmspace_free(vmspace);
 }
 
-struct vlapic_vtx {
-	struct vlapic	vlapic;
-	struct pir_desc	*pir_desc;
-	struct vmx_vcpu	*vcpu;
-	u_int	pending_prio;
-};
-
 #define VPR_PRIO_BIT(vpr)	(1 << ((vpr) >> 4))
 
 #define	VMX_CTR_PIR(vlapic, pir_desc, notify, vector, level, msg)	\
@@ -4146,6 +4162,29 @@ vmx_inject_pir(struct vlapic *vlapic)
 	}
 }
 
+#ifdef BHYVE_SNAPSHOT
+/* Sample the PIR at the same instant as the LAPIC timer and IRR. */
+static void
+vmx_snapshot_pir(struct vlapic *vlapic)
+{
+	struct vlapic_vtx *vtx = (struct vlapic_vtx *)vlapic;
+	struct pir_desc pir;
+
+	/*
+	 * External producers can set a vector before setting pending in
+	 * vmx_set_intr_ready().  Preserve the notification in the copy
+	 * even if we sampled between those two stores.
+	 */
+	pir = *vtx->pir_desc;
+	for (int i = 0; i < 4; i++) {
+		if (pir.pir[i] != 0)
+			pir.pending = 1;
+	}
+	memcpy(vtx->saved_pir, &pir, sizeof(pir));
+	vtx->saved_pir_valid = true;
+}
+#endif
+
 static struct vlapic *
 vmx_vlapic_init(void *vcpui)
 {
@@ -4178,6 +4217,9 @@ vmx_vlapic_init(void *vcpui)
 		vlapic->ops.set_tmr = vmx_set_tmr;
 		vlapic->ops.reset_tmr = vmx_reset_tmr;
 		vlapic->ops.enable_x2apic_mode = vmx_enable_x2apic_mode_vid;
+#ifdef BHYVE_SNAPSHOT
+		vlapic->ops.snapshot_pir = vmx_snapshot_pir;
+#endif
 	}
 
 	if (posted_interrupts)
@@ -4231,6 +4273,195 @@ done:
 	return (ret);
 }
 
+/*
+ * VM entry can be deferred after accepting an interrupt (e.g., for an
+ * AST). At that point the vector is already in the ISR, not the IRR.
+ * Similarly, APICv may have consumed the PIR and updated RVI and SVI.
+ * Preserve these fields in a trailer after all the legacy vCPU records.
+ */
+#define	VMX_EVENTS_V1	0x31545645584d56ULL	/* "VMXEVT1" */
+struct vmx_entry_event {
+	uint64_t info;
+	uint64_t error;
+	uint64_t length;
+	uint64_t status;
+	uint64_t nextrip;
+	uint32_t id;
+	uint8_t vid;
+	uint8_t nmi;
+	uint8_t extint;
+	uint8_t exception;
+};
+CTASSERT(sizeof(struct vmx_entry_event) == 48);
+
+static int
+vmx_save_event(struct vcpu *vcpu, struct vmx_entry_event *ev)
+{
+	struct vmx_vcpu *v = vcpu->cookie;
+	struct vmcs *vmcs = v->vmcs;
+	int error;
+
+	ev->id = vcpu->vcpuid;
+	ev->vid = virtual_interrupt_delivery != 0;
+	ev->nmi = vcpu->nmi_pending;
+	ev->extint = vcpu->extint_pending;
+	ev->exception = vcpu->exception_pending;
+	ev->nextrip = v->state.nextrip;
+	error = vmcs_getreg(vmcs, 0, VMCS_IDENT(VMCS_ENTRY_INTR_INFO),
+	    &ev->info);
+	if (error != 0)
+		return (error);
+	if ((ev->info & VMCS_INTR_VALID) == 0)
+		ev->info = 0;
+	if ((ev->info & VMCS_INTR_DEL_ERRCODE) != 0) {
+		error = vmcs_getreg(vmcs, 0, VMCS_IDENT(VMCS_ENTRY_EXCEPTION_ERROR),
+		    &ev->error);
+		if (error != 0)
+			return (error);
+	}
+	/* A pending software exception in exitintinfo also needs this. */
+	error = vmcs_getreg(vmcs, 0, VMCS_IDENT(VMCS_ENTRY_INST_LENGTH),
+	    &ev->length);
+	if (error == 0 && ev->vid)
+		error = vmcs_getreg(vmcs, 0, VMCS_IDENT(VMCS_GUEST_INTR_STATUS),
+		    &ev->status);
+	return (error);
+}
+
+static int
+vmx_check_event(struct vcpu *vcpu, const struct vmx_entry_event *ev)
+{
+	uint32_t type, vector;
+
+	if (ev->id != (uint32_t)vcpu->vcpuid || ev->nmi > 1 ||
+	    ev->extint > 1 || ev->exception > 1 || ev->length > 15 ||
+	    ev->status > UINT16_MAX || (!ev->vid && ev->status != 0) ||
+	    ev->info > UINT32_MAX || (ev->info & VM_INTINFO_RSVD) != 0 ||
+	    ev->error > UINT32_MAX)
+		return (EINVAL);
+	if (ev->vid != (virtual_interrupt_delivery != 0))
+		return (ENOTSUP);
+	if (ev->exception && (unsigned int)vcpu->exc_vector >= 32)
+		return (EINVAL);
+	if ((ev->info & VMCS_INTR_DEL_ERRCODE) == 0 && ev->error != 0)
+		return (EINVAL);
+	if (ev->info == 0)
+		return (0);
+	/* vmx_inject_interrupts() must not overwrite a queued event. */
+	if ((ev->info & VMCS_INTR_VALID) == 0 || ev->exception ||
+	    (vcpu->exitintinfo & VM_INTINFO_VALID) != 0)
+		return (EINVAL);
+	type = ev->info & VMCS_INTR_T_MASK;
+	vector = VM_INTINFO_VECTOR(ev->info);
+	if ((ev->info & VMCS_INTR_DEL_ERRCODE) != 0 &&
+	    type != VMCS_INTR_T_HWEXCEPTION)
+		return (EINVAL);
+	switch (type) {
+	case VMCS_INTR_T_HWINTR:
+	case VMCS_INTR_T_SWINTR:
+	case VMCS_INTR_T_PRIV_SWEXCEPTION:
+	case VMCS_INTR_T_SWEXCEPTION:
+		return (0);
+	case VMCS_INTR_T_NMI:
+		return (vector == IDT_NMI ? 0 : EINVAL);
+	case VMCS_INTR_T_HWEXCEPTION:
+		return (vector < 32 ? 0 : EINVAL);
+	default:
+		return (EINVAL);
+	}
+}
+
+static int
+vmx_restore_event(struct vcpu *vcpu, const struct vmx_entry_event *ev)
+{
+	struct vmx_vcpu *v = vcpu->cookie;
+	struct vmcs *vmcs = v->vmcs;
+	int error;
+
+	error = vmcs_setreg(vmcs, 0, VMCS_IDENT(VMCS_ENTRY_INST_LENGTH),
+	    ev->length);
+	if (error == 0)
+		error = vmcs_setreg(vmcs, 0, VMCS_IDENT(VMCS_ENTRY_EXCEPTION_ERROR),
+		    ev->error);
+	if (error == 0 && ev->vid)
+		error = vmcs_setreg(vmcs, 0, VMCS_IDENT(VMCS_GUEST_INTR_STATUS),
+		    ev->status);
+	if (error == 0)
+		error = vmcs_setreg(vmcs, 0, VMCS_IDENT(VMCS_ENTRY_INTR_INFO),
+		    ev->info);
+	if (error == 0) {
+		v->state.nextrip = ev->nextrip;
+		vcpu->nmi_pending = ev->nmi;
+		vcpu->extint_pending = ev->extint;
+		vcpu->exception_pending = ev->exception;
+	}
+	return (error);
+}
+
+static int
+vmx_snapshot_events(struct vmx_vcpu *last, struct vm_snapshot_meta *meta)
+{
+	struct vm *vm = last->vmx->vm;
+	struct vmx_entry_event *events;
+	struct vcpu *vcpu;
+	uint64_t tag;
+	int count, error, i, j, maxcpus;
+	bool restore;
+
+	/* STRUCT_VMCX visits populated slots in order with all vCPUs frozen. */
+	maxcpus = vm_get_maxcpus(vm);
+	for (i = last->vcpuid + 1; i < maxcpus; i++)
+		if (vm_vcpu(vm, i) != NULL)
+			return (0);
+	restore = meta->op == VM_SNAPSHOT_RESTORE;
+	if (restore && meta->buffer.buf_rem == 0)
+		return (0);	/* Legacy snapshot. */
+	count = 0;
+	for (i = 0; i < maxcpus; i++)
+		if (vm_vcpu(vm, i) != NULL)
+			count++;
+	if (restore && meta->buffer.buf_rem !=
+	    sizeof(tag) + count * sizeof(*events))
+		return (EINVAL);
+	tag = VMX_EVENTS_V1;
+	error = vm_snapshot_buf(&tag, sizeof(tag), meta);
+	if (error != 0)
+		return (error);
+	if (tag != VMX_EVENTS_V1)
+		return (EINVAL);
+	events = mallocarray(count, sizeof(*events), M_VMX, M_WAITOK | M_ZERO);
+	if (restore) {
+		error = vm_snapshot_buf(events, count * sizeof(*events), meta);
+		if (error != 0)
+			goto done;
+	}
+	for (i = j = 0; i < maxcpus; i++) {
+		vcpu = vm_vcpu(vm, i);
+		if (vcpu == NULL)
+			continue;
+		if (!restore) {
+			error = vmx_save_event(vcpu, &events[j]);
+			if (error != 0)
+				goto done;
+		}
+		error = vmx_check_event(vcpu, &events[j++]);
+		if (error != 0)
+			goto done;
+	}
+	if (restore) {
+		for (i = 0; i < count; i++) {
+			vcpu = vm_vcpu(vm, events[i].id);
+			error = vmx_restore_event(vcpu, &events[i]);
+			if (error != 0)
+				goto done;
+		}
+	} else
+		error = vm_snapshot_buf(events, count * sizeof(*events), meta);
+done:
+	free(events, M_VMX);
+	return (error);
+}
+
 static int
 vmx_vcpu_snapshot(void *vcpui, struct vm_snapshot_meta *meta)
 {
@@ -4238,6 +4469,8 @@ vmx_vcpu_snapshot(void *vcpui, struct vm_snapshot_meta *meta)
 	struct vmx *vmx;
 	struct vmx_vcpu *vcpu;
 	struct vmxctx *vmxctx;
+	struct vlapic_vtx *vtx;
+	void *pir;
 	uint64_t guest_msrs[GUEST_MSR_NUM];
 	int err, run, hostcpu;
 	u_int i;
@@ -4323,8 +4556,12 @@ vmx_vcpu_snapshot(void *vcpui, struct vm_snapshot_meta *meta)
 		}
 	}
 
-	SNAPSHOT_BUF_OR_LEAVE(vcpu->pir_desc,
-	    sizeof(*vcpu->pir_desc), meta, err, done);
+	vtx = (struct vlapic_vtx *)vm_lapic(vcpu->vcpu);
+	pir = vcpu->pir_desc;
+	if (meta->op == VM_SNAPSHOT_SAVE && vtx->saved_pir_valid)
+		pir = vtx->saved_pir;
+	vtx->saved_pir_valid = false;
+	SNAPSHOT_BUF_OR_LEAVE(pir, sizeof(*vcpu->pir_desc), meta, err, done);
 
 	SNAPSHOT_BUF_OR_LEAVE(&vcpu->mtrr,
 	    sizeof(vcpu->mtrr), meta, err, done);
@@ -4340,6 +4577,7 @@ vmx_vcpu_snapshot(void *vcpui, struct vm_snapshot_meta *meta)
 		if (err != 0)
 			goto done;
 	}
+	err = vmx_snapshot_events(vcpu, meta);
 
 done:
 	return (err);

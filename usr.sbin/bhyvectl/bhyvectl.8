@@ -82,6 +82,10 @@ Retrieve statistics for the specified VM.
 .It Fl -get-vm-pid
 Print the process ID of the bhyve process running the specified VM.
 In monitor mode, this is the child process executing the VM.
+During startup the control socket may exist before this request succeeds.
+On restore, bhyve answers the request only after it has restored guest
+time and released the virtual CPUs.
+Check service availability separately inside the guest or from a client.
 .It Fl -get-balloon
 Report whether the VM has an active VirtIO balloon, its requested and
 guest-reported inflation in bytes, and cumulative discarded and

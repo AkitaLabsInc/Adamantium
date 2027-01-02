@@ -1297,6 +1297,10 @@ main(int argc, char *argv[])
 	/*
 	 * Add all vCPUs.
 	 */
+#ifdef BHYVE_SNAPSHOT
+	if (restore_file != NULL)
+		checkpoint_restore_hold(true);
+#endif
 	for (int vcpuid = 0; vcpuid < guest_ncpus; vcpuid++)
 		bhyve_start_vcpu(vcpu_info[vcpuid].vcpu, vcpuid == BSP);
 
@@ -1364,11 +1368,16 @@ main(int argc, char *argv[])
 		if (vm_restore_time(ctx) < 0)
 			err(EX_OSERR, "Unable to restore time");
 
-		for (int vcpuid = 0; vcpuid < guest_ncpus; vcpuid++)
-			vm_resume_cpu(vcpu_info[vcpuid].vcpu);
+		for (int vcpuid = 0; vcpuid < guest_ncpus; vcpuid++) {
+			if (vm_resume_cpu(vcpu_info[vcpuid].vcpu) != 0)
+				err(EX_OSERR, "Unable to resume CPU %d", vcpuid);
+		}
+		checkpoint_restore_hold(false);
 	} else
 #endif
-		vm_resume_cpu(bsp);
+	if (vm_resume_cpu(bsp) != 0)
+		err(EX_OSERR, "Unable to resume boot CPU");
+	ipc_enable();
 
 	/*
 	 * Head off to the main event dispatch loop

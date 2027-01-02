@@ -12,6 +12,7 @@
 #ifdef __linux__
 #include <sys/ioctl.h>
 #include <linux/fs.h>
+#include <sched.h>
 #endif
 
 #include <netinet/in.h>
@@ -94,8 +95,41 @@ connection(bool observer)
 	return (fd);
 }
 
+struct request_info {
+	uint64_t start;
+	unsigned seq;
+};
+
+/* Inspect the still-open observer socket before err(3) drops the evidence. */
 static void
-message(int fd, uint32_t words[3], bool transmit)
+report_failure(int fd, const struct request_info *req, const char *op,
+    size_t left)
+{
+	int saved = errno;
+#ifdef __FreeBSD__
+	struct tcp_info info;
+	socklen_t len = sizeof(info);
+#else
+	(void)fd;
+#endif
+
+	fprintf(stderr, "APP FAILURE record=%u op=%s remaining=%zu "
+	    "elapsed_ms=%.3f", req->seq, op, left,
+	    (now() - req->start) / 1000000.0);
+#ifdef __FreeBSD__
+	if (getsockopt(fd, IPPROTO_TCP, TCP_INFO, &info, &len) == 0 &&
+	    len >= offsetof(struct tcp_info, tcpi_snd_max) +
+	    sizeof(info.tcpi_snd_max))
+		fprintf(stderr, " unacked_bytes=%u retransmits=%u rto_us=%u",
+		    info.tcpi_snd_max - info.tcpi_snd_una,
+		    info.tcpi_snd_rexmitpack, info.tcpi_rto);
+#endif
+	fputc('\n', stderr);
+	errno = saved;
+}
+
+static void
+message(int fd, uint32_t words[3], bool transmit, const struct request_info *req)
 {
 	char *p = (char *)words;
 	size_t left = 3 * sizeof(*words);
@@ -105,6 +139,8 @@ message(int fd, uint32_t words[3], bool transmit)
 		n = transmit ? write(fd, p, left) : read(fd, p, left);
 		if (n < 0 && errno == EINTR)
 			continue;
+		if (n <= 0 && req != NULL)
+			report_failure(fd, req, transmit ? "write" : "read", left);
 		if (n < 0)
 			err(1, "TCP %s", transmit ? "write" : "read");
 		if (n == 0)
@@ -145,18 +181,23 @@ static void
 guest(void)
 {
 	_Alignas(BLOCK) uint32_t data[BLOCK / sizeof(uint32_t)];
+	cpu_set_t cpuset;
 	uint32_t msg[3];
 	uint64_t size, run, id = 0;
 	unsigned seq, count = 0;
 	int disk, fd;
+	long cpus;
 
+	cpus = sysconf(_SC_NPROCESSORS_ONLN);
+	if (cpus != 1 && cpus != 2)
+		errx(1, "expected one or two lab CPUs");
 	disk = open("/dev/vdb", O_RDWR | O_EXCL | O_DIRECT | O_NOFOLLOW);
 	if (disk < 0 || ioctl(disk, BLKGETSIZE64, &size) < 0 ||
 	    size != BLOCK * RECORDS)
 		errx(1, "requires a dedicated 4 MiB /dev/vdb");
 	fd = connection(false);
 	for (;;) {
-		message(fd, msg, false);
+		message(fd, msg, false, NULL);
 		run = ((uint64_t)ntohl(msg[0]) << 32) | ntohl(msg[1]);
 		seq = ntohl(msg[2]);
 		if (run == 0 || (count != 0 && run != id))
@@ -166,19 +207,31 @@ guest(void)
 			break;
 		if (seq != count + 1 || seq > RECORDS)
 			errx(1, "unexpected record %u after %u", seq, count);
+		/* Each consecutive pair of replies must run on both vCPUs. */
+		if (cpus == 2) {
+			CPU_ZERO(&cpuset);
+			CPU_SET(count % 2, &cpuset);
+			if (sched_setaffinity(0, sizeof(cpuset), &cpuset) != 0 ||
+			    sched_getcpu() != (int)(count % 2))
+				errx(1, "cannot run record %u on CPU %u", seq,
+				    count % 2);
+		}
 		record(data, id, seq);
 		if (pwrite(disk, data, BLOCK, count * BLOCK) != BLOCK ||
 		    fsync(disk) != 0)
 			err(1, "sync record %u", seq);
 		count++;
-		message(fd, msg, true);
+		message(fd, msg, true, NULL);
 	}
 	if (count < READY + AFTER)
 		errx(1, "premature readback");
 	verify(disk, id, count);
 	if (close(disk) != 0)
 		err(1, "close /dev/vdb");
-	message(fd, msg, true);
+	if (cpus == 2)
+		fprintf(stderr, "BHYVE_MIGRATION_SMP count=%u run=%016" PRIx64
+		    "\n", count, id);
+	message(fd, msg, true, NULL);
 	close(fd);
 	for (;;)
 		pause();
@@ -215,13 +268,16 @@ publish(const char *path, const char *text)
 static void
 request(int fd, uint64_t id, unsigned seq)
 {
+	const struct request_info req = { .start = now(), .seq = seq };
 	uint32_t msg[] = { htonl(id >> 32), htonl((uint32_t)id), htonl(seq) };
 	uint32_t ack[3];
 
-	message(fd, msg, true);
-	message(fd, ack, false);
-	if (memcmp(msg, ack, sizeof(msg)) != 0)
+	message(fd, msg, true, &req);
+	message(fd, ack, false, &req);
+	if (memcmp(msg, ack, sizeof(msg)) != 0) {
+		report_failure(fd, &req, "mismatch", 0);
 		errx(1, "incorrect acknowledgement for record %u", seq);
+	}
 }
 
 static void

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause
-"""Exercise migration verify on ordinary files without a guest or network."""
+"""Exercise the migration verifier and observer without a guest or network."""
 
 import os
 from pathlib import Path
 import shlex
+import socket
 import struct
 import subprocess
 import tempfile
@@ -15,6 +16,48 @@ BLOCK = 4096
 RECORDS = 1024
 COUNT = 13  # Five writes before migration and eight after restore.
 RUN = 0x0123456789ABCDEF
+
+
+class ObserverTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.binary = Path(tmp.name) / "observer"
+        subprocess.run([
+            *shlex.split(os.getenv("CC", "cc")), "-O2", "-Wall", "-Wextra",
+            "-Werror", "-I", Path(__file__).parent, "-x", "c", "-",
+            "-o", cls.binary,
+        ], input=b"""
+#define main migration_main
+#include "migration.c"
+#undef main
+int main(void) {
+    signal(SIGPIPE, SIG_IGN);
+    request(STDIN_FILENO, 123, 24);
+    return 0;
+}
+""", check=True)
+
+    def test_reply(self):
+        msg = struct.pack("!QI", 123, 24)
+        for ack, failure in [(msg, None), (msg[:3], "read remaining=9"),
+                             (bytes(12), "mismatch remaining=0")]:
+            client, peer = socket.socketpair()
+            with self.subTest(ack=ack), client, peer:
+                # After a short read, nonblocking mode produces the same
+                # EAGAIN as an expired socket timeout, without a long wait.
+                client.setblocking(False)
+                peer.sendall(ack)
+                result = subprocess.run([self.binary], stdin=client,
+                                        capture_output=True, timeout=5, text=True)
+                self.assertEqual(result.returncode, int(failure is not None))
+                if failure is None:
+                    self.assertEqual(result.stderr, "")
+                else:
+                    self.assertIn(f"APP FAILURE record=24 op={failure} elapsed_ms=",
+                                  result.stderr)
+                self.assertEqual(result.stdout, "")
 
 
 class VerifyTest(unittest.TestCase):

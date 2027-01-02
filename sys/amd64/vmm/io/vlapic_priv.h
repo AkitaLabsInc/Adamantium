@@ -141,6 +141,7 @@ struct vlapic_ops {
 	void (*set_tmr)(struct vlapic *vlapic, int vector, bool level);
 	void (*reset_tmr)(struct vlapic *vlapic);
 	void (*enable_x2apic_mode)(struct vlapic *vlapic);
+	void (*snapshot_pir)(struct vlapic *vlapic);
 };
 
 struct vlapic {
@@ -157,6 +158,7 @@ struct vlapic {
 	struct bintime	timer_freq_bt;	/* timer frequency */
 	struct bintime	timer_period_bt; /* timer period */
 	struct mtx	timer_mtx;
+	uint32_t	restore_ccr;	/* unarmed until VM_RESTORE_TIME */
 
 	/*
 	 * The 'isrvec_stk' is a stack of vectors injected by the local apic.

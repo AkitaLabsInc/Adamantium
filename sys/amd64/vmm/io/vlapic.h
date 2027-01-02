@@ -110,6 +110,7 @@ void vlapic_self_ipi_handler(struct vlapic *vlapic, uint64_t val);
 
 #ifdef BHYVE_SNAPSHOT
 int vlapic_snapshot(struct vm *vm, struct vm_snapshot_meta *meta);
+void vlapic_restore_time(struct vm *vm);
 #endif
 
 int vm_handle_ipi(struct vcpu *vcpu, struct vm_exit *vme, bool *retu);

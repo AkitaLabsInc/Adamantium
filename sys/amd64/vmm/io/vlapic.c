@@ -220,16 +220,17 @@ vlapic_dump_lvt(uint32_t offset, uint32_t *lvt)
 #endif
 
 static uint32_t
-vlapic_get_ccr(struct vlapic *vlapic)
+vlapic_get_ccr_locked(struct vlapic *vlapic)
 {
 	struct bintime bt_now, bt_rem;
-	struct LAPIC *lapic __diagused;
+	struct LAPIC *lapic;
+	uint64_t ticks;
 	uint32_t ccr;
 
 	ccr = 0;
 	lapic = vlapic->apic_page;
 
-	VLAPIC_TIMER_LOCK(vlapic);
+	KASSERT(VLAPIC_TIMER_LOCKED(vlapic), ("vlapic timer not locked"));
 	if (callout_active(&vlapic->callout)) {
 		/*
 		 * If the timer is scheduled to expire in the future then
@@ -239,14 +240,30 @@ vlapic_get_ccr(struct vlapic *vlapic)
 		if (bintime_cmp(&vlapic->timer_fire_bt, &bt_now, >)) {
 			bt_rem = vlapic->timer_fire_bt;
 			bintime_sub(&bt_rem, &bt_now);
-			ccr += bt_rem.sec * BT2FREQ(&vlapic->timer_freq_bt);
-			ccr += bt_rem.frac / vlapic->timer_freq_bt.frac;
+			/*
+			 * A smaller divisor increases the tick rate without
+			 * moving the current deadline.  Limit the count to
+			 * the initial value before narrowing it to 32 bits.
+			 */
+			ticks = (uint64_t)bt_rem.sec *
+			    BT2FREQ(&vlapic->timer_freq_bt);
+			ticks += bt_rem.frac / vlapic->timer_freq_bt.frac;
+			ccr = ticks > lapic->icr_timer ? lapic->icr_timer :
+			    (uint32_t)ticks;
 		}
 	}
-	KASSERT(ccr <= lapic->icr_timer, ("vlapic_get_ccr: invalid ccr %#x, "
-	    "icr_timer is %#x", ccr, lapic->icr_timer));
 	VLAPIC_CTR2(vlapic, "vlapic ccr_timer = %#x, icr_timer = %#x",
 	    ccr, lapic->icr_timer);
+	return (ccr);
+}
+
+static uint32_t
+vlapic_get_ccr(struct vlapic *vlapic)
+{
+	uint32_t ccr;
+
+	VLAPIC_TIMER_LOCK(vlapic);
+	ccr = vlapic_get_ccr_locked(vlapic);
 	VLAPIC_TIMER_UNLOCK(vlapic);
 	return (ccr);
 }
@@ -809,6 +826,7 @@ vlapic_icrtmr_write_handler(struct vlapic *vlapic)
 	VLAPIC_TIMER_LOCK(vlapic);
 
 	lapic = vlapic->apic_page;
+	vlapic->restore_ccr = 0;
 	icr_timer = lapic->icr_timer;
 
 	vlapic->timer_period_bt = vlapic->timer_freq_bt;
@@ -1607,6 +1625,7 @@ vlapic_reset(struct vlapic *vlapic)
 	vlapic_dcr_write_handler(vlapic);
 
 	vlapic->svr_last = lapic->svr;
+	vlapic->restore_ccr = 0;
 }
 
 void
@@ -1830,55 +1849,19 @@ vlapic_set_tmr_level(struct vlapic *vlapic, uint32_t dest, bool phys,
 }
 
 #ifdef BHYVE_SNAPSHOT
-static void
-vlapic_reset_callout(struct vlapic *vlapic, uint32_t ccr)
+/*
+ * Wait until the interrupt controllers and vCPU state (including the VMX
+ * posted-interrupt descriptor) have been restored before arming any timers.
+ * Otherwise an early one-shot can be overwritten by a later restore ioctl.
+ */
+void
+vlapic_restore_time(struct vm *vm)
 {
-	/* The implementation is similar to the one in the
-	 * `vlapic_icrtmr_write_handler` function
-	 */
-	sbintime_t sbt;
 	struct bintime bt;
-
-	VLAPIC_TIMER_LOCK(vlapic);
-
-	bt = vlapic->timer_freq_bt;
-	bintime_mul(&bt, ccr);
-
-	if (ccr != 0) {
-		binuptime(&vlapic->timer_fire_bt);
-		bintime_add(&vlapic->timer_fire_bt, &bt);
-
-		sbt = bttosbt(bt);
-		vlapic_callout_reset(vlapic, sbt);
-	} else {
-		/* even if the CCR was 0, periodic timers should be reset */
-		if (vlapic_periodic_timer(vlapic)) {
-			binuptime(&vlapic->timer_fire_bt);
-			bintime_add(&vlapic->timer_fire_bt,
-				    &vlapic->timer_period_bt);
-			sbt = bttosbt(vlapic->timer_period_bt);
-
-			callout_stop(&vlapic->callout);
-			vlapic_callout_reset(vlapic, sbt);
-		}
-	}
-
-	VLAPIC_TIMER_UNLOCK(vlapic);
-}
-
-int
-vlapic_snapshot(struct vm *vm, struct vm_snapshot_meta *meta)
-{
-	int ret;
 	struct vcpu *vcpu;
 	struct vlapic *vlapic;
-	struct LAPIC *lapic;
 	uint32_t ccr;
 	uint16_t i, maxcpus;
-
-	KASSERT(vm != NULL, ("%s: arg was NULL", __func__));
-
-	ret = 0;
 
 	maxcpus = vm_get_maxcpus(vm);
 	for (i = 0; i < maxcpus; i++) {
@@ -1887,53 +1870,120 @@ vlapic_snapshot(struct vm *vm, struct vm_snapshot_meta *meta)
 			continue;
 		vlapic = vm_lapic(vcpu);
 
-		/* snapshot the page first; timer period depends on icr_timer */
-		lapic = vlapic->apic_page;
-		SNAPSHOT_BUF_OR_LEAVE(lapic, PAGE_SIZE, meta, ret, done);
+		VLAPIC_TIMER_LOCK(vlapic);
+		ccr = vlapic->restore_ccr;
+		vlapic->restore_ccr = 0;
+		if (ccr != 0 && vlapic_enabled(vlapic)) {
+			bt = vlapic->timer_freq_bt;
+			bintime_mul(&bt, ccr);
+			binuptime(&vlapic->timer_fire_bt);
+			bintime_add(&vlapic->timer_fire_bt, &bt);
+			vlapic_callout_reset(vlapic, bttosbt(bt));
+		}
+		VLAPIC_TIMER_UNLOCK(vlapic);
+	}
+}
 
-		SNAPSHOT_VAR_OR_LEAVE(vlapic->esr_pending, meta, ret, done);
+int
+vlapic_snapshot(struct vm *vm, struct vm_snapshot_meta *meta)
+{
+	struct bintime freq, expected;
+	struct vcpu *vcpu;
+	struct vlapic *vlapic;
+	struct LAPIC *lapic;
+	uint32_t ccr, esr_pending, lvt_last[VLAPIC_MAXLVT_INDEX + 1];
+	uint16_t i, maxcpus;
+	uint8_t isrvec_stk[ISRVEC_STK_SIZE];
+	int isrvec_stk_top, ret;
 
-		SNAPSHOT_VAR_OR_LEAVE(vlapic->timer_freq_bt.sec,
-				      meta, ret, done);
-		SNAPSHOT_VAR_OR_LEAVE(vlapic->timer_freq_bt.frac,
-				      meta, ret, done);
+	KASSERT(vm != NULL, ("%s: arg was NULL", __func__));
+
+	ret = 0;
+	lapic = malloc(PAGE_SIZE, M_TEMP, M_WAITOK);
+	maxcpus = vm_get_maxcpus(vm);
+	for (i = 0; i < maxcpus; i++) {
+		vcpu = vm_vcpu(vm, i);
+		if (vcpu == NULL)
+			continue;
+		vlapic = vm_lapic(vcpu);
 
 		/*
-		 * Timer period is equal to 'icr_timer' ticks at a frequency of
-		 * 'timer_freq_bt'.
+		 * The timer callout can run with all vCPUs frozen.  Sample the
+		 * IRR, posted interrupts and count together, so that an expiring
+		 * one-shot is captured either as armed or as delivered.  Stage
+		 * the data to keep user memory access outside the spin lock.
 		 */
-		if (meta->op == VM_SNAPSHOT_RESTORE) {
-			vlapic->timer_period_bt = vlapic->timer_freq_bt;
-			bintime_mul(&vlapic->timer_period_bt, lapic->icr_timer);
+		if (meta->op == VM_SNAPSHOT_SAVE) {
+			VLAPIC_TIMER_LOCK(vlapic);
+			memcpy(lapic, vlapic->apic_page, PAGE_SIZE);
+			if (vlapic->ops.snapshot_pir != NULL)
+				vlapic->ops.snapshot_pir(vlapic);
+			ccr = 0;
+			if (vlapic_enabled(vlapic) && lapic->icr_timer != 0 &&
+			    callout_active(&vlapic->callout)) {
+				ccr = vlapic_get_ccr_locked(vlapic);
+				/* A due callout or a sub-tick remainder. */
+				if (ccr == 0)
+					ccr = 1;
+			}
+			esr_pending = vlapic->esr_pending;
+			freq = vlapic->timer_freq_bt;
+			memcpy(isrvec_stk, vlapic->isrvec_stk,
+			    sizeof(isrvec_stk));
+			isrvec_stk_top = vlapic->isrvec_stk_top;
+			memcpy(lvt_last, vlapic->lvt_last, sizeof(lvt_last));
+			VLAPIC_TIMER_UNLOCK(vlapic);
 		}
 
-		SNAPSHOT_BUF_OR_LEAVE(vlapic->isrvec_stk,
-				      sizeof(vlapic->isrvec_stk),
-				      meta, ret, done);
-		SNAPSHOT_VAR_OR_LEAVE(vlapic->isrvec_stk_top, meta, ret, done);
-
-		SNAPSHOT_BUF_OR_LEAVE(vlapic->lvt_last,
-				      sizeof(vlapic->lvt_last),
-				      meta, ret, done);
-
-		if (meta->op == VM_SNAPSHOT_SAVE)
-			ccr = vlapic_get_ccr(vlapic);
-
+		SNAPSHOT_BUF_OR_LEAVE(lapic, PAGE_SIZE, meta, ret, done);
+		SNAPSHOT_VAR_OR_LEAVE(esr_pending, meta, ret, done);
+		SNAPSHOT_VAR_OR_LEAVE(freq.sec, meta, ret, done);
+		SNAPSHOT_VAR_OR_LEAVE(freq.frac, meta, ret, done);
+		SNAPSHOT_BUF_OR_LEAVE(isrvec_stk, sizeof(isrvec_stk), meta,
+		    ret, done);
+		SNAPSHOT_VAR_OR_LEAVE(isrvec_stk_top, meta, ret, done);
+		SNAPSHOT_BUF_OR_LEAVE(lvt_last, sizeof(lvt_last), meta, ret,
+		    done);
 		SNAPSHOT_VAR_OR_LEAVE(ccr, meta, ret, done);
 
-		if (meta->op == VM_SNAPSHOT_RESTORE &&
-		    vlapic_enabled(vlapic) && lapic->icr_timer != 0) {
-			/* Reset the value of the 'timer_fire_bt' and the vlapic
-			 * callout based on the value of the current count
-			 * register saved when the VM snapshot was created.
-			 * If initial count register is 0, timer is not used.
-			 * Look at "10.5.4 APIC Timer" in Software Developer Manual.
-			 */
-			vlapic_reset_callout(vlapic, ccr);
+		if (meta->op == VM_SNAPSHOT_RESTORE) {
+			FREQ2BT(VLAPIC_BUS_FREQ /
+			    vlapic_timer_divisor(lapic->dcr_timer), &expected);
+			if (bintime_cmp(&freq, &expected, !=) ||
+			    ccr > lapic->icr_timer || isrvec_stk_top < 0 ||
+			    isrvec_stk_top >= ISRVEC_STK_SIZE ||
+			    isrvec_stk[0] != 0) {
+				ret = EINVAL;
+				goto done;
+			}
+
+			VLAPIC_TIMER_LOCK(vlapic);
+			if (callout_active(&vlapic->callout)) {
+				VLAPIC_TIMER_UNLOCK(vlapic);
+				ret = EBUSY;
+				goto done;
+			}
+			memcpy(vlapic->apic_page, lapic, PAGE_SIZE);
+			vlapic->svr_last = lapic->svr;
+			vlapic->esr_pending = esr_pending;
+			vlapic->timer_freq_bt = freq;
+			vlapic->timer_period_bt = freq;
+			bintime_mul(&vlapic->timer_period_bt, lapic->icr_timer);
+			memcpy(vlapic->isrvec_stk, isrvec_stk,
+			    sizeof(isrvec_stk));
+			vlapic->isrvec_stk_top = isrvec_stk_top;
+			memcpy(vlapic->lvt_last, lvt_last, sizeof(lvt_last));
+			/* Only restart an enabled, programmed timer. */
+			if (!vlapic_enabled(vlapic) || lapic->icr_timer == 0)
+				ccr = 0;
+			else if (ccr == 0 && vlapic_periodic_timer(vlapic))
+				ccr = lapic->icr_timer;
+			vlapic->restore_ccr = ccr;
+			VLAPIC_TIMER_UNLOCK(vlapic);
 		}
 	}
-
 done:
+	free(lapic, M_TEMP);
 	return (ret);
 }
 #endif
