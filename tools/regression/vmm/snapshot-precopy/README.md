@@ -26,6 +26,16 @@ paths with a high guest address, a partial last chunk, short reads and
 interrupted reads. The test deliberately truncates the file under each
 worker. Expect two input/output error messages before the success line.
 
+## Incoming TAP traffic
+
+The final migration checkpoint can index the MAC within a ready VirtIO
+NIC's saved device record. A receiver with an exclusive restore claim
+can request `-o migration.early_announce=true` to move traffic to its
+open TAP while RAM loads. The device remains paused. Test the eligibility
+checks and RARP frame without a VM using `sh announce_test.sh`.
+Use the [application lab](https://github.com/sh4un-dot-com/vm-bhyve/tree/master/tests/migration-lab#keep-one-linux-tcp-session-open-through-migration)
+to check a real TCP session across the move.
+
 ## Direct round trip
 
 Run as root in this directory with a compiler and objcopy available.

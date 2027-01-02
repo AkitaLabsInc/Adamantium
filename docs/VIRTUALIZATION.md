@@ -450,6 +450,111 @@ updated run, the next acknowledgement arrived 1.13 s after that
 observation. TCP retransmission and scheduling can extend the gap.
 Three pairs on one nested host give a local comparison only.
 
+### Moving traffic while RAM loads
+
+Three more pairs used `-lDMCZ` with 128 KiB ZFS records, the same
+384 MiB Linux guest, 20 Mbit/s cap and 40 ms added RTT. The baseline
+already included parallel RAM restore (FreeBSD source `944b453375f9`,
+vm-bhyve `1309edb`). Each baseline run preceded its updated run.
+
+The update returns the snapshot GUID with the final receive result.
+The sender verifies that receipt and confirms the source is stopped
+before granting a separate restore request. The receiver rechecks the
+GUID. The updated trials also opted in to
+[`migration.early_announce`](../usr.sbin/bhyve/bhyve_config.5)
+after claiming the restore. To reproduce them, set `APP_EARLY=1`
+in the application lab. This option is **off by default**.
+For a matching TAP-backed VirtIO NIC, bhyve announces the MAC before
+loading RAM and again at resume. The TAP can hold incoming packets
+while the device stays paused. Queue capacity and packet loss still
+matter. A MAC move alone cannot confirm restore success.
+
+| Pair | Build | Handoff checks | Suspend to MAC move | Longest reply gap | Cutover bytes | Verified writes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | Baseline | 121.9 ms | 1.748 s | 2.502 s | 742,380 | 285 |
+| 1 | Updated | 16.1 ms | 1.141 s | 1.729 s | 848,060 | 280 |
+| 2 | Baseline | 116.0 ms | 1.753 s | 2.124 s | 730,420 | 284 |
+| 2 | Updated | 16.5 ms | 1.112 s | 1.761 s | 870,486 | 284 |
+| 3 | Baseline | 112.4 ms | 1.522 s | 2.162 s | 745,268 | 278 |
+| 3 | Updated | 17.3 ms | 1.195 s | 1.929 s | 764,856 | 277 |
+
+The median longest gap fell **18.6%**. Each session stayed open, with
+five sender retransmissions per baseline connection and four per updated
+connection. Both readbacks verified all 1,688 writes. Median command
+time fell from 28.47 to 28.10 seconds. The median time from suspend
+to remote restore confirmation was about 2.90 seconds for both builds.
+
+Handoff checks span the end of the final receive to the resume request.
+Returning the GUID moves part of the verification into the receive
+interval. Median receive time rose from 460 to 494 ms. Median cutover
+traffic rose **14.2%** and total traffic rose 0.6%. The sender counts
+all outbound NIC bytes during cutover, including SSH and application
+traffic through command completion. These trials measure the two changes
+together and do not isolate the cause of the traffic increase.
+
+The lab also created a fresh dataset with 16 KiB records for one run
+per build, using the same flags and link. The baseline sent 196,414
+cutover bytes with a 3.333 s reply gap. The updated run sent 155,616
+cutover bytes with a 2.214 s gap. Compared with the updated 128 KiB
+median, that last run sent **81.7% fewer cutover bytes**, but suspension
+took 492 ms instead of 260 ms and total traffic was 56,486,124 bytes.
+Try `APP_RECORDSIZE=16K` in the lab before choosing a record size for a
+new dataset. The manager leaves the existing record size alone.
+
+Two final checks used the same limited link and 128 KiB records with
+the updated manager. With `APP_EARLY=1`, the longest gap was 2.881 s
+and 279 writes verified. With the default setting, the longest gap was
+2.155 s and 280 writes verified. The first run overlapped the manager
+test suite. These checks confirm the setting took effect and are
+excluded from the three pairs above.
+
+### Uncapped link and failure checks
+
+Six separate Linux trials used `-lDMC` with 128 KiB records, no rate
+cap and no added delay. These runs omitted `-Z` and the combined GUID
+receipt. One early-announcement trial ran alongside the regression
+suite. The next two used the same settings after the suite finished.
+
+| Early announcement | Longest reply gap in run order | Verified writes |
+| --- | --- | --- |
+| On | 2.724 s, 0.959 s, **timeout** | 56, 51, unverified |
+| Off | 1.149 s, 1.270 s, 1.089 s | 44, 42, 46 |
+
+In the failed run both bridges learned the new MAC and the manager
+reported success. The sender timed out reading a reply after 60 seconds.
+The run did not complete disk verification. The logs could not
+distinguish a guest stall from a delivery failure. These observations
+do not establish the cause or a reliable sub-second interruption.
+Leave early announcement disabled outside disposable tests.
+
+In a separate two-host `-lMCZ` failure test, the lab added a digit
+to the returned GUID after a successful receive. The on-disk snapshot
+GUIDs matched. The sender rejected the reply before handoff, kept its
+complete checkpoint and blocked local restart. The destination remained
+unmounted with `canmount=noauto` and neither host ran the guest.
+
+The updated build also passed all three 16 MiB firmware burst tests
+on the repeated disk with 40 ms added RTT and no rate cap. Adding
+`-Z` to `-lDMC` reduced traffic from 35,354,308 to 22,243,254 bytes
+(37.1%) while command time rose from 5.31 to 7.37 seconds. This
+workload checks the counter and recovered memory and disk contents.
+It has no application TCP session.
+
+### Transfer designs considered for live migration
+
+Shaun Ollivierre, CEO of Akita Labs Inc., directed the Adamantium
+work on shorter interruptions and reducing repeated transfers. The
+application lab measures both the longest wait for a reply and the
+amount sent during cutover. They can move in different directions.
+
+| Project | Lesson for the migration path |
+| --- | --- |
+| [Akita Supermodem](https://github.com/AkitaEngineering/Akita-Supermodem) | Its compact feedback and per-piece compression checks informed the decision to return a final snapshot receipt and measure the actual bytes saved. |
+| [WDT](https://github.com/meta/wdt) and [FDT](https://github.com/fast-data-transfer/fdt) | Overlap independent stages and keep buffers bounded. A claimed receiver can queue traffic on its existing TAP while the two RAM readers work. The ordered ZFS stream still uses a single SSH transport with `-M`. |
+| [CramBK quick-file-transfer](https://github.com/CramBK/quick-file-transfer) | Evaluate compression on representative files. The lab compares unique and repeated blocks and can vary ZFS record size before creating the guest files. |
+| [croc](https://github.com/schollz/croc) and [TudbuT qft](https://github.com/TudbuT/qft) | File transfers can continue after interruptions. A VM would also need an immutable snapshot identity and proof that the destination has not consumed its restore claim. Automatic live retry remains disabled. |
+| [transfer.sh](https://github.com/dutchcoders/transfer.sh) | Storage limits and expiry policies suit temporary uploads. A failed migration may hold the only complete checkpoint, so recovery files remain under operator control. |
+
 ### Register continuity
 
 The [IRQ0 firmware](../tools/regression/vmm/snapshot-precopy/pit.S)

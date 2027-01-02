@@ -411,6 +411,13 @@ netbe_find(nvlist_t *nvl)
 }
 
 bool
+netbe_is_tap(const struct net_backend *be)
+{
+
+	return (be != NULL && strcmp(be->prefix, "tap") == 0);
+}
+
+bool
 netbe_multiqueue(nvlist_t *nvl)
 {
 	struct net_backend *be = netbe_find(nvl);

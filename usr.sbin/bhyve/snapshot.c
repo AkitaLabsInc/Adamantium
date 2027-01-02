@@ -70,6 +70,7 @@
 
 #include "bhyverun.h"
 #include "acpi.h"
+#include "config.h"
 #ifdef __amd64__
 #include "amd64/atkbdc.h"
 #endif
@@ -110,6 +111,7 @@ static sig_t old_winch_handler;
 #define	JSON_SNAPSHOT_REQ_KEY		"device"
 #define	JSON_SIZE_KEY			"size"
 #define	JSON_FILE_OFFSET_KEY		"file_offset"
+#define	JSON_TAP_MAC_OFFSET_KEY		"tap_mac_offset"
 
 #define	JSON_NCPUS_KEY			"ncpus"
 #define	JSON_VMNAME_KEY 		"vmname"
@@ -404,12 +406,12 @@ lookup_check_dev(const char *dev_name, struct restore_state *rstate,
 	if (!strcmp(snapshot_req, dev_name)) {
 		JSON_GET_INT_OR_RETURN(JSON_SIZE_KEY, obj,
 				       &size, NULL);
-		assert(size >= 0);
-
 		JSON_GET_INT_OR_RETURN(JSON_FILE_OFFSET_KEY, obj,
 				       &file_offset, NULL);
-		assert(file_offset >= 0);
-		assert((uint64_t)file_offset + size <= rstate->kdata_len);
+		if (size < 0 || file_offset < 0 ||
+		    (uint64_t)file_offset > rstate->kdata_len ||
+		    (uint64_t)size > rstate->kdata_len - file_offset)
+			return (NULL);
 
 		*data_size = (size_t)size;
 		return ((uint8_t *)rstate->kdata_map + file_offset);
@@ -420,7 +422,7 @@ lookup_check_dev(const char *dev_name, struct restore_state *rstate,
 
 static void *
 lookup_dev(const char *dev_name, const char *key, struct restore_state *rstate,
-    size_t *data_size)
+    size_t *data_size, const ucl_object_t **record)
 {
 	const ucl_object_t *devs = NULL, *obj = NULL;
 	ucl_object_iter_t it = NULL;
@@ -441,8 +443,11 @@ lookup_dev(const char *dev_name, const char *key, struct restore_state *rstate,
 
 	while ((obj = ucl_object_iterate(devs, &it, true)) != NULL) {
 		ret = lookup_check_dev(dev_name, rstate, obj, data_size);
-		if (ret != NULL)
+		if (ret != NULL) {
+			if (record != NULL)
+				*record = obj;
 			return (ret);
+		}
 	}
 
 	return (NULL);
@@ -885,10 +890,45 @@ done:
 	return (totalmem);
 }
 
+/*
+ * The normal device serializer needs guest RAM, including the virtqueues.
+ * Inspect only the saved address while all devices are still paused.
+ * An absent or unusable hint leaves the normal resume path unchanged.
+ */
+static void
+vm_announce_taps(struct restore_state *rstate)
+{
+	const ucl_object_t *obj, *hint;
+	struct pci_devinst *pi;
+	const uint8_t *data;
+	int64_t offset;
+	size_t size;
+
+	pi = NULL;
+	while ((pi = pci_next(pi)) != NULL) {
+		if (strcmp(pi->pi_d->pe_emu, "virtio-net") != 0)
+			continue;
+		data = lookup_dev(pi->pi_name, JSON_DEV_ARR_KEY, rstate, &size,
+		    &obj);
+		if (data == NULL)
+			continue;
+		hint = ucl_object_lookup(obj, JSON_TAP_MAC_OFFSET_KEY);
+		if (hint == NULL || ucl_object_type(hint) != UCL_INT ||
+		    !ucl_object_toint_safe(hint, &offset) || offset <= 0 ||
+		    (uint64_t)offset >= size)
+			continue;
+		pci_vtnet_early_announce(pi, data + offset, size - offset);
+	}
+}
+
 int
 restore_vm_mem(struct vmctx *ctx, struct restore_state *rstate)
 {
 	size_t restored;
+
+	if (get_config_bool_default("migration.early_announce", false) &&
+	    lookup_memsize(rstate) == rstate->vmmem_len)
+		vm_announce_taps(rstate);
 
 	restored = vm_snapshot_mem(ctx, rstate->vmmem_fd, rstate->vmmem_len,
 				   false);
@@ -909,7 +949,8 @@ vm_restore_kern_structs(struct vmctx *ctx, struct restore_state *rstate)
 		size_t size;
 
 		info = &snapshot_kern_structs[i];
-		data = lookup_dev(info->struct_name, JSON_KERNEL_ARR_KEY, rstate, &size);
+		data = lookup_dev(info->struct_name, JSON_KERNEL_ARR_KEY, rstate,
+		    &size, NULL);
 		if (data == NULL)
 			errx(EX_DATAERR, "Cannot find kern struct %s",
 			    info->struct_name);
@@ -947,7 +988,7 @@ vm_restore_device(struct restore_state *rstate, vm_snapshot_dev_cb func,
 	int ret;
 	struct vm_snapshot_meta *meta;
 
-	dev_ptr = lookup_dev(name, JSON_DEV_ARR_KEY, rstate, &dev_size);
+	dev_ptr = lookup_dev(name, JSON_DEV_ARR_KEY, rstate, &dev_size, NULL);
 
 	if (dev_ptr == NULL) {
 		EPRINTLN("Failed to lookup dev: %s", name);
@@ -1159,7 +1200,7 @@ vm_snapshot_basic_metadata(struct vmctx *ctx, xo_handle_t *xop, size_t memsz)
 
 static int
 vm_snapshot_dev_write_data(int data_fd, xo_handle_t *xop, const char *array_key,
-			   struct vm_snapshot_meta *meta, off_t *offset)
+    struct vm_snapshot_meta *meta, off_t *offset, size_t mac_offset)
 {
 	ssize_t ret;
 	size_t data_size;
@@ -1178,6 +1219,9 @@ vm_snapshot_dev_write_data(int data_fd, xo_handle_t *xop, const char *array_key,
 	xo_emit_h(xop, "{:" JSON_SNAPSHOT_REQ_KEY "/%s}\n", meta->dev_name);
 	xo_emit_h(xop, "{:" JSON_SIZE_KEY "/%lu}\n", data_size);
 	xo_emit_h(xop, "{:" JSON_FILE_OFFSET_KEY "/%lu}\n", *offset);
+	if (mac_offset != 0)
+		xo_emit_h(xop, "{:" JSON_TAP_MAC_OFFSET_KEY "/%lu}\n",
+		    mac_offset);
 	xo_close_instance_h(xop, array_key);
 
 	*offset += data_size;
@@ -1188,8 +1232,9 @@ vm_snapshot_dev_write_data(int data_fd, xo_handle_t *xop, const char *array_key,
 static int
 vm_snapshot_device(vm_snapshot_dev_cb func, const char *dev_name,
     void *devdata, int data_fd, xo_handle_t *xop,
-    struct vm_snapshot_meta *meta, off_t *offset)
+    struct vm_snapshot_meta *meta, off_t *offset, bool migrating)
 {
+	size_t mac_offset;
 	int ret;
 
 	vm_reset_snapshot_buffer(meta);
@@ -1202,8 +1247,10 @@ vm_snapshot_device(vm_snapshot_dev_cb func, const char *dev_name,
 		return (ret);
 	}
 
+	mac_offset = migrating && func == pci_snapshot ?
+	    pci_vtnet_saved_mac_offset(devdata) : 0;
 	ret = vm_snapshot_dev_write_data(data_fd, xop, JSON_DEV_ARR_KEY, meta,
-					 offset);
+	    offset, mac_offset);
 	if (ret != 0)
 		return (ret);
 
@@ -1246,7 +1293,7 @@ vm_can_snapshot_devices(bool migrating)
 }
 
 static int
-vm_snapshot_devices(int data_fd, xo_handle_t *xop)
+vm_snapshot_devices(int data_fd, xo_handle_t *xop, bool migrating)
 {
 	int ret;
 	off_t offset;
@@ -1284,14 +1331,14 @@ vm_snapshot_devices(int data_fd, xo_handle_t *xop)
 	pdi = NULL;
 	while ((pdi = pci_next(pdi)) != NULL) {
 		ret = vm_snapshot_device(pci_snapshot, pdi->pi_name, pdi,
-		    data_fd, xop, meta, &offset);
+		    data_fd, xop, meta, &offset, migrating);
 		if (ret != 0)
 			goto snapshot_err;
 	}
 
 #ifdef __amd64__
 	ret = vm_snapshot_device(atkbdc_snapshot, "atkbdc", NULL,
-	    data_fd, xop, meta, &offset);
+	    data_fd, xop, meta, &offset, false);
 #else
 	ret = 0;
 #endif
@@ -1587,7 +1634,7 @@ vm_checkpoint(struct vmctx *ctx, int fddir, const char *checkpoint_file,
 		goto done;
 	}
 
-	ret = vm_snapshot_devices(kdata_fd, xop);
+	ret = vm_snapshot_devices(kdata_fd, xop, delta);
 	if (ret != 0) {
 		fprintf(stderr, "Failed to snapshot device state.\n");
 		error = -1;

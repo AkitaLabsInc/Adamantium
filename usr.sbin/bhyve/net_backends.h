@@ -45,6 +45,7 @@ int	netbe_init(net_backend_t **be, nvlist_t *nvl, net_be_rxeof_t cb,
 int	netbe_init_queue(net_backend_t **be, nvlist_t *nvl, net_be_rxeof_t cb,
 	    void *param, unsigned int index, unsigned int count);
 bool	netbe_multiqueue(nvlist_t *nvl);
+bool	netbe_is_tap(const net_backend_t *be);
 int	netbe_legacy_config(nvlist_t *nvl, const char *opts);
 void	netbe_cleanup(net_backend_t *be);
 uint64_t netbe_get_cap(net_backend_t *be);

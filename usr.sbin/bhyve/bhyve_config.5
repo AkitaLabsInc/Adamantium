@@ -147,6 +147,15 @@ Use
 with
 .Va config.dump
 to inspect the derived policy before launch.
+.It Va migration.early_announce Ta bool Ta false Ta
+Allow a restored VirtIO network device to send a broadcast RARP before
+loading guest RAM so the destination TAP can queue incoming packets.
+Use this only after the source has stopped and the receiver has exclusive
+permission to start the guest.
+The saved MAC from a migration checkpoint must match the local TAP-backed
+device's configured MAC.
+The normal resume announcement still runs.
+Forwarding may change even if a later restore step fails.
 .It Va bootrom Ta path Ta Ta
 Path to a boot ROM.
 During initialization of the guest, the contents of this file are copied into

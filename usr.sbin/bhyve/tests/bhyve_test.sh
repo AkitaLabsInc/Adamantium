@@ -76,6 +76,7 @@ check_o_list_body()
 	# Check the base schema, a linker-set extension,
 	# and an option-set inheritance
 	for option in memory.size memory.host_reserve memory.numa_local config.validate \
+	    migration.early_announce \
 	    pci.B.S.F.maxq pci.B.S.F.path pci.B.S.F.modern \
 	    pci.B.S.F.num_queues pci.B.S.F.io_threads; do
 		atf_check grep -Fxq "${option}" options

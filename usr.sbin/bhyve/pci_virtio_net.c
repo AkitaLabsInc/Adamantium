@@ -191,6 +191,7 @@ struct pci_vtnet_softc {
 	bool	features_negotiated;	/* protected by RX and TX locks */
 #ifdef BHYVE_SNAPSHOT
 	bool	announce_on_resume;	/* destination only, never serialized */
+	size_t	saved_mac_offset;	/* relative to the PCI device record */
 #endif
 
 	bool	resetting;		/* protected by every TX lock */
@@ -1406,12 +1407,12 @@ pci_vtnet_announce(struct pci_vtnet_softc *sc)
 
 	/*
 	 * A quiet guest may be waiting for a unicast packet that the switch
-	 * still forwards to its old port. Advertise the restored MAC once
+	 * still forwards to its old port. Advertise the restored MAC
 	 * via broadcast RARP without assuming a guest IP address. All TX
 	 * queues are still quiesced and only one backend needs to send.
 	 */
 	mac = sc->vsc_config.mac;
-	if (sc->nbackends == 0 || !vi_driver_ready(&sc->vsc_vs) ||
+	if (sc->nbackends == 0 ||
 	    ETHER_IS_MULTICAST(mac) || ETHER_IS_ZERO(mac))
 		return;
 	backend = &sc->backends[0];
@@ -1438,6 +1439,39 @@ pci_vtnet_announce(struct pci_vtnet_softc *sc)
 		WPRINTF(("vtnet: could not announce restored MAC address"));
 }
 
+size_t
+pci_vtnet_saved_mac_offset(const struct pci_devinst *pi)
+{
+	const struct pci_vtnet_softc *sc;
+
+	if (pi->pi_d->pe_init != pci_vtnet_init)
+		return (0);
+	sc = pi->pi_arg;
+	return (sc->saved_mac_offset);
+}
+
+/*
+ * Adamantium live migration, directed by Shaun Ollivierre (Akita Labs Inc.).
+ * After the receiver claims the guest, let its open TAP queue incoming
+ * retries during RAM restore. Never use the hint as the address to send.
+ * Only the configured local address may be announced, and it must match
+ * the saved device. The normal resume announcement remains in place.
+ */
+void
+pci_vtnet_early_announce(struct pci_devinst *pi, const uint8_t *data, size_t len)
+{
+	struct pci_vtnet_softc *sc;
+
+	if (pi->pi_d->pe_init != pci_vtnet_init || len < ETHER_ADDR_LEN)
+		return;
+	sc = pi->pi_arg;
+	if (sc->nbackends == 0 || !netbe_is_tap(sc->backends[0].be) ||
+	    sc->backends[0].vhdrlen != 0 ||
+	    memcmp(sc->vsc_config.mac, data, ETHER_ADDR_LEN) != 0)
+		return;
+	pci_vtnet_announce(sc);
+}
+
 static void
 pci_vtnet_resume(void *vsc)
 {
@@ -1447,7 +1481,8 @@ pci_vtnet_resume(void *vsc)
 
 	if (sc->announce_on_resume) {
 		sc->announce_on_resume = false;
-		pci_vtnet_announce(sc);
+		if (vi_driver_ready(&sc->vsc_vs))
+			pci_vtnet_announce(sc);
 	}
 	pci_vtnet_unquiesce(sc);
 	pthread_mutex_unlock(&sc->vsc_mtx);
@@ -1471,6 +1506,14 @@ pci_vtnet_snapshot(void *vsc, struct vm_snapshot_meta *meta)
 	SNAPSHOT_VAR_OR_LEAVE(sc->vsc_features, meta, ret, done);
 	SNAPSHOT_VAR_OR_LEAVE(sc->features_negotiated, meta, ret, done);
 
+	/* Index the actual MAC in this record, including variable-sized rings. */
+	if (meta->op == VM_SNAPSHOT_SAVE) {
+		sc->saved_mac_offset = 0;
+		if (sc->features_negotiated && vi_driver_ready(&sc->vsc_vs) &&
+		    sc->nbackends != 0 && netbe_is_tap(sc->backends[0].be))
+			sc->saved_mac_offset = vm_get_snapshot_size(meta) +
+			    offsetof(struct virtio_net_config, mac);
+	}
 	SNAPSHOT_BUF_OR_LEAVE(&sc->vsc_config, sc->vsc_consts.vc_cfgsize,
 	    meta, ret, done);
 	SNAPSHOT_VAR_OR_LEAVE(sc->rx_merge, meta, ret, done);
