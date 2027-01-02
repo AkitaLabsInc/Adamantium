@@ -658,10 +658,92 @@ snapshot_spinner_cb(void *arg)
 	return NULL;
 }
 
-static int
-vm_snapshot_mem_part(const int snapfd, const size_t foff, void *src,
-		     const size_t len, const size_t totalmem, const bool op_wr)
+static bool
+vm_restore_reclaim(void *arg, uint64_t gpa, size_t len)
 {
+	size_t discarded;
+
+	return (vm_reclaim_memory(arg, gpa, len, &discarded, NULL) == 0 &&
+	    discarded == len);
+}
+
+/*
+ * Use positional reads so the two restore workers never share a file
+ * cursor. Each worker owns alternating, disjoint chunks of guest memory.
+ */
+struct restore_work {
+	struct vmctx *ctx;
+	uint8_t *dst, *buf;
+	size_t len, offset;
+	uint64_t gpa;
+	int fd, error;
+};
+
+static void *
+vm_restore_worker(void *arg)
+{
+	struct restore_work *work = arg;
+	size_t off, len, got;
+	ssize_t n;
+
+	for (off = 0; off < work->len; off += 2 * SNAPSHOT_CHUNK) {
+		len = min(work->len - off, SNAPSHOT_CHUNK);
+		got = 0;
+		while (got < len) {
+			n = pread(work->fd, work->buf + got, len - got,
+			    work->offset + off + got);
+			if (n < 0 && errno == EINTR)
+				continue;
+			if (n <= 0) {
+				work->error = n == 0 ? EIO : errno;
+				return (NULL);
+			}
+			got += n;
+		}
+		snapshot_restore_chunk(work->dst + off, work->buf, len,
+		    work->gpa + off, vm_restore_reclaim, work->ctx);
+	}
+	return (NULL);
+}
+
+static int
+vm_restore_part(struct vmctx *ctx, int fd, size_t offset, uint64_t gpa,
+    void *dst, size_t len, uint8_t *buf)
+{
+	struct restore_work first = {
+		.ctx = ctx, .fd = fd, .offset = offset, .gpa = gpa,
+		.dst = dst, .len = len, .buf = buf
+	};
+	struct restore_work second = first;
+	pthread_t thread;
+	bool started;
+
+	second.offset += SNAPSHOT_CHUNK;
+	second.gpa += SNAPSHOT_CHUNK;
+	second.dst += SNAPSHOT_CHUNK;
+	second.len -= SNAPSHOT_CHUNK;
+	second.buf += SNAPSHOT_CHUNK;
+	started = pthread_create(&thread, NULL, vm_restore_worker, &second) == 0;
+	vm_restore_worker(&first);
+	if (started) {
+		if (pthread_join(thread, NULL) != 0)
+			errx(EX_SOFTWARE, "Could not join RAM restore worker");
+	} else if (first.error == 0)
+		vm_restore_worker(&second);
+	if (first.error != 0 || second.error != 0) {
+		errno = first.error != 0 ? first.error : second.error;
+		perror("Failed to restore guest RAM");
+		return (-1);
+	}
+	return (0);
+}
+
+static int
+vm_snapshot_mem_part(struct vmctx *ctx, const int snapfd, const size_t foff,
+    uint64_t gpa, void *src, const size_t len, const size_t totalmem,
+    const bool op_wr)
+{
+	uint8_t *scratch;
 	int error, rc;
 	size_t part_done, todo, rem;
 	ssize_t done;
@@ -681,6 +763,23 @@ vm_snapshot_mem_part(const int snapfd, const size_t foff, void *src,
 	show_progress = false;
 	if (isatty(STDIN_FILENO) && (winsize.ws_col != 0))
 		show_progress = true;
+
+	/*
+	 * Direct reads into cold guest mappings can trigger repeated
+	 * filesystem fault retries. Use two bounded buffers on large
+	 * unwired restores. Keep the direct path for progress reporting,
+	 * short regions, wired memory and allocation failure.
+	 */
+	if (!op_wr && !show_progress && len >= 2 * SNAPSHOT_CHUNK &&
+	    (vm_get_memflags(ctx) & VM_MEM_F_WIRED) == 0) {
+		scratch = malloc(2 * SNAPSHOT_CHUNK);
+		if (scratch != NULL) {
+			error = vm_restore_part(ctx, snapfd, foff, gpa, src,
+			    len, scratch);
+			free(scratch);
+			return (error);
+		}
+	}
 
 	part_done = foff;
 	rem = len;
@@ -758,7 +857,7 @@ vm_snapshot_mem(struct vmctx *ctx, int snapfd, size_t memsz, const bool op_wr)
 #endif /* TIOCGWINSZ */
 	old_winch_handler = signal(SIGWINCH, winch_handler);
 
-	ret = vm_snapshot_mem_part(snapfd, 0, baseaddr, lowmem,
+	ret = vm_snapshot_mem_part(ctx, snapfd, 0, 0, baseaddr, lowmem,
 		totalmem, op_wr);
 	if (ret) {
 		fprintf(stderr, "%s: Could not %s lowmem\r\n",
@@ -770,7 +869,7 @@ vm_snapshot_mem(struct vmctx *ctx, int snapfd, size_t memsz, const bool op_wr)
 	if (highmem == 0)
 		goto done;
 
-	ret = vm_snapshot_mem_part(snapfd, lowmem,
+	ret = vm_snapshot_mem_part(ctx, snapfd, lowmem, vm_get_highmem_base(ctx),
 	    baseaddr + vm_get_highmem_base(ctx), highmem, totalmem, op_wr);
 	if (ret) {
 		fprintf(stderr, "%s: Could not %s highmem\r\n",
@@ -978,6 +1077,22 @@ done:
 	return (ret);
 }
 
+/*
+ * Save buffers start zeroed and serializers append to a contiguous prefix.
+ * A failed save aborts the loop, so only the previous successful record
+ * needs clearing before the next serializer sees the buffer.
+ */
+static void
+vm_reset_snapshot_buffer(struct vm_snapshot_meta *meta)
+{
+	struct vm_snapshot_buffer *buffer;
+
+	buffer = &meta->buffer;
+	memset(buffer->buf_start, 0, vm_get_snapshot_size(meta));
+	buffer->buf = buffer->buf_start;
+	buffer->buf_rem = buffer->buf_size;
+}
+
 static int
 vm_save_kern_structs(struct vmctx *ctx, int data_fd, xo_handle_t *xop)
 {
@@ -991,7 +1106,7 @@ vm_save_kern_structs(struct vmctx *ctx, int data_fd, xo_handle_t *xop)
 	offset = 0;
 	buf_size = SNAPSHOT_BUFFER_SIZE;
 
-	buffer = malloc(SNAPSHOT_BUFFER_SIZE * sizeof(char));
+	buffer = calloc(1, buf_size);
 	if (buffer == NULL) {
 		error = ENOMEM;
 		perror("Failed to allocate memory for snapshot buffer");
@@ -1001,6 +1116,7 @@ vm_save_kern_structs(struct vmctx *ctx, int data_fd, xo_handle_t *xop)
 	meta = &(struct vm_snapshot_meta) {
 		.buffer.buf_start = buffer,
 		.buffer.buf_size = buf_size,
+		.buffer.buf_rem = buf_size,
 
 		.op = VM_SNAPSHOT_SAVE,
 	};
@@ -1010,9 +1126,7 @@ vm_save_kern_structs(struct vmctx *ctx, int data_fd, xo_handle_t *xop)
 		meta->dev_name = snapshot_kern_structs[i].struct_name;
 		meta->dev_req  = snapshot_kern_structs[i].req;
 
-		memset(meta->buffer.buf_start, 0, meta->buffer.buf_size);
-		meta->buffer.buf = meta->buffer.buf_start;
-		meta->buffer.buf_rem = meta->buffer.buf_size;
+		vm_reset_snapshot_buffer(meta);
 
 		ret = vm_save_kern_struct(ctx, data_fd, xop,
 		    JSON_KERNEL_ARR_KEY, meta, &offset);
@@ -1078,9 +1192,7 @@ vm_snapshot_device(vm_snapshot_dev_cb func, const char *dev_name,
 {
 	int ret;
 
-	memset(meta->buffer.buf_start, 0, meta->buffer.buf_size);
-	meta->buffer.buf = meta->buffer.buf_start;
-	meta->buffer.buf_rem = meta->buffer.buf_size;
+	vm_reset_snapshot_buffer(meta);
 	meta->dev_name = dev_name;
 	meta->dev_data = devdata;
 
@@ -1151,16 +1263,17 @@ vm_snapshot_devices(int data_fd, xo_handle_t *xop)
 		return (-1);
 	}
 
-	buffer = malloc(buf_size);
+	buffer = calloc(1, buf_size);
 	if (buffer == NULL) {
 		perror("Failed to allocate memory for snapshot buffer");
-		ret = ENOSPC;
+		ret = ENOMEM;
 		goto snapshot_err;
 	}
 
 	meta = &(struct vm_snapshot_meta) {
 		.buffer.buf_start = buffer,
 		.buffer.buf_size = buf_size,
+		.buffer.buf_rem = buf_size,
 
 		.op = VM_SNAPSHOT_SAVE,
 	};

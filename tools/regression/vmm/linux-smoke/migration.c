@@ -15,6 +15,9 @@
 #endif
 
 #include <netinet/in.h>
+#ifdef __FreeBSD__
+#include <netinet/tcp.h>
+#endif
 #include <arpa/inet.h>
 #include <err.h>
 #include <errno.h>
@@ -23,6 +26,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -223,8 +227,12 @@ request(int fd, uint64_t id, unsigned seq)
 static void
 observer(void)
 {
+#ifdef __FreeBSD__
+	struct tcp_info info;
+	socklen_t len = sizeof(info);
+#endif
 	char hex[17], number[16];
-	uint64_t id, start, ack, prev = 0, gap = 0;
+	uint64_t id, start, ack, prev = 0, gap = 0, last = 0, issued = 0;
 	unsigned count = 0, late = 0, restored = 0;
 	int fd;
 
@@ -246,8 +254,11 @@ observer(void)
 		start = now();
 		request(fd, id, ++count);
 		ack = now();
-		if (prev != 0 && ack - prev > gap)
+		if (prev != 0 && ack - prev > gap) {
 			gap = ack - prev;
+			last = prev;
+			issued = start;
+		}
 		if (ack - start > SECOND)
 			late++;
 		prev = ack;
@@ -258,12 +269,21 @@ observer(void)
 		if (ack - start < SECOND / 10)
 			usleep((SECOND / 10 - (ack - start)) / 1000);
 	}
+#ifdef __FreeBSD__
+	/* Sample the observer's TCP stack before the separate readback. */
+	if (getsockopt(fd, IPPROTO_TCP, TCP_INFO, &info, &len) == 0 &&
+	    len >= offsetof(struct tcp_info, tcpi_snd_rexmitpack) +
+	    sizeof(info.tcpi_snd_rexmitpack))
+		printf("APP TCP retransmits=%u\n", info.tcpi_snd_rexmitpack);
+#endif
 	request(fd, id, 0);
 	close(fd);
 	snprintf(hex, sizeof(hex), "%016" PRIx64, id);
 	snprintf(number, sizeof(number), "%u", count);
 	publish("/tmp/app-id", hex);
 	publish("/tmp/app-count", number);
+	printf("APP GAP %" PRIu64 " %" PRIu64 " %" PRIu64 "\n",
+	    last, issued, last + gap);
 	printf("APP PASS count=%u max_gap_ms=%.3f late=%u post_restore=%u "
 	    "run=%s\n", count, gap / 1000000.0, late, count - restored, hex);
 }
@@ -276,6 +296,10 @@ main(int argc, char **argv)
 	int fd;
 
 	signal(SIGPIPE, SIG_IGN);
+	if (argc == 2 && strcmp(argv[1], "clock") == 0) {
+		printf("%" PRIu64 "\n", now());
+		return (0);
+	}
 #ifdef __linux__
 	if (argc == 2 && strcmp(argv[1], "guest") == 0)
 		guest();
@@ -285,7 +309,7 @@ main(int argc, char **argv)
 		return (0);
 	}
 	if (argc != 5 || strcmp(argv[1], "verify") != 0)
-		errx(1, "usage: migration guest | observer | verify raw count run_id");
+		errx(1, "usage: migration guest | observer | clock | verify raw count run_id");
 	if (strspn(argv[3], "0123456789") != strlen(argv[3]) ||
 	    strlen(argv[4]) != 16 || strspn(argv[4], "0123456789abcdef") != 16)
 		errx(1, "invalid record count or run ID");

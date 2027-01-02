@@ -6,6 +6,26 @@ Use a disposable FreeBSD amd64 host with hardware virtualization. Build
 The [nested VMX settings](../linux-smoke/README.md#nested-vmx) are
 useful on Intel KVM.
 
+## RAM restore paths
+
+For each unwired RAM region of at least 8 MiB with the progress display
+off, bhyve reads alternating 4 MiB chunks in two threads. The two
+temporary buffers use 8 MiB in total. If the extra thread cannot start,
+the calling thread processes both sets of chunks. Wired memory, smaller
+regions, interactive progress and buffer allocation failure use direct
+reads into guest RAM.
+
+The buffered path reads the entire checkpoint. For each page-aligned
+zero run of at least 16 KiB within a chunk, bhyve asks the VMM to
+discard the corresponding guest pages. If the VMM cannot discard every
+page in the run, bhyve copies the full run to overwrite any stale data.
+The checkpoint format stays the same.
+
+Run `sh restore_test.sh` without a VM to check the parallel and fallback
+paths with a high guest address, a partial last chunk, short reads and
+interrupted reads. The test deliberately truncates the file under each
+worker. Expect two input/output error messages before the success line.
+
 ## Direct round trip
 
 Run as root in this directory with a compiler and objcopy available.

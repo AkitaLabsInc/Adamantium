@@ -26,6 +26,43 @@
 _Static_assert(CHUNK % (8 * PAGE_BYTES) == 0, "partial bitmap byte per chunk");
 static const uint8_t zero_page[PAGE_BYTES];
 
+/*
+ * A checkpoint hole reads as zero, but a reused VM or a device may have
+ * populated that range. Skip the copy only after the VMM has discarded
+ * every page. Merge short runs and unsuccessful discards into the copy.
+ */
+void
+snapshot_restore_chunk(void *dst, const void *src, size_t len, uint64_t gpa,
+    snapshot_reclaim_t reclaim, void *arg)
+{
+	const uint8_t *from = src;
+	uint8_t *to = dst;
+	size_t copy, pos, start;
+
+	copy = 0;
+	if (reclaim != NULL && gpa % PAGE_BYTES == 0 && len <= UINT64_MAX - gpa) {
+		pos = 0;
+		while (len - pos >= MIN_HOLE) {
+			start = pos;
+			while (len - pos >= PAGE_BYTES &&
+			    memcmp(from + pos, zero_page, PAGE_BYTES) == 0)
+				pos += PAGE_BYTES;
+			if (pos - start >= MIN_HOLE &&
+			    reclaim(arg, gpa + start, pos - start)) {
+				if (start > copy)
+					memcpy(to + copy, from + copy, start - copy);
+				copy = pos;
+			}
+			/* The first page after this run is nonzero or partial. */
+			if (len - pos < PAGE_BYTES)
+				break;
+			pos += PAGE_BYTES;
+		}
+	}
+	if (len > copy)
+		memcpy(to + copy, from + copy, len - copy);
+}
+
 static int
 validate_image(int fd, const void *low, size_t lowlen, const void *high,
     size_t highlen, bool existing)

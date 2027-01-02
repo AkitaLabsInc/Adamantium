@@ -22,6 +22,103 @@
 #define	HIGHLEN	(9 * PAGE)
 #define	HIGHBASE	(UINT64_C(1) << 32)
 
+struct restore {
+	unsigned char *dst;
+	uint64_t base;
+	size_t calls;
+	struct {
+		size_t offset, len;
+		bool partial;
+	} runs[3];
+};
+
+static bool
+reclaim_run(void *arg, uint64_t gpa, size_t len)
+{
+	struct restore *r = arg;
+	size_t i, off;
+
+	i = r->calls++;
+	assert(i < 3);
+	off = r->runs[i].offset;
+	assert(gpa == r->base + off && len == r->runs[i].len);
+	assert(gpa % PAGE == 0 && len % PAGE == 0 && len >= 4 * PAGE);
+	/* A busy page can leave part of the old mapping intact. */
+	assert(r->dst[off] == 0xa5 && r->dst[off + len - 1] == 0xa5);
+	if (r->runs[i].partial) {
+		memset(r->dst + off, 0, len - PAGE);
+		return (false);
+	}
+	/* Model an absent page with a marker to detect a redundant write. */
+	memset(r->dst + off, 0, len);
+	r->dst[off] = 0xcc;
+	return (true);
+}
+
+static void
+test_restore(void)
+{
+	const size_t size = 1024 * PAGE;
+	unsigned char *src, *dst;
+	struct restore r;
+	size_t len;
+
+	src = calloc(1, size);
+	dst = malloc(size + 1);
+	assert(src != NULL && dst != NULL);
+	memset(dst, 0xa5, size + 1);
+	r = (struct restore){ .dst = dst, .runs = { { 0, size, false } } };
+	snapshot_restore_chunk(dst, src, size, 0, reclaim_run, &r);
+	assert(r.calls == 1 && dst[0] == 0xcc);
+	dst[0] = 0;
+	assert(memcmp(dst, src, size) == 0 && dst[size] == 0xa5);
+
+	/* Only whole pages count. Never reclaim a partial trailing page. */
+	len = 4 * PAGE - 1;
+	memset(dst, 0xa5, len + 1);
+	snapshot_restore_chunk(dst, src, len, 0, reclaim_run, &r);
+	assert(r.calls == 1 && memcmp(dst, src, len) == 0 && dst[len] == 0xa5);
+
+	/* A lone byte anywhere in a page must keep it out of a zero run. */
+	len = 19 * PAGE + 17;
+	src[4 * PAGE] = 1;
+	src[9 * PAGE - 1] = 2;
+	src[14 * PAGE + 37] = 3;
+	src[len - 1] = 4;
+	r = (struct restore){
+		.dst = dst, .base = HIGHBASE + 23 * PAGE,
+		.runs = {
+			{ 0, 4 * PAGE, false },
+			{ 9 * PAGE, 5 * PAGE, true },
+			{ 15 * PAGE, 4 * PAGE, false },
+		},
+	};
+	memset(dst, 0xa5, len + 1);
+	snapshot_restore_chunk(dst, src, len, r.base, reclaim_run, &r);
+	assert(r.calls == 3 && dst[0] == 0xcc && dst[15 * PAGE] == 0xcc);
+	dst[0] = dst[15 * PAGE] = 0;
+	assert(memcmp(dst, src, len) == 0 && dst[len] == 0xa5);
+
+	/* Unsupported reclaim and unaligned GPAs both require a full copy. */
+	memset(dst, 0xa5, len + 1);
+	snapshot_restore_chunk(dst, src, len, r.base, NULL, NULL);
+	assert(memcmp(dst, src, len) == 0 && dst[len] == 0xa5);
+	memset(dst, 0xa5, len + 1);
+	snapshot_restore_chunk(dst, src, len, r.base + 1, reclaim_run, &r);
+	assert(r.calls == 3 && memcmp(dst, src, len) == 0 && dst[len] == 0xa5);
+	memset(dst, 0xa5, len + 1);
+	snapshot_restore_chunk(dst, src, len, UINT64_MAX - PAGE + 1,
+	    reclaim_run, &r);
+	assert(r.calls == 3 && memcmp(dst, src, len) == 0 && dst[len] == 0xa5);
+
+	memset(src, 0x55, size);
+	memset(dst, 0xa5, size + 1);
+	snapshot_restore_chunk(dst, src, size, r.base, reclaim_run, &r);
+	assert(r.calls == 3 && memcmp(dst, src, size) == 0 && dst[size] == 0xa5);
+	free(dst);
+	free(src);
+}
+
 struct hints {
 	int calls;
 	int fail;
@@ -201,6 +298,7 @@ main(void)
 	size_t n, seed;
 	int fd, ro, wo;
 
+	test_restore();
 	low = malloc(LOW);
 	high = calloc(1, HIGH);
 	data = malloc(LOW + HIGH);

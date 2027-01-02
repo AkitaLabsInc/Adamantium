@@ -72,6 +72,12 @@ acknowledged prefix before reporting completion and waiting for the lab
 to suspend it. A disconnect fails the test. The guest never reconnects.
 
 Compile the same C file on FreeBSD for the observer and offline verifier.
+The observer records the previous acknowledgement, request and reply
+for its longest gap in `APP GAP`. The lab timestamps migration steps
+with `migration clock` on that same host. Both use monotonic nanoseconds.
+Where available, `APP TCP` reports the connection's cumulative sender
+retransmissions before the readback request.
+
 The Python test checks the verifier against temporary files without
 booting a guest. It covers stale run IDs, wrong counts, corruption of the
 last acknowledged byte, short images and invalid file types.

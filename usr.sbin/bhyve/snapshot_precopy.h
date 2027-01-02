@@ -9,6 +9,11 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/* True only if the entire guest range will read back as zero. */
+typedef bool (*snapshot_reclaim_t)(void *arg, uint64_t gpa, size_t len);
+void snapshot_restore_chunk(void *dst, const void *src, size_t len, uint64_t gpa,
+    snapshot_reclaim_t reclaim, void *arg);
+
 int snapshot_precopy(int fd, const void *low, size_t lowlen, const void *high,
     size_t highlen, bool final, size_t *written);
 

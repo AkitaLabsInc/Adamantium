@@ -398,7 +398,7 @@ write and `fsync`. Requests stayed local until migration and crossed
 the private link afterward. The guest read back all records, then
 the receiver independently checked the stopped disk file against
 the observer's run ID and final count. The boot image checksums
-also matched.
+also matched. This first comparison used the original RAM restore path.
 
 | Mode | Source NIC bytes | Command time | Longest acknowledgement gap | Verified writes |
 | --- | ---: | ---: | ---: | ---: |
@@ -414,6 +414,41 @@ gap was with `-lMC`. Each row is one trial. The gap includes the
 request interval, TCP retransmission and scheduling. The test uses
 memory-backed pools and cannot establish durability across power loss
 or predict service availability on physical hosts.
+
+### Measuring the restore improvement
+
+On January 1, 2027, the same lab alternated the original and updated
+builds for three pairs of `-lDMCZ` runs. The original builds used
+FreeBSD source `ce0184a1bc93` and vm-bhyve `b083bc9`. Both builds
+used the same observer, Linux image and 20 Mbit/s link with 40 ms
+added RTT. Each run started with a fresh guest.
+
+The update [restores RAM in two threads](../tools/regression/vmm/snapshot-precopy/README.md#ram-restore-paths)
+and avoids populating confirmed zero pages. It also clears only the
+used portion of each save buffer and groups four receiver ZFS property
+checks into one query. The comparison measures these changes together.
+
+| Pair | Build | Resume request to MAC move | Suspend request to MAC move | Longest acknowledgement gap | Verified writes |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 | Original | 2.009 s | 3.115 s | 3.308 s | 271 |
+| 1 | Updated | 0.939 s | 1.917 s | 2.160 s | 282 |
+| 2 | Original | 2.229 s | 3.126 s | 3.460 s | 277 |
+| 2 | Updated | 1.247 s | 2.131 s | 3.296 s | 272 |
+| 3 | Original | 3.010 s | 3.897 s | 5.391 s | 264 |
+| 3 | Updated | 1.187 s | 2.203 s | 2.578 s | 276 |
+
+The median longest acknowledgement gap fell **25.5%**, from 3.460 s
+to 2.578 s. The median interval from resume request to observed MAC
+move fell **46.7%**, from 2.229 s to 1.187 s. Median outbound traffic
+changed by less than 0.1%. All six sessions survived and all 1,642
+writes passed both readbacks. Each run still had one request over a
+second.
+
+The sender sampled its bridge about every 50 ms. The MAC move shows
+when the sender learned the new route to the guest. In the second
+updated run, the next acknowledgement arrived 1.13 s after that
+observation. TCP retransmission and scheduling can extend the gap.
+Three pairs on one nested host give a local comparison only.
 
 ### Register continuity
 
