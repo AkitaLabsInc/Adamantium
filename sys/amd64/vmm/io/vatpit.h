@@ -44,6 +44,7 @@ int vatpit_nmisc_handler(struct vm *vm, bool in, int port, int bytes,
     uint32_t *eax);
 #ifdef BHYVE_SNAPSHOT
 int vatpit_snapshot(struct vatpit *vatpit, struct vm_snapshot_meta *meta);
+void vatpit_restore_time(struct vatpit *vatpit);
 #endif
 
 #endif	/* _VATPIT_H_ */

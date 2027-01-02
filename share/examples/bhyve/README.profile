@@ -853,10 +853,23 @@ the relevant Windows or Linux manifest entry and repeat those arguments
 in its guest_command. Keep --output - in that command. Each boot must
 report a gpu_pci matching a host display function. Recapture older GPU
 reports that lack this field. The Workstation CachyOS case still requires
-NVIDIA. A successful run qualifies the tested configuration only. In
-this tree bhyve advertises INTA on NVIDIA display functions, but the
-passthrough path delivers guest MSI or MSI-X. These tests cannot establish
-legacy INTx delivery or support for other drivers.
+NVIDIA. A successful run qualifies the tested configuration only.
+
+For a separate amd64 INTx trial, use matching bhyve, libvmmapi and vmm.ko
+builds. First run the default MSI/MSI-X configuration. Repeat with
+intx=on appended to the display function's passthrough options, for
+example -s 6,passthru,1/0/0,intx=on. The function must have a usable
+PCIe interrupt pin and the guest must use a level-triggered I/O APIC.
+Substitute the display function's PPT unit and record the following
+host counters before launch, during rendering and after each restart.
+
+    sysctl dev.ppt.0.intx_interrupts dev.ppt.0.intx_rearms
+
+The counters accumulate since PPT attach. Check for repeated assertions
+and rearms under load. A driver may switch to MSI or MSI-X, at which
+point the counters should stop advancing. Record the guest interrupt
+mode. Neither a visible INTA pin nor a passing frame test establishes
+INTx delivery. Leave the option off for normal use pending hardware tests.
 
 Profile recovery cycles
 -----------------------

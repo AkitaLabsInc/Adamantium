@@ -148,6 +148,13 @@ struct vm_pptdev_mmio {
 	size_t		len;
 };
 
+struct vm_pptdev_intx {
+	int		bus;
+	int		slot;
+	int		func;
+	int		gsi;	/* Guest PCI I/O APIC pin, -1 to disconnect. */
+};
+
 struct vm_pptdev_msi {
 	int		vcpu;		/* unused */
 	int		bus;
@@ -330,6 +337,7 @@ enum {
 	IOCNUM_PPTDEV_DISABLE_MSIX = 45,
 	IOCNUM_UNMAP_PPTDEV_MMIO = 46,
 	IOCNUM_RESET_PPTDEV = 47,
+	IOCNUM_PPTDEV_INTX = 48,
 
 	/* statistics */
 	IOCNUM_VM_STATS = 50,
@@ -449,6 +457,8 @@ enum {
 	_IOW('v', IOCNUM_UNBIND_PPTDEV, struct vm_pptdev)
 #define	VM_MAP_PPTDEV_MMIO \
 	_IOW('v', IOCNUM_MAP_PPTDEV_MMIO, struct vm_pptdev_mmio)
+#define	VM_PPTDEV_INTX \
+	_IOW('v', IOCNUM_PPTDEV_INTX, struct vm_pptdev_intx)
 #define	VM_PPTDEV_MSI \
 	_IOW('v', IOCNUM_PPTDEV_MSI, struct vm_pptdev_msi)
 #define	VM_PPTDEV_MSIX \

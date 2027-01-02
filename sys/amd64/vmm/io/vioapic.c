@@ -37,6 +37,7 @@
 #include <sys/systm.h>
 #include <sys/kernel.h>
 #include <sys/malloc.h>
+#include <sys/taskqueue.h>
 
 #include <x86/apicreg.h>
 #include <machine/vmm.h>
@@ -63,6 +64,7 @@ struct vioapic {
 	struct {
 		uint64_t reg;
 		int	 acnt;	/* sum of pin asserts (+1) and deasserts (-1) */
+		SLIST_HEAD(, vioapic_source) pending;
 	} rtbl[REDIR_ENTRIES];
 };
 
@@ -180,6 +182,57 @@ vioapic_set_pinstate(struct vioapic *vioapic, int pin, bool newstate)
 
 	if (needintr)
 		vioapic_send_intr(vioapic, pin);
+}
+
+/*
+ * Only pending physical sources contribute to this list.  A pin can also
+ * have ordinary emulated sources, which retain their own assertion counts.
+ * The caller masks its physical function before asserting, and must cancel
+ * and drain its rearm task before releasing the source.
+ */
+void
+vioapic_assert_source(struct vm *vm, int pin, struct vioapic_source *source)
+{
+	struct vioapic *vioapic = vm_ioapic(vm);
+
+	KASSERT(pin >= 0 && pin < REDIR_ENTRIES, ("bad INTx pin %d", pin));
+	VIOAPIC_LOCK(vioapic);
+	SLIST_INSERT_HEAD(&vioapic->rtbl[pin].pending, source, link);
+	vioapic_set_pinstate(vioapic, pin, true);
+	VIOAPIC_UNLOCK(vioapic);
+}
+
+void
+vioapic_cancel_source(struct vm *vm, int pin, struct vioapic_source *source)
+{
+	struct vioapic *vioapic = vm_ioapic(vm);
+	struct vioapic_source *s;
+
+	KASSERT(pin >= 0 && pin < REDIR_ENTRIES, ("bad INTx pin %d", pin));
+	VIOAPIC_LOCK(vioapic);
+	SLIST_FOREACH(s, &vioapic->rtbl[pin].pending, link) {
+		if (s == source) {
+			SLIST_REMOVE(&vioapic->rtbl[pin].pending, s,
+			    vioapic_source, link);
+			vioapic_set_pinstate(vioapic, pin, false);
+			break;
+		}
+	}
+	VIOAPIC_UNLOCK(vioapic);
+}
+
+static void
+vioapic_ack_sources(struct vioapic *vioapic, int pin)
+{
+	struct vioapic_source *s;
+
+	KASSERT(VIOAPIC_LOCKED(vioapic), ("unlocked INTx acknowledgement"));
+	while ((s = SLIST_FIRST(&vioapic->rtbl[pin].pending)) != NULL) {
+		SLIST_REMOVE_HEAD(&vioapic->rtbl[pin].pending, link);
+		vioapic_set_pinstate(vioapic, pin, false);
+		/* Do not acquire a device lock under the I/O APIC spin lock. */
+		taskqueue_enqueue(taskqueue_fast, s->rearm);
+	}
 }
 
 enum irqstate {
@@ -363,8 +416,10 @@ vioapic_write(struct vioapic *vioapic, struct vcpu *vcpu, uint32_t addr,
 		 * _ioapic_eoi_source).
 		 */
 		if ((vioapic->rtbl[pin].reg & IOART_TRGRMOD) == IOART_TRGREDG &&
-		    (vioapic->rtbl[pin].reg & IOART_REM_IRR) != 0)
+		    (vioapic->rtbl[pin].reg & IOART_REM_IRR) != 0) {
 			vioapic->rtbl[pin].reg &= ~IOART_REM_IRR;
+			vioapic_ack_sources(vioapic, pin);
+		}
 
 		VIOAPIC_CTR2(vioapic, "ioapic pin%d: redir table entry %#lx",
 		    pin, vioapic->rtbl[pin].reg);
@@ -486,6 +541,7 @@ vioapic_process_eoi(struct vm *vm, int vector)
 		if ((vioapic->rtbl[pin].reg & IOART_INTVEC) != vector)
 			continue;
 		vioapic->rtbl[pin].reg &= ~IOART_REM_IRR;
+		vioapic_ack_sources(vioapic, pin);
 		if (vioapic->rtbl[pin].acnt > 0) {
 			VIOAPIC_CTR2(vioapic, "ioapic pin%d: asserted at eoi, "
 			    "acnt %d", pin, vioapic->rtbl[pin].acnt);

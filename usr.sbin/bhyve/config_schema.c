@@ -90,6 +90,9 @@ static const struct config_option config_options[] = {
 	{ "pci.B.S.F.port.N.cache_profile", CONFIG_OPTION_STRING },
 
 	{ "pci.B.S.F.backend", CONFIG_OPTION_STRING },
+#ifdef __amd64__
+	{ "pci.B.S.F.intx", CONFIG_OPTION_BOOL },
+#endif
 	{ "pci.B.S.F.rx_direct", CONFIG_OPTION_BOOL },
 	{ "pci.B.S.F.type", CONFIG_OPTION_STRING },
 	{ "pci.B.S.F.peerhook", CONFIG_OPTION_STRING },

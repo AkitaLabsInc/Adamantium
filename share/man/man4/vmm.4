@@ -25,7 +25,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd December 26, 2026
+.Dd January 1, 2027
 .Dt VMM 4
 .Os
 .Sh NAME
@@ -125,6 +125,21 @@ In general, PCI passthrough cannot be used when running
 as an unprivileged user or in a jail, as this feature requires write
 access to
 .Pa /dev/pci .
+.Pp
+On amd64, the experimental
+.Cm intx=on
+option of
+.Xr bhyve 8
+routes a maskable PCIe interrupt pin to a level-triggered guest I/O APIC input.
+The host masks the asserting function until the guest acknowledges
+the interrupt.
+The read-only
+.Va dev.ppt.N.intx_interrupts
+and
+.Va dev.ppt.N.intx_rearms
+sysctls count forwarded assertions and subsequent unmask operations
+since attachment of the corresponding PPT device.
+Disabling or resetting a function can cancel a pending assertion.
 .Sh LOADER TUNABLES
 Tunables can be set at the
 .Xr loader 8

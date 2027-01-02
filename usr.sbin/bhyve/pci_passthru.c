@@ -117,6 +117,8 @@ struct passthru_softc {
 	unsigned int psc_rebar_count;
 	pthread_mutex_t	psc_io_mtx;
 	bool		psc_resetting;
+	bool		psc_intx;
+	bool		psc_intx_active;
 
 	struct passthru_mmio_mapping psc_mmio_map[PASSTHRU_MMIO_MAX];
 	cfgread_handler psc_pcir_rhandler[PCI_REGMAX + 1];
@@ -404,7 +406,8 @@ cfginitcaps(struct passthru_softc *sc)
 	 * MSI capability for it. We link the new MSI capability at the
 	 * head of the list of capabilities.
 	 */
-	if ((sts & PCIM_STATUS_CAPPRESENT) != 0 && sc->psc_msi.capoff == 0) {
+	if (!sc->psc_intx && (sts & PCIM_STATUS_CAPPRESENT) != 0 &&
+	    sc->psc_msi.capoff == 0) {
 		int origptr, msiptr;
 		origptr = passthru_read_config(&sel, PCIR_CAP_PTR, 1);
 		msiptr = passthru_add_msicap(pi, 1, origptr);
@@ -416,7 +419,7 @@ cfginitcaps(struct passthru_softc *sc)
 #endif
 
 	/* Make sure one of the capabilities is present */
-	if (sc->psc_msi.capoff == 0 && sc->psc_msix.capoff == 0)
+	if (!sc->psc_intx && sc->psc_msi.capoff == 0 && sc->psc_msix.capoff == 0)
 		return (-1);
 	else
 		return (0);
@@ -936,7 +939,9 @@ passthru_legacy_config(nvlist_t *nvl, const char *opts)
 	cp = strchr(opts, ',');
 
 	if (strncmp(opts, "ppt", strlen("ppt")) == 0) {
-		tofree = strndup(opts, cp - opts);
+		tofree = cp == NULL ? strdup(opts) : strndup(opts, cp - opts);
+		if (tofree == NULL)
+			return (-1);
 		set_config_value_node(nvl, "pptdev", tofree);
 		free(tofree);
 	} else if (sscanf(opts, "pci0:%d:%d:%d", &bus, &slot, &func) == 3 ||
@@ -1135,6 +1140,7 @@ passthru_init(struct pci_devinst *pi, nvlist_t *nvl)
 
 	pi->pi_arg = sc;
 	sc->psc_pi = pi;
+	sc->psc_intx = get_config_bool_node_default(nvl, "intx", false);
 
 	for (uint8_t i = 0; i < PCI_BARMAX_WITH_ROM + 1; ++i)
 		TAILQ_INIT(&sc->psc_bar_handler[i]);
@@ -1171,6 +1177,8 @@ passthru_init(struct pci_devinst *pi, nvlist_t *nvl)
 		if (error != 0)
 			goto done;
 	}
+	if (sc->psc_intx)
+		pci_lintr_request(pi);
 
 	error = 0;		/* success */
 done:
@@ -1345,6 +1353,32 @@ passthru_reset_capability_state(struct passthru_softc *sc)
 		sc->psc_pm.pmcsr = sc->psc_pm.reset_pmcsr;
 }
 
+/*
+ * An active host RID 0 precludes allocating MSI or MSI-X.  Disconnect
+ * before allocating message interrupts and reconnect only after releasing
+ * them.  The PCI core supplies the guest GSI once routing is complete.
+ */
+static void
+passthru_update_intx(struct pci_devinst *pi)
+{
+	struct passthru_softc *sc = pi->pi_arg;
+	bool enable;
+	int gsi;
+
+	if (!sc->psc_intx || sc->psc_resetting)
+		return;
+	enable = pci_lintr_permitted(pi);
+	if (enable == sc->psc_intx_active)
+		return;
+	gsi = enable ? pi->pi_lintr.irq.ioapic_irq : -1;
+	if (vm_setup_pptdev_intx(pi->pi_vmctx, sc->psc_sel.pc_bus,
+	    sc->psc_sel.pc_dev, sc->psc_sel.pc_func, gsi) != 0)
+		err(EX_OSERR, "passthru %d/%d/%d: %s INTx (GSI %d)",
+		    sc->psc_sel.pc_bus, sc->psc_sel.pc_dev,
+		    sc->psc_sel.pc_func, enable ? "enable" : "disable", gsi);
+	sc->psc_intx_active = enable;
+}
+
 static int
 passthru_reset(struct passthru_softc *sc)
 {
@@ -1384,12 +1418,15 @@ passthru_reset(struct passthru_softc *sc)
 		pci_set_cfgdata16(pi, PCIR_COMMAND, command);
 		pci_emul_cmd_changed(pi, 0);
 	} else {
+		sc->psc_intx_active = false;
 		passthru_reset_interrupt_state(sc);
 		passthru_reset_capability_state(sc);
 	}
 	pthread_mutex_lock(&sc->psc_io_mtx);
 	sc->psc_resetting = false;
 	pthread_mutex_unlock(&sc->psc_io_mtx);
+	if (error == 0)
+		passthru_update_intx(pi);
 	return (error);
 }
 
@@ -1408,7 +1445,7 @@ passthru_cfgread_default(struct passthru_softc *sc,
 	 * command and status registers, read the status register from the
 	 * device's config space.
 	 */
-	if (coff == PCIR_COMMAND) {
+	if (coff == PCIR_COMMAND || coff == PCIR_COMMAND + 1) {
 		uint32_t st;
 
 		if (bytes <= 2)
@@ -1480,19 +1517,30 @@ passthru_cfgwrite_default(struct passthru_softc *sc, struct pci_devinst *pi,
 	if (msicap_access(sc, coff)) {
 		pci_emul_capwrite(pi, coff, bytes, val, sc->psc_msi.capoff,
 		    PCIY_MSI);
+		if (pi->pi_msi.enabled)
+			passthru_update_intx(pi);
 		error = vm_setup_pptdev_msi(pi->pi_vmctx, sc->psc_sel.pc_bus,
 			sc->psc_sel.pc_dev, sc->psc_sel.pc_func,
 			pi->pi_msi.addr, pi->pi_msi.msg_data,
 			pi->pi_msi.maxmsgnum);
 		if (error != 0)
 			err(1, "vm_setup_pptdev_msi");
+		if (!pi->pi_msi.enabled)
+			passthru_update_intx(pi);
 		return (0);
 	}
 
 	if (msixcap_access(sc, coff)) {
+		/*
+		 * Serialize the entire mode change with MSI-X BAR writes.
+		 * A stale table update must not recreate a vector after
+		 * teardown, while INTx is being re-enabled.
+		 */
+		pthread_mutex_lock(&sc->psc_io_mtx);
 		pci_emul_capwrite(pi, coff, bytes, val, sc->psc_msix.capoff,
 		    PCIY_MSIX);
 		if (pi->pi_msix.enabled) {
+			passthru_update_intx(pi);
 			msix_table_entries = pi->pi_msix.table_count;
 			for (i = 0; i < msix_table_entries; i++) {
 				error = vm_setup_pptdev_msix(pi->pi_vmctx,
@@ -1511,7 +1559,9 @@ passthru_cfgwrite_default(struct passthru_softc *sc, struct pci_devinst *pi,
 			    sc->psc_sel.pc_func);
 			if (error)
 				err(1, "vm_disable_pptdev_msix");
+			passthru_update_intx(pi);
 		}
+		pthread_mutex_unlock(&sc->psc_io_mtx);
 		return (0);
 	}
 
@@ -1620,12 +1670,12 @@ passthru_cfgwrite_default(struct passthru_softc *sc, struct pci_devinst *pi,
 	 * The command register is emulated, but the status register
 	 * is passed through.
 	 */
-	if (coff == PCIR_COMMAND) {
+	if (coff == PCIR_COMMAND || coff == PCIR_COMMAND + 1) {
 		if (bytes <= 2)
 			return (-1);
 
 		/* Update the physical status register. */
-		passthru_write_config(&sc->psc_sel, PCIR_STATUS, val >> 16, 2);
+		passthru_write_config(&sc->psc_sel, PCIR_STATUS, 2, val >> 16);
 
 		/* Update the virtual command register. */
 		cmd_old = pci_get_cfgdata16(pi, PCIR_COMMAND);
@@ -1925,5 +1975,6 @@ static const struct pci_devemu passthru = {
 	.pe_barwrite 	= passthru_write,
 	.pe_barread    	= passthru_read,
 	.pe_baraddr	= passthru_addr,
+	.pe_lintr_update = passthru_update_intx,
 };
 PCI_EMUL_SET(passthru);

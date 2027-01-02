@@ -56,6 +56,7 @@ void vatpic_intr_accepted(struct vm *vm, int vector);
 
 #ifdef BHYVE_SNAPSHOT
 int vatpic_snapshot(struct vatpic *vatpic, struct vm_snapshot_meta *meta);
+void vatpic_restore_pending(struct vatpic *vatpic);
 #endif
 
 #endif	/* _VATPIC_H_ */

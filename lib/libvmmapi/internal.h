@@ -71,6 +71,7 @@ extern const char *vm_capstrmap[];
 	VM_BIND_PPTDEV,		\
 	VM_UNBIND_PPTDEV,	\
 	VM_MAP_PPTDEV_MMIO,	\
+	VM_PPTDEV_INTX,		\
 	VM_PPTDEV_MSI,		\
 	VM_PPTDEV_MSIX,		\
 	VM_UNMAP_PPTDEV_MMIO,	\

@@ -33,15 +33,18 @@
 #include <sys/lock.h>
 #include <sys/malloc.h>
 #include <sys/module.h>
+#include <sys/mutex.h>
 #include <sys/pciio.h>
 #include <sys/rman.h>
 #include <sys/smp.h>
 #include <sys/sx.h>
 #include <sys/sysctl.h>
+#include <sys/taskqueue.h>
 
 #include <dev/pci/pcivar.h>
 #include <dev/pci/pcireg.h>
 
+#include <machine/atomic.h>
 #include <machine/resource.h>
 #include <machine/vmm.h>
 #include <machine/vmm_dev.h>
@@ -53,6 +56,7 @@
 
 #include "iommu.h"
 #include "ppt.h"
+#include "vioapic.h"
 
 /* XXX locking */
 
@@ -105,6 +109,18 @@ struct pptdev {
 	TAILQ_ENTRY(pptdev)	next;
 	SLIST_ENTRY(pptdev)	vm_next;
 	struct pptseg mmio[MAX_MMIOSEGS];
+	uint64_t	intx_interrupts;
+	uint64_t	intx_rearms;
+	struct {
+		struct resource *res;
+		void		*cookie;
+		struct mtx	lock;
+		struct vioapic_source source;
+		struct task	rearm;
+		int		gsi;
+		bool		active;
+		bool		pending;
+	} intx;
 	struct {
 		int	num_msgs;		/* guest state */
 
@@ -146,6 +162,7 @@ enum {
 };
 
 static int ppt_wait_for_config(device_t dev);
+static int ppt_teardown_intx(struct pptdev *ppt);
 
 static bool
 ppt_config_ready(device_t dev)
@@ -175,7 +192,8 @@ ppt_available_sysctl(SYSCTL_HANDLER_ARGS)
 	PPT_LOCK();
 	available = ppt->vm == NULL && !ppt->resetting && !ppt->suspended &&
 	    ppt->reset_error == 0 && !ppt->needs_bus_reset &&
-	    !ppt->iommu_failed && ppt_config_ready(ppt->dev);
+	    !ppt->iommu_failed && ppt->intx.res == NULL &&
+	    ppt_config_ready(ppt->dev);
 	PPT_UNLOCK();
 	return (sysctl_handle_int(oidp, &available, 0, req));
 }
@@ -369,6 +387,14 @@ ppt_attach(device_t dev)
 	    SYSCTL_CHILDREN(device_get_sysctl_tree(dev)), OID_AUTO, "available",
 	    CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_MPSAFE, ppt, 0,
 	    ppt_available_sysctl, "I", "Device available for assignment");
+	SYSCTL_ADD_U64(device_get_sysctl_ctx(dev),
+	    SYSCTL_CHILDREN(device_get_sysctl_tree(dev)), OID_AUTO,
+	    "intx_interrupts", CTLFLAG_RD, &ppt->intx_interrupts, 0,
+	    "Physical INTx assertions forwarded to a guest since attach");
+	SYSCTL_ADD_U64(device_get_sysctl_ctx(dev),
+	    SYSCTL_CHILDREN(device_get_sysctl_tree(dev)), OID_AUTO,
+	    "intx_rearms", CTLFLAG_RD, &ppt->intx_rearms, 0,
+	    "Physical INTx unmask operations after guest acknowledgement");
 	SYSCTL_ADD_PROC(device_get_sysctl_ctx(dev),
 	    SYSCTL_CHILDREN(device_get_sysctl_tree(dev)), OID_AUTO, "irq_cpu",
 	    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, ppt, 0,
@@ -445,6 +471,10 @@ ppt_detach(device_t dev)
 		error = EBUSY;
 		goto out;
 	}
+	/* Retry cleanup of an inactive handler before freeing its softc. */
+	error = ppt_teardown_intx(ppt);
+	if (error != 0)
+		goto out;
 	/* Do not install an identity mapping for an unresponsive function. */
 	error = ppt_stop_dma(dev);
 	if (error != 0)
@@ -592,6 +622,172 @@ ppt_unmap_all_mmio(struct vm *vm, struct pptdev *ppt)
 		(void)vm_unmap_mmio(vm, seg->gpa, seg->len);
 		bzero(seg, sizeof(struct pptseg));
 	}
+}
+
+/*
+ * The filter takes only the per-function spin lock and then the virtual
+ * I/O APIC lock.  PCI Command is written as a word so that write-one-to-
+ * clear bits in Status are never acknowledged on behalf of the guest.
+ */
+static int
+ppt_intx_filter(void *arg)
+{
+	struct pptdev *ppt = arg;
+	uint32_t csr;
+	int result;
+
+	result = FILTER_STRAY;
+	mtx_lock_spin(&ppt->intx.lock);
+	if (!ppt->intx.active || ppt->intx.pending)
+		goto out;
+	csr = pci_read_config(ppt->dev, PCIR_COMMAND, 4);
+	if (csr == 0xffffffff || (csr & PCIM_CMD_INTxDIS) != 0 ||
+	    ((csr >> 16) & PCIM_STATUS_INTxSTATE) == 0)
+		goto out;
+	pci_write_config(ppt->dev, PCIR_COMMAND,
+	    (uint16_t)csr | PCIM_CMD_INTxDIS, 2);
+	ppt->intx.pending = true;
+	atomic_add_64(&ppt->intx_interrupts, 1);
+	vioapic_assert_source(ppt->vm, ppt->intx.gsi, &ppt->intx.source);
+	result = FILTER_HANDLED;
+out:
+	mtx_unlock_spin(&ppt->intx.lock);
+	return (result);
+}
+
+/* Unmasking a still-pending PCIe function will generate a new assertion. */
+static void
+ppt_intx_rearm(void *arg, int pending __unused)
+{
+	struct pptdev *ppt = arg;
+	uint16_t cmd;
+
+	mtx_lock_spin(&ppt->intx.lock);
+	if (ppt->intx.active && ppt->intx.pending) {
+		ppt->intx.pending = false;
+		cmd = pci_read_config(ppt->dev, PCIR_COMMAND, 2);
+		if (cmd != 0xffff) {
+			pci_write_config(ppt->dev, PCIR_COMMAND,
+			    cmd & ~PCIM_CMD_INTxDIS, 2);
+			atomic_add_64(&ppt->intx_rearms, 1);
+		}
+	}
+	mtx_unlock_spin(&ppt->intx.lock);
+}
+
+/* Called with PPT_LOCK or exclusive ownership during a reset. */
+static int
+ppt_teardown_intx(struct pptdev *ppt)
+{
+	uint16_t cmd;
+	int error;
+
+	if (ppt->intx.res == NULL)
+		return (0);
+	mtx_lock_spin(&ppt->intx.lock);
+	if (ppt->intx.active) {
+		ppt->intx.active = false;
+		cmd = pci_read_config(ppt->dev, PCIR_COMMAND, 2);
+		if (cmd != 0xffff)
+			pci_write_config(ppt->dev, PCIR_COMMAND,
+			    cmd | PCIM_CMD_INTxDIS, 2);
+		vioapic_cancel_source(ppt->vm, ppt->intx.gsi,
+		    &ppt->intx.source);
+	}
+	mtx_unlock_spin(&ppt->intx.lock);
+
+	/*
+	 * On failure a filter can still be installed.  Leave its lock and
+	 * resource intact, but drain all work referring to the old VM.
+	 */
+	error = 0;
+	if (ppt->intx.cookie != NULL) {
+		error = bus_teardown_intr(ppt->dev, ppt->intx.res,
+		    ppt->intx.cookie);
+		if (error == 0)
+			ppt->intx.cookie = NULL;
+	}
+	taskqueue_drain(taskqueue_fast, &ppt->intx.rearm);
+	if (error == 0)
+		error = bus_release_resource(ppt->dev, ppt->intx.res);
+	if (error != 0)
+		return (error);
+	mtx_destroy(&ppt->intx.lock);
+	bzero(&ppt->intx, sizeof(ppt->intx));
+	return (0);
+}
+
+int
+ppt_setup_intx(struct vm *vm, int bus, int slot, int func, int gsi)
+{
+	struct pptdev *ppt;
+	uint16_t cmd;
+	int cap, error, pin, rid;
+
+	if (gsi != -1 && (gsi < 16 || gsi >= vioapic_pincount(vm)))
+		return (EINVAL);
+	PPT_LOCK();
+	error = ppt_find(vm, bus, slot, func, &ppt);
+	if (error != 0)
+		goto out;
+	if (gsi == -1) {
+		error = ppt_teardown_intx(ppt);
+		goto out;
+	}
+	if (ppt->msi.num_msgs != 0 || ppt->msix.num_msgs != 0 ||
+	    ppt->intx.res != NULL) {
+		error = EBUSY;
+		goto out;
+	}
+	/* Require a PCIe function with per-function status and masking. */
+	pin = pci_read_config(ppt->dev, PCIR_INTPIN, 1);
+	if (pin < 1 || pin > 4 ||
+	    pci_find_cap(ppt->dev, PCIY_EXPRESS, &cap) != 0) {
+		error = ENOTSUP;
+		goto out;
+	}
+	cmd = pci_read_config(ppt->dev, PCIR_COMMAND, 2);
+	if (cmd == 0xffff) {
+		error = ENXIO;
+		goto out;
+	}
+	pci_write_config(ppt->dev, PCIR_COMMAND, cmd | PCIM_CMD_INTxDIS, 2);
+	cmd = pci_read_config(ppt->dev, PCIR_COMMAND, 2);
+	if (cmd == 0xffff || (cmd & PCIM_CMD_INTxDIS) == 0) {
+		error = ENOTSUP;
+		goto out;
+	}
+	rid = 0;
+	ppt->intx.res = bus_alloc_resource_any(ppt->dev, SYS_RES_IRQ, &rid,
+	    RF_ACTIVE | RF_SHAREABLE);
+	if (ppt->intx.res == NULL) {
+		error = ENXIO;
+		goto out;
+	}
+	/* pci_setup_intr() unmasks RID 0 before returning to its caller. */
+	mtx_init(&ppt->intx.lock, "ppt intx", NULL, MTX_SPIN);
+	TASK_INIT(&ppt->intx.rearm, 0, ppt_intx_rearm, ppt);
+	ppt->intx.source.rearm = &ppt->intx.rearm;
+	ppt->intx.gsi = gsi;
+	ppt->intx.active = true;
+	error = bus_setup_intr(ppt->dev, ppt->intx.res,
+	    INTR_TYPE_NET | INTR_MPSAFE, ppt_intx_filter, NULL, ppt,
+	    &ppt->intx.cookie);
+	if (error == 0) {
+		/* An immediate assertion can legitimately re-mask the pin. */
+		mtx_lock_spin(&ppt->intx.lock);
+		cmd = pci_read_config(ppt->dev, PCIR_COMMAND, 2);
+		if (cmd == 0xffff)
+			error = ENXIO;
+		else if (!ppt->intx.pending && (cmd & PCIM_CMD_INTxDIS) != 0)
+			error = ENOTSUP;
+		mtx_unlock_spin(&ppt->intx.lock);
+	}
+	if (error != 0)
+		(void)ppt_teardown_intx(ppt);
+out:
+	PPT_UNLOCK();
+	return (error);
 }
 
 static void
@@ -826,6 +1022,9 @@ ppt_assign_device(struct vm *vm, int bus, int slot, int func)
 	error = ppt_find(NULL, bus, slot, func, &ppt);
 	if (error != 0)
 		goto out_locked;
+	error = ppt_teardown_intx(ppt);
+	if (error != 0)
+		goto out_locked;
 	if (ppt->reset_error != 0 || ppt->needs_bus_reset || ppt->iommu_failed) {
 		error = ppt->reset_error != 0 ? ppt->reset_error : EBUSY;
 		goto out_locked;
@@ -896,7 +1095,7 @@ int
 ppt_unassign_device(struct vm *vm, int bus, int slot, int func)
 {
 	struct pptdev *ppt;
-	int error, reset_error, method;
+	int error, intx_error, reset_error, method;
 	uint16_t cmd;
 
 	PPT_LOCK();
@@ -904,6 +1103,7 @@ ppt_unassign_device(struct vm *vm, int bus, int slot, int func)
 	if (error != 0)
 		goto out;
 
+	intx_error = ppt_teardown_intx(ppt);
 	cmd = pci_read_config(ppt->dev, PCIR_COMMAND, 2);
 	if (cmd != 0xffff) {
 		cmd |= PCIM_CMD_INTxDIS;
@@ -931,7 +1131,7 @@ ppt_unassign_device(struct vm *vm, int bus, int slot, int func)
 	error = iommu_remove_device(vm_iommu_domain(vm), ppt->dev,
 	    pci_get_rid(ppt->dev));
 	if (error == 0)
-		error = reset_error;
+		error = reset_error != 0 ? reset_error : intx_error;
 	else {
 		ppt->iommu_failed = true;
 		ppt->reset_error = error;
@@ -979,6 +1179,13 @@ ppt_reset_device(struct vm *vm, int bus, int slot, int func)
 	 * an asserted Function send Deassert_INTx before FLR, as required by
 	 * PCIe.
 	 */
+	if (ppt->intx.res != NULL) {
+		if (ppt_teardown_intx(ppt) != 0) {
+			error = EIO;
+			goto out;
+		}
+		original_cmd |= PCIM_CMD_INTxDIS;
+	}
 	cmd = original_cmd | PCIM_CMD_INTxDIS;
 	cmd &= ~PCIM_CMD_BUSMASTEREN;
 	pci_write_config(ppt->dev, PCIR_COMMAND, cmd, 2);
@@ -1217,7 +1424,7 @@ ppt_setup_msi(struct vm *vm, int bus, int slot, int func,
 		goto out;
 
 	/* Reject attempts to enable MSI while MSI-X is active. */
-	if (ppt->msix.num_msgs != 0 && numvec != 0) {
+	if ((ppt->msix.num_msgs != 0 || ppt->intx.res != NULL) && numvec != 0) {
 		error = EBUSY;
 		goto out;
 	}
@@ -1320,7 +1527,7 @@ ppt_setup_msix(struct vm *vm, int bus, int slot, int func,
 		goto out;
 
 	/* Reject attempts to enable MSI-X while MSI is active. */
-	if (ppt->msi.num_msgs != 0) {
+	if (ppt->msi.num_msgs != 0 || ppt->intx.res != NULL) {
 		error = EBUSY;
 		goto out;
 	}

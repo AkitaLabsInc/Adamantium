@@ -88,8 +88,9 @@ struct channel {
 	int		crbyte;
 	int		olbyte;
 	int		frbyte;
-	struct callout	callout;
 	struct bintime	callout_bt;	/* target time */
+	/* Runtime-only fields follow the channel state. */
+	struct callout	callout;
 	struct vatpit_callout_arg callout_arg;
 };
 
@@ -100,6 +101,10 @@ struct vatpit {
 	struct bintime	freq_bt;
 
 	struct channel	channel[3];
+#ifdef BHYVE_SNAPSHOT
+	bool		restore_pending;
+	bool		restore_armed;
+#endif
 };
 
 static void pit_timer_start_cntr0(struct vatpit *vatpit);
@@ -477,18 +482,33 @@ vatpit_cleanup(struct vatpit *vatpit)
 int
 vatpit_snapshot(struct vatpit *vatpit, struct vm_snapshot_meta *meta)
 {
-	int ret;
-	int i;
-	struct channel *channel;
+	struct channel state[nitems(vatpit->channel)] = { 0 }, *channel;
+	struct bintime freq, saved;
+	uint8_t armed, slatched, version;
+	int i, ret;
 
-	SNAPSHOT_VAR_OR_LEAVE(vatpit->freq_bt.sec, meta, ret, done);
-	SNAPSHOT_VAR_OR_LEAVE(vatpit->freq_bt.frac, meta, ret, done);
+	/*
+	 * Never copy to or from user memory under VATPIT_LOCK. Capture the
+	 * reference time and the channel 0 callout in the same critical
+	 * section so an expiring one-shot cannot be mistaken for a new one.
+	 */
+	freq = vatpit->freq_bt;
+	version = 1;
+	armed = 0;
+	if (meta->op == VM_SNAPSHOT_SAVE) {
+		VATPIT_LOCK(vatpit);
+		binuptime(&saved);
+		armed = callout_active(&vatpit->channel[0].callout) != 0;
+		for (i = 0; i < nitems(state); i++)
+			memcpy(&state[i], &vatpit->channel[i],
+			    offsetof(struct channel, callout));
+		VATPIT_UNLOCK(vatpit);
+	}
 
-	/* properly restore timers; they will NOT work currently */
-	printf("%s: snapshot restore does not reset timers!\r\n", __func__);
-
+	SNAPSHOT_VAR_OR_LEAVE(freq.sec, meta, ret, done);
+	SNAPSHOT_VAR_OR_LEAVE(freq.frac, meta, ret, done);
 	for (i = 0; i < nitems(vatpit->channel); i++) {
-		channel = &vatpit->channel[i];
+		channel = &state[i];
 
 		SNAPSHOT_VAR_OR_LEAVE(channel->mode, meta, ret, done);
 		SNAPSHOT_VAR_OR_LEAVE(channel->initial, meta, ret, done);
@@ -498,7 +518,9 @@ vatpit_snapshot(struct vatpit *vatpit, struct vm_snapshot_meta *meta)
 			meta, ret, done);
 		SNAPSHOT_BUF_OR_LEAVE(channel->ol, sizeof(channel->ol),
 			meta, ret, done);
-		SNAPSHOT_VAR_OR_LEAVE(channel->slatched, meta, ret, done);
+		slatched = channel->slatched;
+		SNAPSHOT_VAR_OR_LEAVE(slatched, meta, ret, done);
+		channel->slatched = slatched != 0;
 		SNAPSHOT_VAR_OR_LEAVE(channel->status, meta, ret, done);
 		SNAPSHOT_VAR_OR_LEAVE(channel->crbyte, meta, ret, done);
 		SNAPSHOT_VAR_OR_LEAVE(channel->frbyte, meta, ret, done);
@@ -507,7 +529,90 @@ vatpit_snapshot(struct vatpit *vatpit, struct vm_snapshot_meta *meta)
 			done);
 	}
 
+	/*
+	 * Keep the old fields in order. Older checkpoints lack a clock
+	 * reference, pending flag and output latch position. Restart periodic
+	 * timers at a full period but never replay an unknown one-shot.
+	 */
+	if (meta->op == VM_SNAPSHOT_RESTORE && meta->buffer.buf_rem == 0) {
+		for (i = 0; i < nitems(state); i++)
+			bintime_clear(&state[i].now_bt);
+		bintime_clear(&saved);
+		armed = state[0].initial != 0 && (state[0].mode == TIMER_RATEGEN ||
+		    state[0].mode == TIMER_SQWAVE);
+		state[0].callout_bt.sec = 0;
+		state[0].callout_bt.frac = freq.frac * state[0].initial;
+	} else {
+		SNAPSHOT_VAR_OR_LEAVE(version, meta, ret, done);
+		SNAPSHOT_VAR_OR_LEAVE(saved.sec, meta, ret, done);
+		SNAPSHOT_VAR_OR_LEAVE(saved.frac, meta, ret, done);
+		SNAPSHOT_VAR_OR_LEAVE(armed, meta, ret, done);
+		for (i = 0; i < nitems(state); i++)
+			SNAPSHOT_VAR_OR_LEAVE(state[i].olbyte, meta, ret, done);
+	}
+	if (meta->op != VM_SNAPSHOT_RESTORE)
+		goto done;
+	if (version != 1 || armed > 1 || (armed && state[0].initial == 0) ||
+	    saved.sec < 0 || freq.sec != vatpit->freq_bt.sec ||
+	    freq.frac != vatpit->freq_bt.frac)
+		return (EINVAL);
+
+	/* Store offsets until VM_RESTORE_TIME, excluding time in transit. */
+	for (i = 0; i < nitems(state); i++) {
+		channel = &state[i];
+		if ((unsigned)channel->crbyte > 1 ||
+		    (unsigned)channel->olbyte > 2 ||
+		    (unsigned)channel->frbyte > 1 || channel->now_bt.sec < 0 ||
+		    bintime_cmp(&channel->now_bt, &saved, >))
+			return (EINVAL);
+		bintime_sub(&channel->now_bt, &saved);
+	}
+	if (armed) {
+		if (bintime_cmp(&state[0].callout_bt, &saved, <))
+			bintime_clear(&state[0].callout_bt);
+		else
+			bintime_sub(&state[0].callout_bt, &saved);
+		if (state[0].callout_bt.sec != 0 ||
+		    state[0].callout_bt.frac > freq.frac * state[0].initial)
+			return (EINVAL);
+	}
+
+	VATPIT_LOCK(vatpit);
+	if (callout_active(&vatpit->channel[0].callout)) {
+		VATPIT_UNLOCK(vatpit);
+		return (EBUSY);
+	}
+	for (i = 0; i < nitems(state); i++)
+		memcpy(&vatpit->channel[i], &state[i],
+		    offsetof(struct channel, callout));
+	vatpit->restore_pending = true;
+	vatpit->restore_armed = armed != 0;
+	VATPIT_UNLOCK(vatpit);
 done:
 	return (ret);
+}
+
+void
+vatpit_restore_time(struct vatpit *vatpit)
+{
+	struct bintime now;
+	struct channel *c;
+	int i;
+
+	VATPIT_LOCK(vatpit);
+	if (vatpit->restore_pending) {
+		vatpit->restore_pending = false;
+		binuptime(&now);
+		for (i = 0; i < nitems(vatpit->channel); i++)
+			bintime_add(&vatpit->channel[i].now_bt, &now);
+		if (vatpit->restore_armed) {
+			c = &vatpit->channel[0];
+			bintime_add(&c->callout_bt, &now);
+			callout_reset_sbt(&c->callout, bttosbt(c->callout_bt),
+			    0, vatpit_callout_handler, &c->callout_arg,
+			    C_ABSOLUTE);
+		}
+	}
+	VATPIT_UNLOCK(vatpit);
 }
 #endif

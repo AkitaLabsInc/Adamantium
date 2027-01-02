@@ -85,6 +85,8 @@ struct pci_devemu {
 	int	(*pe_snapshot)(struct vm_snapshot_meta *meta);
 	int	(*pe_pause)(struct pci_devinst *pi);
 	int	(*pe_resume)(struct pci_devinst *pi);
+	/* Called after pin routing and guest INTx Disable changes. */
+	void	(*pe_lintr_update)(struct pci_devinst *pi);
 
 };
 #define PCI_EMUL_SET(x)   DATA_SET(pci_devemu_set, x)
@@ -231,6 +233,7 @@ typedef void (*pci_lintr_cb)(int b, int s, int pin, struct pci_irq *irq,
 void	pci_lintr_assert(struct pci_devinst *pi);
 void	pci_lintr_deassert(struct pci_devinst *pi);
 void	pci_lintr_request(struct pci_devinst *pi);
+bool	pci_lintr_permitted(struct pci_devinst *pi);
 int	pci_count_lintr(int bus);
 void	pci_walk_lintr(int bus, pci_lintr_cb cb, void *arg);
 

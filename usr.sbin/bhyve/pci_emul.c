@@ -1446,6 +1446,22 @@ pci_emul_capwrite(struct pci_devinst *pi, int offset, int bytes, uint32_t val,
 			return;
 	}
 
+	/*
+	 * A byte write can change MSI Enable or MSI-X Enable.  Apply the
+	 * same read-only mask and interrupt routing as for a word write.
+	 */
+	if ((capid == PCIY_MSI || capid == PCIY_MSIX) && bytes == 1 &&
+	    (offset == capoff + 2 || offset == capoff + 3)) {
+		if (offset == capoff + 2)
+			val = (val & 0xff) |
+			    (pci_get_cfgdata8(pi, capoff + 3) << 8);
+		else
+			val = ((val & 0xff) << 8) |
+			    pci_get_cfgdata8(pi, capoff + 2);
+		offset = capoff + 2;
+		bytes = 2;
+	}
+
 	switch (capid) {
 	case PCIY_MSI:
 		msicap_cfgwrite(pi, capoff, offset, bytes, val);
@@ -2004,7 +2020,7 @@ pci_generate_msi(struct pci_devinst *pi, int index)
 	}
 }
 
-static bool
+bool
 pci_lintr_permitted(struct pci_devinst *pi)
 {
 	uint16_t cmd;
@@ -2060,6 +2076,8 @@ pci_lintr_route(struct pci_devinst *pi)
 	pci_irq_route(pi, irq);
 	pi->pi_lintr.irq = *irq;
 	pci_set_cfgdata8(pi, PCIR_INTLINE, pci_irq_intline(irq));
+	if (pi->pi_d->pe_lintr_update != NULL)
+		pi->pi_d->pe_lintr_update(pi);
 }
 
 void
@@ -2257,6 +2275,9 @@ pci_emul_cmd_changed(struct pci_devinst *pi, uint16_t old)
 	 * interrupt.
 	 */
 	pci_lintr_update(pi);
+	if ((changed & PCIM_CMD_INTxDIS) != 0 &&
+	    pi->pi_d->pe_lintr_update != NULL)
+		pi->pi_d->pe_lintr_update(pi);
 }
 
 static void

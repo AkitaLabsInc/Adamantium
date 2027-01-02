@@ -157,6 +157,7 @@ const struct vmmdev_ioctl vmmdev_machdep_ioctls[] = {
 
 	VMMDEV_IOCTL(VM_LAPIC_LOCAL_IRQ, VMMDEV_IOCTL_MAYBE_ALLOC_VCPU),
 
+	VMMDEV_IOCTL(VM_PPTDEV_INTX, VMMDEV_IOCTL_PPT),
 	VMMDEV_IOCTL(VM_PPTDEV_MSI, VMMDEV_IOCTL_PPT),
 	VMMDEV_IOCTL(VM_PPTDEV_MSIX, VMMDEV_IOCTL_PPT),
 	VMMDEV_IOCTL(VM_PPTDEV_DISABLE_MSIX, VMMDEV_IOCTL_PPT),
@@ -268,6 +269,13 @@ vmmdev_machdep_ioctl(struct vm *vm, struct vcpu *vcpu, u_long cmd, caddr_t data,
 		break;
 	}
 #endif
+	case VM_PPTDEV_INTX: {
+		struct vm_pptdev_intx *intx = (struct vm_pptdev_intx *)data;
+
+		error = ppt_setup_intx(vm, intx->bus, intx->slot, intx->func,
+		    intx->gsi);
+		break;
+	}
 	case VM_PPTDEV_MSI: {
 		struct vm_pptdev_msi *pptmsi;
 

@@ -86,10 +86,21 @@ or promised downtime bound.
 hosts and establish which one owns the disks before taking action.
 The local `.vm-migration` directory blocks another managed start and
 contains sensitive RAM. Received ZFS snapshots can also retain that RAM.
+Run `vm migrate recover status devbox` on each host with a mounted
+guest dataset. Only a failed initial copy with its original guest still
+running can be cancelled with the reported `cancel-seed` command.
+Once suspension has been requested, preserve both copies and their guards.
 Review the [interrupted transfer and retirement procedure](https://github.com/sh4un-dot-com/vm-bhyve/blob/master/docs/migration.md)
 before testing. The manager provides no cluster quorum or hardware fencing.
 
 ### Measure a handoff
+
+Start with the [counter and timer tests](../tools/regression/vmm/snapshot-precopy/README.md)
+on a disposable FreeBSD host. These check that the restored vCPU makes
+progress and interrupt-driven guest code keeps running. The manager's
+optional test also transfers the memory image and VirtIO disk through
+two real ZFS datasets on that host. A local test cannot measure network
+interruption or establish compatibility between different CPUs.
 
 Use [vmmigrate_test.py](../share/examples/bhyve/vmmigrate_test.py) on
 a trusted isolated network. Choose a separate observer and a persistent
@@ -154,11 +165,52 @@ A Windows device that enumerates but reports a driver error fails
 qualification. Test guest reboot, full power-off, another start and
 return of host devices. Include failed cycles.
 
-The [NVIDIA quirk](../usr.sbin/bhyve/pci_passthru_quirks.c) advertises
-INTA. The [passthrough code](../usr.sbin/bhyve/pci_passthru.c) uses
-MSI or MSI-X delivery. Native level-triggered guest INTx still needs
-routing, interrupt acknowledgement, rearming and reset testing. A
-successful driver load alone does not establish that interrupt path.
+### Experimental PCIe INTx on amd64
+
+MSI and MSI-X remain the default. The [NVIDIA quirk](../usr.sbin/bhyve/pci_passthru_quirks.c)
+advertises INTA even with those defaults. To test physical pin interrupts,
+use a matching build of `vmm.ko`, `libvmmapi` and `bhyve`. For a PCIe
+function already reserved for the guest, add `intx=on` to its existing
+passthrough options. For example, use `-S -s 6,passthru,1/0/0,intx=on`
+for host function 1/0/0, or set `passthru0_options="intx=on"` in vm-bhyve.
+Keep any other options in that comma-separated list.
+
+The [PPT driver](../sys/amd64/vmm/io/ppt.c) requires a routable host
+interrupt and a function with a working interrupt pin, status bit and
+mask. The guest must use a level-triggered I/O APIC route. A legacy PIC
+or an edge-triggered route cannot acknowledge the pin correctly. The
+host masks the asserting function until guest acknowledgement. The
+[PCI backend](../usr.sbin/bhyve/pci_passthru.c) releases the pin when
+the guest disables INTx or enables MSI or MSI-X.
+
+Compare `sysctl dev.ppt.0.intx_interrupts dev.ppt.0.intx_rearms`
+before and after the workload, substituting the assigned PPT unit.
+Both counters should increase if the guest exercises the pin repeatedly.
+An unchanged pair can mean the driver chose MSI. Verify the guest's
+interrupt mode as well as rendering and reset. Physical Windows NVIDIA
+and AMD results are still needed. See the [portable interrupt tests](../tools/regression/vmm/ppt-intx/run.sh)
+for coverage without hardware. The [nested e1000e lab](../tools/regression/vmm/ppt-intx/qemu/README.md)
+exercises an emulated PCIe function through the host IOMMU, PPT, guest
+interrupt handler, acknowledgement, rearm and release.
+
+### Lab results on January 1, 2027
+
+An amd64 FreeBSD 16.0-CURRENT host ran under Intel KVM with a Q35
+machine, two virtual CPUs and 3 GiB of RAM. Each bhyve test used one
+vCPU and 64 MiB of RAM. The migration and passthrough tests ran in
+separate guests.
+
+| Test | Observation |
+| --- | --- |
+| [Register counter](../tools/regression/vmm/snapshot-precopy/counter.S) | Guest RAM held 19,899 at pre-copy, 42,985 at suspend and 63,766 after restore. The final copy rewrote 4 KiB |
+| [IRQ0 counter](../tools/regression/vmm/snapshot-precopy/pit.S) | The halted guest woke on timer interrupts. Its counter advanced from 99 to 205 to 302 |
+| Manager handoff with the IRQ0 counter and an 8 MiB VirtIO disk | The received seed held 333, the suspended source held 356 and the restored guest reached 553. The disk files matched |
+| [Emulated e1000e](../tools/regression/vmm/ppt-intx/qemu/README.md) | Three assertions, three guest handler calls, three rearms and successful device release |
+
+These values show progress in small synthetic guests. They establish
+neither downtime under load nor GPU compatibility. The handoff used
+real ZFS send and receive on one host with local calls in place of SSH
+and service workers. Two-host application and physical GPU tests remain open.
 
 ### Memory and architecture
 

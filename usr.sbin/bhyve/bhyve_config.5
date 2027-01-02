@@ -24,7 +24,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd December 22, 2026
+.Dd January 1, 2027
 .Dt BHYVE_CONFIG 5
 .Os
 .Sh NAME
@@ -954,6 +954,11 @@ Name of a
 device to pass through.
 .It Va rom Ta path Ta Ta
 ROM file of the device which will be executed by OVMF to init the device.
+.It Va intx Ta bool Ta false Ta
+Enable experimental PCIe pin interrupt delivery on amd64.
+Requires a maskable host interrupt and a level-triggered guest I/O APIC route.
+See
+.Xr vmm 4 .
 .El
 .Pp
 For compatible display-device BARs, the host PPT driver provides the opt-in

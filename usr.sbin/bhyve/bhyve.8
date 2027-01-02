@@ -26,7 +26,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd December 21, 2026
+.Dd January 1, 2027
 .Dt BHYVE 8
 .Os
 .Sh NAME
@@ -1019,6 +1019,12 @@ Add
 as option ROM to the PCI device.
 The ROM will be loaded by firmware and should be capable of
 initializing the device.
+.It Cm intx=on
+Enable experimental physical PCIe pin interrupts on amd64.
+The host must be able to route and mask the function's interrupt.
+The guest must use a level-triggered I/O APIC route.
+The pin is released when the guest disables INTx or enables MSI or MSI-X.
+This option is off by default.
 .It Li bootindex= Ns Ar index
 Add the device to the boot order at
 .Ar index .

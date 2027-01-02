@@ -2225,6 +2225,8 @@ vm_restore_time(struct vm *vm)
 		if (error)
 			return (error);
 	}
+	vatpic_restore_pending(vm_atpic(vm));
+	vatpit_restore_time(vm_atpit(vm));
 
 	return (0);
 }

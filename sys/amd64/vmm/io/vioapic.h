@@ -34,7 +34,15 @@
 #define	VIOAPIC_SIZE	4096
 
 #ifdef _KERNEL
+#include <sys/queue.h>
+
 struct vm_snapshot_meta;
+
+/* A level source whose physical function stays masked until guest EOI. */
+struct vioapic_source {
+	SLIST_ENTRY(vioapic_source) link;
+	struct task	*rearm;
+};
 
 struct vioapic *vioapic_init(struct vm *vm);
 void	vioapic_cleanup(struct vioapic *vioapic);
@@ -42,6 +50,10 @@ void	vioapic_cleanup(struct vioapic *vioapic);
 int	vioapic_assert_irq(struct vm *vm, int irq);
 int	vioapic_deassert_irq(struct vm *vm, int irq);
 int	vioapic_pulse_irq(struct vm *vm, int irq);
+void	vioapic_assert_source(struct vm *vm, int pin,
+	    struct vioapic_source *source);
+void	vioapic_cancel_source(struct vm *vm, int pin,
+	    struct vioapic_source *source);
 
 int	vioapic_mmio_write(struct vcpu *vcpu, uint64_t gpa,
 	    uint64_t wval, int size, void *arg);

@@ -88,6 +88,9 @@ struct vatpic {
 	struct mtx	mtx;
 	struct atpic	atpic[2];
 	uint8_t		elc[2];
+#ifdef BHYVE_SNAPSHOT
+	bool		restore_pending;
+#endif
 };
 
 #define	VATPIC_CTR0(vatpic, fmt)					\
@@ -812,15 +815,42 @@ vatpic_cleanup(struct vatpic *vatpic)
 }
 
 #ifdef BHYVE_SNAPSHOT
+/*
+ * The master PIC may have raised INTR while the CPUs were stopped.  Its
+ * latch is in the checkpoint, but the pending ExtINT notification to the
+ * vCPU is not. Re-evaluate the request after restoring both APICs. Keep
+ * the slave cascade latch and any in-service requests intact.
+ */
+void
+vatpic_restore_pending(struct vatpic *vatpic)
+{
+	VATPIC_LOCK(vatpic);
+	if (vatpic->restore_pending && vatpic->atpic[0].intr_raised) {
+		vatpic->atpic[0].intr_raised = false;
+		vatpic_notify_intr(vatpic);
+	}
+	vatpic->restore_pending = false;
+	VATPIC_UNLOCK(vatpic);
+}
+
 int
 vatpic_snapshot(struct vatpic *vatpic, struct vm_snapshot_meta *meta)
 {
 	int ret;
 	int i;
-	struct atpic *atpic;
+	struct atpic state[nitems(vatpic->atpic)] = { 0 }, *atpic;
+	uint8_t elc[nitems(vatpic->elc)];
+
+	/* Keep a timer pulse from splitting request and intr_raised. */
+	if (meta->op == VM_SNAPSHOT_SAVE) {
+		VATPIC_LOCK(vatpic);
+		memcpy(state, vatpic->atpic, sizeof(state));
+		memcpy(elc, vatpic->elc, sizeof(elc));
+		VATPIC_UNLOCK(vatpic);
+	}
 
 	for (i = 0; i < nitems(vatpic->atpic); i++) {
-		atpic = &vatpic->atpic[i];
+		atpic = &state[i];
 
 		SNAPSHOT_VAR_OR_LEAVE(atpic->ready, meta, ret, done);
 		SNAPSHOT_VAR_OR_LEAVE(atpic->icw_num, meta, ret, done);
@@ -842,8 +872,14 @@ vatpic_snapshot(struct vatpic *vatpic, struct vm_snapshot_meta *meta)
 		SNAPSHOT_VAR_OR_LEAVE(atpic->intr_raised, meta, ret, done);
 	}
 
-	SNAPSHOT_BUF_OR_LEAVE(vatpic->elc, sizeof(vatpic->elc),
-			      meta, ret, done);
+	SNAPSHOT_BUF_OR_LEAVE(elc, sizeof(elc), meta, ret, done);
+	if (meta->op == VM_SNAPSHOT_RESTORE) {
+		VATPIC_LOCK(vatpic);
+		memcpy(vatpic->atpic, state, sizeof(state));
+		memcpy(vatpic->elc, elc, sizeof(elc));
+		vatpic->restore_pending = state[0].intr_raised;
+		VATPIC_UNLOCK(vatpic);
+	}
 
 done:
 	return (ret);

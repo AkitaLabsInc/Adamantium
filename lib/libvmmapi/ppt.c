@@ -109,6 +109,16 @@ vm_unmap_pptdev_mmio(struct vmctx *ctx, int bus, int slot, int func,
 }
 
 int
+vm_setup_pptdev_intx(struct vmctx *ctx, int bus, int slot, int func, int gsi)
+{
+	struct vm_pptdev_intx intx = {
+		.bus = bus, .slot = slot, .func = func, .gsi = gsi
+	};
+
+	return (ioctl(ctx->fd, VM_PPTDEV_INTX, &intx));
+}
+
+int
 vm_setup_pptdev_msi(struct vmctx *ctx, int bus, int slot, int func,
     uint64_t addr, uint64_t msg, int numvec)
 {
