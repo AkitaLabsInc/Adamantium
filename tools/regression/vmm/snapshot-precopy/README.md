@@ -76,3 +76,37 @@ It tests clock rebasing, one-shot expiry, partly read counters and
 legacy checkpoint data using simulated time. Older images omit the
 timer phase and armed flag. Periodic timers restart at a full period
 and old one-shots remain stopped to avoid duplicate delivery.
+
+## Tracked refresh and host writes
+
+Use the same build of `vmm.ko`, libvmmapi, bhyve, bhyvectl and development
+headers. On a host with hardware accessed and dirty bits, run the following
+from this directory.
+
+```sh
+sh run.sh --track
+sh run.sh --burst
+sh run.sh --track --burst
+```
+
+The first command checks the counter at four stages, including one live
+refresh. It rejects a replacement file, a second refresh and an untracked
+seed. To repeat with the timer, pass its compiled ROM after `--track`.
+
+The last two commands use [burst.S](burst.S). After the seed, a
+[test helper](burst.c) signals the guest to write a 16 MiB pattern
+across the 16 MiB bitmap boundary. It also writes a marker at 32 MiB
+through a separate shared mapping, like an emulated device. The tracked
+run checks that the refresh captured the pattern and missed the host
+marker. Both runs verify the pattern and marker in the stopped and
+restored RAM. Compare the bytes written at the **first suspend**. With
+tracking, the counter and the host marker should account for two pages.
+The helper also checks invalid ioctl ranges, overflow, ROM and holes.
+
+For the negative test, boot a disposable Intel host with the loader
+setting `hw.vmm.ept.use_hw_ad_bits="0"` and run
+`sh run.sh --expect-unsupported`. The probe and tracked seed must both
+fail before file creation. The ordinary round trip must still pass.
+
+To exercise the same burst across two hosts, use `TRACK=burst` in the
+[vm-bhyve transfer lab](https://github.com/sh4un-dot-com/vm-bhyve/tree/master/tests/migration-lab).

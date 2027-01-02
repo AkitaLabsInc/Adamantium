@@ -140,6 +140,28 @@ and
 sysctls count forwarded assertions and subsequent unmask operations
 since attachment of the corresponding PPT device.
 Disabling or resetting a function can cancel a pending assertion.
+.Sh LIVE RAM PRE-COPY
+On amd64, a module built with
+.Dv BHYVE_SNAPSHOT
+can sample writes through Intel EPT or AMD nested page tables for
+.Xr bhyvectl 8 .
+The
+.Dv VM_RAM_DIRTY
+ioctl requires a writable VM descriptor and hardware accessed and dirty
+bits.
+The probe operation leaves translations unchanged.
+Reset and query operate on page-aligned system RAM ranges up to 16 MiB.
+Query returns one bit per 4 KiB page, starting with the least significant
+bit of the first byte.
+.Pp
+Reset saves existing dirty state in the VM pages and clears hardware
+accessed and dirty bits where supported.
+It can split superpage mappings and cause additional translation faults.
+Wired mappings can remain split after a cancelled migration.
+Queries are advisory.
+Host writes through other mappings and changes to evicted pages can be
+absent from the bitmap.
+The final checkpoint must compare all memory with vCPUs and devices paused.
 .Sh LOADER TUNABLES
 Tunables can be set at the
 .Xr loader 8
@@ -154,6 +176,10 @@ Allow Intel IOMMU 2 MiB and 1 GiB mappings for aligned contiguous physical
 memory ranges when supported by all remapping units.
 The default is 1.
 Set to 0 to use 4 KiB mappings for all DMA translations.
+.It Va hw.vmm.ept.use_hw_ad_bits
+Use hardware accessed and dirty bits on Intel EPT when available.
+The default is 1.
+Setting this to 0 forces emulation and disables tracked pre-copy.
 .It Va hw.vmm.vmx.use_vpid
 Use virtual processor identifiers on Intel CPUs when available.
 The default is 1.

@@ -90,8 +90,11 @@ enum {
 	SET_CHECKPOINT_FILE,
 	SET_SUSPEND_FILE,
 	SET_PRECOPY_FILE,
+	SET_TRACK_FILE,
+	SET_REFRESH_FILE,
 	SET_DELTA_FILE,
 	CHECK_SNAPSHOT,
+	CHECK_PRECOPY_TRACK,
 #endif
 	SET_RUNDIR,
 	SET_BALLOON,
@@ -152,8 +155,11 @@ setup_options(void)
 		{ "checkpoint", 	REQ_ARG, 0,	SET_CHECKPOINT_FILE},
 		{ "suspend", 		REQ_ARG, 0,	SET_SUSPEND_FILE},
 		{ "precopy",		REQ_ARG, 0,	SET_PRECOPY_FILE},
+		{ "precopy-track",	REQ_ARG, 0,	SET_TRACK_FILE},
+		{ "precopy-refresh",	REQ_ARG, 0,	SET_REFRESH_FILE},
 		{ "suspend-delta",	REQ_ARG, 0,	SET_DELTA_FILE},
 		{ "check-snapshot",	NO_ARG, 0,	CHECK_SNAPSHOT},
+		{ "check-precopy-track", NO_ARG, 0,	CHECK_PRECOPY_TRACK},
 #endif
 		{ "rundir", 		REQ_ARG, 0,	SET_RUNDIR},
 	};
@@ -173,6 +179,8 @@ usage(const struct option *opts)
 	    [SET_CHECKPOINT_FILE] = "filename",
 	    [SET_SUSPEND_FILE] = "filename",
 	    [SET_PRECOPY_FILE] = "filename",
+	    [SET_TRACK_FILE] = "filename",
+	    [SET_REFRESH_FILE] = "filename",
 	    [SET_DELTA_FILE] = "filename",
 #endif
 	    [SET_RUNDIR] = "path",
@@ -376,9 +384,10 @@ snapshot_request(const char *vmname, char *file, int op, const char *rundir)
 	nvlist_t *nvl, *reply;
 	int error, fd;
 
-	if (op == CHECK_SNAPSHOT) {
+	if (op == CHECK_SNAPSHOT || op == CHECK_PRECOPY_TRACK) {
 		nvl = nvlist_create(0);
-		nvlist_add_string(nvl, "cmd", "check_snapshot");
+		nvlist_add_string(nvl, "cmd", op == CHECK_PRECOPY_TRACK ?
+		    "check_precopy_track" : "check_snapshot");
 		return (ipc_send_message(vmname, nvl, rundir, NULL));
 	}
 	if ((fd = open_directory(file)) < 0)
@@ -387,6 +396,10 @@ snapshot_request(const char *vmname, char *file, int op, const char *rundir)
 	nvl = nvlist_create(0);
 	if (op == SET_PRECOPY_FILE)
 		nvlist_add_string(nvl, "cmd", "precopy");
+	else if (op == SET_TRACK_FILE)
+		nvlist_add_string(nvl, "cmd", "precopy_track");
+	else if (op == SET_REFRESH_FILE)
+		nvlist_add_string(nvl, "cmd", "precopy_refresh");
 	else if (op == SET_DELTA_FILE)
 		nvlist_add_string(nvl, "cmd", "suspend_delta");
 	else
@@ -399,12 +412,18 @@ snapshot_request(const char *vmname, char *file, int op, const char *rundir)
 	error = ipc_send_message(vmname, nvl, rundir, &reply);
 	if (error != 0)
 		return (error);
-	if (op == SET_PRECOPY_FILE || op == SET_DELTA_FILE) {
-		if (nvlist_exists_number(reply, "written"))
+	if (op != SET_CHECKPOINT_FILE && op != SET_SUSPEND_FILE) {
+		if (!nvlist_exists_number(reply, "written") ||
+		    (op == SET_REFRESH_FILE &&
+		    !nvlist_exists_number(reply, "candidates"))) {
+			error = EPROTO;
+		} else {
+			if (op == SET_REFRESH_FILE)
+				printf("RAM bytes considered: %" PRIu64 "\n",
+				    nvlist_get_number(reply, "candidates"));
 			printf("RAM bytes written: %" PRIu64 "\n",
 			    nvlist_get_number(reply, "written"));
-		else
-			error = EPROTO;
+		}
 	}
 	nvlist_destroy(reply);
 	return (error);
@@ -472,8 +491,11 @@ main(int argc, char *argv[])
 		case SET_CHECKPOINT_FILE:
 		case SET_SUSPEND_FILE:
 		case SET_PRECOPY_FILE:
+		case SET_TRACK_FILE:
+		case SET_REFRESH_FILE:
 		case SET_DELTA_FILE:
 		case CHECK_SNAPSHOT:
+		case CHECK_PRECOPY_TRACK:
 			if (snapshot_op != 0)
 				usage(opts);
 
@@ -695,9 +717,17 @@ main(int argc, char *argv[])
 		error = vm_suspend(ctx, VM_SUSPEND_POWEROFF);
 
 #ifdef BHYVE_SNAPSHOT
-	if (!error && snapshot_op != 0)
+	if (!error && snapshot_op != 0) {
 		error = snapshot_request(vmname, checkpoint_file,
 		    snapshot_op, rundir);
+		/* A server error has already been printed and has no errno. */
+		if (error == -1) {
+			free(opts);
+			return (1);
+		}
+		if (error != 0)
+			errno = error;
+	}
 #endif
 
 	if (error)

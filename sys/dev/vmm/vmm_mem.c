@@ -91,7 +91,7 @@ vm_memseg_sysmem(struct vm *vm, int ident)
 }
 
 static struct vm_mem_map *
-vm_reclaim_mapping(struct vm_mem *mem, vm_paddr_t gpa)
+vm_sysmem_mapping(struct vm_mem *mem, vm_paddr_t gpa)
 {
 	struct vm_mem_map *map;
 	int i;
@@ -103,6 +103,33 @@ vm_reclaim_mapping(struct vm_mem *mem, vm_paddr_t gpa)
 			return (map);
 	}
 	return (NULL);
+}
+
+static bool
+vm_valid_page_range(vm_paddr_t gpa, size_t len)
+{
+	return (len != 0 && ((gpa | len) & PAGE_MASK) == 0 &&
+	    gpa <= UINT64_MAX - len);
+}
+
+/* A range may cross NUMA domain boundaries, but never MMIO or a hole. */
+bool
+vm_sysmem_range(struct vm *vm, vm_paddr_t gpa, size_t len)
+{
+	struct vm_mem_map *map;
+	vm_paddr_t end;
+
+	vm_assert_memseg_locked(vm);
+	if (!vm_valid_page_range(gpa, len))
+		return (false);
+	end = gpa + len;
+	while (gpa < end) {
+		map = vm_sysmem_mapping(vm_mem(vm), gpa);
+		if (map == NULL)
+			return (false);
+		gpa = map->gpa + map->len;
+	}
+	return (true);
 }
 
 static bool
@@ -182,22 +209,16 @@ vm_reclaim_mem(struct vm *vm, struct vm_mem_reclaim *reclaim)
 	mem = vm_mem(vm);
 	reclaim->discarded = 0;
 	reclaim->resident = 0;
-	if (reclaim->len == 0 || reclaim->len > VM_MEM_RECLAIM_MAX ||
-	    ((reclaim->gpa | reclaim->len) & PAGE_MASK) != 0 ||
-	    reclaim->gpa > UINT64_MAX - reclaim->len)
+	if (reclaim->len > VM_MEM_RECLAIM_MAX ||
+	    !vm_valid_page_range(reclaim->gpa, reclaim->len))
 		return (EINVAL);
 	if (!vm_mem_reclaimable(vm))
 		return (EBUSY);
+	if (!vm_sysmem_range(vm, reclaim->gpa, reclaim->len))
+		return (EINVAL);
 	end = reclaim->gpa + reclaim->len;
-	/* Validate the complete range before discarding any backing pages. */
 	for (gpa = reclaim->gpa; gpa < end; gpa += len) {
-		map = vm_reclaim_mapping(mem, gpa);
-		if (map == NULL)
-			return (EINVAL);
-		len = MIN(end - gpa, map->len - (gpa - map->gpa));
-	}
-	for (gpa = reclaim->gpa; gpa < end; gpa += len) {
-		map = vm_reclaim_mapping(mem, gpa);
+		map = vm_sysmem_mapping(mem, gpa);
 		len = MIN(end - gpa, map->len - (gpa - map->gpa));
 		first = OFF_TO_IDX(map->segoff + (gpa - map->gpa));
 		vm_reclaim_object(mem->mem_segs[map->segid].object, first,

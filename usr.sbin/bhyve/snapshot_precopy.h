@@ -7,8 +7,23 @@
 
 #include <sys/types.h>
 #include <stdbool.h>
+#include <stdint.h>
 
 int snapshot_precopy(int fd, const void *low, size_t lowlen, const void *high,
     size_t highlen, bool final, size_t *written);
+
+/*
+ * Query at most 16 MiB per call. Set one bit per 4 KiB page, low bit first,
+ * in a zeroed bitmap. Return an errno on failure. Refresh reports the
+ * bytes marked as candidates and the bytes actually written to the seed.
+ * Hints are advisory only.
+ * The paused snapshot_precopy(..., true, ...) pass is still mandatory.
+ */
+typedef int (*snapshot_precopy_query_t)(void *arg, uint64_t gpa, size_t len,
+    uint8_t *bits);
+int snapshot_precopy_refresh(int fd, const void *low, size_t lowlen,
+    const void *high, size_t highlen, uint64_t highbase,
+    snapshot_precopy_query_t query, void *arg, size_t *candidates,
+    size_t *written);
 
 #endif

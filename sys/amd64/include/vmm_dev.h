@@ -205,6 +205,21 @@ struct vm_gpa_pte {
 	int		ptenum;
 };
 
+/*
+ * Live pre-copy hints from the nested pmap. One low-bit-first bit per
+ * 4 KiB of guest RAM. A clear bit does not establish that RAM is clean.
+ */
+#define	VM_RAM_DIRTY_MAX	(16 * 1024 * 1024)
+struct vm_ram_dirty {
+	uint64_t	gpa;
+	uint32_t	len;
+	uint32_t	operation;
+#define	VM_RAM_DIRTY_PROBE	0
+#define	VM_RAM_DIRTY_RESET	1
+#define	VM_RAM_DIRTY_QUERY	2
+	uint8_t		bitmap[VM_RAM_DIRTY_MAX / 4096 / 8];
+};
+
 struct vm_hpet_cap {
 	uint32_t	capabilities;	/* lower 32 bits of HPET capabilities */
 };
@@ -379,6 +394,7 @@ enum {
 	IOCNUM_SNAPSHOT_REQ = 113,
 
 	IOCNUM_RESTORE_TIME = 115,
+	IOCNUM_RAM_DIRTY = 122,	/* 118-121 are machine-independent */
 
 	/* Shared host memory */
 	IOCNUM_MAP_USER_MEM = 116,
@@ -523,4 +539,6 @@ enum {
 	_IOWR('v', IOCNUM_SNAPSHOT_REQ, struct vm_snapshot_meta)
 #define VM_RESTORE_TIME \
 	_IOWR('v', IOCNUM_RESTORE_TIME, int)
+#define	VM_RAM_DIRTY \
+	_IOWR('v', IOCNUM_RAM_DIRTY, struct vm_ram_dirty)
 #endif

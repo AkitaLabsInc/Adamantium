@@ -84,6 +84,10 @@ The same `-M` and `-C` flags work with restart migration.
 * `-C` negotiates [compressed ZFS records](https://openzfs.github.io/openzfs-docs/man/master/8/zfs-send.8.html)
   and large blocks where supported. This helps most with data already
   compressed on disk. The preview reports when standard sends are needed.
+* `-D` adds one live RAM refresh and a third ZFS send. Try it for guests
+  that change many pages during the first transfer and then settle down.
+  It can move work out of the pause at the cost of extra time and traffic.
+  This option requires `-l`.
 
 The [SatMux design](https://github.com/Th0rgal/satmux#how-it-works)
 illustrates why repeated handshakes can dominate short remote requests.
@@ -93,14 +97,39 @@ No relay or additional network service is required.
 During the [initial RAM copy](../usr.sbin/bhyve/snapshot_precopy.c)
 the guest keeps running. The seed file retains the full logical memory
 size while long runs of zero pages can remain sparse. The receiver
-keeps the first ZFS image unmounted. The sender then pauses CPUs and
-devices, compares all RAM against that copy, updates changed pages
+keeps each running image unmounted. At cutover the sender pauses CPUs and
+devices, compares all RAM against the latest copy, updates changed pages
 and saves the CPU, kernel and device state. The receiver checks the
 final snapshot, takes a single
 restore authorization and launches bhyve with `-r`. The pause includes
 the comparison, last send and restore. A write-heavy workload may
-change most of RAM. This implementation has no hardware dirty-page log
-or promised downtime bound.
+change most of RAM. There is no guaranteed downtime bound.
+
+#### Hardware-assisted refresh
+
+Use matching snapshot-enabled `vmm.ko`, libvmmapi, bhyve and bhyvectl.
+Check the source before a tracked move.
+
+```sh
+bhyvectl --vm=devbox --check-precopy-track
+vm migrate -lDMCp -d fast devbox admin@node2
+vm migrate -lDMC -d fast devbox admin@node2
+```
+
+The [amd64 VMM](../sys/amd64/vmm/vmm_dev_machdep.c) samples guest
+CPU writes through Intel EPT or AMD nested page tables. The probe
+requires hardware accessed and dirty bits. Plain `-l` remains available
+when these bits are emulated. Starting tracking can split superpages,
+which can increase translation overhead even after a cancelled attempt.
+
+After the initial transfer the sender checks the source guest, the
+snapshot GUID and the destination's write count. It then compares
+candidate pages with the seed and sends a live increment. The manager
+repeats those checks against the new base before suspension. Pages can
+change again during the refresh. Writes through a host mapping, including
+emulated device writes, can bypass the hardware sample entirely. The
+paused pass still checks **every byte**. Neither running image can be
+restored on its own.
 
 **If the SSH connection drops, keep the source blocked.** Check both
 hosts and establish which one owns the disks before taking action.
@@ -253,6 +282,33 @@ command, including preflight and confirmation. Measure application
 downtime separately. Expect less compression on ordinary disks and
 different timing on physical hosts. The lab substitutes small workers
 for installed guest services. Physical GPU tests remain open.
+
+### Cutover traffic after a write burst
+
+The same two-host lab ran with `TRACK=burst` and 40 ms of added RTT.
+After the seed, [the guest](../tools/regression/vmm/snapshot-precopy/burst.S)
+wrote a 16 MiB pattern once and kept incrementing a counter. A
+[host helper](../tools/regression/vmm/snapshot-precopy/burst.c) wrote a
+marker through a separate mapping. The table gives medians of three runs
+per mode, reversing the order for the middle pair.
+
+| Mode | RAM bytes rewritten while paused | Source NIC bytes during cutover | Source NIC bytes overall |
+| --- | ---: | ---: | ---: |
+| `-lMC` | 16,789,504 | 17,650,364 | 17,901,096 |
+| `-lDMC` | 8,192 | 26,656 | 17,911,136 |
+
+Cutover traffic counts outgoing bytes from just before the suspend
+request until the command returned, including protocol overhead. The
+refresh moved the burst before suspension. The final scan caught the
+host marker and the still-changing counter. All six restores passed
+the pattern, marker, counter and disk checks. With hardware bits disabled,
+the source rejected tracking and ordinary pre-copy still worked.
+
+The extra send increased overall traffic slightly. Command times varied
+from 6.39 to 12.67 seconds without tracking and 7.13 to 11.63 seconds
+with tracking. These tests did not measure service downtime. A guest
+that keeps rewriting the same memory can send it twice. AMD nested
+page tables and production workloads still need testing.
 
 ### Memory and architecture
 

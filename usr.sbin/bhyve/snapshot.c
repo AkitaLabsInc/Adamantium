@@ -64,9 +64,7 @@
 #include <sys/ioctl.h>
 
 #include <machine/vmm.h>
-#ifndef WITHOUT_CAPSICUM
 #include <machine/vmm_dev.h>
-#endif
 #include <machine/vmm_snapshot.h>
 #include <vmmapi.h>
 
@@ -144,7 +142,7 @@ static pthread_cond_t vcpus_can_run = PTHREAD_COND_INITIALIZER;
 static bool checkpoint_active;
 /* Only the serialized IPC thread accesses the most recent RAM seed. */
 static struct stat precopy_stat;
-static bool precopy_ready;
+static enum { SEED_NONE, SEED_READY, SEED_TRACKED } precopy_state;
 
 /*
  * TODO: Harden this function and all of its callers since 'base_str' is a user
@@ -1272,6 +1270,77 @@ vm_vcpu_resume(struct vmctx *ctx)
 }
 
 static int
+vm_probe_dirty(struct vmctx *ctx)
+{
+	struct vm_ram_dirty req = { .operation = VM_RAM_DIRTY_PROBE };
+
+	if (vm_ram_dirty(ctx, &req) != 0)
+		return (errno);
+	return (0);
+}
+
+static int
+vm_reset_dirty(struct vmctx *ctx, uint64_t gpa, size_t len)
+{
+	struct vm_ram_dirty req = { .operation = VM_RAM_DIRTY_RESET };
+
+	while (len != 0) {
+		req.gpa = gpa;
+		req.len = MIN(len, VM_RAM_DIRTY_MAX);
+		if (vm_ram_dirty(ctx, &req) != 0)
+			return (errno);
+		gpa += req.len;
+		len -= req.len;
+	}
+	return (0);
+}
+
+static int
+vm_query_dirty(void *arg, uint64_t gpa, size_t len, uint8_t *bits)
+{
+	struct vm_ram_dirty req = {
+		.operation = VM_RAM_DIRTY_QUERY,
+		.gpa = gpa,
+	};
+
+	if (len > VM_RAM_DIRTY_MAX)
+		return (EINVAL);
+	req.len = len;
+	if (vm_ram_dirty(arg, &req) != 0)
+		return (errno);
+	memcpy(bits, req.bitmap, howmany(len / PAGE_SIZE, NBBY));
+	return (0);
+}
+
+/* Consume the seed only after matching the original file identity. */
+static int
+vm_open_seed(int fddir, const char *file, int *fdp)
+{
+	struct stat st;
+	int error, fd;
+
+	if (precopy_state == SEED_NONE)
+		return (ENOENT);
+	fd = openat(fddir, file, O_RDWR | O_NOFOLLOW | O_NONBLOCK);
+	if (fd == -1)
+		return (errno);
+	if (fstat(fd, &st) != 0)
+		error = errno;
+	else if (st.st_dev != precopy_stat.st_dev ||
+	    st.st_ino != precopy_stat.st_ino ||
+	    st.st_gen != precopy_stat.st_gen ||
+	    st.st_size != precopy_stat.st_size)
+		error = ESTALE;
+	else {
+		precopy_state = SEED_NONE;
+		*fdp = fd;
+		return (0);
+	}
+	close(fd);
+	return (error);
+}
+
+static int
 vm_copy_ram(struct vmctx *ctx, int fd, bool final, size_t *memsz,
     size_t *written)
 {
@@ -1294,7 +1363,6 @@ static int
 vm_checkpoint(struct vmctx *ctx, int fddir, const char *checkpoint_file,
     bool stop_vm, bool delta, size_t *written)
 {
-	struct stat st;
 	int fd_checkpoint = -1, kdata_fd = -1, fd_meta, flags;
 	int ret = 0;
 	int error = 0;
@@ -1311,24 +1379,9 @@ vm_checkpoint(struct vmctx *ctx, int fddir, const char *checkpoint_file,
 
 	/* Never update an unrelated file supplied as a delta target. */
 	if (delta) {
-		if (!precopy_ready)
-			return (ENOENT);
-		fd_checkpoint = openat(fddir, checkpoint_file,
-		    O_RDWR | O_NOFOLLOW | O_NONBLOCK);
-		if (fd_checkpoint == -1)
-			return (errno);
-		if (fstat(fd_checkpoint, &st) != 0) {
-			error = errno;
-			goto done;
-		}
-		if (st.st_dev != precopy_stat.st_dev ||
-		    st.st_ino != precopy_stat.st_ino ||
-		    st.st_gen != precopy_stat.st_gen ||
-		    st.st_size != precopy_stat.st_size) {
-			error = ESTALE;
-			goto done;
-		}
-		precopy_ready = false;
+		error = vm_open_seed(fddir, checkpoint_file, &fd_checkpoint);
+		if (error != 0)
+			return (error);
 	}
 
 	kdata_filename = strcat_extension(checkpoint_file, ".kern");
@@ -1494,54 +1547,128 @@ out:
 }
 
 /* A live seed has no device or kernel sidecars and cannot be restored. */
+static int
+vm_create_seed(struct vmctx *ctx, int fddir, const char *file, bool track,
+    size_t *written)
+{
+	size_t memsz;
+	int error, fd;
+
+	error = track ? vm_probe_dirty(ctx) : 0;
+	if (error != 0)
+		return (error);
+	fd = openat(fddir, file, O_WRONLY | O_CREAT | O_EXCL, 0600);
+	if (fd == -1)
+		return (errno);
+	precopy_state = SEED_NONE;
+	if (track) {
+		/* Start sampling before the first (possibly torn) RAM read. */
+		error = vm_reset_dirty(ctx, 0, vm_get_lowmem_size(ctx));
+		if (error == 0)
+			error = vm_reset_dirty(ctx, vm_get_highmem_base(ctx),
+			    vm_get_highmem_size(ctx));
+	}
+	if (error == 0)
+		error = vm_copy_ram(ctx, fd, false, &memsz, written);
+	if (error == 0 && fstat(fd, &precopy_stat) == -1)
+		error = errno;
+	if (close(fd) == -1 && error == 0)
+		error = errno;
+	if (error == 0)
+		precopy_state = track ? SEED_TRACKED : SEED_READY;
+	return (error);
+}
+
+static int
+vm_refresh_seed(struct vmctx *ctx, int fddir, const char *file,
+    size_t *candidates, size_t *written)
+{
+	char *base, *high;
+	size_t lowlen, highlen;
+	uint64_t highbase;
+	int error, fd;
+
+	if (precopy_state != SEED_TRACKED)
+		return (ENOENT);
+	error = vm_open_seed(fddir, file, &fd);
+	if (error != 0)
+		return (error);
+	error = vm_get_guestmem_from_ctx(ctx, &base, &lowlen, &highlen);
+	if (error == 0) {
+		highbase = vm_get_highmem_base(ctx);
+		high = highlen == 0 ? NULL : base + highbase;
+		error = snapshot_precopy_refresh(fd, base, lowlen, high,
+		    highlen, highbase, vm_query_dirty, ctx, candidates, written);
+	}
+	if (close(fd) == -1 && error == 0)
+		error = errno;
+	if (error == 0)
+		precopy_state = SEED_READY;
+	return (error);
+}
+
 static nvlist_t *
 vm_do_precopy(struct vmctx *ctx, const nvlist_t *nvl)
 {
+	const char *cmd, *file;
 	nvlist_t *reply;
-	size_t memsz, written;
-	int error, fd;
+	size_t candidates, written;
+	int error, fddir;
+	bool refresh;
 
 	reply = nvlist_create(0);
+	cmd = nvlist_get_string(nvl, "cmd");
+	refresh = strcmp(cmd, "precopy_refresh") == 0;
 	if (!vm_can_snapshot_devices(true))
 		error = ENOTSUP;
 	else if (!nvlist_exists_string(nvl, "filename") ||
 	    !nvlist_exists_descriptor(nvl, "fddir"))
 		error = EINVAL;
 	else {
-		fd = openat(nvlist_get_descriptor(nvl, "fddir"),
-		    nvlist_get_string(nvl, "filename"),
-		    O_WRONLY | O_CREAT | O_EXCL, 0600);
-		if (fd == -1)
-			error = errno;
-		else {
-			error = vm_copy_ram(ctx, fd, false, &memsz, &written);
-			if (error == 0 && fstat(fd, &precopy_stat) == -1)
-				error = errno;
-			if (close(fd) == -1 && error == 0)
-				error = errno;
-			precopy_ready = error == 0;
-		}
+		fddir = nvlist_get_descriptor(nvl, "fddir");
+		file = nvlist_get_string(nvl, "filename");
+		if (refresh)
+			error = vm_refresh_seed(ctx, fddir, file, &candidates,
+			    &written);
+		else
+			error = vm_create_seed(ctx, fddir, file,
+			    strcmp(cmd, "precopy_track") == 0, &written);
 	}
 	if (error != 0)
 		nvlist_add_string(reply, "error", strerror(error));
-	else
+	else {
 		nvlist_add_number(reply, "written", written);
+		if (refresh)
+			nvlist_add_number(reply, "candidates", candidates);
+	}
 	return (reply);
 }
 IPC_COMMAND(precopy, vm_do_precopy);
+IPC_COMMAND(precopy_track, vm_do_precopy);
+IPC_COMMAND(precopy_refresh, vm_do_precopy);
 
 static nvlist_t *
-vm_check_snapshot(struct vmctx *ctx __unused, const nvlist_t *nvl __unused)
+vm_check_snapshot(struct vmctx *ctx, const nvlist_t *nvl)
 {
+	const char *cmd;
 	nvlist_t *reply;
+	int error;
 
 	reply = nvlist_create(0);
+	cmd = nvlist_get_string(nvl, "cmd");
 	if (!vm_can_snapshot_devices(true))
 		nvlist_add_string(reply, "error",
 		    "device cannot be checkpointed (see bhyve log)");
+	else if (strcmp(cmd, "check_precopy_track") == 0) {
+		error = vm_probe_dirty(ctx);
+		if (error != 0)
+			nvlist_add_stringf(reply, "error",
+			    "RAM dirty tracking: %s", strerror(error));
+	}
 	return (reply);
 }
 IPC_COMMAND(check_snapshot, vm_check_snapshot);
+IPC_COMMAND(check_precopy_track, vm_check_snapshot);
 
 static nvlist_t *
 vm_do_checkpoint(struct vmctx *ctx, const nvlist_t *nvl)

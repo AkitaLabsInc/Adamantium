@@ -47,7 +47,10 @@
 .Op Fl -force-poweroff
 .Op Fl -checkpoint= Ns Ar <file>
 .Op Fl -check-snapshot
+.Op Fl -check-precopy-track
 .Op Fl -precopy= Ns Ar file
+.Op Fl -precopy-track= Ns Ar file
+.Op Fl -precopy-refresh= Ns Ar file
 .Op Fl -suspend-delta= Ns Ar file
 .Op Fl -rundir= Ns Ar <path>
 .Op Fl -suspend= Ns Ar <file>
@@ -120,6 +123,12 @@ The checkpoint metadata is saved in
 Check whether the running VM's devices support the experimental
 pre-copy and suspend operations.
 This does not pause the VM or write a checkpoint.
+.It Fl -check-precopy-track
+Perform the checks of
+.Fl -check-snapshot
+and probe the running kernel and hardware for dirty page tracking support.
+Run this check before preparing a tracked migration.
+It does not start a pre-copy or create files.
 .It Fl -precopy= Ns Ar file
 Write an initial copy of guest RAM while the VM continues to run.
 Use a new filename in an empty private directory.
@@ -131,6 +140,41 @@ The file contains sensitive guest memory and is inconsistent until a
 successful
 .Fl -suspend-delta .
 Other control requests wait until the copy finishes.
+.It Fl -precopy-track= Ns Ar file
+Perform the initial copy as for
+.Fl -precopy
+and enable dirty page tracking for one optional refresh.
+This requires amd64 and support in
+.Xr vmm 4
+for hardware accessed and dirty bits in second-level page tables.
+Starting tracking can split large page mappings and increase guest
+translation overhead.
+If these are unavailable, including under some emulators, the request
+can fail with
+.Er ENOTSUP .
+Use
+.Fl -precopy
+with a new file to proceed without tracking.
+.It Fl -precopy-refresh= Ns Ar file
+Update the initial RAM copy while the VM continues to run.
+Use this operation at most once, with the same
+.Ar file
+and running VM instance as
+.Fl -precopy-track .
+The first byte count reports the RAM considered for copying.
+The second counts bytes written to the file.
+Pages selected by the hardware may contain unchanged data.
+The hardware can miss host writes made by emulated devices.
+If the refresh fails during copying, create a new seed before retrying.
+.Pp
+Neither the initial copy nor the refresh creates
+.Pa .kern
+or
+.Pa .meta
+files.
+To obtain a restorable checkpoint, run
+.Fl -suspend-delta
+in a separate invocation with the same file.
 .It Fl -suspend-delta= Ns Ar file
 Pause vCPUs and devices, compare all RAM against the latest pre-copy
 file from this running instance, including sparse regions, and rewrite

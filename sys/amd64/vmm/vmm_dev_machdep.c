@@ -31,6 +31,7 @@
 #include <sys/param.h>
 #include <sys/kernel.h>
 #include <sys/conf.h>
+#include <sys/fcntl.h>
 #include <sys/libkern.h>
 #include <sys/ioccom.h>
 #include <sys/malloc.h>
@@ -51,6 +52,7 @@
 #include <dev/vmm/vmm_dev.h>
 #include <dev/vmm/vmm_mem.h>
 #include <dev/vmm/vmm_stat.h>
+#include <dev/vmm/vmm_vm.h>
 
 #include "vmm_lapic.h"
 #include "vmm_mem.h"
@@ -146,6 +148,7 @@ const struct vmmdev_ioctl vmmdev_machdep_ioctls[] = {
 #endif
 	VMMDEV_IOCTL(VM_SNAPSHOT_REQ, VMMDEV_IOCTL_LOCK_ALL_VCPUS),
 	VMMDEV_IOCTL(VM_RESTORE_TIME, VMMDEV_IOCTL_LOCK_ALL_VCPUS),
+	VMMDEV_IOCTL(VM_RAM_DIRTY, VMMDEV_IOCTL_SLOCK_MEMSEGS),
 #endif
 
 #ifdef COMPAT_FREEBSD13
@@ -181,6 +184,53 @@ const struct vmmdev_ioctl vmmdev_machdep_ioctls[] = {
 	VMMDEV_IOCTL(VM_RTC_SETTIME, 0),
 };
 const size_t vmmdev_machdep_ioctl_count = nitems(vmmdev_machdep_ioctls);
+
+#ifdef BHYVE_SNAPSHOT
+/*
+ * Sample vCPU writes for a live refresh only. Remapping, pageout, kernel
+ * writes and stores through bhyve's device mappings can escape this sample.
+ * Never use a clear bit to omit a page from the stopped comparison.
+ */
+static int
+vmmdev_ram_dirty(struct vm *vm, struct vm_ram_dirty *req)
+{
+	pmap_t pmap;
+	vm_paddr_t pa;
+	u_int i;
+
+	vm_assert_memseg_locked(vm);
+	pmap = vmspace_pmap(vm_vmspace(vm));
+	if (vm->iommu != NULL || (pmap->pm_flags & PMAP_EMULATE_AD_BITS) != 0)
+		return (EOPNOTSUPP);
+	bzero(req->bitmap, sizeof(req->bitmap));
+	if (req->operation == VM_RAM_DIRTY_PROBE)
+		return (req->gpa == 0 && req->len == 0 ? 0 : EINVAL);
+	if (req->len > VM_RAM_DIRTY_MAX ||
+	    !vm_sysmem_range(vm, req->gpa, req->len))
+		return (EINVAL);
+
+	switch (req->operation) {
+	case VM_RAM_DIRTY_RESET:
+		/*
+		 * Use pmap's own demotion and nested TLB invalidation path.
+		 * MADV_DONTNEED here applies only to translations. It saves
+		 * dirty state in the VM page before clearing hardware bits.
+		 */
+		pmap_advise(pmap, req->gpa, req->gpa + req->len, MADV_DONTNEED);
+		break;
+	case VM_RAM_DIRTY_QUERY:
+		for (i = 0; i < atop(req->len); i++) {
+			if ((pmap_mincore(pmap, req->gpa + ptoa(i), &pa) &
+			    MINCORE_MODIFIED) != 0)
+				setbit(req->bitmap, i);
+		}
+		break;
+	default:
+		return (EINVAL);
+	}
+	return (0);
+}
+#endif
 
 int
 vmmdev_machdep_ioctl(struct vm *vm, struct vcpu *vcpu, u_long cmd, caddr_t data,
@@ -719,6 +769,11 @@ vmmdev_machdep_ioctl(struct vm *vm, struct vcpu *vcpu, u_long cmd, caddr_t data,
 #endif
 	case VM_RESTORE_TIME:
 		error = vm_restore_time(vm);
+		break;
+	case VM_RAM_DIRTY:
+		if ((fflag & FWRITE) == 0)
+			return (EBADF);
+		error = vmmdev_ram_dirty(vm, (struct vm_ram_dirty *)data);
 		break;
 #endif
 	default:

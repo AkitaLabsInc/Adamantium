@@ -17,6 +17,139 @@
 #define	PAGE	4096
 #define	LOW	(512 * PAGE)
 #define	HIGH	(2 * PAGE + 17)
+#define	BATCH	(4096 * PAGE)
+#define	LOWLEN	(BATCH + 3 * PAGE)
+#define	HIGHLEN	(9 * PAGE)
+#define	HIGHBASE	(UINT64_C(1) << 32)
+
+struct hints {
+	int calls;
+	int fail;
+	bool empty;
+};
+
+static int
+query_hints(void *arg, uint64_t gpa, size_t len, uint8_t *bits)
+{
+	struct hints *hints = arg;
+	size_t i;
+
+	for (i = 0; i < (len / PAGE + 7) / 8; i++)
+		assert(bits[i] == 0);
+	hints->calls++;
+	if (hints->fail == hints->calls)
+		return (EAGAIN);
+	if (hints->empty)
+		return (0);
+	if (gpa == 0 && len == 3 * PAGE) {
+		bits[0] = 7;
+		return (0);
+	}
+	switch (hints->calls) {
+	case 1:
+		assert(gpa == 0 && len == BATCH);
+		bits[0] = 0x85;		/* Pages 0, 2 and 7. */
+		bits[1] = 1;
+		bits[31] = 0x80;	/* Either side of 1 MiB. */
+		bits[32] = 1;
+		bits[511] = 0x80;
+		break;
+	case 2:
+		assert(gpa == BATCH && len == LOWLEN - BATCH);
+		bits[0] = 5;
+		break;
+	case 3:
+		assert(gpa == HIGHBASE && len == HIGHLEN);
+		bits[0] = bits[1] = 1;
+		break;
+	default:
+		assert(0);
+	}
+	return (0);
+}
+
+static void
+test_refresh(int fd)
+{
+	const size_t size = LOWLEN + HIGHLEN;
+	struct hints hints = { 0 };
+	unsigned char *low, *high, *data;
+	size_t n, candidates;
+
+	low = calloc(1, size);
+	data = malloc(size);
+	assert(low != NULL && data != NULL);
+	high = low + LOWLEN;
+	assert(snapshot_precopy_refresh(fd, low, LOWLEN, high, HIGHLEN,
+	    HIGHBASE, query_hints, &hints, &candidates, &n) == EINVAL);
+	low[0] = 1;
+	assert(snapshot_precopy(fd, low, LOWLEN, high, HIGHLEN, false,
+	    &n) == 0);
+	assert(n == PAGE);
+	assert(snapshot_precopy_refresh(fd, low, LOWLEN - 1, high, HIGHLEN + 1,
+	    HIGHBASE, query_hints, &hints, &candidates, &n) == EINVAL);
+	assert(snapshot_precopy_refresh(fd, low, LOWLEN, high, HIGHLEN,
+	    HIGHBASE + 1, query_hints, &hints, &candidates, &n) == EINVAL);
+	assert(snapshot_precopy_refresh(fd, low, LOWLEN, high, HIGHLEN,
+	    LOWLEN - PAGE, query_hints, &hints, &candidates, &n) == EINVAL);
+	assert(snapshot_precopy_refresh(fd, low, LOWLEN, high, HIGHLEN,
+	    UINT64_MAX - PAGE + 1, query_hints, &hints, &candidates, &n) ==
+	    EINVAL);
+	assert(snapshot_precopy_refresh(fd, low, LOWLEN, high, HIGHLEN,
+	    HIGHBASE, NULL, NULL, &candidates, &n) == EINVAL);
+	assert(fchmod(fd, 0644) == 0);
+	assert(snapshot_precopy_refresh(fd, low, LOWLEN, high, HIGHLEN,
+	    HIGHBASE, query_hints, &hints, &candidates, &n) == EINVAL);
+	assert(fchmod(fd, 0600) == 0);
+	assert(hints.calls == 0 && candidates == 0 && n == 0);
+
+	/* The seed page becomes zero. Some hints overstate the changes. */
+	low[0] = 0;
+	low[2 * PAGE] = low[8 * PAGE] = 1;
+	low[256 * PAGE - 1] = low[256 * PAGE] = 2;
+	low[BATCH - 1] = low[BATCH] = 3;
+	high[0] = high[HIGHLEN - 1] = 4;
+	/* Missing DMA hints inside a read span, outside it and above 4 GiB. */
+	low[PAGE] = low[BATCH / 2] = high[PAGE] = 5;
+	hints.fail = 2;
+	assert(snapshot_precopy_refresh(fd, low, LOWLEN, high, HIGHLEN,
+	    HIGHBASE, query_hints, &hints, &candidates, &n) == EAGAIN);
+	assert(hints.calls == 2 && candidates == 7 * PAGE && n == 6 * PAGE);
+
+	/* Retrying compares all eleven candidates but changes only three. */
+	hints = (struct hints){ 0 };
+	assert(snapshot_precopy_refresh(fd, low, LOWLEN, high, HIGHLEN,
+	    HIGHBASE, query_hints, &hints, &candidates, &n) == 0);
+	assert(hints.calls == 3 && candidates == 11 * PAGE && n == 3 * PAGE);
+	assert(pread(fd, data, size, 0) == (ssize_t)size);
+	assert(data[PAGE] == 0 && data[BATCH / 2] == 0 &&
+	    data[LOWLEN + PAGE] == 0);
+	data[PAGE] = data[BATCH / 2] = data[LOWLEN + PAGE] = 5;
+	assert(memcmp(data, low, size) == 0);
+
+	/* Even an empty final hint set cannot suppress the paused pass. */
+	hints = (struct hints){ .empty = true };
+	assert(snapshot_precopy_refresh(fd, low, LOWLEN, high, HIGHLEN,
+	    HIGHBASE, query_hints, &hints, &candidates, &n) == 0);
+	assert(hints.calls == 3 && candidates == 0 && n == 0);
+	assert(snapshot_precopy(fd, low, LOWLEN, high, HIGHLEN, true, &n) == 0);
+	assert(n == 3 * PAGE);
+	assert(pread(fd, data, size, 0) == (ssize_t)size);
+	assert(memcmp(data, low, size) == 0);
+
+	/* A dense low-only hint set still skips the unchanged first page. */
+	assert(ftruncate(fd, 3 * PAGE) == 0);
+	memset(low, 0, 3 * PAGE);
+	hints = (struct hints){ 0 };
+	assert(snapshot_precopy_refresh(fd, low, 3 * PAGE, NULL, 0, 0,
+	    query_hints, &hints, &candidates, &n) == 0);
+	assert(hints.calls == 1 && candidates == 3 * PAGE && n == 2 * PAGE);
+	assert(pread(fd, data, 3 * PAGE, 0) == 3 * PAGE);
+	assert(memcmp(data, low, 3 * PAGE) == 0);
+	assert(ftruncate(fd, 0) == 0);
+	free(data);
+	free(low);
+}
 
 static void
 test_sparse(int fd)
@@ -76,6 +209,7 @@ main(void)
 	fd = mkstemp(path);
 	assert(fd >= 0);
 	test_sparse(fd);
+	test_refresh(fd);
 	assert(snapshot_precopy(fd, low, LOW, high, HIGH, true, &n) == EINVAL);
 	/* Even an all-zero seed must be able to extend the file. */
 	ro = open(path, O_RDONLY);
