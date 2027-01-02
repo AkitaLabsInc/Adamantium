@@ -45,6 +45,36 @@ fixed. Report each device path and load condition separately.
 | Core boot | <15 seconds | End of firmware to working management service |
 | Template deployment | <10 seconds | Local clone request to VM launch, with guest readiness timed separately |
 
+### Strict memory admission
+
+For workloads that should start only when enough pages are already free,
+add `"strict_memory": true` at the top level of the root-owned
+[`/etc/bhyve/workloads.json` policy](README.md#shared-workload-admission).
+Keep the existing `host_mib`, workload budgets and CPU assignments. Omit
+the field or set it to `false` to use the default estimate, which includes
+inactive pages and eligible ZFS ARC memory.
+
+With strict admission, the broker subtracts the page daemon's free target
+from the free page count and rounds down to whole MiB. Pending starts and
+`host_mib` must fit together. A 4096 MiB guest with a 2048 MiB host reserve
+needs at least 6144 MiB above the target if no other starts are pending.
+Configured NUMA domains use the same rule with their own free targets,
+reserves and pending workloads. Running workloads still count toward the
+physical capacity limit.
+
+Use `sudo desktopctl workloads` to inspect `strict_memory`, `available_mib`
+and `pending_mib`. Preview a named guest with
+`sudo adamantiumctl plan --guest cachyos` before starting it through a
+broker-managed launcher. This check runs at admission. It does not allocate
+a pool, pin pages, change ARC limits or govern direct bhyve launches.
+
+The [optional balloon service](README.md#automatic-guest-memory-management)
+can use the same estimate independently. Set `"strict_memory": true` in
+`/etc/bhyve/balloon.json`, keep `reserve_mib` consistent with the workload
+policy and run `sudo desktopctl vm-pressure preview`. Restart the service
+if it is already running. Guest pressure protections and the limits on
+each balloon adjustment still apply.
+
 ### Periodic wake-up delay
 
 The [vmwake collector](../../../share/examples/bhyve/vmwake.c) sleeps

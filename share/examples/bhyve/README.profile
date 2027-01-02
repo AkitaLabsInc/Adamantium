@@ -800,12 +800,66 @@ Use the actual hardware IDs and reachable peer from the test environment.
 The checker verifies OS identity, guest disk read/write integrity, optional
 device presence, GPU driver/renderer and peer connectivity. It records the
 CPU, disk, PCI, USB, Vulkan, hypervisor and network inventory available in that
-guest. The optional Vulkan frame test selects the matching NVIDIA or Venus
+guest. The optional Vulkan frame test selects the matching NVIDIA, AMD or Venus
 device and runs vkcube in the graphical session. The native Linux baseline
 can use --environment bare-metal with the same device and peer requirements.
 Select fedora, debian, windows or openbsd for the other guests. The Windows
 check targets Windows 11 and uses PowerShell PCI/USB inventory. Optional
 VirGL checks require glxinfo in the guest desktop session.
+
+Qualifying a passed-through GPU
+------------------------------
+
+Start with a disposable guest, a working recovery console and a single
+display controller to test. Record the FreeBSD build, motherboard firmware,
+GPU model and PCI IDs, guest build and driver version. On the host, inspect
+the display function using pciconf -lv and its interrupt capabilities with
+pciconf -lc. Use the display ID in --pci, even if you also pass the audio
+function. A vendor and device ID identifies a model. It cannot distinguish
+two cards of the same model.
+
+Run these examples in the logged-in guest desktop with Python, vulkaninfo
+and vkcube on PATH. NVIDIA also requires nvidia-smi. Change the PCI IDs and
+peer to match your lab. For Windows 11 with NVIDIA, use PowerShell.
+
+    python .\vmaccept.py guest --os windows --environment bhyve `
+        --gpu nvidia --pci 10de:2488 --gpu-frames 120 `
+        --peer 192.168.50.1 --output windows-nvidia.json
+
+For AMD on Windows, substitute --gpu amd --pci 1002:73bf and a new output
+filename. For AMD on Linux, install lspci and test the amdgpu driver.
+
+    python3 vmaccept.py guest --os fedora --environment bhyve --gpu amd \
+        --pci 1002:73bf --gpu-frames 120 --peer 192.168.50.1 \
+        --output fedora-amd.json
+
+When a check fails, read checks and inventory in the guest JSON.
+
+* A missing pci_ check points to enumeration or an incorrect device ID.
+* On Windows, inspect inventory.display for the matching PNPDeviceID,
+  AdapterCompatibility, DriverVersion, Status and ConfigManagerErrorCode.
+  Record any nonzero code (including 43) and compare against Device Manager
+  before and after a guest restart. An error code alone cannot establish
+  an interrupt routing problem. On Linux, check that lspci -nnk lists
+  amdgpu as the kernel driver in use for the display function.
+* A failed gpu_selection check means the tool could not select exactly
+  one physical Vulkan adapter. Compare vendorID and deviceID under each
+  GPU in vulkaninfo --summary with the expected PCI ID. Software renderers
+  and Venus are excluded from physical GPU tests. Check the graphical
+  session and inventory.gpu_workload if vkcube fails.
+
+To include this test in a recovery matrix, set gpu, pci and gpu_frames in
+the relevant Windows or Linux manifest entry and repeat those arguments
+in its guest_command. Keep --output - in that command. Each boot must
+report a gpu_pci matching a host display function. Recapture older GPU
+reports that lack this field. The Workstation CachyOS case still requires
+NVIDIA. A successful run qualifies the tested configuration only. In
+this tree bhyve advertises INTA on NVIDIA display functions, but the
+passthrough path delivers guest MSI or MSI-X. These tests cannot establish
+legacy INTx delivery or support for other drivers.
+
+Profile recovery cycles
+-----------------------
 
 On the installed FreeBSD host, run the profile through repeated recovery
 cycles with a managed QEMU guest-agent port:

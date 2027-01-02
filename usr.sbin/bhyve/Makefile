@@ -85,7 +85,7 @@ SRCS=	\
 	vmgenc.c
 
 .if ${MK_BHYVE_SNAPSHOT} != "no"
-SRCS+=	snapshot.c
+SRCS+=	snapshot.c snapshot_precopy.c
 .endif
 
 .include "${MACHINE_CPUARCH}/Makefile.inc"

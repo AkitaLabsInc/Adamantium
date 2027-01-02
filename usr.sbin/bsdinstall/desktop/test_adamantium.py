@@ -110,6 +110,25 @@ class Placement(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "insufficient memory"):
             self.preview()
 
+    def test_named_plan_displays_strict_broker_memory(self):
+        args = SimpleNamespace(guest="game", cores=None, memory_mib=None, reserve_mib=None, pci=[])
+        spec = dict(cpus=[4, 5], io="fg", memory_mib=4096)
+        config = dict(guests={"game": spec}, io_cpus={"fg": [6]}, desktop_cpus=[0], host_mib=1024)
+        report = dict(strict_memory=True, available_mib=5120)
+        with tempfile.TemporaryDirectory() as root, \
+             patch.object(control.os, "geteuid", return_value=0), \
+             patch.object(control, "inventory", return_value=dict(self.host, interrupts=[])), \
+             patch.object(control.broker, "ROOT", Path(root)), \
+             patch.object(control.Path, "is_dir", return_value=False), \
+             patch.object(control.broker, "load", return_value=config), \
+             patch.object(control.broker, "report", return_value=report):
+            data = control.preview(args)
+        self.assertEqual(data["available_mib"], 5120)
+        with redirect_stdout(io.StringIO()) as output:
+            control.display("plan", data)
+        self.assertIn("Available 5120 free above target", output.getvalue())
+        self.assertNotIn("including", output.getvalue())
+
     def test_unsafe_and_unreported_devices(self):
         for target in (dict(driver="vgapci"), dict(vm="busy"), dict(vm=None), dict(available="0")):
             saved = self.host["pci"][self.device].copy()

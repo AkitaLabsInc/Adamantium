@@ -5,6 +5,8 @@ PACKAGE=	tests
 ATF_TESTS_SH+=	bhyve_test
 
 PLAIN_TESTS_C+=	virtio_pci_test block_if_test mevent_test netmap_tx_test ivshmem_test
+PLAIN_TESTS_C+=	snapshot_precopy_test
+SRCS.snapshot_precopy_test=	snapshot_precopy_test.c snapshot_precopy.c
 PLAIN_TESTS_C+=	xhci_transfer_test
 PLAIN_TESTS_C+=	usb_tablet_test
 CFLAGS.usb_tablet_test=	-I${SRCTOP}/usr.sbin/bhyve -I${SRCTOP}/sys

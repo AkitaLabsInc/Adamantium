@@ -25,6 +25,12 @@ def load_example(name):
 
 vmaccept = load_example("vmaccept")
 vmbench = load_example("vmbench")
+NVIDIA = """GPU1:
+    vendorID = 0x10de
+    deviceID = 0x2488
+    deviceType = PHYSICAL_DEVICE_TYPE_DISCRETE_GPU
+    deviceName = NVIDIA RTX
+"""
 
 
 def gaming_pci(vm=""):
@@ -133,9 +139,10 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual(vmaccept.environment({"virtualization": {"status": 0, "output": "bhyve"}}, "Linux"),
                          "bhyve")
         self.assertEqual(vmaccept.environment({}, "Linux"), "unknown")
-        self.assertEqual(vmaccept.vulkan_device("GPU0:\n deviceName = llvmpipe\nGPU1:\n deviceName = NVIDIA RTX\n", "nvidia"), 1)
+        matches = vmaccept.vulkan_devices("GPU0:\n deviceName = llvmpipe\n" + NVIDIA, "nvidia")
+        self.assertEqual(vmaccept.vulkan_device(matches), 1)
         with self.assertRaises(vmaccept.AcceptanceError):
-            vmaccept.vulkan_device("GPU0:\n deviceName = llvmpipe\n", "venus")
+            vmaccept.vulkan_device(vmaccept.vulkan_devices("GPU0:\n deviceName = llvmpipe\n", "venus"))
 
     def test_vr_compositor_delta(self):
         before = SimpleNamespace(m_nPid=31, m_nNumFramePresents=200, m_nNumDroppedFrames=5,
@@ -252,7 +259,7 @@ class AcceptanceTests(unittest.TestCase):
                                 "nvidia_driver", "nvidia_vulkan", "gpu_workload",
                                 "pci_10de:2488", "usb_054c:0ce6"), True)
         guest = dict(kind="guest", os="cachyos", environment="bhyve", passed=True, checks=checks,
-                     requirements={"gpu_frames": 120})
+                     requirements={"gpu_frames": 120}, gpu_pci="10de:2488")
         baseline = gaming_pci()
         cycles = [dict(number=n, guest=guest, passed=True, assigned=gaming_pci("vm1"), restored=gaming_pci())
                   for n in range(1, 34)]
@@ -296,6 +303,38 @@ class AcceptanceTests(unittest.TestCase):
         with self.assertRaisesRegex(vmaccept.EvidencePending, "xHCI"):
             vmaccept.recovery_evidence(report, *args)
 
+    def test_windows_gpu_recovery_checks_every_boot_and_host_display(self):
+        checks = dict.fromkeys(("operating_system", "cpu", "disk_read_write", "network_peer",
+                                "windows_display", "amd_driver", "amd_vulkan", "gpu_workload",
+                                "pci_1002:73bf"), True)
+        config = dict(gpu="amd", gpu_frames=10, pci=["1002:73bf"])
+        guest = dict(kind="guest", os="windows", environment="bhyve", passed=True, checks=checks,
+                     requirements=config, gpu_pci="1002:73bf")
+        display = {"id": "73bf1002", "driver": "ppt", "class": "030000"}
+        baseline = {"pci0:1:0:0": display}
+        assigned = {"pci0:1:0:0": dict(display, vm="vm1", available="0")}
+        restored = {"pci0:1:0:0": dict(display, vm="", available="1")}
+        cycles = [dict(number=n, guest=dict(guest), passed=True, assigned=assigned, restored=restored)
+                  for n in (1, 2)]
+        report = dict(kind="host", host_environment="bare-metal", expected_os="windows",
+                      profile="windows-test", mode="shutdown", vm="vm1", baseline=baseline,
+                      passed=True, requested_cycles=2, cycles=cycles)
+        args = "windows", "windows-test", "shutdown", 2, config
+        self.assertEqual(vmaccept.recovery_evidence(report, *args)["cycles"], 2)
+        with patch.dict(checks):
+            del checks["windows_display"]
+            with self.assertRaisesRegex(vmaccept.EvidencePending, "windows_display"):
+                vmaccept.recovery_evidence(report, *args)
+        with patch.dict(display, {"class": "040300"}):
+            with self.assertRaisesRegex(vmaccept.EvidencePending, "AMD display"):
+                vmaccept.recovery_evidence(report, *args)
+        with patch.dict(cycles[1]["guest"], gpu_pci="1002:73ff"):
+            with self.assertRaisesRegex(vmaccept.AcceptanceError, "requested PCI"):
+                vmaccept.recovery_evidence(report, *args)
+            with patch.dict(config, pci=[]):
+                with self.assertRaisesRegex(vmaccept.AcceptanceError, "Cycle 2"):
+                    vmaccept.recovery_evidence(report, *args)
+
     def test_matrix_full_evidence_and_reset_device_checks(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -308,9 +347,11 @@ class AcceptanceTests(unittest.TestCase):
                     checks.update(nvidia_driver=True, nvidia_vulkan=True, gpu_workload=True,
                                   **{"pci_10de:2488": True})
                     config.update(gpu="nvidia", gpu_frames=120, pci=["10de:2488"])
-                    baseline = {"pci0:1:0:0": {"id": "248810de", "driver": "ppt"}}
+                    baseline = {"pci0:1:0:0": {"id": "248810de", "class": "030000", "driver": "ppt"}}
                 guest = {"version": 1, "kind": "guest", "os": name, "environment": "bhyve",
                          "passed": True, "checks": checks, "requirements": {"gpu_frames": 120}}
+                if name == "cachyos":
+                    guest["gpu_pci"] = "10de:2488"
                 (root / config["report"]).write_text(json.dumps(guest))
                 for mode in vmaccept.RECOVERY_MODES if name == "cachyos" else ("shutdown",):
                     path = f"{name}-{mode}.json"
@@ -384,6 +425,8 @@ class AcceptanceTests(unittest.TestCase):
                     baseline = gaming_pci()
                 guest = dict(kind="guest", os=name, environment="bhyve", passed=True, checks=checks,
                              requirements={"gpu_frames": 120})
+                if name == "cachyos":
+                    guest["gpu_pci"] = "10de:2488"
                 save(config["report"], **guest)
                 assigned = gaming_pci(name) if baseline else {}
                 for mode, case in config["cycles"].items():
@@ -454,6 +497,25 @@ class AcceptanceTests(unittest.TestCase):
             with self.subTest(setting=setting), self.assertRaises(vmaccept.AcceptanceError):
                 vmaccept.confirm_restored(baseline, failed)
 
+    def test_report_closed_before_windows_replace(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "guest.json"
+            target.write_text("old")
+            staging = tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False)
+
+            def replace(source, destination):
+                self.assertTrue(staging.closed)
+                self.assertEqual(json.loads(source.read_text()), {"passed": False})
+                self.assertEqual(destination, target)
+                raise PermissionError
+
+            with patch.object(vmaccept.tempfile, "NamedTemporaryFile", return_value=staging), \
+                 patch.object(vmaccept.os, "replace", side_effect=replace):
+                with self.assertRaises(PermissionError):
+                    vmaccept.save_report(target, {"passed": False})
+            self.assertEqual(target.read_text(), "old")
+            self.assertFalse(Path(staging.name).exists())
+
     def test_guest_check_records_errors(self):
         with tempfile.TemporaryDirectory() as directory:
             args = type("Args", (), {"os": "cachyos", "scratch": directory,
@@ -463,7 +525,7 @@ class AcceptanceTests(unittest.TestCase):
             inventory = {"pci": {"output": "NVIDIA [10de:2488]"},
                          "usb": {"output": "054c:0ce6"},
                          "gpu": {"status": 0, "output": "NVIDIA, 580"},
-                         "vulkan": {"status": 0, "output": "deviceName = NVIDIA GPU"}}
+                         "vulkan": {"status": 0, "output": NVIDIA}}
             with patch.object(vmaccept, "guest_os", return_value="cachyos"), \
                  patch.object(vmaccept.platform, "system", return_value="Linux"), \
                  patch.object(vmaccept, "probe", return_value=inventory):

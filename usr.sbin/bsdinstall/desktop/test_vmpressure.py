@@ -79,6 +79,9 @@ class PressureTests(unittest.TestCase):
                       CONFIG.replace('limit_mib', 'limit_mb')):
             with self.assertRaises(ValueError):
                 vm.parse_config(value)
+        for value in ("1", "0", '"true"', "null", "{}"):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "strict_memory"):
+                vm.parse_config(CONFIG.replace('"step_mib"', f'"strict_memory":{value},"step_mib"'))
 
     def test_unsupported_disabled_stale_or_untrusted(self):
         for output in ('balloon_enabled=0', REPORT.replace('enabled=1', 'enabled=0'),
@@ -158,6 +161,32 @@ class PressureTests(unittest.TestCase):
         run.side_effect = ["0 0 1 2 3"]
         with self.assertRaises(ValueError):
             vm.host_available()
+
+    @patch("vmpressure.counters")
+    def test_strict_free_pages_skip_arc_and_round_after_target(self, counters):
+        counters.return_value = [4096, 2048, 513, 258, 1024]
+        self.assertEqual(vm.host_available(strict=True), 0)
+        counters.return_value = [4096, 2048, 514, 258, 1024]
+        self.assertEqual(vm.host_available(strict=True), 1)
+        counters.return_value = [4096, 2048, 254, 258, 1024]
+        self.assertEqual(vm.host_available(strict=True), 0)
+        self.assertEqual(counters.call_count, 3)
+        self.assertTrue(all(c.args[0] == "vm.stats.vm.v_" for c in counters.call_args_list))
+
+    @patch("vmpressure.domain_available", return_value=1024)
+    @patch("vmpressure.host_available", return_value=2000)
+    @patch("vmpressure.command", side_effect=[REPORT, ""])
+    def test_strict_preview_preserves_balloon_limits(self, command, host, domain):
+        data = CONFIG.replace('"guests"', '"strict_memory":true,"domains":{"0":512},"guests"')
+        data = data.replace('"fedora":{', '"fedora":{"domain":0,')
+        controller = vm.Controller(vm.parse_config(data))
+        with redirect_stdout(StringIO()) as output:
+            controller.tick(preview=True)
+        host.assert_called_once_with(strict=True)
+        domain.assert_called_once_with(0, strict=True)
+        self.assertIn("Strict memory policy", output.getvalue())
+        self.assertIn("Would request fedora balloon 0 -> 48 MiB", output.getvalue())
+        self.assertEqual(command.call_count, 2)
 
     @patch("vmpressure.host_available", return_value=1800)
     @patch("vmpressure.command")

@@ -77,9 +77,6 @@ static int get_vm_pid;
 static int get_balloon, set_balloon;
 static size_t balloon_size;
 static uint64_t balloon_sample;
-#ifdef BHYVE_SNAPSHOT
-static int vm_suspend_opt;
-#endif
 
 static int get_all;
 
@@ -92,6 +89,9 @@ enum {
 #ifdef BHYVE_SNAPSHOT
 	SET_CHECKPOINT_FILE,
 	SET_SUSPEND_FILE,
+	SET_PRECOPY_FILE,
+	SET_DELTA_FILE,
+	CHECK_SNAPSHOT,
 #endif
 	SET_RUNDIR,
 	SET_BALLOON,
@@ -151,6 +151,9 @@ setup_options(void)
 #ifdef BHYVE_SNAPSHOT
 		{ "checkpoint", 	REQ_ARG, 0,	SET_CHECKPOINT_FILE},
 		{ "suspend", 		REQ_ARG, 0,	SET_SUSPEND_FILE},
+		{ "precopy",		REQ_ARG, 0,	SET_PRECOPY_FILE},
+		{ "suspend-delta",	REQ_ARG, 0,	SET_DELTA_FILE},
+		{ "check-snapshot",	NO_ARG, 0,	CHECK_SNAPSHOT},
 #endif
 		{ "rundir", 		REQ_ARG, 0,	SET_RUNDIR},
 	};
@@ -161,7 +164,7 @@ setup_options(void)
 void
 usage(const struct option *opts)
 {
-	static const char *set_desc[] = {
+	static const char *set_desc[OPT_LAST] = {
 	    [VCPU] = "vcpu_number",
 	    [SET_MEM] = "memory in units of MB",
 	    [SET_CAP] = "0|1",
@@ -169,9 +172,12 @@ usage(const struct option *opts)
 #ifdef BHYVE_SNAPSHOT
 	    [SET_CHECKPOINT_FILE] = "filename",
 	    [SET_SUSPEND_FILE] = "filename",
+	    [SET_PRECOPY_FILE] = "filename",
+	    [SET_DELTA_FILE] = "filename",
 #endif
 	    [SET_RUNDIR] = "path",
 	    [SET_BALLOON] = "inflated memory size (e.g. 512M or 0)",
+	    [IF_BALLOON_SAMPLE] = "sample id",
 	};
 	(void)fprintf(stderr, "Usage: %s --vm=<vmname>\n", progname);
 	for (const struct option *o = opts; o->name; o++) {
@@ -299,8 +305,8 @@ ipc_send_message(const char *vmname, nvlist_t *request, const char *rundir,
 	reply = nvlist_xfer(socket_fd, request, 0);
 	request = NULL;
 	if (reply == NULL) {
+		err = errno != 0 ? errno : EIO;
 		perror("nvlist_xfer() failed");
-		err = errno;
 		goto done;
 	}
 	if (nvlist_exists_string(reply, "error")) {
@@ -358,29 +364,50 @@ open_directory(const char *file)
 	if ((path = strdup(file)) == NULL)
 		return (-1);
 
-	dirname(path);
-	fd = open(path, O_DIRECTORY);
+	fd = open(dirname(path), O_DIRECTORY);
 	free(path);
 
 	return (fd);
 }
 
 static int
-snapshot_request(const char *vmname, char *file, bool suspend, const char *rundir)
+snapshot_request(const char *vmname, char *file, int op, const char *rundir)
 {
-	nvlist_t *nvl;
-	int fd;
+	nvlist_t *nvl, *reply;
+	int error, fd;
 
+	if (op == CHECK_SNAPSHOT) {
+		nvl = nvlist_create(0);
+		nvlist_add_string(nvl, "cmd", "check_snapshot");
+		return (ipc_send_message(vmname, nvl, rundir, NULL));
+	}
 	if ((fd = open_directory(file)) < 0)
 		return (errno);
 
 	nvl = nvlist_create(0);
-	nvlist_add_string(nvl, "cmd", "checkpoint");
+	if (op == SET_PRECOPY_FILE)
+		nvlist_add_string(nvl, "cmd", "precopy");
+	else if (op == SET_DELTA_FILE)
+		nvlist_add_string(nvl, "cmd", "suspend_delta");
+	else
+		nvlist_add_string(nvl, "cmd", "checkpoint");
 	nvlist_add_string(nvl, "filename", basename(file));
-	nvlist_add_bool(nvl, "suspend", suspend);
+	nvlist_add_bool(nvl, "suspend",
+	    op == SET_SUSPEND_FILE || op == SET_DELTA_FILE);
 	nvlist_move_descriptor(nvl, "fddir", fd);
 
-	return (ipc_send_message(vmname, nvl, rundir, NULL));
+	error = ipc_send_message(vmname, nvl, rundir, &reply);
+	if (error != 0)
+		return (error);
+	if (op == SET_PRECOPY_FILE || op == SET_DELTA_FILE) {
+		if (nvlist_exists_number(reply, "written"))
+			printf("RAM bytes written: %" PRIu64 "\n",
+			    nvlist_get_number(reply, "written"));
+		else
+			error = EPROTO;
+	}
+	nvlist_destroy(reply);
+	return (error);
 }
 #endif
 
@@ -404,6 +431,7 @@ main(int argc, char *argv[])
 	struct option *opts;
 #ifdef BHYVE_SNAPSHOT
 	char *checkpoint_file = NULL;
+	int snapshot_op = 0;
 #endif
 	const char *rundir = NULL;
 
@@ -443,11 +471,14 @@ main(int argc, char *argv[])
 #ifdef BHYVE_SNAPSHOT
 		case SET_CHECKPOINT_FILE:
 		case SET_SUSPEND_FILE:
-			if (checkpoint_file != NULL)
+		case SET_PRECOPY_FILE:
+		case SET_DELTA_FILE:
+		case CHECK_SNAPSHOT:
+			if (snapshot_op != 0)
 				usage(opts);
 
 			checkpoint_file = optarg;
-			vm_suspend_opt = (ch == SET_SUSPEND_FILE);
+			snapshot_op = ch;
 			break;
 
 #endif
@@ -482,7 +513,7 @@ main(int argc, char *argv[])
 
 	action_opts = create + destroy + force_reset + force_poweroff + set_balloon;
 #ifdef BHYVE_SNAPSHOT
-	if (checkpoint_file)
+	if (snapshot_op != 0)
 		action_opts++;
 #endif
 
@@ -664,10 +695,9 @@ main(int argc, char *argv[])
 		error = vm_suspend(ctx, VM_SUSPEND_POWEROFF);
 
 #ifdef BHYVE_SNAPSHOT
-	if (!error && checkpoint_file)
+	if (!error && snapshot_op != 0)
 		error = snapshot_request(vmname, checkpoint_file,
-				vm_suspend_opt,
-				rundir);
+		    snapshot_op, rundir);
 #endif
 
 	if (error)

@@ -23,3 +23,18 @@ https://docs.freebsd.org/en/articles/contributing/
 https://github.com/freebsd/freebsd-src
 
 Pull requests on this repository are reviewed for Adamantium.
+
+## Virtualization tests
+
+The [virtualization guide](docs/VIRTUALIZATION.md) describes guest
+recovery, hardware checks and a migration rehearsal. Use the
+[report template](.github/ISSUE_TEMPLATE/virtualization.md) to share
+a failure or a working configuration. Include the exact guest driver,
+the number of successful cycles and the first failed check. Remove
+personal details and keep RAM images and private disk contents local.
+
+For a change that spans projects, post the vm-bhyve command or template
+change in [the manager repository](https://github.com/sh4un-dot-com/vm-bhyve).
+Keep bhyve or vmm changes in a separate patch with a minimal reproducer
+that works outside the desktop. Link the two reviews and note any
+FreeBSD revisions tested without Adamantium patches.

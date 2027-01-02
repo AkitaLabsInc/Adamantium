@@ -127,10 +127,11 @@ placements improve tail latency on each machine.
 - **Applications.** Use FreeBSD packages and jails for native workloads,
   LinuxBox for compatible userland applications and full guests for
   workloads that need a different kernel or a native GPU driver.
-- **Later work.** Evaluate live migration, failover, confidential VMs
-  and accelerated virtual graphics separately. Start migration with a
-  virtual-device-only guest. Require fencing, quorum and verified restore
-  procedures before automatic cross-host restart.
+- **Guest migration.** Qualify the [experimental RAM pre-copy path](docs/VIRTUALIZATION.md)
+  with virtual devices and a persistent guest connection. Measure downtime
+  through final restore. Require fencing, quorum and verified recovery
+  before unattended failover. Evaluate confidential VMs and accelerated
+  virtual graphics separately.
 
 ## How to judge progress
 

@@ -53,9 +53,10 @@ def pci_address(value):
 
 def parse(data):
     cfg = json.loads(data, object_pairs_hook=distinct)
-    require(isinstance(cfg, dict) and set(cfg) == {
+    require(isinstance(cfg, dict) and set(cfg) - {"strict_memory"} == {
         "host_mib", "desktop_cpus", "io_cpus", "domains", "guests", "jails"
     }, "expected host_mib, desktop_cpus, io_cpus, domains, guests and jails")
+    pressure.strict_memory(cfg)
     require(integer(cfg["host_mib"], 1) and cpu_list(cfg["desktop_cpus"]), "invalid desktop reserve")
     io = cfg["io_cpus"]
     require(isinstance(io, dict) and set(io) <= {"foreground", "background"} and
@@ -216,11 +217,14 @@ def plan(cfg, owners, live, siblings, total, available, local, caches=(), irq_ma
                 waiting[domain] += amount
         detail.append(dict(kind=kind, name=name, live=running, **spec))
     require(memory + cfg["host_mib"] <= total, "memory commitments exceed physical RAM")
-    require(pending + cfg["host_mib"] <= available, "insufficient host memory for pending starts")
+    strict = pressure.strict_memory(cfg)
+    needed = pending + cfg["host_mib"]
+    limit = f" (strict_memory needs {needed} MiB, {available} MiB free above target)" if strict else ""
+    require(needed <= available, "insufficient host memory for pending starts" + limit)
     for domain, demand in waiting.items():
         require(demand + cfg["domains"][str(domain)] <= local[domain][1],
                 f"insufficient memory on domain {domain}")
-    return dict(reserved_mib=memory, pending_mib=pending, available_mib=available,
+    return dict(reserved_mib=memory, pending_mib=pending, available_mib=available, strict_memory=strict,
                 host_mib=cfg["host_mib"], cores=cores, workloads=detail,
                 domain_available_mib={d: v[1] for d, v in local.items()})
 
@@ -248,11 +252,13 @@ def report(cfg, requested):
     cores, threads = pressure.counters("kern.smp.", "cores cpus")
     xml = pressure.command("/sbin/sysctl", "-n", "kern.sched.topology_spec")
     groups = topology(xml, cores, threads)
-    local = {int(d): (mask("-d", d), pressure.domain_available(int(d))) for d in cfg["domains"]}
+    strict = pressure.strict_memory(cfg)
+    local = {int(d): (mask("-d", d), pressure.domain_available(int(d), strict=strict))
+             for d in cfg["domains"]}
     irqs = {n for kind, name in owners for n in cfg[kind].get(name, {}).get("exclude_irqs", ())}
     irq_masks = {n: mask("-x", str(n)) for n in irqs}
     return plan(cfg, owners, live, groups, pressure.counters("hw.", "physmem")[0] // pressure.MIB,
-                pressure.host_available(), local, cache_groups(xml), irq_masks)
+                pressure.host_available(strict=strict), local, cache_groups(xml), irq_masks)
 
 
 def bind_jail(cfg, name):

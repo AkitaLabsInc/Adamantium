@@ -9,6 +9,7 @@ plain_test_program{name="block_if_test", }
 plain_test_program{name="ivshmem_test", }
 plain_test_program{name="mevent_test", }
 plain_test_program{name="netmap_tx_test", }
+plain_test_program{name="snapshot_precopy_test", }
 plain_test_program{name="uart_backend_test", }
 plain_test_program{name="usb_host_test", }
 plain_test_program{name="usb_tablet_test", }

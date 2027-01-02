@@ -28,15 +28,24 @@ def unique_keys(pairs):
     return obj
 
 
+def strict_memory(config):
+    strict = config.get("strict_memory", False)
+    if type(strict) is not bool:
+        raise ValueError("strict_memory must be a boolean")
+    return strict
+
+
 def parse_config(data):
     def positive(value, maximum):
         return type(value) is int and 0 < value <= maximum
 
     config = json.loads(data, object_pairs_hook=unique_keys)
-    if (not isinstance(config, dict) or set(config) - {"domains"} != {"reserve_mib", "step_mib", "guests"}
+    if (not isinstance(config, dict) or
+            set(config) - {"domains", "strict_memory"} != {"reserve_mib", "step_mib", "guests"}
             or not positive(config["reserve_mib"], 1 << 30)
             or not positive(config["step_mib"], 256)):
         raise ValueError("expected reserve_mib, step_mib (1-256) and guests")
+    strict_memory(config)
     domains = config.get("domains", {})
     if not isinstance(domains, dict) or any(
             not re.fullmatch(r"0|[1-9][0-9]{0,2}", key) or int(key) > 255 or not positive(value, 1 << 30)
@@ -81,22 +90,26 @@ def counters(prefix, names):
     return list(map(int, values))
 
 
-def domain_available(domain):
+def domain_available(domain, *, strict=False):
     # ARC eviction isn't attributable to a specific NUMA domain here.
     free, inactive, target = counters(f"vm.domain.{domain}.stats.", "free_count inactive free_target")
-    return max(0, free + inactive - target) * os.sysconf("SC_PAGE_SIZE") // MIB
+    return max(0, free + (0 if strict else inactive) - target) * os.sysconf("SC_PAGE_SIZE") // MIB
 
 
-def host_available():
-    return memory_budget()["available_mib"]
+def host_available(*, strict=False):
+    return memory_budget(strict=strict)["available_mib"]
 
 
-def memory_budget():
+def memory_budget(*, strict=False):
     size, total, free, target, inactive = counters(
         "vm.stats.vm.v_", "page_size page_count free_count free_target inactive_count")
     if not size or not total or free + inactive > total or target > total:
         raise ValueError("inconsistent host memory counters")
-    # Use bhyve's admission estimate, but preserve the page daemon's free target.
+    # Compute from the raw page counts before rounding or capping the
+    # reclaim estimate. Strict admission never depends on ARC counters.
+    if strict:
+        return dict(available_mib=max(0, free - target) * size // MIB,
+                    arc_mib=None, reclaimable_arc_mib=None, free_target_mib=target * size // MIB)
     available = max(0, free + inactive - target) * size
     arc = None
     reclaim = 0
@@ -167,6 +180,7 @@ class Controller:
     def __init__(self, config):
         self.guests = config["guests"]
         self.reserve = config["reserve_mib"]
+        self.strict = strict_memory(config)
         self.step = config["step_mib"]
         self.domains = {int(k): v for k, v in config.get("domains", {}).items()}
         self.previous = {}
@@ -235,13 +249,13 @@ class Controller:
             except (KeyError, ValueError, subprocess.SubprocessError) as exc:
                 if preview:
                     print(f"{name} skipped ({exc})")
-        host = host_available()
+        host = host_available(strict=self.strict)
         now = time.monotonic()
         paused = self.paused.copy()
         domain_mib = {}
         for domain, reserve in self.domains.items():
             try:
-                domain_mib[domain] = domain_available(domain)
+                domain_mib[domain] = domain_available(domain, strict=self.strict)
             except (OSError, ValueError, subprocess.SubprocessError):
                 if preview:
                     print(f"Domain {domain} counters unavailable")
@@ -252,6 +266,8 @@ class Controller:
         for name in self.paused - paused:
             print(f"{name} target changed externally, paused until restart", flush=True)
         if preview:
+            if self.strict:
+                print("Strict memory policy counts only free pages above the page daemon target")
             print(f"Host {host} MiB available, reserve {self.reserve} MiB")
             for name, sample in samples.items():
                 print(f"{name} available {sample.available} MiB, balloon {sample.target} MiB")

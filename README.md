@@ -257,6 +257,7 @@ GPU reset, Wi-Fi throughput, Bluetooth range, audio latency or sleep.
 | --- | --- |
 | A headless host, or an app update you can undo | [Core](usr.sbin/bsdinstall/desktop/README.md#headless-core) and [ZFS boot environments](usr.sbin/bsdinstall/desktop/README.md#transactional-ports-updates) |
 | Guests from the desktop | [VM Center](usr.sbin/bsdinstall/desktop/README.md#vm-center-and-guest-display) and [vm-bhyve](https://github.com/sh4un-dot-com/vm-bhyve) |
+| Moving a guest, restoring a snapshot or testing a GPU | [Virtualization guide and hardware matrix](docs/VIRTUALIZATION.md) |
 | Where the CPUs and the RAM go | [Placement](usr.sbin/bsdinstall/desktop/README.md#high-performance-guests-and-resource-placement) and [guest memory](usr.sbin/bsdinstall/desktop/README.md#automatic-guest-memory-management) |
 | Wi-Fi, Bluetooth and radios | [Wireless](usr.sbin/bsdinstall/desktop/README.md#wireless-and-mesh-communications) |
 | Linux programs on the host | [LinuxBox and jails](usr.sbin/bsdinstall/desktop/README.md#linuxbox) |

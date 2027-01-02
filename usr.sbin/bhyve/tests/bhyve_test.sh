@@ -149,8 +149,28 @@ check_config_validate_body()
 	    -o memory.host_reserve=invalid test-validate
 }
 
+atf_test_case check_bhyvectl_usage
+check_bhyvectl_usage_head()
+{
+	atf_set "descr" "List control options used by feature probes without a VM"
+	atf_set "require.progs" "bhyvectl"
+}
+
+check_bhyvectl_usage_body()
+{
+	atf_check -s exit:1 -e save:usage bhyvectl
+	atf_check grep -Fq -- "--if-balloon-sample=<sample id>" usage
+	atf_check grep -Fq -- "--rundir=<path>" usage
+	if grep -Fq -- "--suspend=" usage; then
+		atf_check grep -Fq -- "--check-snapshot" usage
+		atf_check grep -Fq -- "--precopy=<filename>" usage
+		atf_check grep -Fq -- "--suspend-delta=<filename>" usage
+	fi
+}
+
 atf_init_test_cases()
 {
+	atf_add_test_case check_bhyvectl_usage
 	atf_add_test_case check_s_list
 	atf_add_test_case check_l_list
 	atf_add_test_case check_o_list

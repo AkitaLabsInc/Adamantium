@@ -30,6 +30,7 @@ CTL = "/usr/local/sbin/desktopctl"
 RUNNER = "/usr/local/sbin/vmprofile"
 NAME = re.compile(r"[a-zA-Z0-9_.][a-zA-Z0-9_.-]*\Z")
 DEVICE_ID = re.compile(r"[0-9a-fA-F]{4}:[0-9a-fA-F]{4}\Z")
+GPU_VENDORS = {"nvidia": "10de", "amd": "1002"}
 
 
 class AcceptanceError(Exception):
@@ -54,16 +55,17 @@ def save_report(path, report):
     if str(path) == "-":
         print(data, end="")
         return
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
-                                     delete=False) as file:
-        temp = Path(file.name)
-        try:
+    file = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False)
+    temp = Path(file.name)
+    try:
+        with file:
             file.write(data)
             file.flush()
             os.fsync(file.fileno())
-            os.replace(temp, path)
-        finally:
-            temp.unlink(missing_ok=True)
+        # Windows needs the temporary handle closed before replacing the file.
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def probe(commands):
@@ -126,10 +128,55 @@ def environment(inventory, system):
     return "unknown"
 
 
-def vulkan_devices(output, gpu):
+def gpu_ids(gpu, pci):
+    prefix = GPU_VENDORS[gpu] + ":"
+    return {value.lower() for value in pci if value.lower().startswith(prefix)}
+
+
+def windows_display(result, gpu, pci):
+    """Check the selected display controller, including Device Manager errors."""
+    if result.get("status") != 0 or not pci:
+        return False
+    try:
+        devices = json.loads(result.get("output", ""))
+    except (ValueError, TypeError):
+        return False
+    if isinstance(devices, dict):
+        devices = [devices]
+    if not isinstance(devices, list):
+        return False
+    vendor, product = pci.split(":")
+    pattern = rf"PCI\\VEN_{vendor}&DEV_{product}(?:&|\\|$)"
+    matches = [d for d in devices if isinstance(d, dict) and
+               re.match(pattern, str(d.get("PNPDeviceID")), re.I)]
+    # A working secondary card must not mask a failed controller of the
+    # same model. Vendor and device ID cannot distinguish identical cards.
+    if len(matches) != 1:
+        return False
+    device = matches[0]
+    code = device.get("ConfigManagerErrorCode")
+    vendor_name = r"\bNVIDIA\b" if gpu == "nvidia" else r"\b(?:AMD|Advanced Micro Devices)\b"
+    return (type(code) is int and code == 0 and device.get("Status") == "OK" and
+            bool(re.search(vendor_name, str(device.get("AdapterCompatibility")), re.I)) and
+            bool(re.fullmatch(r"\d+(?:\.\d+)+", str(device.get("DriverVersion")))))
+
+
+def linux_amd_driver(result, pci):
+    if result.get("status") != 0 or not pci:
+        return False
+    # lspci -nnk lists subsystem IDs and kernel modules on continuation
+    # lines. Only the bound driver on this display function qualifies.
+    matches = [block for block in re.split(r"(?m)^(?=\S)", result.get("output", ""))
+               if re.match(rf".*\[03[0-9a-f]{{2}}\]:.*\[{pci}\]", block, re.I)]
+    return len(matches) == 1 and bool(re.search(
+        r"(?m)^\s*Kernel driver in use:\s*amdgpu\s*$", matches[0]))
+
+
+def vulkan_devices(output, gpu, pci=()):
     """Match each driver to its own device, including on mixed GPU desktops."""
-    if gpu not in ("nvidia", "venus"):
+    if gpu not in GPU_VENDORS and gpu != "venus":
         return []
+    requested = gpu_ids(gpu, pci) if gpu in GPU_VENDORS else set()
     sections = re.split(r"(?m)^\s*GPU(\d+):\s*$", output)
     # A summary without numbered sections can identify a driver but cannot
     # safely select an adapter for a frame workload.
@@ -145,20 +192,29 @@ def vulkan_devices(output, gpu):
             continue
         venus = re.search(r"\b(?:(?:VK_)?DRIVER_ID_MESA_)?VENUS\b", driver, re.I)
         # A Venus device can include the host's physical GPU in its name.
-        if gpu == "nvidia" and (venus or kind.endswith("_VIRTUAL_GPU") or
-                                not re.search(r"\bNVIDIA\b", name, re.I)):
+        identity = None
+        if gpu in GPU_VENDORS:
+            if venus or not kind.endswith(("_DISCRETE_GPU", "_INTEGRATED_GPU")):
+                continue
+            try:
+                vendor = int(fields["vendorID"], 16)
+                product = int(fields["deviceID"], 16)
+            except (KeyError, ValueError):
+                continue
+            identity = f"{vendor:04x}:{product:04x}"
+            if (not DEVICE_ID.fullmatch(identity) or identity[:4] != GPU_VENDORS[gpu] or
+                    (requested and identity not in requested)):
+                continue
+        elif not venus:
             continue
-        if gpu == "venus" and not venus:
-            continue
-        matches.append(int(index) if index is not None else None)
+        matches.append((int(index) if index is not None else None, identity))
     return matches
 
 
-def vulkan_device(output, gpu):
-    matches = vulkan_devices(output, gpu)
-    if len(matches) != 1 or matches[0] is None:
+def vulkan_device(matches):
+    if len(matches) != 1 or matches[0][0] is None:
         raise AcceptanceError("GPU workload requires an unambiguous selected Vulkan device")
-    return matches[0]
+    return matches[0][0]
 
 
 def disk_check(directory):
@@ -188,6 +244,11 @@ def guest_check(args):
                         gl=["glxinfo", "-B"], virtualization=["sysctl", "-n", "hw.vendor", "hw.product"])
     elif system == "Windows":
         powershell = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]
+        if args.gpu in GPU_VENDORS:
+            commands["display"] = powershell + [
+                "Get-CimInstance Win32_VideoController -ErrorAction Stop | "
+                "Select-Object PNPDeviceID,Name,AdapterCompatibility,DriverVersion,"
+                "Status,ConfigManagerErrorCode | ConvertTo-Json"]
         commands.update(pci=powershell + ["Get-PnpDevice -PresentOnly | Where-Object InstanceId -Like 'PCI*' | Select-Object Status,InstanceId,FriendlyName | ConvertTo-Json"],
                         usb=powershell + ["Get-PnpDevice -PresentOnly | Where-Object InstanceId -Like 'USB*' | Select-Object Status,InstanceId,FriendlyName | ConvertTo-Json"],
                         interfaces=powershell + ["Get-NetAdapter | Select-Object Name,Status,LinkSpeed | ConvertTo-Json"],
@@ -222,26 +283,41 @@ def guest_check(args):
             else:
                 found = value.lower() in output
             checks[f"{kind}_{value}"] = found
+    gpu_pci = None
+    if args.gpu in GPU_VENDORS or args.gpu == "venus":
+        vulkan = results.get("vulkan", {})
+        matches = vulkan_devices(vulkan.get("output", ""), args.gpu, args.pci)
+        checks[args.gpu + "_vulkan"] = vulkan.get("status") == 0 and bool(matches)
+        if len(matches) == 1 and vulkan.get("status") == 0:
+            gpu_pci = matches[0][1]
+    if args.gpu in GPU_VENDORS:
+        checks["gpu_selection"] = gpu_pci is not None
+        # If Vulkan failed, still diagnose the driver independently when
+        # the operator requested exactly one PCI model from this vendor.
+        requested = gpu_ids(args.gpu, args.pci)
+        target = gpu_pci or (next(iter(requested)) if len(requested) == 1 else None)
+        if system == "Windows":
+            checks["windows_display"] = windows_display(results.get("display", {}), args.gpu, target)
     if args.gpu == "nvidia":
         checks["nvidia_driver"] = (results["gpu"]["status"] == 0 and
                                    bool(re.search(r"(?m)^[^,\n]+,[ \t]*\d+\b",
                                                   results["gpu"].get("output", ""))))
+    elif args.gpu == "amd":
+        checks["amd_driver"] = (checks.get("windows_display", False) if system == "Windows" else
+                                system == "Linux" and linux_amd_driver(results.get("pci", {}), target))
     elif args.gpu == "virgl":
         gl = results.get("gl", {})
         checks["virgl_renderer"] = (gl.get("status") == 0 and bool(re.search(
             r"OpenGL renderer string:.*virgl", gl.get("output", ""), re.I)))
-    if args.gpu in ("nvidia", "venus"):
-        vulkan = results.get("vulkan", {})
-        checks[args.gpu + "_vulkan"] = (vulkan.get("status") == 0 and
-                                        bool(vulkan_devices(vulkan.get("output", ""), args.gpu)))
     frames = getattr(args, "gpu_frames", None)
     if frames:
-        if args.gpu not in ("nvidia", "venus"):
-            raise AcceptanceError("A Vulkan frame test requires --gpu nvidia or venus")
+        if args.gpu not in GPU_VENDORS and args.gpu != "venus":
+            raise AcceptanceError("A Vulkan frame test requires --gpu nvidia, amd or venus")
         try:
-            if not checks[args.gpu + "_vulkan"] or not checks.get("nvidia_driver", True):
+            if (not checks[args.gpu + "_vulkan"] or not checks.get(args.gpu + "_driver", True) or
+                    not checks.get("windows_display", True)):
                 raise AcceptanceError("GPU workload skipped after driver or Vulkan checks failed")
-            index = vulkan_device(results["vulkan"].get("output", ""), args.gpu)
+            index = vulkan_device(matches)
             results["gpu_workload"] = probe({"gpu_workload": ["vkcube", "--c", str(frames),
                                                     "--gpu_number", str(index), "--suppress_popups"]})["gpu_workload"]
         except AcceptanceError as exc:
@@ -258,6 +334,8 @@ def guest_check(args):
               "requirements": {"pci": args.pci, "usb": args.usb, "gpu": args.gpu,
                                "peer": args.peer, "gpu_frames": frames},
               "checks": checks, "passed": all(checks.values()), "inventory": results}
+    if gpu_pci:
+        report["gpu_pci"] = gpu_pci
     save_report(args.output, report)
     return report["passed"]
 
@@ -641,8 +719,17 @@ def guest_evidence(report, expected_os, requirement):
     for kind in ("pci", "usb"):
         required.update(f"{kind}_{device_id(value)}" for value in requirement.get(kind, []))
     gpu = requirement.get("gpu")
-    if gpu == "nvidia":
-        required.update(("nvidia_driver", "nvidia_vulkan"))
+    if gpu in GPU_VENDORS:
+        required.update((gpu + "_driver", gpu + "_vulkan"))
+        if expected_os == "windows":
+            required.add("windows_display")
+        selected = report.get("gpu_pci")
+        if not selected:
+            raise EvidencePending("Need the PCI ID of the selected Vulkan display")
+        requested = gpu_ids(gpu, requirement.get("pci", ()))
+        if (not DEVICE_ID.fullmatch(selected) or selected[:4] != GPU_VENDORS[gpu] or
+                (requested and selected not in requested)):
+            raise AcceptanceError("Selected Vulkan display differs from requested PCI device")
     elif gpu == "virgl":
         required.add("virgl_renderer")
     elif gpu == "venus":
@@ -658,6 +745,12 @@ def guest_evidence(report, expected_os, requirement):
     if missing:
         raise EvidencePending("Missing guest checks: " + ", ".join(missing))
     return {"checks": sorted(required), "environment": report["environment"]}
+
+
+def host_displays(baseline, gpu):
+    """pciconf -r returns the device and vendor in one 32-bit register."""
+    ids = [d["id"].lower() for d in baseline.values() if d.get("class", "").startswith("03")]
+    return {value[4:] + ":" + value[:4] for value in ids if value.endswith(GPU_VENDORS[gpu])}
 
 
 def recovery_evidence(report, expected_os, profile, mode, minimum, requirement=None, workstation=None):
@@ -684,19 +777,20 @@ def recovery_evidence(report, expected_os, profile, mode, minimum, requirement=N
             raise AcceptanceError("Different FreeBSD installation or kernel build")
         require_pci_capture(baseline, baseline=True)
         if expected_os == "cachyos":
-            gpu_ids = {d["id"][4:] + ":" + d["id"][:4] for d in baseline.values()
-                       if d.get("class", "").startswith("03") and d["id"].endswith("10de")}
+            displays = host_displays(baseline, "nvidia")
             if (requirement.get("gpu") != "nvidia" or type(requirement.get("gpu_frames")) is not int or
                     requirement["gpu_frames"] < 1 or
-                    not gpu_ids.intersection(requirement.get("pci", ())) or not requirement.get("usb") or
+                    not displays.intersection(requirement.get("pci", ())) or not requirement.get("usb") or
                     not any(d.get("class") == "0c0330" for d in baseline.values())):
                 raise EvidencePending("Require the measured NVIDIA display, xHCI controller and guest USB device")
     # A device test must recheck the guest after every reset. A guest-agent
     # readiness response alone cannot establish that a driver recovered.
     verify_devices = any(requirement.get(key) for key in ("pci", "usb", "gpu", "gpu_frames"))
-    if requirement.get("gpu") == "nvidia" and not any(
-            device["id"].lower().endswith("10de") for device in baseline.values()):
-        raise EvidencePending("No NVIDIA PCI function in the recovery profile")
+    gpu = requirement.get("gpu")
+    if gpu in GPU_VENDORS:
+        displays = host_displays(baseline, gpu)
+        if not displays:
+            raise EvidencePending(f"No {gpu.upper()} display in the recovery profile")
     for index, cycle in enumerate(cycles, 1):
         if cycle.get("number") != index or not cycle.get("guest"):
             raise AcceptanceError("Incomplete recovery cycle evidence")
@@ -704,6 +798,8 @@ def recovery_evidence(report, expected_os, profile, mode, minimum, requirement=N
             if cycle["guest"].get("kind") != "guest":
                 raise EvidencePending("Full guest device checks are required after every reset")
             guest_evidence(cycle["guest"], expected_os, requirement)
+            if gpu in GPU_VENDORS and cycle["guest"]["gpu_pci"] not in displays:
+                raise AcceptanceError(f"Cycle {index} used a different GPU from the host profile")
         if workstation is not None:
             require_pci_capture(cycle["assigned"])
             require_pci_capture(cycle["restored"])
@@ -958,7 +1054,7 @@ def main():
     guest.add_argument("--output", type=Path, required=True, help="use - for JSON on stdout")
     guest.add_argument("--pci", type=device_id, action="append", default=[])
     guest.add_argument("--usb", type=device_id, action="append", default=[])
-    guest.add_argument("--gpu", choices=("nvidia", "virgl", "venus"))
+    guest.add_argument("--gpu", choices=(*GPU_VENDORS, "virgl", "venus"))
     guest.add_argument("--gpu-frames", type=positive, help="render this many vkcube frames in the selected guest desktop")
     guest.add_argument("--environment", choices=("bare-metal", "bhyve", "kvm"))
     guest.add_argument("--peer")

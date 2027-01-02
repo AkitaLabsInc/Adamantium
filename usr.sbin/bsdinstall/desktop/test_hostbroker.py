@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import hostbroker as broker
 
@@ -29,6 +30,36 @@ class Workloads(unittest.TestCase):
             self.plan(available=2303)
         with self.assertRaisesRegex(ValueError, "domain 1"):
             self.plan(local=1919)
+
+    def test_strict_admission_uses_free_host_and_domain_pages(self):
+        # Two pending starts need 1792 MiB plus 512 MiB for the host.
+        def report(strict, host_free=2303, domain_free=1920):
+            cfg = broker.parse(json.dumps(dict(self.cfg, strict_memory=strict)))
+            mib = broker.pressure.MIB
+            pages = mib // 4096
+            samples = [
+                [5, 6], [1024 * pages, 0, 0], [(domain_free + 64) * pages, 128 * pages, 64 * pages],
+                [4096 * mib], [4096, 4096 * pages, (host_free + 64) * pages, 64 * pages, 0],
+                [512 * mib, 128 * mib, 256 * mib, 0, 0, 0],
+            ]
+            with patch.object(broker, "registry", return_value=set()), \
+                 patch.object(broker.Path, "exists", return_value=False), \
+                 patch.object(broker, "topology", return_value=self.topo), \
+                 patch.object(broker, "mask", side_effect=[{0, 1, 4}, {2, 3, 5}]), \
+                 patch.object(broker.pressure, "command", side_effect=["", "<groups/>"]), \
+                 patch.object(broker.pressure.os, "sysconf", return_value=4096), \
+                 patch.object(broker.pressure, "counters", side_effect=samples):
+                return broker.report(cfg, self.active)
+
+        self.assertEqual(report(False)["available_mib"], 2559)
+        with self.assertRaisesRegex(ValueError, "strict_memory needs 2304 MiB, 2303 MiB"):
+            report(True)
+        with self.assertRaisesRegex(ValueError, "domain 1"):
+            report(True, host_free=2304, domain_free=1919)
+        accepted = report(True, host_free=2304)
+        self.assertTrue(accepted["strict_memory"])
+        self.assertEqual(accepted["available_mib"], 2304)
+        self.assertEqual(accepted["domain_available_mib"][1], 1920)
 
     def test_running_and_capacity(self):
         report = self.plan({("guests", "game")}, available=768, local=384)
@@ -103,6 +134,9 @@ class Workloads(unittest.TestCase):
     def test_invalid_policy(self):
         with self.assertRaisesRegex(ValueError, "duplicate"):
             broker.parse('{"host_mib": 1, "host_mib": 2}')
+        for value in (0, 1, None, "true", []):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "strict_memory"):
+                broker.parse(json.dumps(dict(self.cfg, strict_memory=value)))
         for value in ([], [-1], [False], [1, 1], ["2"], [999999]):
             self.cfg["desktop_cpus"] = value
             with self.subTest(value=value), self.assertRaises(ValueError):

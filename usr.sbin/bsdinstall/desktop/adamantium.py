@@ -231,8 +231,10 @@ def preview(args):
             report = broker.report(cfg, request)
             retained = [g for g in host["cores"] if not set(g).isdisjoint(cfg["desktop_cpus"])]
             budget = spec["cpus"], cfg["io_cpus"][spec["io"]], retained, spec.get("domain")
-            return dict(admission=report, **placement(host, None, spec["memory_mib"], cfg["host_mib"],
-                                                      spec.get("pci", []), budget))
+            result = placement(host, None, spec["memory_mib"], cfg["host_mib"], spec.get("pci", []), budget)
+            if report["strict_memory"]:
+                result["available_mib"] = report["available_mib"]
+            return dict(admission=report, **result)
         require(not broker.POLICY.exists(), "workload policy installed, use plan --guest NAME")
         require(not owners and not pressure.command("/usr/sbin/jls", "name").strip(),
                 "automatic placement needs an idle host or an explicit workload policy")
@@ -330,8 +332,10 @@ def display(action, data):
         print("Placement preview only. Start through vm-bhyve or vmprofile after checking the settings.")
         print(f"Host cores {data['host_cores']}  Guest cores {data['guest_cores']}")
         print(f"Shared cache levels {data['shared_cache_levels']}  PCI {list(data['pci'])}")
+        estimate = ("free above target (strict_memory)" if data.get("admission", {}).get("strict_memory")
+                    else f"including {data['reclaimable_arc_mib']} reclaimable ARC")
         print(f"Memory (MiB)  Guest {data['memory_mib']}  Host reserve {data['host_mib']}  "
-              f"Available {data['available_mib']} including {data['reclaimable_arc_mib']} reclaimable ARC")
+              f"Available {data['available_mib']} {estimate}")
         for key, value in data["vm_bhyve"].items():
             print(f'{key}="{value}"')
         for irq in data["irq_overlap"]:

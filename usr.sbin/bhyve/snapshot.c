@@ -80,6 +80,7 @@
 #include "mem.h"
 #include "pci_emul.h"
 #include "snapshot.h"
+#include "snapshot_precopy.h"
 #include "tpm_device.h"
 
 #include <libxo/xo.h>
@@ -141,6 +142,9 @@ static pthread_mutex_t vcpu_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t vcpus_idle = PTHREAD_COND_INITIALIZER;
 static pthread_cond_t vcpus_can_run = PTHREAD_COND_INITIALIZER;
 static bool checkpoint_active;
+/* Only the serialized IPC thread accesses the most recent RAM seed. */
+static struct stat precopy_stat;
+static bool precopy_ready;
 
 /*
  * TODO: Harden this function and all of its callers since 'base_str' is a user
@@ -702,7 +706,9 @@ vm_snapshot_mem_part(const int snapfd, const size_t foff, void *src,
 			done = write(snapfd, src, todo);
 		else
 			done = read(snapfd, src, todo);
-		if (done < 0) {
+		if (done <= 0) {
+			if (done == 0)
+				errno = EIO;
 			if (op_wr)
 				perror("Failed to write to file");
 			else
@@ -978,8 +984,9 @@ static int
 vm_save_kern_structs(struct vmctx *ctx, int data_fd, xo_handle_t *xop)
 {
 	int ret, error;
-	size_t buf_size, i, offset;
-	char *buffer;
+	size_t buf_size, i;
+	off_t offset;
+	uint8_t *buffer;
 	struct vm_snapshot_meta *meta;
 
 	error = 0;
@@ -1010,7 +1017,7 @@ vm_save_kern_structs(struct vmctx *ctx, int data_fd, xo_handle_t *xop)
 		meta->buffer.buf_rem = meta->buffer.buf_size;
 
 		ret = vm_save_kern_struct(ctx, data_fd, xop,
-		    JSON_DEV_ARR_KEY, meta, &offset);
+		    JSON_KERNEL_ARR_KEY, meta, &offset);
 		if (ret != 0) {
 			error = -1;
 			goto err_vm_snapshot_kern_data;
@@ -1094,14 +1101,27 @@ vm_snapshot_device(vm_snapshot_dev_cb func, const char *dev_name,
 }
 
 static bool
-vm_can_snapshot_devices(void)
+vm_can_snapshot_devices(bool migrating)
 {
+	const char *name;
 	struct pci_devinst *pdi;
 
 	pdi = NULL;
 	while ((pdi = pci_next(pdi)) != NULL) {
 		if (!pci_can_snapshot(pdi)) {
 			EPRINTLN("%s does not support checkpointing",
+			    pdi->pi_name);
+			return (false);
+		}
+		/* A serializer alone does not quiesce asynchronous DMA. */
+		name = pdi->pi_d->pe_emu;
+		if (migrating && strcmp(name, "hostbridge") != 0 &&
+		    strcmp(name, "amd_hostbridge") != 0 &&
+		    strcmp(name, "lpc") != 0 &&
+		    strcmp(name, "virtio-rnd") != 0 &&
+		    (pdi->pi_d->pe_pause == NULL ||
+		    pdi->pi_d->pe_resume == NULL)) {
+			EPRINTLN("%s cannot be quiesced for migration",
 			    pdi->pi_name);
 			return (false);
 		}
@@ -1221,16 +1241,23 @@ checkpoint_cpu_resume(int vcpu)
 	pthread_mutex_unlock(&vcpu_lock);
 }
 
-static void
+static int
 vm_vcpu_pause(struct vmctx *ctx)
 {
+	int error;
 
 	pthread_mutex_lock(&vcpu_lock);
 	checkpoint_active = true;
-	vm_suspend_all_cpus(ctx);
+	if (vm_suspend_all_cpus(ctx) != 0) {
+		error = errno;
+		checkpoint_active = false;
+		pthread_mutex_unlock(&vcpu_lock);
+		return (error);
+	}
 	while (CPU_CMP(&vcpus_active, &vcpus_suspended) != 0)
 		pthread_cond_wait(&vcpus_idle, &vcpu_lock);
 	pthread_mutex_unlock(&vcpu_lock);
+	return (0);
 }
 
 static void
@@ -1245,10 +1272,30 @@ vm_vcpu_resume(struct vmctx *ctx)
 }
 
 static int
-vm_checkpoint(struct vmctx *ctx, int fddir, const char *checkpoint_file,
-    bool stop_vm)
+vm_copy_ram(struct vmctx *ctx, int fd, bool final, size_t *memsz,
+    size_t *written)
 {
-	int fd_checkpoint = 0, kdata_fd = 0, fd_meta;
+	char *base, *high;
+	size_t lowlen, highlen;
+	int error;
+
+	error = vm_get_guestmem_from_ctx(ctx, &base, &lowlen, &highlen);
+	if (error != 0)
+		return (error);
+	high = highlen == 0 ? NULL : base + vm_get_highmem_base(ctx);
+	error = snapshot_precopy(fd, base, lowlen, high, highlen, final,
+	    written);
+	if (error == 0)
+		*memsz = lowlen + highlen;
+	return (error);
+}
+
+static int
+vm_checkpoint(struct vmctx *ctx, int fddir, const char *checkpoint_file,
+    bool stop_vm, bool delta, size_t *written)
+{
+	struct stat st;
+	int fd_checkpoint = -1, kdata_fd = -1, fd_meta, flags;
 	int ret = 0;
 	int error = 0;
 	size_t memsz;
@@ -1259,23 +1306,48 @@ vm_checkpoint(struct vmctx *ctx, int fddir, const char *checkpoint_file,
 	bool vcpus_paused = false;
 
 	/* Reject unsupported devices before creating files or touching RAM. */
-	if (!vm_can_snapshot_devices())
+	if (!vm_can_snapshot_devices(delta))
 		return (ENOTSUP);
+
+	/* Never update an unrelated file supplied as a delta target. */
+	if (delta) {
+		if (!precopy_ready)
+			return (ENOENT);
+		fd_checkpoint = openat(fddir, checkpoint_file,
+		    O_RDWR | O_NOFOLLOW | O_NONBLOCK);
+		if (fd_checkpoint == -1)
+			return (errno);
+		if (fstat(fd_checkpoint, &st) != 0) {
+			error = errno;
+			goto done;
+		}
+		if (st.st_dev != precopy_stat.st_dev ||
+		    st.st_ino != precopy_stat.st_ino ||
+		    st.st_gen != precopy_stat.st_gen ||
+		    st.st_size != precopy_stat.st_size) {
+			error = ESTALE;
+			goto done;
+		}
+		precopy_ready = false;
+	}
 
 	kdata_filename = strcat_extension(checkpoint_file, ".kern");
 	if (kdata_filename == NULL) {
-		fprintf(stderr, "Failed to construct kernel data filename.\n");
-		return (-1);
+		error = ENOMEM;
+		goto done;
 	}
 
-	kdata_fd = openat(fddir, kdata_filename, O_WRONLY | O_CREAT | O_TRUNC, 0700);
+	flags = O_WRONLY | O_CREAT | (delta ? O_EXCL : O_TRUNC);
+	kdata_fd = openat(fddir, kdata_filename, flags, 0600);
 	if (kdata_fd < 0) {
 		perror("Failed to open kernel data snapshot file.");
 		error = -1;
 		goto done;
 	}
 
-	fd_checkpoint = openat(fddir, checkpoint_file, O_RDWR | O_CREAT | O_TRUNC, 0700);
+	if (!delta)
+		fd_checkpoint = openat(fddir, checkpoint_file,
+		    O_RDWR | O_CREAT | O_TRUNC, 0600);
 
 	if (fd_checkpoint < 0) {
 		perror("Failed to create checkpoint file");
@@ -1290,7 +1362,7 @@ vm_checkpoint(struct vmctx *ctx, int fddir, const char *checkpoint_file,
 		goto done;
 	}
 
-	fd_meta = openat(fddir, meta_filename, O_WRONLY | O_CREAT | O_TRUNC, 0700);
+	fd_meta = openat(fddir, meta_filename, flags, 0600);
 	if (fd_meta == -1) {
 		error = errno;
 		perror("Failed to open vm metadata snapshot file.");
@@ -1311,7 +1383,9 @@ vm_checkpoint(struct vmctx *ctx, int fddir, const char *checkpoint_file,
 		goto done;
 	}
 
-	vm_vcpu_pause(ctx);
+	error = vm_vcpu_pause(ctx);
+	if (error != 0)
+		goto done;
 	vcpus_paused = true;
 
 	ret = vm_pause_devices();
@@ -1321,7 +1395,12 @@ vm_checkpoint(struct vmctx *ctx, int fddir, const char *checkpoint_file,
 		goto done;
 	}
 
-	memsz = vm_snapshot_mem(ctx, fd_checkpoint, 0, true);
+	if (delta) {
+		error = vm_copy_ram(ctx, fd_checkpoint, true, &memsz, written);
+		if (error != 0)
+			goto done;
+	} else
+		memsz = vm_snapshot_mem(ctx, fd_checkpoint, 0, true);
 	if (memsz == 0) {
 		perror("Could not write guest memory to file");
 		error = -1;
@@ -1358,6 +1437,12 @@ vm_checkpoint(struct vmctx *ctx, int fddir, const char *checkpoint_file,
 	xo_destroy(xop);
 	xop = NULL;
 
+	if (delta && (fflush(meta_file) != 0 || fsync(fd_meta) != 0 ||
+	    fsync(kdata_fd) != 0)) {
+		error = errno;
+		goto done;
+	}
+
 	ret = fclose(meta_file);
 	meta_file = NULL;
 	if (ret != 0) {
@@ -1393,7 +1478,7 @@ done:
 		vm_vcpu_resume(ctx);
 	}
 out:
-	if (fd_checkpoint > 0)
+	if (fd_checkpoint >= 0)
 		close(fd_checkpoint);
 	if (meta_filename != NULL)
 		free(meta_filename);
@@ -1403,38 +1488,94 @@ out:
 		xo_destroy(xop);
 	if (meta_file != NULL)
 		fclose(meta_file);
-	if (kdata_fd > 0)
+	if (kdata_fd >= 0)
 		close(kdata_fd);
-	return (error);
+	return (error < 0 ? EIO : error);
 }
+
+/* A live seed has no device or kernel sidecars and cannot be restored. */
+static nvlist_t *
+vm_do_precopy(struct vmctx *ctx, const nvlist_t *nvl)
+{
+	nvlist_t *reply;
+	size_t memsz, written;
+	int error, fd;
+
+	reply = nvlist_create(0);
+	if (!vm_can_snapshot_devices(true))
+		error = ENOTSUP;
+	else if (!nvlist_exists_string(nvl, "filename") ||
+	    !nvlist_exists_descriptor(nvl, "fddir"))
+		error = EINVAL;
+	else {
+		fd = openat(nvlist_get_descriptor(nvl, "fddir"),
+		    nvlist_get_string(nvl, "filename"),
+		    O_WRONLY | O_CREAT | O_EXCL, 0600);
+		if (fd == -1)
+			error = errno;
+		else {
+			error = vm_copy_ram(ctx, fd, false, &memsz, &written);
+			if (error == 0 && fstat(fd, &precopy_stat) == -1)
+				error = errno;
+			if (close(fd) == -1 && error == 0)
+				error = errno;
+			precopy_ready = error == 0;
+		}
+	}
+	if (error != 0)
+		nvlist_add_string(reply, "error", strerror(error));
+	else
+		nvlist_add_number(reply, "written", written);
+	return (reply);
+}
+IPC_COMMAND(precopy, vm_do_precopy);
+
+static nvlist_t *
+vm_check_snapshot(struct vmctx *ctx __unused, const nvlist_t *nvl __unused)
+{
+	nvlist_t *reply;
+
+	reply = nvlist_create(0);
+	if (!vm_can_snapshot_devices(true))
+		nvlist_add_string(reply, "error",
+		    "device cannot be checkpointed (see bhyve log)");
+	return (reply);
+}
+IPC_COMMAND(check_snapshot, vm_check_snapshot);
 
 static nvlist_t *
 vm_do_checkpoint(struct vmctx *ctx, const nvlist_t *nvl)
 {
 	int error;
 	nvlist_t *reply;
-	bool suspend = false;
+	size_t written;
+	bool delta, suspend = false;
 
 	reply = nvlist_create(0);
+	delta = strcmp(nvlist_get_string(nvl, "cmd"), "suspend_delta") == 0;
 	if (!nvlist_exists_string(nvl, "filename") ||
 	    !nvlist_exists_bool(nvl, "suspend") ||
 	    !nvlist_exists_descriptor(nvl, "fddir"))
 		error = EINVAL;
 	else {
-		suspend = nvlist_get_bool(nvl, "suspend");
+		suspend = delta || nvlist_get_bool(nvl, "suspend");
 		error = vm_checkpoint(ctx,
 		    nvlist_get_descriptor(nvl, "fddir"),
 		    nvlist_get_string(nvl, "filename"),
-		    suspend);
+		    suspend, delta, &written);
 	}
 	if (error != 0)
 		nvlist_add_string(reply, "error", strerror(error));
-	else if (suspend)
+	else if (suspend) {
+		if (delta)
+			nvlist_add_number(reply, "written", written);
 		nvlist_add_string(reply, "status", "suspended");
+	}
 
 	return (reply);
 }
 IPC_COMMAND(checkpoint, vm_do_checkpoint);
+IPC_COMMAND(suspend_delta, vm_do_checkpoint);
 
 void
 vm_snapshot_buf_err(const char *bufname, const enum vm_snapshot_op op)
