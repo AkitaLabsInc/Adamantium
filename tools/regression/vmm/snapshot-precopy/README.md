@@ -37,6 +37,25 @@ restored PIT countdown.
 
 ## ZFS and timer checks
 
+To measure RAM writes independently of SSH and ZFS replication, build
+[ram_bench.c](ram_bench.c) from the source root. The benchmark creates
+one temporary file in its working directory. Choose a scratch directory
+on the filesystem you want to measure.
+
+```sh
+scratch=$(mktemp -d)
+cc -O2 tools/regression/vmm/snapshot-precopy/ram_bench.c \
+    usr.sbin/bhyve/snapshot_precopy.c -o "$scratch/ram_bench"
+(cd "$scratch" && ./ram_bench)
+rm "$scratch/ram_bench"
+rmdir "$scratch"
+```
+
+Each row reports bytes submitted and elapsed milliseconds including
+sync for a 128 MiB image. The final pass changes 4 MiB and compares
+the entire recovered image against RAM. An all-zero seed can write
+zero bytes while still creating a full-size sparse file.
+
 From the matching vm-bhyve checkout on the same disposable host, reuse
 the absolute path to the PIT firmware with the optional integration test.
 

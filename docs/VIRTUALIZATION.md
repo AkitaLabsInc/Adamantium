@@ -72,11 +72,31 @@ vm migrate -lp -d fast devbox admin@node2
 vm migrate -l -d fast devbox admin@node2
 ```
 
+### Faster transfers
+
+For a high-latency link, try `vm migrate -lMCp -d fast devbox admin@node2`.
+Check the reported ZFS stream mode, then use `-lMC` for the live move.
+The same `-M` and `-C` flags work with restart migration.
+
+* `-M` shares one authenticated [OpenSSH connection](https://man.openbsd.org/ssh_config#ControlMaster)
+  across the checks, sends and remote launch in one command. The master
+  is private to that invocation. Loss of the master stops the operation.
+* `-C` negotiates [compressed ZFS records](https://openzfs.github.io/openzfs-docs/man/master/8/zfs-send.8.html)
+  and large blocks where supported. This helps most with data already
+  compressed on disk. The preview reports when standard sends are needed.
+
+The [SatMux design](https://github.com/Th0rgal/satmux#how-it-works)
+illustrates why repeated handshakes can dominate short remote requests.
+The manager applies connection reuse to ordered ZFS streams over SSH.
+No relay or additional network service is required.
+
 During the [initial RAM copy](../usr.sbin/bhyve/snapshot_precopy.c)
-the guest keeps running. The receiver keeps the first ZFS image
-unmounted. The sender then pauses CPUs and devices, compares all RAM
-against that copy, updates changed pages and saves the CPU, kernel and
-device state. The receiver checks the final snapshot, takes a single
+the guest keeps running. The seed file retains the full logical memory
+size while long runs of zero pages can remain sparse. The receiver
+keeps the first ZFS image unmounted. The sender then pauses CPUs and
+devices, compares all RAM against that copy, updates changed pages
+and saves the CPU, kernel and device state. The receiver checks the
+final snapshot, takes a single
 restore authorization and launches bhyve with `-r`. The pause includes
 the comparison, last send and restore. A write-heavy workload may
 change most of RAM. This implementation has no hardware dirty-page log
@@ -207,10 +227,32 @@ separate guests.
 | Manager handoff with the IRQ0 counter and an 8 MiB VirtIO disk | The received seed held 333, the suspended source held 356 and the restored guest reached 553. The disk files matched |
 | [Emulated e1000e](../tools/regression/vmm/ppt-intx/qemu/README.md) | Three assertions, three guest handler calls, three rearms and successful device release |
 
-These values show progress in small synthetic guests. They establish
-neither downtime under load nor GPU compatibility. The handoff used
-real ZFS send and receive on one host with local calls in place of SSH
-and service workers. Two-host application and physical GPU tests remain open.
+This first handoff used real ZFS send and receive on one host with
+local calls in place of SSH and service workers.
+
+### Two-host transfer measurements
+
+The [vm-bhyve transfer lab](https://github.com/sh4un-dot-com/vm-bhyve/tree/master/tests/migration-lab)
+booted two separate FreeBSD kernels under Intel KVM on one machine.
+They connected over a private link with 40 ms of added round-trip delay.
+The workload used the IRQ0 counter, 64 MiB RAM and a deliberately
+repetitive 16 MiB VirtIO disk on LZ4 datasets. The table shows medians
+of three runs per configuration with the test order varied.
+
+| Live migration | Elapsed time | Source NIC bytes sent | SSH authentications |
+| --- | ---: | ---: | ---: |
+| `-l` | 9.00 s | 18,172,558 | 8 |
+| `-lM` | 5.68 s | 18,136,586 | 1 |
+| `-lC` | 8.17 s | 314,500 | 9 |
+| `-lMC` | 5.08 s | 276,104 | 1 |
+
+All twelve handoffs preserved the disk checksum and resumed the guest
+timer. The extra authentication with `-lC` checks the destination pool.
+Every row used sparse RAM pre-copy. Elapsed time covers the whole
+command, including preflight and confirmation. Measure application
+downtime separately. Expect less compression on ordinary disks and
+different timing on physical hosts. The lab substitutes small workers
+for installed guest services. Physical GPU tests remain open.
 
 ### Memory and architecture
 

@@ -19,9 +19,13 @@
 
 #define	CHUNK	(1024 * 1024)
 #define	PAGE_BYTES	4096
+#define	MIN_HOLE	(4 * PAGE_BYTES)
+
+static const uint8_t zero_page[PAGE_BYTES];
 
 static int
-copy_io(int fd, uint8_t *dst, const uint8_t *src, size_t len, off_t off)
+copy_io(int fd, uint8_t *dst, const uint8_t *src, size_t len, off_t off,
+    size_t *written)
 {
 	ssize_t n;
 
@@ -39,8 +43,10 @@ copy_io(int fd, uint8_t *dst, const uint8_t *src, size_t len, off_t off)
 			return (EIO);
 		if (dst != NULL)
 			dst += n;
-		else
+		else {
 			src += n;
+			*written += n;
+		}
 		len -= n;
 		off += n;
 	}
@@ -51,37 +57,46 @@ static int
 copy_region(int fd, off_t off, const uint8_t *src, size_t len, uint8_t *prev,
     size_t *written)
 {
-	size_t start, end, n, page;
+	const uint8_t *reference;
+	size_t start, end, n, page, pos;
 	int error;
 
 	while (len != 0) {
 		n = len < CHUNK ? len : CHUNK;
-		start = 0;
 		if (prev != NULL) {
-			error = copy_io(fd, prev, NULL, n, off);
+			/* A hole reads as zero. Compare its contents too. */
+			error = copy_io(fd, prev, NULL, n, off, written);
 			if (error != 0)
 				return (error);
-			/* Batch adjacent changed pages into a single write. */
-			for (end = 0; end < n; end += page) {
-				page = n - end < PAGE_BYTES ? n - end : PAGE_BYTES;
-				if (memcmp(src + end, prev + end, page) != 0)
-					continue;
-				if (end > start) {
-					error = copy_io(fd, NULL, src + start,
-					    end - start, off + start);
-					if (error != 0)
-						return (error);
-					*written += end - start;
-				}
-				start = end + page;
-			}
 		}
-		if (start < n) {
-			error = copy_io(fd, NULL, src + start, n - start,
-			    off + start);
+		/*
+		 * The empty seed already reads as zero. Bridge short internal
+		 * gaps on this pass to avoid fragmenting nearly dense writes.
+		 * During suspension, write only adjacent changed pages.
+		 */
+		start = end = 0;
+		for (pos = 0; pos < n; pos += page) {
+			page = n - pos < PAGE_BYTES ? n - pos : PAGE_BYTES;
+			reference = prev != NULL ? prev + pos : zero_page;
+			if (memcmp(src + pos, reference, page) == 0)
+				continue;
+			if (end == 0)
+				start = pos;
+			else if (pos > end &&
+			    (prev != NULL || pos - end >= MIN_HOLE)) {
+				error = copy_io(fd, NULL, src + start,
+				    end - start, off + start, written);
+				if (error != 0)
+					return (error);
+				start = pos;
+			}
+			end = pos + page;
+		}
+		if (end != 0) {
+			error = copy_io(fd, NULL, src + start, end - start,
+			    off + start, written);
 			if (error != 0)
 				return (error);
-			*written += n - start;
 		}
 		src += n;
 		off += n;
@@ -109,6 +124,9 @@ snapshot_precopy(int fd, const void *low, size_t lowlen, const void *high,
 	    st.st_size != (off_t)(final ? lowlen + highlen : 0))
 		return (EINVAL);
 
+	/* A zero tail, even the entire high region, still occupies guest RAM. */
+	if (!final && ftruncate(fd, (off_t)(lowlen + highlen)) != 0)
+		return (errno);
 	prev = NULL;
 	if (final && (prev = malloc(CHUNK)) == NULL)
 		return (ENOMEM);

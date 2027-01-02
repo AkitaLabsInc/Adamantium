@@ -123,13 +123,18 @@ This does not pause the VM or write a checkpoint.
 .It Fl -precopy= Ns Ar file
 Write an initial copy of guest RAM while the VM continues to run.
 Use a new filename in an empty private directory.
+The file has the full logical size of guest RAM.
+The initial pass can leave zero-filled regions sparse.
+The reported byte count measures RAM written to the file.
+Filesystem allocation and network traffic can differ from this count.
 The file contains sensitive guest memory and is inconsistent until a
 successful
 .Fl -suspend-delta .
 Other control requests wait until the copy finishes.
 .It Fl -suspend-delta= Ns Ar file
 Pause vCPUs and devices, compare all RAM against the latest pre-copy
-file from this running instance and rewrite changed 4 KiB pages in place.
+file from this running instance, including sparse regions, and rewrite
+changed 4 KiB pages in place.
 Save device, CPU and metadata files as for
 .Fl -suspend
 and terminate the VM on success.
