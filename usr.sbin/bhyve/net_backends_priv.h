@@ -148,6 +148,11 @@ struct tap_priv {
 	 */
 	char bbuf[1 << 16];
 	ssize_t bbuflen;
+#ifdef BHYVE_SNAPSHOT
+	/* Extra frames in bbuf behind the first, only during migration. */
+	size_t tail_len[NETBE_TAP_FRAMES - 1];
+	unsigned int ntail;
+#endif
 };
 
 void	tap_cleanup(struct net_backend *be);

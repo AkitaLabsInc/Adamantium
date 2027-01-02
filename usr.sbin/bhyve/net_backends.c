@@ -95,6 +95,7 @@ tap_init(struct net_backend *be, const char *devname,
 #ifndef WITHOUT_CAPSICUM
 	cap_rights_t rights;
 	cap_ioctl_t cmds[] = { FIONREAD, TAPGFRAMEPREFIX };
+	size_t ncmds;
 #endif
 
 	if (cb == NULL) {
@@ -139,12 +140,18 @@ tap_init(struct net_backend *be, const char *devname,
 	}
 #ifndef WITHOUT_CAPSICUM
 	cap_rights_init(&rights, CAP_EVENT, CAP_READ, CAP_WRITE);
-	if (priv->direct_rx)
+	ncmds = priv->direct_rx ? nitems(cmds) : 0;
+#ifdef BHYVE_SNAPSHOT
+	/* Buffered RX needs only the length of the next pending packet. */
+	if (!priv->direct_rx && netbe_is_tap(be) &&
+	    get_config_bool_default("migration.preserve_rx", false))
+		ncmds = 1;
+#endif
+	if (ncmds != 0)
 		cap_rights_set(&rights, CAP_IOCTL);
 	if (caph_rights_limit(be->fd, &rights) == -1)
 		errx(EX_OSERR, "Unable to apply rights for sandbox");
-	if (priv->direct_rx &&
-	    caph_ioctls_limit(be->fd, cmds, nitems(cmds)) == -1)
+	if (ncmds != 0 && caph_ioctls_limit(be->fd, cmds, ncmds) == -1)
 		errx(EX_OSERR, "Unable to limit tap receive ioctls");
 #endif
 
@@ -252,8 +259,19 @@ tap_recv(struct net_backend *be, const struct iovec *iov, int iovcnt)
 		ret = buf_to_iov(priv->bbuf, priv->bbuflen,
 		    iov, iovcnt);
 
-		/* Mark the bounce buffer as empty. */
-		priv->bbuflen = 0;
+#ifdef BHYVE_SNAPSHOT
+		if (priv->ntail != 0) {
+			size_t left = 0;
+			for (unsigned int i = 0; i < priv->ntail; i++)
+				left += priv->tail_len[i];
+			memmove(priv->bbuf, priv->bbuf + priv->bbuflen, left);
+			priv->bbuflen = priv->tail_len[0];
+			priv->ntail--;
+			memmove(priv->tail_len, priv->tail_len + 1,
+			    priv->ntail * sizeof(priv->tail_len[0]));
+		} else
+#endif
+			priv->bbuflen = 0;
 
 		return (ret);
 	}
@@ -416,6 +434,76 @@ netbe_is_tap(const struct net_backend *be)
 
 	return (be != NULL && strcmp(be->prefix, "tap") == 0);
 }
+
+#ifdef BHYVE_SNAPSHOT
+/*
+ * Called under the frontend's exclusive RX lock. Keep the frames in
+ * TAP's existing bounce buffer so an aborted suspend can deliver them.
+ * No waiting or allocating based on the number of packets in flight.
+ */
+size_t
+netbe_tap_hold(struct net_backend *be, unsigned int index, void **frame)
+{
+	struct tap_priv *priv;
+	size_t off;
+	ssize_t n;
+	int pending;
+
+	if (!netbe_is_tap(be) || index >= NETBE_TAP_FRAMES)
+		return (0);
+	priv = NET_BE_PRIV(be);
+	off = 0;
+	if (index != 0) {
+		if (priv->bbuflen == 0 || index > priv->ntail + 1)
+			return (0);
+		off = priv->bbuflen;
+		for (unsigned int i = 1; i < index; i++)
+			off += priv->tail_len[i - 1];
+	}
+	*frame = priv->bbuf + off;
+	if (priv->bbuflen != 0 && index <= priv->ntail)
+		return (index == 0 ? (size_t)priv->bbuflen :
+		    priv->tail_len[index - 1]);
+	/* Never truncate the next datagram to fill a short tail. */
+	if (off != 0 && (ioctl(be->fd, FIONREAD, &pending) != 0 ||
+	    pending <= 0 || (size_t)pending > sizeof(priv->bbuf) - off))
+		return (0);
+	n = read(be->fd, *frame, sizeof(priv->bbuf) - off);
+	if (n <= 0)
+		return (0);
+	if (index == 0)
+		priv->bbuflen = n;
+	else
+		priv->tail_len[priv->ntail++] = n;
+	return (n);
+}
+
+int
+netbe_tap_stage(struct net_backend *be, unsigned int index, const void *frame,
+    size_t len)
+{
+	struct tap_priv *priv;
+	size_t off;
+
+	if (!netbe_is_tap(be))
+		return (ENOTSUP);
+	priv = NET_BE_PRIV(be);
+	if (index != (priv->bbuflen != 0 ? priv->ntail + 1 : 0))
+		return (EBUSY);
+	off = priv->bbuflen;
+	for (unsigned int i = 0; i < priv->ntail; i++)
+		off += priv->tail_len[i];
+	if (len == 0 || len > sizeof(priv->bbuf) - off ||
+	    priv->ntail >= NETBE_TAP_FRAMES - 1)
+		return (EINVAL);
+	memcpy(priv->bbuf + off, frame, len);
+	if (off == 0)
+		priv->bbuflen = len;
+	else
+		priv->tail_len[priv->ntail++] = len;
+	return (0);
+}
+#endif
 
 bool
 netbe_multiqueue(nvlist_t *nvl)

@@ -1,12 +1,18 @@
 /*-
  * SPDX-License-Identifier: BSD-2-Clause
  *
+ * Adamantium live migration work directed by Shaun Ollivierre,
+ * CEO of Akita Labs Inc.
+ *
  * Pre-copy the packed low and high RAM regions of a bhyve checkpoint.
  * The first pass can tear arbitrarily.  Only the final pass, with all
  * vCPUs and devices paused, produces restorable memory.  Compare every
  * byte, including DMA writes and pages that have since become zero.
  */
 
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define	_GNU_SOURCE
+#endif
 #include <sys/stat.h>
 
 #include <errno.h>
@@ -25,6 +31,72 @@
 
 _Static_assert(CHUNK % (8 * PAGE_BYTES) == 0, "partial bitmap byte per chunk");
 static const uint8_t zero_page[PAGE_BYTES];
+
+/*
+ * Build a map of whole empty chunks in one packed memory region.
+ * A zero page in a partly allocated chunk still needs the normal byte
+ * scan. A failed or unsupported seek reverts to reading every chunk.
+ * Never interpret a short file as sparse guest RAM.
+ */
+uint8_t *
+snapshot_holes(int fd, size_t offset, size_t len, size_t chunk)
+{
+#if defined(SEEK_HOLE) && defined(SEEK_DATA)
+	struct stat st;
+	uint8_t *holes;
+	off_t saved, pos, end, hole, data;
+	size_t chunks, first, last;
+	bool found;
+
+	if (chunk == 0)
+		return (NULL);
+	chunks = len / chunk;
+	if (chunks == 0 || chunks > 1024 * 1024 || offset > INT64_MAX ||
+	    len > INT64_MAX - offset || fstat(fd, &st) != 0 ||
+	    !S_ISREG(st.st_mode) || st.st_size < (off_t)(offset + len))
+		return (NULL);
+	saved = lseek(fd, 0, SEEK_CUR);
+	if (saved < 0 || (holes = calloc(chunks, 1)) == NULL)
+		return (NULL);
+	end = offset + chunks * chunk;
+	found = false;
+	for (pos = offset; pos < end; pos = offset + last * chunk) {
+		hole = lseek(fd, pos, SEEK_HOLE);
+		if (hole < pos || hole > st.st_size)
+			goto fallback;
+		if (hole >= end)
+			break;
+		first = (hole - offset + chunk - 1) / chunk;
+		if (first >= chunks)
+			break;
+		data = lseek(fd, offset + first * chunk, SEEK_DATA);
+		if (data == -1 && errno == ENXIO)
+			data = st.st_size;
+		if (data < (off_t)(offset + first * chunk) || data > st.st_size)
+			goto fallback;
+		last = ((data < end ? data : end) - offset) / chunk;
+		if (last > first) {
+			memset(holes + first, 1, last - first);
+			found = true;
+		}
+		/* The chunk containing the next data byte cannot be empty. */
+		if (last == chunks)
+			break;
+		last++;
+	}
+	if (found && lseek(fd, saved, SEEK_SET) == saved)
+		return (holes);
+fallback:
+	(void)lseek(fd, saved, SEEK_SET);
+	free(holes);
+#else
+	(void)fd;
+	(void)offset;
+	(void)len;
+	(void)chunk;
+#endif
+	return (NULL);
+}
 
 /*
  * A checkpoint hole reads as zero, but a reused VM or a device may have
@@ -154,16 +226,18 @@ read_candidates(int fd, off_t off, uint8_t *prev, size_t len,
 
 static int
 copy_region(int fd, off_t off, const uint8_t *src, size_t len, uint8_t *prev,
-    const uint8_t *bits, size_t *written)
+    const uint8_t *bits, const uint8_t *holes, size_t *written)
 {
 	const uint8_t *reference;
 	size_t start, end, n, page, pos;
+	bool zero;
 	int error;
 
 	while (len != 0) {
 		n = len < CHUNK ? len : CHUNK;
-		if (prev != NULL) {
-			/* A hole reads as zero. Compare its contents too. */
+		/* Even in a hole, compare every guest page, including DMA. */
+		zero = prev == NULL || (holes != NULL && n == CHUNK && *holes);
+		if (!zero) {
 			if (bits == NULL)
 				error = copy_io(fd, prev, NULL, n, off, NULL);
 			else
@@ -181,7 +255,7 @@ copy_region(int fd, off_t off, const uint8_t *src, size_t len, uint8_t *prev,
 			page = n - pos < PAGE_BYTES ? n - pos : PAGE_BYTES;
 			if (bits != NULL && !marked(bits, pos))
 				continue;
-			reference = prev != NULL ? prev + pos : zero_page;
+			reference = zero ? zero_page : prev + pos;
 			if (memcmp(src + pos, reference, page) == 0)
 				continue;
 			if (end == 0)
@@ -205,6 +279,8 @@ copy_region(int fd, off_t off, const uint8_t *src, size_t len, uint8_t *prev,
 		src += n;
 		off += n;
 		len -= n;
+		if (holes != NULL && n == CHUNK)
+			holes++;
 		if (bits != NULL)
 			bits += n / (8 * PAGE_BYTES);
 	}
@@ -215,7 +291,7 @@ int
 snapshot_precopy(int fd, const void *low, size_t lowlen, const void *high,
     size_t highlen, bool final, size_t *written)
 {
-	uint8_t *prev;
+	uint8_t *prev, *lowholes, *highholes;
 	int error;
 
 	*written = 0;
@@ -226,13 +302,30 @@ snapshot_precopy(int fd, const void *low, size_t lowlen, const void *high,
 	/* A zero tail, even the whole high region, still occupies guest RAM. */
 	if (!final && ftruncate(fd, (off_t)(lowlen + highlen)) != 0)
 		return (errno);
-	prev = NULL;
-	if (final && (prev = malloc(CHUNK)) == NULL)
-		return (ENOMEM);
-	error = copy_region(fd, 0, low, lowlen, prev, NULL, written);
+	prev = lowholes = highholes = NULL;
+	if (final) {
+		if ((prev = malloc(CHUNK)) == NULL)
+			return (ENOMEM);
+		/*
+		 * Discover both regions before writing. A hole seek on a
+		 * dirty ZFS file can force a sync. Each chunk is consumed
+		 * once, so filling a hole cannot invalidate a later lookup.
+		 */
+		lowholes = snapshot_holes(fd, 0, lowlen, CHUNK);
+		highholes = snapshot_holes(fd, lowlen, highlen, CHUNK);
+		if (lowholes != NULL || highholes != NULL)
+			error = validate_image(fd, low, lowlen, high, highlen, true);
+	}
+	if (error == 0)
+		error = copy_region(fd, 0, low, lowlen, prev, NULL, lowholes,
+		    written);
 	if (error == 0 && highlen != 0)
 		error = copy_region(fd, lowlen, high, highlen, prev, NULL,
-		    written);
+		    highholes, written);
+	if (error == 0 && (lowholes != NULL || highholes != NULL))
+		error = validate_image(fd, low, lowlen, high, highlen, true);
+	free(highholes);
+	free(lowholes);
 	free(prev);
 	if (error == 0 && fsync(fd) != 0)
 		return (errno);
@@ -262,7 +355,7 @@ refresh_region(int fd, off_t off, const uint8_t *src, size_t len,
 		*candidates += count;
 		if (count != 0) {
 			error = copy_region(fd, off, src, n, prev,
-			    count == n ? NULL : bits, written);
+			    count == n ? NULL : bits, NULL, written);
 			if (error != 0)
 				return (error);
 		}

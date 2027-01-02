@@ -3,6 +3,7 @@
 """Verify guest devices and repeatedly exercise managed bhyve recovery."""
 
 import argparse
+import csv
 import hashlib
 import ipaddress
 import json
@@ -133,18 +134,18 @@ def gpu_ids(gpu, pci):
     return {value.lower() for value in pci if value.lower().startswith(prefix)}
 
 
-def windows_display(result, gpu, pci):
+def windows_adapter(result, gpu, pci):
     """Check the selected display controller, including Device Manager errors."""
     if result.get("status") != 0 or not pci:
-        return False
+        return None
     try:
         devices = json.loads(result.get("output", ""))
     except (ValueError, TypeError):
-        return False
+        return None
     if isinstance(devices, dict):
         devices = [devices]
     if not isinstance(devices, list):
-        return False
+        return None
     vendor, product = pci.split(":")
     pattern = rf"PCI\\VEN_{vendor}&DEV_{product}(?:&|\\|$)"
     matches = [d for d in devices if isinstance(d, dict) and
@@ -152,13 +153,41 @@ def windows_display(result, gpu, pci):
     # A working secondary card must not mask a failed controller of the
     # same model. Vendor and device ID cannot distinguish identical cards.
     if len(matches) != 1:
-        return False
+        return None
     device = matches[0]
     code = device.get("ConfigManagerErrorCode")
     vendor_name = r"\bNVIDIA\b" if gpu == "nvidia" else r"\b(?:AMD|Advanced Micro Devices)\b"
-    return (type(code) is int and code == 0 and device.get("Status") == "OK" and
-            bool(re.search(vendor_name, str(device.get("AdapterCompatibility")), re.I)) and
-            bool(re.fullmatch(r"\d+(?:\.\d+)+", str(device.get("DriverVersion")))))
+    if (type(code) is int and code == 0 and device.get("Status") == "OK" and
+            re.search(vendor_name, str(device.get("AdapterCompatibility")), re.I) and
+            re.fullmatch(r"\d+(?:\.\d+)+", str(device.get("DriverVersion")))):
+        return device
+    return None
+
+
+def windows_display(result, gpu, pci):
+    return bool(windows_adapter(result, gpu, pci))
+
+
+def nvidia_display(result, pci):
+    """Match NVIDIA-SMI's combined device/vendor register to the selected GPU."""
+    if result.get("status") != 0 or not pci or not pci.startswith("10de:"):
+        return None
+    try:
+        rows = list(csv.reader(result.get("output", "").splitlines(),
+                               skipinitialspace=True, strict=True))
+    except csv.Error:
+        return None
+    matches = []
+    for row in rows:
+        if len(row) != 4 or row[3].strip().lower() != "0x" + pci[5:] + pci[:4]:
+            continue
+        name, driver, address = (s.strip() for s in row[:3])
+        if (not name or not re.fullmatch(r"\d+(?:\.\d+)+", driver) or
+                not re.fullmatch(r"(?:[0-9a-f]{4}){1,2}:[0-9a-f]{2}:[01][0-9a-f]\.[0-7]",
+                                 address, re.I)):
+            return None
+        matches.append({"name": name, "driver": driver, "guest_bus": address})
+    return matches[0] if len(matches) == 1 else None
 
 
 def linux_amd_driver(result, pci):
@@ -245,6 +274,12 @@ def guest_check(args):
     elif system == "Windows":
         powershell = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]
         if args.gpu in GPU_VENDORS:
+            commands["windows_boot"] = powershell + [
+                "Get-CimInstance Win32_OperatingSystem -ErrorAction Stop | "
+                "Select-Object BuildNumber,ProductType,"
+                "@{Name='BootTime';Expression={$_.LastBootUpTime.ToFileTimeUtc()}} | ConvertTo-Json"]
+            if args.gpu == "nvidia":
+                commands["gpu"][1] += ",pci.device_id"
             commands["display"] = powershell + [
                 "Get-CimInstance Win32_VideoController -ErrorAction Stop | "
                 "Select-Object PNPDeviceID,Name,AdapterCompatibility,DriverVersion,"
@@ -299,9 +334,12 @@ def guest_check(args):
         if system == "Windows":
             checks["windows_display"] = windows_display(results.get("display", {}), args.gpu, target)
     if args.gpu == "nvidia":
-        checks["nvidia_driver"] = (results["gpu"]["status"] == 0 and
-                                   bool(re.search(r"(?m)^[^,\n]+,[ \t]*\d+\b",
-                                                  results["gpu"].get("output", ""))))
+        if system == "Windows":
+            checks["nvidia_driver"] = nvidia_display(results.get("gpu", {}), target) is not None
+        else:
+            checks["nvidia_driver"] = (results["gpu"]["status"] == 0 and
+                                       bool(re.search(r"(?m)^[^,\n]+,[ \t]*\d+\b",
+                                                      results["gpu"].get("output", ""))))
     elif args.gpu == "amd":
         checks["amd_driver"] = (checks.get("windows_display", False) if system == "Windows" else
                                 system == "Linux" and linux_amd_driver(results.get("pci", {}), target))
@@ -320,6 +358,7 @@ def guest_check(args):
             index = vulkan_device(matches)
             results["gpu_workload"] = probe({"gpu_workload": ["vkcube", "--c", str(frames),
                                                     "--gpu_number", str(index), "--suppress_popups"]})["gpu_workload"]
+            results["gpu_workload"].update(gpu_number=index, requested_frames=frames)
         except AcceptanceError as exc:
             results["gpu_workload"] = {"status": None, "error": str(exc)}
         checks["gpu_workload"] = results["gpu_workload"]["status"] == 0
@@ -350,6 +389,14 @@ def device_id(value):
     if not DEVICE_ID.fullmatch(value):
         raise argparse.ArgumentTypeError("use hexadecimal vendor:device IDs")
     return value.lower()
+
+
+def pci_selector(value):
+    # Match the selectors accepted by vmprofile.sh.
+    match = re.fullmatch(r"pci0:(0|[1-9][0-9]{0,2}):(0|[1-9][0-9]?):[0-7]", value)
+    if not match or int(match[1]) > 255 or int(match[2]) > 31:
+        raise argparse.ArgumentTypeError("use a host selector such as pci0:2:0:0")
+    return value
 
 
 def read_profile(name):
@@ -383,7 +430,7 @@ def journals(vm):
     return result
 
 
-def pci_state(devices):
+def pci_state(devices, *, intx_device=None):
     inventory = run("pciconf", "-l")["output"].splitlines()
     result = {}
     for bdf in devices:
@@ -401,6 +448,13 @@ def pci_state(devices):
             prefix = "dev.ppt." + unit[3:]
             for field in ("vm", "available", "reset_error", "reset_method", "needs_bus_reset"):
                 state[field] = run("sysctl", "-n", f"{prefix}.{field}")["output"]
+            if bdf == intx_device:
+                counters = run("sysctl", "-n", prefix + ".intx_interrupts",
+                               prefix + ".intx_rearms")["output"].split()
+                if len(counters) != 2 or not all(c.isdecimal() for c in counters):
+                    raise AcceptanceError(f"Unreadable PPT INTx counters: {bdf}")
+                state.update(ppt_unit=unit, intx_interrupts=int(counters[0]),
+                             intx_rearms=int(counters[1]))
         if len(path) > 2 and re.fullmatch(r"pcib\d+", path[2]):
             prefix = "dev.pcib." + path[2][4:]
             state["bridge"] = run("sysctl", "-i", prefix + ".reset_count",
@@ -476,7 +530,7 @@ def worker_pid(runner, vm):
     return workers[0] if len(workers) == 1 else None
 
 
-def wait_ready(proc, vm, args):
+def wait_ready(proc, vm, args, cycle):
     deadline = time.monotonic() + args.timeout
     last_check_error = "Guest readiness timed out"
     while time.monotonic() < deadline:
@@ -485,6 +539,11 @@ def wait_ready(proc, vm, args):
         if (VMM / vm).exists() and worker_pid(proc.pid, vm):
             try:
                 if args.ssh:
+                    # PPT units can change on each boot. Resolve the BDF again
+                    # immediately before each attempt, including SSH retries.
+                    target = getattr(args, "intx_device", None)
+                    if target:
+                        cycle["intx_before"] = pci_state([target], intx_device=target)
                     # The configured SSH target must use a verified host key.
                     check = run("ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
                                 "-o", "ConnectTimeout=5",
@@ -648,6 +707,9 @@ def run_cycles(args):
     if args.ssh and (not args.guest_command or (args.mode == "shutdown" and not args.shutdown_command)):
         raise AcceptanceError("SSH tests require a guest-check command and, for shutdown mode, a shutdown command")
     profile, vm, devices = read_profile(args.profile)
+    target = getattr(args, "intx_device", None)
+    if target and (target not in devices or not args.ssh):
+        raise AcceptanceError("--intx-device needs a profile device and SSH guest checks")
     if (VMM / vm).exists() or journals(vm):
         raise AcceptanceError("Stop and recover the selected profile before the test")
     run(RUNNER, "check", str(profile), timeout=60)
@@ -671,9 +733,11 @@ def run_cycles(args):
             proc = subprocess.Popen([RUNNER, "run", str(profile)], stdout=log,
                                     stderr=subprocess.STDOUT, start_new_session=True)
             try:
-                cycle["guest"] = wait_ready(proc, vm, args)
+                cycle["guest"] = wait_ready(proc, vm, args, cycle)
                 cycle["ready_seconds"] = time.monotonic() - start
-                cycle["assigned"] = pci_state(devices)
+                # Sample the selected display before querying any other devices.
+                order = [target] + [d for d in devices if d != target] if target else devices
+                cycle["assigned"] = pci_state(order, intx_device=target)
                 confirm_assigned(baseline, cycle["assigned"], vm)
                 stop = time.monotonic()
                 stop_guest(proc, vm, args)
@@ -808,6 +872,124 @@ def recovery_evidence(report, expected_os, profile, mode, minimum, requirement=N
     return {"cycles": len(cycles), "mode": mode, "host_environment": report["host_environment"]}
 
 
+def intx_evidence(cycle, report, bdf):
+    """Compare samples only within one successful guest command and PPT attachment."""
+    before = cycle.get("intx_before", {})
+    if bdf not in before:
+        raise EvidencePending(f"Missing --intx-device {bdf} capture")
+    require_pci_capture(before)
+    confirm_assigned({bdf: report["baseline"][bdf]}, before, report["vm"])
+    first, last = before[bdf], cycle["assigned"][bdf]
+    unit = first.get("ppt_unit", "")
+    if (not re.fullmatch(r"ppt\d+", unit) or last.get("ppt_unit") != unit or
+            first["path"][0] != unit or last["path"][0] != unit):
+        raise AcceptanceError("PPT unit changed during guest checks")
+    deltas = {}
+    for field in ("intx_interrupts", "intx_rearms"):
+        if any(type(sample.get(field)) is not int or not 0 <= sample[field] < 2**64
+               for sample in (first, last)):
+            raise EvidencePending(f"Missing or invalid {field} samples")
+        deltas[field] = last[field] - first[field]
+        if deltas[field] < 0:
+            raise AcceptanceError(f"{unit} {field} decreased during guest checks")
+    return deltas
+
+
+def windows_gpu_boot(guest, gpu, pci, frames):
+    """Re-evaluate the captured probes independently of the summary check flags."""
+    inventory = guest.get("inventory", {})
+    required = ["windows_boot", "virtualization", "pci", "display", "vulkan", "gpu_workload", "peer"]
+    if gpu == "nvidia":
+        required.append("gpu")
+    for name in required:
+        if name not in inventory:
+            raise EvidencePending(f"Recapture the Windows guest with the {name} probe")
+        status = inventory[name].get("status")
+        if type(status) is not int or status != 0:
+            raise AcceptanceError(f"Windows {name} probe failed")
+    if environment(inventory, "Windows") != "bhyve":
+        raise AcceptanceError("The Windows system inventory does not identify bhyve")
+    boot = json.loads(inventory["windows_boot"]["output"])
+    build, stamp = boot["BuildNumber"], boot["BootTime"]
+    if (not re.fullmatch(r"[0-9]{5,6}", str(build)) or int(build) < 22000 or
+            type(boot["ProductType"]) is not int or boot["ProductType"] != 1 or
+            type(stamp) is not int or stamp <= 0):
+        raise AcceptanceError("Invalid Windows 11 desktop boot evidence")
+    adapter = windows_adapter(inventory["display"], gpu, pci)
+    if not adapter:
+        raise AcceptanceError(f"Unhealthy or ambiguous Windows display controller {pci}")
+    present = json.loads(inventory["pci"]["output"])
+    if isinstance(present, dict):
+        present = [present]
+    devices = [d for d in present if isinstance(d, dict) and
+               d.get("InstanceId", "").lower() == adapter["PNPDeviceID"].lower()]
+    if len(devices) != 1 or devices[0].get("Status") != "OK":
+        raise AcceptanceError(f"Missing or unhealthy Plug and Play device for {pci}")
+    index = vulkan_device(vulkan_devices(inventory["vulkan"]["output"], gpu, [pci]))
+    workload = inventory["gpu_workload"]
+    requested = workload.get("requested_frames")
+    req = guest["requirements"]
+    if (guest["checks"].get("gpu_selection") is not True or
+            req.get("gpu") != gpu or pci not in req.get("pci", ()) or not req.get("peer") or
+            type(workload.get("gpu_number")) is not int or workload["gpu_number"] != index or
+            type(requested) is not int or requested != req["gpu_frames"] or requested < frames):
+        raise AcceptanceError("Vulkan workload differs from the selected adapter or frame count")
+    result = {"windows_build": int(build), "display_driver": adapter["DriverVersion"],
+              "vulkan_index": index, "requested_frames": requested}
+    if gpu == "nvidia":
+        result["nvidia_smi"] = nvidia_display(inventory["gpu"], pci)
+        if not result["nvidia_smi"]:
+            raise AcceptanceError(f"NVIDIA-SMI did not identify exactly one {pci} adapter")
+    return stamp, result
+
+
+def windows_gpu_evidence(report, profile, bdf, frames, require_intx):
+    baseline = report["baseline"]
+    if (not report.get("host", "").startswith("FreeBSD-") or
+            not re.fullmatch("[0-9a-f]{64}", report.get("host_id") or "")):
+        raise EvidencePending("A FreeBSD host identity is required")
+    require_pci_capture(baseline, baseline=True)
+    display = baseline.get(bdf, {})
+    identity = display.get("id", "").lower()
+    gpu = next((key for key, vendor in GPU_VENDORS.items() if identity.endswith(vendor)), None)
+    if (not gpu or not re.fullmatch(r"[0-9a-f]{8}", identity) or
+            not re.fullmatch(r"03[0-9a-f]{4}", display.get("class", ""))):
+        raise AcceptanceError(f"Expected an NVIDIA or AMD host display at {bdf}")
+    if sum(d.get("id", "").lower() == identity for d in baseline.values()) != 1:
+        raise AcceptanceError("Multiple assigned cards share the requested PCI model")
+    pci = identity[4:] + ":" + identity[:4]
+    requirement = {"gpu": gpu, "pci": [pci], "gpu_frames": frames}
+    result = recovery_evidence(report, "windows", profile, "shutdown", 2, requirement)
+    boots, seen = [], set()
+    for cycle in report["cycles"]:
+        if type(cycle.get("runner_status")) is not int or cycle["runner_status"] != 0:
+            raise AcceptanceError("Missing clean profile shutdown")
+        require_pci_capture(cycle["assigned"])
+        require_pci_capture(cycle["restored"])
+        stamp, boot = windows_gpu_boot(cycle["guest"], gpu, pci, frames)
+        if stamp in seen:
+            raise AcceptanceError("Repeated Windows boot identity across recovery cycles")
+        seen.add(stamp)
+        if require_intx or "intx_before" in cycle:
+            deltas = intx_evidence(cycle, report, bdf)
+            boot.update(deltas)
+            if require_intx and min(deltas.values()) < 2:
+                raise EvidencePending(f"Cycle {cycle['number']} lacks repeated INTx assertions and rearms")
+        boots.append(boot)
+    return dict(result, profile=profile, host_id=report["host_id"], device=bdf, gpu=gpu, pci=pci,
+                require_intx=require_intx, boots=boots)
+
+
+def windows_gpu(args):
+    if args.output != Path("-") and args.output.resolve() == args.report.resolve():
+        raise AcceptanceError("Choose a separate output file for the qualification result")
+    result = evaluate(lambda: windows_gpu_evidence(
+        load_evidence(args.report.parent, args.report.name), args.profile,
+        args.device, args.min_frames, args.require_intx))
+    save_report(args.output, {"version": 1, "kind": "windows-gpu", **result})
+    return result["status"] == "passed"
+
+
 def measurement(report, key):
     values = report["measurements"]
     if key in ("vr.dropped_pct", "vr.reprojected_pct"):
@@ -908,6 +1090,17 @@ def performance_evidence(native, guest, requirement):
             "measurements": sorted(required), "limits": evaluated}
 
 
+def evaluate(function):
+    try:
+        result = function()
+        return {"status": "passed" if result.get("passed", True) else "failed", **result}
+    except (EvidencePending, FileNotFoundError) as exc:
+        return {"status": "pending", "reason": str(exc)}
+    except (AcceptanceError, OSError, ValueError, KeyError, TypeError, AttributeError, ZeroDivisionError,
+            argparse.ArgumentTypeError) as exc:
+        return {"status": "failed", "reason": str(exc)}
+
+
 def matrix(args):
     manifest = load_evidence(args.manifest.parent, args.manifest.name)
     base = args.manifest.parent
@@ -915,16 +1108,6 @@ def matrix(args):
     report = {"version": 1, "kind": "matrix", "timestamp": time.time(), "guests": {}, "performance": {}}
     if args.run:
         report["execution_errors"] = execute_matrix(guests, base, args.allow_crash)
-
-    def evaluate(function):
-        try:
-            result = function()
-            return {"status": "passed" if result.get("passed", True) else "failed", **result}
-        except (EvidencePending, FileNotFoundError) as exc:
-            return {"status": "pending", "reason": str(exc)}
-        except (AcceptanceError, OSError, ValueError, KeyError, TypeError, AttributeError, ZeroDivisionError,
-                argparse.ArgumentTypeError) as exc:
-            return {"status": "failed", "reason": str(exc)}
 
     strict = getattr(args, "workstation", False) or "workstation" in manifest
     if strict:
@@ -1069,7 +1252,17 @@ def main():
     cycles.add_argument("--ssh", help="guest SSH target with an already trusted host key")
     cycles.add_argument("--guest-command", help="guest vmaccept command returning JSON on stdout")
     cycles.add_argument("--shutdown-command", help="guest SSH command for graceful shutdown")
+    cycles.add_argument("--intx-device", type=pci_selector,
+                        help="sample this host PPT function before and after each SSH check")
     cycles.add_argument("--output", type=Path, required=True, help="new directory for results and logs")
+    gpu = sub.add_parser("windows-gpu", help="verify Windows GPU shutdown cycles offline")
+    gpu.add_argument("--report", type=Path, required=True, help="cycles results.json")
+    gpu.add_argument("--profile", type=valid_name, required=True)
+    gpu.add_argument("--device", type=pci_selector, required=True, help="host display PCI selector")
+    gpu.add_argument("--min-frames", type=positive, default=120)
+    gpu.add_argument("--require-intx", action="store_true",
+                     help="require repeated assertions and rearms on every boot")
+    gpu.add_argument("--output", type=Path, default=Path("-"), help="default is stdout")
     matrix_parser = sub.add_parser("matrix", help="evaluate the complete physical guest and latency acceptance matrix")
     matrix_parser.add_argument("--manifest", type=Path, required=True)
     matrix_parser.add_argument("--output", type=Path, required=True, help="use - for JSON on stdout")
@@ -1079,7 +1272,7 @@ def main():
     args = parser.parse_args()
     try:
         action = {"guest": guest_check, "cycles": run_cycles, "matrix": matrix,
-                  "workstation": workstation}[args.action]
+                  "workstation": workstation, "windows-gpu": windows_gpu}[args.action]
         return 0 if action(args) else 1
     except (AcceptanceError, OSError, ValueError, TypeError, KeyError, AttributeError,
             subprocess.SubprocessError, KeyboardInterrupt) as exc:

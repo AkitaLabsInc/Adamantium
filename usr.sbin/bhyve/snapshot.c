@@ -100,7 +100,6 @@ static sig_t old_winch_handler;
 #define	MB		(1024UL * KB)
 #define	GB		(1024UL * MB)
 
-#define	SNAPSHOT_CHUNK	(4 * MB)
 #define	PROG_BUF_SZ	(8192)
 
 #define	SNAPSHOT_BUFFER_SIZE (40 * MB)
@@ -668,17 +667,18 @@ vm_restore_reclaim(void *arg, uint64_t gpa, size_t len)
 {
 	size_t discarded;
 
+	/* Rehearsal writes each range of a fresh anonymous mapping once. */
+	if (arg == NULL)
+		return (true);
 	return (vm_reclaim_memory(arg, gpa, len, &discarded, NULL) == 0 &&
 	    discarded == len);
 }
 
-/*
- * Use positional reads so the two restore workers never share a file
- * cursor. Each worker owns alternating, disjoint chunks of guest memory.
- */
+/* Each worker owns alternating, disjoint chunks and uses positional reads. */
 struct restore_work {
 	struct vmctx *ctx;
 	uint8_t *dst, *buf;
+	const uint8_t *holes;
 	size_t len, offset;
 	uint64_t gpa;
 	int fd, error;
@@ -693,6 +693,10 @@ vm_restore_worker(void *arg)
 
 	for (off = 0; off < work->len; off += 2 * SNAPSHOT_CHUNK) {
 		len = min(work->len - off, SNAPSHOT_CHUNK);
+		if (len == SNAPSHOT_CHUNK && work->holes != NULL &&
+		    work->holes[off / SNAPSHOT_CHUNK] != 0 &&
+		    vm_restore_reclaim(work->ctx, work->gpa + off, len))
+			continue;
 		got = 0;
 		while (got < len) {
 			n = pread(work->fd, work->buf + got, len - got,
@@ -715,11 +719,13 @@ static int
 vm_restore_part(struct vmctx *ctx, int fd, size_t offset, uint64_t gpa,
     void *dst, size_t len, uint8_t *buf)
 {
+	uint8_t *holes = snapshot_holes(fd, offset, len, SNAPSHOT_CHUNK);
 	struct restore_work first = {
 		.ctx = ctx, .fd = fd, .offset = offset, .gpa = gpa,
-		.dst = dst, .len = len, .buf = buf
+		.dst = dst, .len = len, .buf = buf, .holes = holes
 	};
 	struct restore_work second = first;
+	struct stat st;
 	pthread_t thread;
 	bool started;
 
@@ -728,6 +734,8 @@ vm_restore_part(struct vmctx *ctx, int fd, size_t offset, uint64_t gpa,
 	second.dst += SNAPSHOT_CHUNK;
 	second.len -= SNAPSHOT_CHUNK;
 	second.buf += SNAPSHOT_CHUNK;
+	if (holes != NULL)
+		second.holes++;
 	started = pthread_create(&thread, NULL, vm_restore_worker, &second) == 0;
 	vm_restore_worker(&first);
 	if (started) {
@@ -735,9 +743,36 @@ vm_restore_part(struct vmctx *ctx, int fd, size_t offset, uint64_t gpa,
 			errx(EX_SOFTWARE, "Could not join RAM restore worker");
 	} else if (first.error == 0)
 		vm_restore_worker(&second);
+	if (holes != NULL) {
+		if (fstat(fd, &st) != 0 || st.st_size < (off_t)(offset + len))
+			first.error = EIO;
+		free(holes);
+	}
 	if (first.error != 0 || second.error != 0) {
 		errno = first.error != 0 ? first.error : second.error;
 		perror("Failed to restore guest RAM");
+		return (-1);
+	}
+	return (0);
+}
+
+/*
+ * Rehearse the packed image using the same bounded restore workers, with
+ * no device state, VM name, guest mappings or network announcements.
+ * The zero-filled scratch area includes two chunks after the image.
+ */
+int
+restore_seed(int fd, size_t len, uint8_t *scratch)
+{
+	struct restore_work work = {
+		.fd = fd, .dst = scratch, .len = len, .buf = scratch + len
+	};
+
+	if (len > SNAPSHOT_CHUNK)
+		return (vm_restore_part(NULL, fd, 0, 0, scratch, len, work.buf));
+	vm_restore_worker(&work);
+	if (work.error != 0) {
+		errno = work.error;
 		return (-1);
 	}
 	return (0);
@@ -1253,6 +1288,12 @@ vm_snapshot_device(vm_snapshot_dev_cb func, const char *dev_name,
 
 	mac_offset = migrating && func == pci_snapshot ?
 	    pci_vtnet_saved_mac_offset(devdata) : 0;
+	if (mac_offset != 0 &&
+	    get_config_bool_default("migration.preserve_rx", false)) {
+		ret = pci_vtnet_save_rx(meta);
+		if (ret != 0)
+			return (ret);
+	}
 	ret = vm_snapshot_dev_write_data(data_fd, xop, JSON_DEV_ARR_KEY, meta,
 	    offset, mac_offset);
 	if (ret != 0)

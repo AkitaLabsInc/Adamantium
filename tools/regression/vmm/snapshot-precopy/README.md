@@ -8,6 +8,13 @@ useful on Intel KVM.
 
 ## RAM restore paths
 
+Before the paused final comparison, bhyve maps complete 1 MiB holes in
+both packed seed regions. A hole substitutes a known zero page for the
+disk read. Every guest page is still compared, including changes from
+device writes. Partial chunks and regions with unsupported or failed
+seeks use ordinary reads. Mapping both regions before writing avoids
+repeated hole seeks on a dirty ZFS file. The map lasts one pass.
+
 For each unwired RAM region of at least 8 MiB with the progress display
 off, bhyve reads alternating 4 MiB chunks in two threads. The two
 temporary buffers use 8 MiB in total. If the extra thread cannot start,
@@ -15,16 +22,54 @@ the calling thread processes both sets of chunks. Wired memory, smaller
 regions, interactive progress and buffer allocation failure use direct
 reads into guest RAM.
 
-The buffered path reads the entire checkpoint. For each page-aligned
-zero run of at least 16 KiB within a chunk, bhyve asks the VMM to
+Before starting either worker, bhyve checks for complete 4 MiB holes
+using `SEEK_HOLE` and `SEEK_DATA`. The map costs one byte per full
+chunk, capped at 1 MiB per RAM region. A worker skips reading a hole
+only if the VMM discards the entire range. An unsupported seek, a
+short file or an unavailable map selects normal positional reads.
+Truncation is an error even if the missing data would have been zero.
+
+For each page-aligned zero run of at least 16 KiB in a remaining
+chunk, bhyve asks the VMM to
 discard the corresponding guest pages. If the VMM cannot discard every
 page in the run, bhyve copies the full run to overwrite any stale data.
 The checkpoint format stays the same.
 
 Run `sh restore_test.sh` without a VM to check the parallel and fallback
-paths with a high guest address, a partial last chunk, short reads and
-interrupted reads. The test deliberately truncates the file under each
-worker. Expect two input/output error messages before the success line.
+paths with a high guest address, a file offset above 4 GiB, a partial
+last chunk, short reads and interrupted reads. The test checks the
+number of bytes actually read with and without VMM reclamation. The
+reported savings depend on the test filesystem's hole reporting.
+It deliberately truncates the file under each worker. Expect two
+input/output error messages before the success line.
+The same script runs [sparse_test.c](sparse_test.c), which counts reads
+against a simulated sparse seed, forces seek failures and truncation,
+then checks changed pages in previously empty ranges.
+
+### Rehearse a receiver RAM load
+
+On the receiver, set `seed` to the absolute path of an immutable copy
+of the running snapshot's `.vm-migration/ram` file. Keep the incoming
+guest dataset unmounted. Use a snapshot-enabled build without a guest
+name or `-r`.
+
+```sh
+bhyve -o migration.prepare=probe
+bhyve -o "migration.prepare=$seed"
+```
+
+Expect `prepare-v1` and then `PREPARED` followed by the byte count.
+The owner must match the effective user. The file must have mode 0600,
+one link and a positive page-aligned size. Use a path without symlinks
+or dot components. The rehearsal requires room for the packed image,
+8 MiB of worker buffers and at least 128 MiB of host reserve.
+
+The workers use a fresh private mapping and leave confirmed zero ranges
+untouched. They release the mapping before reporting success. This may
+warm the filesystem cache but creates no VM and retains no guest pages.
+Continue to verify the final snapshot and run the full restore.
+`sh restore_test.sh` also checks the rehearsal output, file restrictions
+and memory admission threshold with simulated host counters.
 
 ## Incoming TAP traffic
 
@@ -33,6 +78,14 @@ NIC's saved device record. A receiver with an exclusive restore claim
 can request `-o migration.early_announce=true` to move traffic to its
 open TAP while RAM loads. The device remains paused. Test the eligibility
 checks and RARP frame without a VM using `sh announce_test.sh`.
+
+An independent option, `-o migration.preserve_rx=true`, uses the existing
+TAP receive buffer to carry up to eight queued unicast frames in 64 KiB.
+The source needs it at launch and the destination needs it on restore.
+Only a delta suspend appends these records. `announce_test.sh` exercises
+frame order, an aborted save, full buffers, a changed MAC and malformed
+lengths. Two short-buffer diagnostics are intentional. The test uses a
+ready receive ring. Test a full guest ring separately on hardware.
 Use the [application lab](https://github.com/sh4un-dot-com/vm-bhyve/tree/master/tests/migration-lab#keep-one-linux-tcp-session-open-through-migration)
 to check a real TCP session across the move.
 
@@ -53,7 +106,8 @@ sh run.sh "$lab/pit.bin"
 The first run builds [counter.S](counter.S). It increments a register
 and writes it to guest RAM at `0x8000`. The second uses [pit.S](pit.S),
 which halts between interrupts. Each IRQ0 handler checks an x87 value,
-the SSE rounding mode in MXCSR and all 128 bits of XMM7 before advancing
+the SSE rounding mode in MXCSR, all 128 bits of XMM7 and boot-only
+markers at `0xf0000`, `0xf1000` and `0xf2400` before advancing
 the counter. The guest loads those values once at startup. A failed
 check leaves the counter stopped and continues servicing interrupts.
 Both images are 64 KiB reset ROMs. They use no external guest OS.
@@ -64,7 +118,9 @@ kernel state files, restores the guest and takes a second pre-copy.
 The three readings must increase from seed to stopped image to restored
 guest. The restored counter must advance at least twice because an IRQ
 already in flight could have passed the register checks at suspend.
-If only the timer run stalls, inspect the floating-point state, PIT
+If only the timer run stalls, compare the marker bytes across restore.
+Rebuilding MP, SMBIOS or ACPI tables after loading RAM can overwrite them.
+Also inspect the floating-point state, PIT
 deadline, master PIC request and pending interrupt delivery. Time spent
 in transit is excluded from the restored PIT countdown.
 
@@ -143,6 +199,9 @@ Each row reports bytes submitted and elapsed milliseconds including
 sync for a 128 MiB image. The final pass changes 4 MiB and compares
 the entire recovered image against RAM. An all-zero seed can write
 zero bytes while still creating a full-size sparse file.
+The `sparse` case places one page in each 64 KiB range. The
+`sparse-chunks` case leaves three of every four consecutive MiB empty
+to exercise whole-chunk read avoidance.
 
 From the matching vm-bhyve checkout on the same disposable host, reuse
 the absolute path to the PIT firmware with the optional integration test.

@@ -72,11 +72,16 @@ check_o_list_body()
 
 	# Options are sorted
 	atf_check env LC_ALL=C sort -c options
+	if grep -Fxq migration.prepare options; then
+		atf_check -o inline:"prepare-v1\n" bhyve -o migration.prepare=probe
+		atf_check -s not-exit:0 -e ignore bhyve -o migration.prepare=probe guest
+	fi
 
 	# Check the base schema, a linker-set extension,
 	# and an option-set inheritance
 	for option in memory.size memory.host_reserve memory.numa_local config.validate \
 	    migration.early_announce \
+	    migration.preserve_rx \
 	    pci.B.S.F.maxq pci.B.S.F.path pci.B.S.F.modern \
 	    pci.B.S.F.num_queues pci.B.S.F.io_threads; do
 		atf_check grep -Fxq "${option}" options

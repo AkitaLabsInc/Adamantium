@@ -892,6 +892,47 @@ The acceptance runner also supports a trusted guest SSH target and a
 --shutdown-command with SSH for graceful shutdown. This permits guest-specific
 tests on OpenBSD and full device checks after each boot on Linux or Windows.
 
+Windows GPU recovery evidence
+-----------------------------
+
+Use a physical FreeBSD host with an independent console and an already
+configured disposable Windows 11 profile. Keep the host's active display
+assigned to the host. Install the same vmaccept.py on both systems. Verify
+the guest SSH key in advance, allow the test account to shut Windows down
+and ensure the command runs in a logged-in graphical session. If SSH runs
+in a separate session, use a guest wrapper that runs the check on that
+desktop and returns its fresh JSON and exit status to the SSH caller.
+
+For the default interrupt configuration, replace the profile, SSH alias,
+peer, guest path, display PCI ID and host address with the lab values.
+
+    check='python C:\Users\vmtest\vmaccept.py guest --os windows --environment bhyve --gpu nvidia --pci 10de:2488 --gpu-frames 120 --peer 192.168.50.1 --output -'
+    sudo vmaccept cycles --profile windows-test --os windows --count 2 \
+        --mode shutdown --ssh windows-test --guest-command "$check" \
+        --shutdown-command 'shutdown.exe /s /t 0' --output /var/tmp/win-gpu
+    sudo vmaccept windows-gpu --profile windows-test --device pci0:2:0:0 \
+        --report /var/tmp/win-gpu/results.json
+
+The last command only reads evidence and prints JSON. It requires two
+distinct Windows desktop boots, exclusive PPT ownership, clean profile
+exits and device recovery after every boot. It rechecks the Plug and Play
+instance, display driver status, selected Vulkan device and successful
+vkcube execution for the requested frame count (at least 120 by default).
+For NVIDIA, the PCI model must match the NVIDIA-SMI device ID as well.
+For AMD use --gpu amd and the actual AMD display ID in the guest command.
+
+For the separate experimental intx=on trial, repeat the cycles command
+with --intx-device pci0:2:0:0 and a new output directory. Review the new
+report with windows-gpu --require-intx and the same profile and device.
+The sampling flag never changes interrupt routing. Each successful SSH
+check must see at least two new assertions and two rearms on the same PPT
+unit. Earlier boot activity and failed SSH attempts do not count. These
+deltas cover the entire check and cannot attribute an interrupt to a
+particular frame. Record the driver's chosen interrupt mode separately.
+Pending or failed evidence returns a nonzero exit status. Keep the original
+reports and logs with the lab record. The verifier checks consistency of
+supplied reports and cannot authenticate their origin.
+
 Release acceptance matrix
 -------------------------
 

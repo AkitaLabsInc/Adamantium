@@ -1,10 +1,14 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """GPU selection for the guest acceptance check, with no live device access."""
 
-from argparse import Namespace
+from argparse import ArgumentTypeError, Namespace
+from copy import deepcopy
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -40,6 +44,8 @@ WIN_NVIDIA = dict(PNPDeviceID=r"PCI\VEN_10DE&DEV_2488&SUBSYS_00000000\001",
                   Status="OK", ConfigManagerErrorCode=0)
 WIN_AMD = dict(WIN_NVIDIA, PNPDeviceID=r"PCI\VEN_1002&DEV_73BF&SUBSYS_00000000\002",
                AdapterCompatibility="Advanced Micro Devices, Inc.")
+SMI = "NVIDIA GeForce RTX 3070, 620.85.02, 00000000:02:00.0, 0x248810DE"
+BDF = "pci0:2:0:0"
 VENUS = """GPU1:
     deviceType = PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU
     deviceName = Virtio-GPU Venus (NVIDIA RTX 3070)
@@ -48,7 +54,7 @@ VENUS = """GPU1:
 
 
 class GuestGpuAcceptance(unittest.TestCase):
-    def guest(self, gpu, summary, status=0, driver="NVIDIA RTX 3070, 580.00, 00000000:00:05.0",
+    def guest(self, gpu, summary, status=0, driver=SMI,
               *, displays=None, pci="", requested=()):
         system = "Windows" if displays is not None else "Linux"
         args = Namespace(os="windows" if displays is not None else "cachyos",
@@ -68,9 +74,13 @@ class GuestGpuAcceptance(unittest.TestCase):
                 patch.object(vmaccept, "save_report") as save:
             vmaccept.guest_check(args)
         if displays is not None:
-            query = probe.call_args_list[0].args[0]["display"][-1]
+            commands = probe.call_args_list[0].args[0]
+            query = commands["display"][-1]
             self.assertIn("Win32_VideoController", query)
             self.assertIn("ConfigManagerErrorCode", query)
+            self.assertIn("LastBootUpTime", commands["windows_boot"][-1])
+            if gpu == "nvidia":
+                self.assertIn("pci.device_id", commands["gpu"][1])
         command = probe.call_args.args[0].get("gpu_workload")
         return save.call_args.args[1], command
 
@@ -137,6 +147,19 @@ class GuestGpuAcceptance(unittest.TestCase):
         self.assertFalse(vmaccept.windows_display({"status": 1, "output": json.dumps(WIN_AMD)},
                                                    "amd", "1002:73bf"))
 
+    def test_windows_nvidia_smi_must_report_selected_pci_model_once(self):
+        for driver in (SMI.replace("2488", "2204"), SMI + "\n" + SMI, SMI.split(", 0x")[0],
+                       SMI.replace("620.85.02", "N/A"), SMI.replace("02:00.0", "02:00.9")):
+            with self.subTest(driver=driver):
+                report, command = self.guest("nvidia", NVIDIA, displays=WIN_NVIDIA, driver=driver)
+                self.assertFalse(report["checks"]["nvidia_driver"])
+                self.assertIsNone(command)
+        report, _ = self.guest("nvidia", NVIDIA, displays=WIN_NVIDIA,
+                               driver=SMI.replace("2488", "2204") + "\n" + SMI)
+        self.assertTrue(report["passed"])
+        self.assertEqual(report["inventory"]["gpu_workload"]["gpu_number"], 2)
+        self.assertEqual(report["inventory"]["gpu_workload"]["requested_frames"], 10)
+
     def test_amd_driver_bound_to_same_linux_display(self):
         report, command = self.guest("amd", VENUS + NVIDIA + AMD, pci=AMD_PCI)
         self.assertTrue(report["passed"], report)
@@ -161,3 +184,128 @@ class GuestGpuAcceptance(unittest.TestCase):
         report, command = self.guest("nvidia", NVIDIA + other, pci="[10de:2684]", requested=["10de:2684"])
         self.assertTrue(report["passed"], report)
         self.assertEqual(command[command.index("--gpu_number") + 1], "4")
+
+    def evidence(self, gpu="nvidia"):
+        pci, display = (("10de:2488", WIN_NVIDIA) if gpu == "nvidia" else ("1002:73bf", WIN_AMD))
+        pnp = dict(InstanceId=display["PNPDeviceID"], Status="OK")
+        guest, _ = self.guest(gpu, NVIDIA + AMD, displays=display,
+                              pci=json.dumps([pnp]), requested=[pci])
+        guest["environment"] = "bhyve"
+        guest["checks"]["network_peer"] = True
+        guest["requirements"]["peer"] = "192.0.2.1"
+        guest["inventory"].update(virtualization={"status": 0, "output": '{"Model":"BHYVE"}'},
+                                  peer={"status": 0, "output": "3 replies"})
+        baseline = {"id": pci[5:] + pci[:4], "class": "030000", "driver": "vgapci",
+                    "path": ["vgapci0", "pci2", "pcib2"]}
+        report = dict(version=1, kind="host", profile="windows-test", vm="win", expected_os="windows",
+                      mode="shutdown", requested_cycles=2, host="FreeBSD-16.0-CURRENT-amd64",
+                      host_id="a" * 64, host_environment="bare-metal", passed=True,
+                      baseline={BDF: baseline}, cycles=[])
+        for number in (1, 2):
+            unit = f"ppt{number}"
+            first = dict(baseline, driver="ppt", vm="win", available="0", reset_error="0",
+                         needs_bus_reset="0", path=[unit, "pci2", "pcib2"], ppt_unit=unit,
+                         intx_interrupts=10, intx_rearms=9)
+            last = dict(first, intx_interrupts=14, intx_rearms=13)
+            boot = dict(BuildNumber="26100", ProductType=1, BootTime=133000000000000000 + number)
+            cycle = dict(number=number, passed=True, runner_status=0, guest=deepcopy(guest),
+                         intx_before={BDF: first}, assigned={BDF: last}, restored={BDF: baseline})
+            cycle["guest"]["inventory"]["windows_boot"] = {"status": 0, "output": json.dumps(boot)}
+            report["cycles"].append(cycle)
+        return report
+
+    def qualify(self, report, require_intx=True):
+        return vmaccept.windows_gpu_evidence(report, "windows-test", BDF, 10, require_intx)
+
+    def test_offline_windows_report_command(self):
+        report = self.evidence()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "results.json"
+            command = [sys.executable, "-B", str(EXAMPLES / "vmaccept.py"), "windows-gpu",
+                       "--report", str(path), "--profile", "windows-test", "--device", BDF,
+                       "--min-frames", "10", "--require-intx"]
+            for count, expected in ((13, "passed"), (10, "pending"), (8, "failed")):
+                report["cycles"][1]["assigned"][BDF]["intx_rearms"] = count
+                path.write_text(json.dumps(report))
+                check = subprocess.run(command, capture_output=True, text=True)
+                self.assertEqual(check.returncode, 0 if expected == "passed" else 1,
+                                 check.stderr + check.stdout)
+                result = json.loads(check.stdout)
+                self.assertEqual(result["status"], expected, result)
+                if expected == "passed":
+                    self.assertEqual(result["boots"][1]["intx_rearms"], 4)
+                    self.assertEqual(result["boots"][0]["nvidia_smi"]["driver"], "620.85.02")
+        self.assertEqual(self.qualify(self.evidence("amd"))["pci"], "1002:73bf")
+
+    def test_uses_profile_selectors_and_preserves_original_evidence(self):
+        for selector in ("pci1:2:0:0", "pci0:256:0:0", "pci0:2:32:0", "pci0:2:0:8", "ppt7"):
+            with self.subTest(selector=selector), self.assertRaises(ArgumentTypeError):
+                vmaccept.pci_selector(selector)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "results.json"
+            path.write_text(json.dumps(self.evidence()))
+            with self.assertRaises(vmaccept.AcceptanceError):
+                vmaccept.windows_gpu(Namespace(report=path, output=path))
+            self.assertEqual(json.loads(path.read_text())["kind"], "host")
+
+    def test_offline_rechecks_guest_probes_even_if_check_flags_passed(self):
+        report = self.evidence()
+        for probe, change in (
+                ("windows_boot", report["cycles"][0]["guest"]["inventory"]["windows_boot"]),
+                ("windows_boot", {"output": '{"BuildNumber":"26100","ProductType":3,"BootTime":1}'}),
+                ("virtualization", {"output": '{"Model":"QEMU"}'}),
+                ("display", {"output": json.dumps(dict(WIN_NVIDIA, ConfigManagerErrorCode=43))}),
+                ("pci", {"output": json.dumps(dict(InstanceId="different", Status="OK"))}),
+                ("gpu", {"output": SMI.replace("2488", "2204")}),
+                ("gpu", {"status": 1}), ("vulkan", {"output": VENUS}),
+                ("gpu_workload", {"gpu_number": 3}), ("gpu_workload", {"requested_frames": 9}),
+                ("gpu_workload", {"status": 1})):
+            with self.subTest(probe=probe, change=change), self.assertRaises(vmaccept.AcceptanceError):
+                bad = deepcopy(report)
+                bad["cycles"][1]["guest"]["inventory"][probe].update(change)
+                self.qualify(bad)
+
+    def test_offline_requires_physical_recovery_and_repeated_interrupts_per_boot(self):
+        report = self.evidence()
+        for field, bad in (("host", "Linux"), ("host_environment", "bhyve"),
+                           ("profile", "other"), ("requested_cycles", 3)):
+            with self.subTest(field=field), self.assertRaises(vmaccept.AcceptanceError):
+                self.qualify({**report, field: bad})
+        for change in (dict(intx_interrupts=11), dict(intx_rearms=2**64), dict(intx_rearms=True),
+                       dict(ppt_unit="ppt4"), dict(vm="other"), dict(reset_error="16")):
+            with self.subTest(change=change), self.assertRaises(vmaccept.AcceptanceError):
+                bad = deepcopy(report)
+                bad["cycles"][1]["assigned"][BDF].update(change)
+                self.qualify(bad)
+        del report["cycles"][0]["intx_before"]
+        with self.assertRaises(vmaccept.EvidencePending):
+            self.qualify(report)
+        self.assertNotIn("intx_interrupts", self.qualify(report, False)["boots"][0])
+
+    def test_counter_capture_uses_the_current_unit(self):
+        lines = [f"ppt7@{BDF}: class=0x030000", "248810de", "ppt7 pci2 pcib2",
+                 "win", "0", "0", "1", "0", "123\n121", ""]
+        with patch.object(vmaccept, "run", side_effect=[{"output": row} for row in lines]) as run:
+            state = vmaccept.pci_state([BDF], intx_device=BDF)[BDF]
+        run.assert_any_call("sysctl", "-n", "dev.ppt.7.intx_interrupts", "dev.ppt.7.intx_rearms")
+        self.assertEqual((state["ppt_unit"], state["intx_interrupts"], state["intx_rearms"]),
+                         ("ppt7", 123, 121))
+
+    def test_failed_ssh_attempt_does_not_count_towards_intx(self):
+        args = Namespace(ssh="windows-test", os="windows", guest_command="check",
+                         timeout=30, intx_device=BDF)
+        proc = Namespace(pid=123, poll=lambda: None)
+        report = self.evidence()
+        cycle = report["cycles"][0]
+        responses = [{"status": 255}, {"status": 0, "output": json.dumps(cycle["guest"])}]
+        # The device interrupted during boot, then stayed idle during the probe.
+        samples = [cycle.pop("intx_before"), cycle["assigned"]]
+        with patch.object(Path, "exists", return_value=True), \
+                patch.object(vmaccept, "worker_pid", return_value=456), \
+                patch.object(vmaccept, "pci_state", side_effect=samples) as state, \
+                patch.object(vmaccept.time, "sleep"), \
+                patch.object(vmaccept, "run", side_effect=responses):
+            self.assertEqual(vmaccept.wait_ready(proc, "win", args, cycle), cycle["guest"])
+        self.assertEqual(state.call_count, 2)
+        with self.assertRaises(vmaccept.EvidencePending):
+            self.qualify(report)

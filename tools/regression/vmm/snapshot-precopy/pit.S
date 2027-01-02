@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 /*
  * Publish the same counter as counter.S, but advance only in IRQ0.
- * Progress requires IRQ delivery and preserved x87, MXCSR and XMM7 state.
+ * Progress requires IRQ delivery, preserved x87, MXCSR and XMM7 state,
+ * and the guest's own bytes in the legacy firmware table region.
  */
 	.code16
 	.org 0xfe00
@@ -22,6 +23,13 @@ start:
 	movw	$0x7000, 0x80
 	movw	$0x0000, 0x82
 	xorl	%ebx, %ebx
+
+	/* Mark the MP, SMBIOS and ACPI tables only at boot. */
+	movw	$0xf000, %ax
+	movw	%ax, %es
+	movl	$0x6d700001, %es:0
+	movl	$0x736d0002, %es:0x1000
+	movl	$0x61630003, %es:0x2400
 
 	/* Load non-default register values only before the first interrupt. */
 	movl	%cr0, %eax
@@ -76,6 +84,12 @@ handler:
 	pcmpeqb	%xmm7, %xmm0
 	pmovmskb %xmm0, %eax
 	cmpw	$0xffff, %ax
+	jne	eoi
+	cmpl	$0x6d700001, %es:0
+	jne	eoi
+	cmpl	$0x736d0002, %es:0x1000
+	jne	eoi
+	cmpl	$0x61630003, %es:0x2400
 	/* Leave the counter stopped, but keep servicing IRQs for diagnosis. */
 	jne	eoi
 	incl	%ebx

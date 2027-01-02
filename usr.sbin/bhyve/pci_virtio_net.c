@@ -191,6 +191,7 @@ struct pci_vtnet_softc {
 	bool	features_negotiated;	/* protected by RX and TX locks */
 #ifdef BHYVE_SNAPSHOT
 	bool	announce_on_resume;	/* destination only, never serialized */
+	bool	rx_held;	/* buffered frames need an explicit poll */
 	size_t	saved_mac_offset;	/* relative to the PCI device record */
 #endif
 
@@ -614,6 +615,11 @@ pci_vtnet_rx(struct vtnet_backend *backend)
 	prepend_hdr_len = sc->vhdrlen - backend->vhdrlen;
 
 	limit = vtnet_batch_start(sc, &backend->rx_batch);
+#ifdef BHYVE_SNAPSHOT
+	/* A full ring may defer the batch until the next guest RX kick. */
+	if (sc->rx_held)
+		limit = MAX(limit, NETBE_TAP_FRAMES);
+#endif
 	for (batch = 0; batch < limit; batch++) {
 		plen = netbe_peek_recvlen(backend->be);
 		if (plen <= 0)
@@ -737,6 +743,10 @@ done:
 	if (locked != NULL)
 		pthread_mutex_unlock(locked);
 	pci_vtnet_rx_complete(sc, touched);
+#ifdef BHYVE_SNAPSHOT
+	if (sc->rx_held && backend->waiting_pair < 0)
+		sc->rx_held = false;
+#endif
 	if (sc->adaptive_batch)
 		vtnet_batch_finish(&backend->rx_batch, batch, limit, sc->batch_size);
 	return (valid);
@@ -1472,6 +1482,86 @@ pci_vtnet_early_announce(struct pci_devinst *pi, const uint8_t *data, size_t len
 	pci_vtnet_announce(sc);
 }
 
+/*
+ * Adamantium migration work led by Shaun Ollivierre, Akita Labs Inc.
+ * While the final RAM scan runs, a request and the preceding ACK may
+ * reach the old TAP. Carry a small FIFO with the NIC to avoid waiting
+ * for a transport timeout. Only a delta suspend can append these records.
+ * Keep the bound independent of traffic volume and the guest ring size.
+ */
+#define	VTNET_RX_V1	0x31585254U	/* TRX1 */
+
+int
+pci_vtnet_save_rx(struct vm_snapshot_meta *meta)
+{
+	struct pci_devinst *pi = meta->dev_data;
+	struct pci_vtnet_softc *sc = pi->pi_arg;
+	uint32_t header[2];
+	void *frame;
+	size_t len;
+	unsigned int i;
+	int error;
+
+	if (sc->nbackends != 1 || sc->backends[0].vhdrlen != 0 ||
+	    !sc->rx_started || sc->rx_failed ||
+	    ETHER_IS_MULTICAST(sc->vsc_config.mac) ||
+	    ETHER_IS_ZERO(sc->vsc_config.mac))
+		return (0);
+	for (i = 0; i < NETBE_TAP_FRAMES; i++) {
+		len = netbe_tap_hold(sc->backends[0].be, i, &frame);
+		if (len == 0)
+			break;
+		sc->rx_held = true;
+		if (len < ETHER_HDR_LEN ||
+		    memcmp(frame, sc->vsc_config.mac, ETHER_ADDR_LEN) != 0)
+			break;
+		header[0] = VTNET_RX_V1;
+		header[1] = len;
+		error = vm_snapshot_buf(header, sizeof(header), meta);
+		if (error == 0)
+			error = vm_snapshot_buf(frame, len, meta);
+		if (error != 0)
+			return (error);
+	}
+	FPRINTLN(stderr, "vtnet: saved pending TAP frames=%u", i);
+	return (0);
+}
+
+static int
+pci_vtnet_restore_rx(struct pci_vtnet_softc *sc, struct vm_snapshot_meta *meta,
+    const uint8_t *mac)
+{
+	uint32_t header[2];
+	unsigned int i;
+	int error;
+
+	if (!get_config_bool_default("migration.preserve_rx", false) ||
+	    sc->nbackends != 1 || sc->backends[0].vhdrlen != 0 ||
+	    !sc->rx_started || !vi_driver_ready(&sc->vsc_vs))
+		return (ENOTSUP);
+	if (ETHER_IS_MULTICAST(mac) || ETHER_IS_ZERO(mac) ||
+	    memcmp(mac, sc->vsc_config.mac, ETHER_ADDR_LEN) != 0)
+		return (EINVAL);
+	/* Restore failure exits before the device or any vCPU can run. */
+	for (i = 0; meta->buffer.buf_rem != 0; i++) {
+		if (i >= NETBE_TAP_FRAMES ||
+		    vm_snapshot_buf(header, sizeof(header), meta) != 0 ||
+		    header[0] != VTNET_RX_V1 || header[1] < ETHER_HDR_LEN ||
+		    header[1] > meta->buffer.buf_rem ||
+		    memcmp(mac, meta->buffer.buf, ETHER_ADDR_LEN) != 0)
+			return (EINVAL);
+		error = netbe_tap_stage(sc->backends[0].be, i,
+		    meta->buffer.buf, header[1]);
+		if (error != 0)
+			return (error);
+		meta->buffer.buf += header[1];
+		meta->buffer.buf_rem -= header[1];
+	}
+	sc->rx_held = true;
+	FPRINTLN(stderr, "vtnet: staged pending TAP frames=%u", i);
+	return (0);
+}
+
 static void
 pci_vtnet_resume(void *vsc)
 {
@@ -1484,6 +1574,14 @@ pci_vtnet_resume(void *vsc)
 		if (vi_driver_ready(&sc->vsc_vs))
 			pci_vtnet_announce(sc);
 	}
+	/* A userspace bounce buffer cannot make the TAP fd readable. */
+	if (sc->rx_held) {
+		if (!pci_vtnet_rx(&sc->backends[0])) {
+			sc->rx_failed = true;
+			pci_vtnet_disable_rx(sc);
+			vi_needs_reset(&sc->vsc_vs);
+		}
+	}
 	pci_vtnet_unquiesce(sc);
 	pthread_mutex_unlock(&sc->vsc_mtx);
 }
@@ -1494,6 +1592,7 @@ pci_vtnet_snapshot(void *vsc, struct vm_snapshot_meta *meta)
 	int ret;
 	struct pci_vtnet_softc *sc = vsc;
 	size_t be_vhdrlen;
+	uint8_t mac[ETHER_ADDR_LEN];
 
 	DPRINTF(("vtnet: device snapshot requested !\n"));
 
@@ -1514,6 +1613,7 @@ pci_vtnet_snapshot(void *vsc, struct vm_snapshot_meta *meta)
 			sc->saved_mac_offset = vm_get_snapshot_size(meta) +
 			    offsetof(struct virtio_net_config, mac);
 	}
+	memcpy(mac, sc->vsc_config.mac, sizeof(mac));
 	SNAPSHOT_BUF_OR_LEAVE(&sc->vsc_config, sc->vsc_consts.vc_cfgsize,
 	    meta, ret, done);
 	SNAPSHOT_VAR_OR_LEAVE(sc->rx_merge, meta, ret, done);
@@ -1557,6 +1657,8 @@ pci_vtnet_snapshot(void *vsc, struct vm_snapshot_meta *meta)
 				netbe_rx_enable(sc->backends[i].be);
 		sc->announce_on_resume = true;
 	}
+	if (meta->op == VM_SNAPSHOT_RESTORE && meta->buffer.buf_rem != 0)
+		ret = pci_vtnet_restore_rx(sc, meta, mac);
 
 done:
 	return (ret);

@@ -41,6 +41,7 @@
 #include <ucl.h>
 
 #define MAX_SNAPSHOT_FILENAME PATH_MAX
+#define SNAPSHOT_CHUNK (4 * 1024 * 1024UL)
 
 struct vmctx;
 
@@ -91,6 +92,7 @@ void checkpoint_cpu_suspend(int vcpu);
 void checkpoint_restore_hold(bool hold);
 
 int restore_vm_mem(struct vmctx *ctx, struct restore_state *rstate);
+int restore_seed(int fd, size_t len, uint8_t *scratch);
 int vm_restore_kern_structs(struct vmctx *ctx, struct restore_state *rstate);
 
 int vm_restore_devices(struct restore_state *rstate);

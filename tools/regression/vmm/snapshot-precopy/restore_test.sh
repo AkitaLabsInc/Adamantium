@@ -11,12 +11,70 @@ trap 'exit 1' HUP INT TERM
 awk '
     /^#define[[:space:]]+(KB|MB|SNAPSHOT_CHUNK)[[:space:]]/ { print }
     /^vm_restore_reclaim\(/ { print previous; emit = 1 }
-    /^vm_restore_part\(/ { last = 1 }
+    /^restore_seed\(/ { last = 1 }
     emit { print }
     last && /^}/ { exit }
     { previous = $0 }
-' "$bhyve/snapshot.c" > "$tmp/restore.inc"
+' "$bhyve/snapshot.h" "$bhyve/snapshot.c" > "$tmp/restore.inc"
+awk '
+    /^(check_host_memory|open_prepare_seed|prepare_memory)\(/ {
+        print previous
+        emit = 1
+    }
+    emit { print }
+    /^}/ { emit = 0 }
+    { previous = $0 }
+' "$bhyve/bhyverun.c" > "$tmp/prepare.inc"
 
 "${CC:-cc}" -std=gnu11 -pthread -Wall -Wextra -Werror -iquote "$tmp" \
     -iquote "$bhyve" restore_test.c "$bhyve/snapshot_precopy.c" -o "$tmp/restore"
 "$tmp/restore"
+"${CC:-cc}" -std=gnu11 -Wall -Wextra -Werror sparse_test.c -o "$tmp/sparse"
+(cd "$tmp" && ./sparse)
+
+reject()
+{
+    if "$tmp/restore" "$1" > "$tmp/out" 2> "$tmp/error" || [ -s "$tmp/out" ]; then
+        echo "unexpected rehearsal result for $1" >&2
+        exit 1
+    fi
+}
+
+mkdir "$tmp/.vm-migration"
+seed="$tmp/.vm-migration/ram"
+echo prepare-v1 > "$tmp/expected"
+"$tmp/restore" probe > "$tmp/out"
+cmp "$tmp/expected" "$tmp/out"
+reject relative
+reject "$seed"
+reject "$tmp"
+mkfifo "$tmp/fifo"
+reject "$tmp/fifo"
+touch "$seed"
+chmod 600 "$seed"
+reject "$seed"
+truncate -s 4095 "$seed"
+reject "$seed"
+truncate -s 4096 "$seed"
+chmod 640 "$seed"
+reject "$seed"
+chmod 600 "$seed"
+ln -s "$seed" "$tmp/link"
+ln -s "$tmp/.vm-migration" "$tmp/dir"
+reject "$tmp/link"
+reject "$tmp/dir/ram"
+ln "$seed" "$tmp/hard"
+reject "$seed"
+unlink "$tmp/hard"
+echo 'PREPARED 4096' > "$tmp/expected"
+"$tmp/restore" "$seed" > "$tmp/out"
+cmp "$tmp/expected" "$tmp/out"
+# Simulate 160 MiB available. A 24 MiB image just fits with both buffers
+# and the 128 MiB reserve. One additional page must fail admission.
+truncate -s 25165824 "$seed"
+echo 'PREPARED 25165824' > "$tmp/expected"
+"$tmp/restore" "$seed" > "$tmp/out"
+cmp "$tmp/expected" "$tmp/out"
+truncate -s 25169920 "$seed"
+reject "$seed"
+echo "RAM rehearsal protocol, file checks and host reserve passed"

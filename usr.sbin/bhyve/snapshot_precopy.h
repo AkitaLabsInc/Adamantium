@@ -9,6 +9,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/* One byte per full chunk, or NULL for normal reads. Caller frees the map. */
+uint8_t *snapshot_holes(int fd, size_t offset, size_t len, size_t chunk);
+
 /* True only if the entire guest range will read back as zero. */
 typedef bool (*snapshot_reclaim_t)(void *arg, uint64_t gpa, size_t len);
 void snapshot_restore_chunk(void *dst, const void *src, size_t len, uint64_t gpa,

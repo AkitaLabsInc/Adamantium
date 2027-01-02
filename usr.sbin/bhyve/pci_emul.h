@@ -281,6 +281,7 @@ void	pci_restore_prepare(void);
 int	pci_pause(struct pci_devinst *pdi);
 int	pci_resume(struct pci_devinst *pdi);
 size_t	pci_vtnet_saved_mac_offset(const struct pci_devinst *pi);
+int	pci_vtnet_save_rx(struct vm_snapshot_meta *meta);
 void	pci_vtnet_early_announce(struct pci_devinst *pi, const uint8_t *data,
 	    size_t len);
 #endif

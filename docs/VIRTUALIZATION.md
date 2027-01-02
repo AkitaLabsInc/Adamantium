@@ -12,6 +12,7 @@ versions with `vm help migrate`, `vm help snapshot` and
 | --- | --- | --- |
 | Undo a host update | [ZFS boot environments](../usr.sbin/bsdinstall/desktop/README.md#transactional-ports-updates) | Guest datasets |
 | Inspect an earlier guest disk | Checked stopped-guest snapshot and linked clone | An independent backup and the original snapshot |
+| Capture disks and RAM from a running guest | Experimental `vm snapshot create -l` with one local resume | Stopped restore points for rollback and cloning |
 | Relocate a guest during maintenance | `vm migrate -p` followed by staged ZFS replication | Service checks and a plan to prevent duplicate starts |
 | Preserve guest execution across hosts | Experimental `vm migrate -lp` followed by `vm migrate -l` | Exclusive ownership, matching hosts and a tested fallback |
 
@@ -38,6 +39,42 @@ static IPs, attached devices and service identities before booting it.
 The clone depends on the source snapshot. Keep an independent backup.
 Older snapshots, forced captures, suspended guests and external disk
 paths require separate recovery procedures. See the [storage guide](https://github.com/sh4un-dot-com/vm-bhyve/blob/master/docs/storage.md).
+
+### Capture a running guest locally
+
+On a disposable managed amd64 UEFI guest with file-backed disks in a
+single unencrypted ZFS filesystem, use the same name in all three steps.
+
+```sh
+vm snapshot create -lp devbox@capture
+vm snapshot create -l devbox@capture
+vm snapshot verify devbox@capture
+```
+
+The first command checks eligibility. The second copies RAM while the
+guest runs, suspends it for the final RAM and device checkpoint, takes
+the ZFS snapshot and resumes the original guest once. Expect a service
+interruption. Protect the snapshot like a dump of guest memory. Verification
+checks disk references, identity and checkpoint file sizes. Replay of
+retained RAM, cloning and rollback of the live image remain disabled.
+If startup is unconfirmed, preserve
+`.vm-migration` and inspect the worker before taking recovery action.
+
+For a cold recovery, use `vm snapshot restore -d devbox@capture recovery-lab`.
+The manager copies the captured disks to an independent, stopped UEFI guest
+with a new VM UUID and no NICs. Review disk capacity, credentials and guest
+identity before starting or connecting it. See the [disk recovery limits](https://github.com/sh4un-dot-com/vm-bhyve/blob/master/docs/storage.md#recover-disks-from-a-live-checkpoint).
+
+In the nested FreeBSD lab, a two-vCPU Linux guest stayed on one TCP
+connection across local capture and resume. All 50 writes verified
+after shutdown, including eight issued after confirmation. The boot
+disk and first five acknowledged records matched the retained snapshot.
+The longest gap between replies was 1.345 seconds. The lab uses the real
+manager commands with a small test worker. Two later two-vCPU trials
+verified 57 writes each, recovered both disks byte-for-byte and verified
+the retained checkpoint again. A further trial with the firmware ordering
+fix verified 28 writes and both recovered disks. Its longest reply gap was
+585 ms during local capture. None of the recovery guests were started.
 
 ## Move a guest
 
@@ -66,6 +103,12 @@ in one unencrypted ZFS filesystem on protected storage. Do not use
 passthrough, a TPM, a balloon, NVMe, a graphical console or a host share
 for this test.
 
+Before testing on hardware, [collect and compare both host reports](../tools/regression/vmm/migration-hosts/README.md).
+These read-only probes compare CPUID, active extended register state,
+timer and VMM settings, snapshot support and build fingerprints.
+The comparison flags nested hosts. Passing it still requires a separate
+application continuity test on the physical pair.
+
 ```sh
 bhyvectl --vm=devbox --check-snapshot
 vm migrate -lp -d fast devbox admin@node2
@@ -88,6 +131,13 @@ The same `-M` and `-C` flags work with restart migration.
   that change many pages during the first transfer and then settle down.
   It can move work out of the pause at the cost of extra time and traffic.
   This option requires `-l`.
+* `-W` rehearses the receiver's RAM load on a private, read-only mount
+  of the first verified snapshot. Try `vm migrate -lDMCWp devbox admin@node2`
+  for a protocol check. Remove `p` only for a real test. The receiver
+  loads the seed into private memory, releases it and unmounts before
+  the sender refreshes RAM. There is no second VM or reserved guest RAM.
+  Allow room for guest RAM plus 8 MiB of buffers and 128 MiB of reserve.
+  Cache warming can increase total work. The final restore is mandatory.
 * `-Z` uses Zstandard long-distance matching within each live send.
   Try it on a bandwidth-limited link when a disk or RAM image contains
   several copies of the same data. The decoder must pass preflight on
@@ -278,6 +328,13 @@ for the guest. Recollect reports from builds that lack `gpu_pci`.
 A Windows device that enumerates but reports a driver error fails
 qualification. Test guest reboot, full power-off, another start and
 return of host devices. Include failed cycles.
+
+On the host, use `vmaccept windows-gpu` to check a saved cycle report.
+The [Windows GPU procedure](../share/examples/bhyve/README.profile)
+requires two separate boots, matching device identities, a working
+driver, a rendered Vulkan workload and recovery after each shutdown.
+Use `--require-intx` when testing pin interrupts. A passing report covers
+the tested hardware, driver and guest configuration only.
 
 ### Experimental PCIe INTx on amd64
 
@@ -612,6 +669,118 @@ In the first default run, the first TCP frame toward the guest arrived
 49 ms later. The trace includes ACKs. It shows how long the link waited
 for traffic, without identifying which frame carried a particular write.
 Early announcement remains experimental and off by default.
+
+### Testing subsecond service recovery
+
+The [application lab](https://github.com/sh4un-dot-com/vm-bhyve/tree/master/tests/migration-lab)
+accepts `APP_GAP_LIMIT_MS=1000` to require a reply gap strictly below a
+second. It compares timestamps from one monotonic clock after checking
+the observer and independent disk readback. Keep failed runs in the
+results. Neither the total command duration nor the time to MAC learning
+measures this interval.
+
+The sender can compare complete 1 MiB holes in the seed against zero
+without reading them back. It discovers the low and high memory holes
+before writing any changed pages. The receiver skips reads of complete
+4 MiB holes when the filesystem
+identifies the entire range as sparse and the VMM successfully discards
+every page in the range. The source still compares every byte in the
+paused pass, including writes from emulated devices. See the
+[RAM reuse study](MIGRATION_RESEARCH.md) for the separate offline test
+of identical pages at other offsets.
+
+With `migration_preserve_rx="yes"` set before the original launch,
+matching bhyve builds can carry up to eight pending unicast frames in
+the existing 64 KiB TAP buffer. The receiver stages them before device
+resume, then polls the receive ring. This may save a network retry when
+a request arrived during the final RAM scan. Later packets can still
+be lost. This experiment and early announcement default to off.
+
+Four trials on the updated build used 384 MiB Linux guests, 128 KiB
+ZFS records and normal MAC learning. Early announcement stayed off.
+The three uncapped runs used `-lDMC`. The last used `-lDMCZ` and 40 ms
+added RTT. Each row represents a fresh pair of nested FreeBSD hosts.
+
+| Link | vCPUs | TAP frames carried | Resume request to MAC move | Longest reply gap | Verified writes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Uncapped | 1 | Disabled | 1.303 s | 2.134 s | 77 |
+| Uncapped | 1 | 2 | 1.512 s | 2.371 s | 73 |
+| Uncapped | 2 | 2 | 2.645 s | 3.476 s | 75 |
+| 20 Mbit/s | 1 | 1 | 1.590 s | 3.640 s | 336 |
+
+All four connections survived and all 561 writes verified. No run met
+the one-second target. Host load varied. This sample shows that packets
+survived the move but establishes no latency improvement. The receiver
+startup interval alone exceeded one second in every row. In a separate
+instrumented run the receiver spent 306 ms from entry into the manager's
+resume function to bhyve opening the checkpoint, 823 ms restoring RAM
+and 334 ms between starting device resume and releasing the vCPUs.
+Those timings come from the receiver's own clock.
+
+### Receiver preparation and firmware integrity
+
+An IRQ0 regression guest marked the MP, SMBIOS and ACPI table locations
+at boot. On the previous build the counter stayed at 262 after restore.
+The receiver had rebuilt the tables over the restored RAM. Platform
+setup now runs before loading the checkpoint, with vCPUs and devices
+held. All five modes advanced on the next run. The tracked transfer
+advanced from 287 to 479. This test exercises a specific RAM overwrite.
+The original Linux TCP timeout remains unexplained. To collect evidence
+while a connection is still open, the lab now samples the TAP and vCPU
+counters twice if the observer remains active after confirmed migration.
+Delaying the test's completion marker by 13 seconds exercised both
+samples on a two-vCPU guest. Both instruction pointers appeared unchanged
+while timer interrupt counts rose from 603 to 1029 and 571 to 964.
+The connection completed all 212 writes. This was a diagnostic exercise
+with the application still running normally.
+
+The following trials used that fix and sparse comparison on a fresh
+nested pair for each 384 MiB, one-vCPU Linux guest. They used 128 KiB
+ZFS records, an uncapped link with no added delay and normal MAC
+learning. Early announcement and TAP packet capture were disabled.
+
+| Trial in order | Source suspend | Resume request to MAC move | Longest reply gap | Verified writes |
+| --- | ---: | ---: | ---: | ---: |
+| `-lDMC` | 158 ms | 989 ms | 2.008 s | 44 |
+| `-lDMCW` | 192 ms | 1087 ms | 1.626 s | 79 |
+| `-lDMCW` | 161 ms | 1469 ms | 2.292 s | 71 |
+| `-lDMC` | 157 ms | 689 ms | 1.121 s | 49 |
+
+The guest and the independent disk check verified all 243 writes. Each
+connection survived and completed eight new writes after confirmation.
+None met the one-second target. These timings show substantial variation
+with and without rehearsal. Keep it opt-in for checking receiver capacity
+and seed readability. They provide no consistent evidence of faster
+application recovery.
+
+### Five trials with a strict one-second limit
+
+The next five fresh pairs used `-lDMCW` with TAP packet capture enabled
+and early announcement disabled. The link and guest sizes stayed the same.
+The [lab procedure](https://github.com/sh4un-dot-com/vm-bhyve/tree/master/tests/migration-lab#measure-the-application-interruption)
+checks the unrounded reply interval after both readbacks.
+
+| Trial | TAP frames carried | Suspend | Resume request to MAC move | Longest reply gap | Verified writes | Below 1 s |
+| ---: | ---: | ---: | ---: | ---: | ---: | :---: |
+| 1 | 1 | 153 ms | 803 ms | 1146 ms | 67 | No |
+| 2 | 1 | 134 ms | 517 ms | 834 ms | 53 | Yes |
+| 3 | 0 | 159 ms | 411 ms | 838 ms | 50 | Yes |
+| 4 | 2 | 146 ms | 379 ms | 692 ms | 54 | Yes |
+| 5 | 1 | 147 ms | 1571 ms | 1925 ms | 52 | No |
+
+All five sessions survived and verified all 276 writes. Three met the
+limit. The median longest gap was 838 ms. The interval from the resume
+request to MAC movement varied by almost 1.2 seconds while the source
+suspend interval varied by 25 ms. These runs do not isolate the effects
+of packet capture, cache warming and host scheduling. Physical host
+validation and consistent subsecond recovery remain open.
+
+The standard lab disables nested APICv. In separate trials the two-vCPU
+VMX probe passed with virtual interrupt delivery enabled. KVM then
+reported an emulation failure at VM entry during Linux startup, both
+with the host CPU defaults and with posted interrupts disabled. Neither
+trial reached migration. The earlier 60-second timeout occurred after
+handoff with nested APICv disabled and remains unexplained.
 
 ### Transfer designs considered for live migration
 

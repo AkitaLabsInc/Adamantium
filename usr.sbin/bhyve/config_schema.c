@@ -49,6 +49,10 @@ static const struct config_option config_options[] = {
 	{ "memory.numa_local", CONFIG_OPTION_BOOL },
 	{ "memory.wired", CONFIG_OPTION_BOOL },
 	{ "migration.early_announce", CONFIG_OPTION_BOOL },
+#ifdef BHYVE_SNAPSHOT
+	{ "migration.prepare", CONFIG_OPTION_STRING },
+#endif
+	{ "migration.preserve_rx", CONFIG_OPTION_BOOL },
 	{ "bootrom", CONFIG_OPTION_STRING },
 	{ "destroy_on_poweroff", CONFIG_OPTION_BOOL },
 	{ "pci.enable_bars", CONFIG_OPTION_BOOL },

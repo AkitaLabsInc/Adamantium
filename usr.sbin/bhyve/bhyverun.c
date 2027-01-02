@@ -426,18 +426,18 @@ host_arc_counter(const char *name)
 
 /* Admission check before allocating a guest that could displace the host. */
 static int
-check_host_memory(bool serialize, size_t shared_size)
+check_host_memory(bool serialize, size_t shared_size, uint64_t min_reserve)
 {
 	const char *value;
 	uint64_t reserve, needed, available, arc_size, arc_min, evictable;
 	uint32_t pagesize;
 	int fd, i;
 
+	reserve = 0;
 	value = get_config_value("memory.host_reserve");
-	if (value == NULL)
-		return (-1);
-	if (expand_number(value, &reserve) != 0)
+	if (value != NULL && expand_number(value, &reserve) != 0)
 		errx(EX_USAGE, "Invalid host memory reserve '%s'", value);
+	reserve = MAX(reserve, min_reserve);
 	if (reserve == 0)
 		return (-1);
 	/* Serialize cooperating root launches through guest memory setup. */
@@ -1040,6 +1040,92 @@ bhyve_parse_gdb_options(const char *opt)
 }
 #endif
 
+#ifdef BHYVE_SNAPSHOT
+/* Walk from the root without following a symlink in any component. */
+static int
+open_prepare_seed(const char *path, struct stat *st)
+{
+	char buf[PATH_MAX], *name, *next;
+	struct stat before;
+	int dir, fd;
+
+	if (path[0] != '/' || strlen(path) >= sizeof(buf))
+		errx(EX_USAGE, "migration.prepare requires an absolute seed path");
+	next = strcpy(buf, path + 1);
+	dir = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (dir == -1)
+		err(EX_OSERR, "open root");
+	for (;;) {
+		name = strsep(&next, "/");
+		if (*name == '\0' || strcmp(name, ".") == 0 ||
+		    strcmp(name, "..") == 0)
+			errx(EX_USAGE, "Invalid seed path component");
+		if (next == NULL)
+			break;
+		fd = openat(dir, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+		    O_CLOEXEC);
+		if (fd == -1)
+			err(EX_NOINPUT, "open seed directory");
+		close(dir);
+		dir = fd;
+	}
+	if (fstatat(dir, name, &before, AT_SYMLINK_NOFOLLOW) != 0 ||
+	    !S_ISREG(before.st_mode))
+		errx(EX_NOINPUT, "Expected a regular RAM seed");
+	fd = openat(dir, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+	if (fd == -1 || fstat(fd, st) != 0)
+		err(EX_NOINPUT, "open RAM seed");
+	close(dir);
+	if (st->st_dev != before.st_dev || st->st_ino != before.st_ino ||
+	    !S_ISREG(st->st_mode) || st->st_uid != geteuid() ||
+	    (st->st_mode & 07777) != 0600 || st->st_nlink != 1 ||
+	    st->st_size <= 0 || st->st_size % PAGE_SIZE != 0 ||
+	    (uintmax_t)st->st_size > SIZE_MAX - 2 * SNAPSHOT_CHUNK)
+		errx(EX_DATAERR, "Invalid RAM seed ownership, mode, links or size");
+	return (fd);
+}
+
+/*
+ * The normal vm_openf creation path may reopen an existing VM. Use
+ * process-private memory so even an interrupted rehearsal leaves no VM.
+ */
+static int
+prepare_memory(const char *path)
+{
+	struct stat before, after;
+	uint8_t *scratch;
+	size_t len, total;
+	int fd, lock;
+
+	if (strcmp(path, "probe") == 0) {
+		puts("prepare-v1");
+		return (0);
+	}
+	fd = open_prepare_seed(path, &before);
+	len = before.st_size;
+	total = len + 2 * SNAPSHOT_CHUNK;
+	lock = check_host_memory(true, total, 128 * MB);
+	scratch = mmap(NULL, total, PROT_READ | PROT_WRITE,
+	    MAP_ANON | MAP_PRIVATE | MAP_NOCORE, -1, 0);
+	if (scratch == MAP_FAILED)
+		err(EX_OSERR, "allocate RAM rehearsal");
+	if (restore_seed(fd, len, scratch) != 0)
+		err(EX_IOERR, "restore RAM seed");
+	if (munmap(scratch, total) != 0)
+		err(EX_OSERR, "release RAM rehearsal");
+	if (lock != -1)
+		close(lock);
+	if (fstat(fd, &after) != 0 || close(fd) != 0)
+		err(EX_IOERR, "finish RAM rehearsal");
+	if (before.st_size != after.st_size ||
+	    timespeccmp(&before.st_mtim, &after.st_mtim, !=) ||
+	    timespeccmp(&before.st_ctim, &after.st_ctim, !=))
+		errx(EX_DATAERR, "RAM seed changed during rehearsal");
+	printf("PREPARED %zu\n", len);
+	return (0);
+}
+#endif
+
 int
 main(int argc, char *argv[])
 {
@@ -1063,6 +1149,13 @@ main(int argc, char *argv[])
 		bhyve_usage(1);
 
 #ifdef BHYVE_SNAPSHOT
+	value = get_config_value("migration.prepare");
+	if (value != NULL) {
+		if (argc != 0 || restore_file != NULL ||
+		    get_config_value("name") != NULL)
+			errx(EX_USAGE, "migration.prepare excludes a VM name or -r");
+		return (prepare_memory(value));
+	}
 	if (restore_file != NULL) {
 		error = load_restore_file(restore_file, &rstate);
 		if (error) {
@@ -1120,11 +1213,11 @@ main(int argc, char *argv[])
 		errx(EX_USAGE, "ivshmem, virtio-gpu and virtio-balloon cannot be restored from a VM checkpoint");
 #endif
 	if (get_config_bool_default("config.dump", false)) {
-		(void)check_host_memory(false, shared_size);
+		(void)check_host_memory(false, shared_size, 0);
 		dump_config();
 		exit(BHYVE_EXIT_POWEROFF);
 	}
-	admission_fd = check_host_memory(true, shared_size);
+	admission_fd = check_host_memory(true, shared_size, 0);
 	ctx = do_open(vmname);
 	memflags = 0;
 	if (get_config_bool_default("memory.wired", false))
@@ -1311,7 +1404,20 @@ main(int argc, char *argv[])
 			EPRINTLN("Failed to pause PCI device state.");
 			exit(BHYVE_EXIT_ERROR);
 		}
+	}
+#endif
 
+	/*
+	 * Platform setup populates fwcfg and writes boot tables into guest
+	 * RAM. On restore, the checkpoint owns those bytes, including any
+	 * guest updates to the MP, SMBIOS and ACPI tables. Finish setup
+	 * before loading RAM, while devices and vCPUs are still held.
+	 */
+	if (bhyve_init_platform_late(ctx, bsp) != 0)
+		exit(BHYVE_EXIT_ERROR);
+
+#ifdef BHYVE_SNAPSHOT
+	if (restore_file != NULL) {
 		FPRINTLN(stdout, "Restoring vm mem...");
 		if (restore_vm_mem(ctx, &rstate) != 0) {
 			EPRINTLN("Failed to restore VM memory.");
@@ -1337,9 +1443,6 @@ main(int argc, char *argv[])
 		}
 	}
 #endif
-
-	if (bhyve_init_platform_late(ctx, bsp) != 0)
-		exit(BHYVE_EXIT_ERROR);
 
 	/*
 	 * Change the proc title to include the VM name.

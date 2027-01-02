@@ -35,7 +35,9 @@ milliseconds(void)
 int
 main(void)
 {
-	const char *patterns[] = {"zero", "sparse", "mostly-dense", "dense"};
+	const char *patterns[] = {
+		"zero", "sparse", "mostly-dense", "dense", "sparse-chunks"
+	};
 	char path[] = "ram-bench.XXXXXX";
 	unsigned char *ram, *image;
 	double start, seed_ms, final_ms;
@@ -47,9 +49,14 @@ main(void)
 	assert(fd >= 0 && ram != NULL);
 	puts("pattern,run,seed_bytes,seed_ms,delta_bytes,delta_ms");
 	for (run = 1; run <= 5; run++) {
-		for (pattern = 0; pattern < 4; pattern++) {
+		for (pattern = 0; pattern < 5; pattern++) {
 			assert(ftruncate(fd, 0) == 0);
 			memset(ram, pattern < 2 ? 0 : 0xa5, SIZE);
+			/* Leave three of every four consecutive MiB empty. */
+			if (pattern == 4) {
+				for (i = 0; i < SIZE; i += 1024 * PAGE)
+					memset(ram + i, 0, 768 * PAGE);
+			}
 			for (i = 0; i < SIZE; i += 16 * PAGE) {
 				if (pattern == 1)
 					memset(ram + i, 0xa5, PAGE);
@@ -63,7 +70,7 @@ main(void)
 
 			/* Change two adjacent pages per 256 KiB in every case. */
 			for (i = 0; i < SIZE; i += 64 * PAGE) {
-				memset(ram + i, pattern == 0 ? 0xa5 : 0, PAGE);
+				memset(ram + i, ram[i] == 0 ? 0xa5 : 0, PAGE);
 				ram[i + PAGE] ^= 1;
 			}
 			start = milliseconds();

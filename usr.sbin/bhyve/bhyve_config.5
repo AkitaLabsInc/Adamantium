@@ -147,6 +147,29 @@ Use
 with
 .Va config.dump
 to inspect the derived policy before launch.
+.It Va migration.prepare Ta string Ta none Ta
+Rehearse loading an immutable migration RAM seed on the receiver.
+This standalone mode requires a snapshot-enabled build.
+Omit the VM name and
+.Fl r .
+The value
+.Cm probe
+prints
+.Dq prepare-v1
+and exits without opening a file.
+Otherwise supply an absolute path to a regular file owned by the effective
+user with mode 0600, one link and a positive page-aligned length.
+Symbolic links and dot components are rejected.
+.Pp
+The restore workers load the packed image into private anonymous memory.
+Admission accounts for the image, 8 MiB of buffers and the greater of
+128 MiB or
+.Va memory.host_reserve .
+The memory is released before printing
+.Dq PREPARED Ar bytes .
+The rehearsal may warm the filesystem cache.
+It creates no VM and checks neither device state nor snapshot identity.
+The receiver must still verify the handoff and restore the final checkpoint.
 .It Va migration.early_announce Ta bool Ta false Ta
 Allow a restored VirtIO network device to send a broadcast RARP before
 loading guest RAM so the destination TAP can queue incoming packets.
@@ -156,6 +179,16 @@ The saved MAC from a migration checkpoint must match the local TAP-backed
 device's configured MAC.
 The normal resume announcement still runs.
 Forwarding may change even if a later restore step fails.
+.It Va migration.preserve_rx Ta bool Ta false Ta
+At delta suspension, carry a prefix of the pending receive queue for a
+ready VirtIO network device with one raw TAP backend.
+The limit is eight frames and 64 KiB combined per interface.
+Capture ends at the first frame addressed elsewhere.
+Enable this experimental setting at original launch and at restore.
+Both hosts must use matching builds and the same configured unicast MAC.
+The receiver stages the frames while the device is paused and polls its
+receive ring at resume.
+This setting does not move the MAC early or prevent packet loss.
 .It Va bootrom Ta path Ta Ta
 Path to a boot ROM.
 During initialization of the guest, the contents of this file are copied into
