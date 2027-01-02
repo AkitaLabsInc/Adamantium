@@ -66,6 +66,24 @@ main(void)
 	check(ctx != NULL, "create guest");
 	check(vm_setup_memory(ctx, size, VM_MMAP_ALL) == 0, "allocate RAM");
 	check(vm_limit_rights(ctx) == 0, "limit VMM rights");
+	ram = vm_map_gpa(ctx, 0, size);
+	check(ram != NULL, "map RAM");
+
+	/* Test an empty object, then a gap bounded by two resident pages. */
+	check(vm_reclaim_memory(ctx, 0, size, &discarded, &resident) == 0 &&
+	    discarded == size && resident == 0, "discard untouched RAM");
+	ram[0] = 0x12;
+	ram[3 * pagesize] = 0x34;
+	check(vm_reclaim_memory(ctx, pagesize, 2 * pagesize, &discarded,
+	    &resident) == 0 && discarded == 2 * pagesize && resident == 0 &&
+	    ram[0] == 0x12 && ram[3 * pagesize] == 0x34,
+	    "preserve resident pages at both ends of a gap");
+	check(vm_reclaim_memory(ctx, pagesize, 3 * pagesize, &discarded,
+	    &resident) == 0 && discarded == 3 * pagesize &&
+	    resident == pagesize && ram[0] == 0x12 &&
+	    filled(ram + pagesize, 3 * pagesize, 0),
+	    "reclaim a resident last page after an empty run");
+
 	balloon = (struct vm_balloon_state){ .operation = VM_BALLOON_INIT,
 	    .target = pagesize };
 	check(vm_balloon_ctl(ctx, &balloon) == 0 && balloon.enabled &&
@@ -113,8 +131,6 @@ main(void)
 	balloon.actual = pagesize;
 	check(vm_balloon_ctl(ctx, &balloon) == 0 && balloon.actual == pagesize,
 	    "record actual guest inflation");
-	ram = vm_map_gpa(ctx, 0, size);
-	check(ram != NULL, "map RAM");
 	memset(ram, 0x5a, size);
 	check(mlock(ram + pagesize, pagesize) == 0, "wire one host mapping");
 	check(vm_reclaim_memory(ctx, 0, 3 * pagesize, &discarded, &resident) == 0,

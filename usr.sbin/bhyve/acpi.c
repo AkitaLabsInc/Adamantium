@@ -43,9 +43,12 @@
 #include <sys/errno.h>
 #include <sys/stat.h>
 #include <sys/tree.h>
+#include <sys/wait.h>
 
 #include <err.h>
+#include <fcntl.h>
 #include <paths.h>
+#include <spawn.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -67,6 +70,8 @@
 #define	BHYVE_ASL_TEMPLATE	"bhyve.XXXXXXX"
 #define BHYVE_ASL_SUFFIX	".aml"
 #define BHYVE_ASL_COMPILER	"/usr/sbin/iasl"
+
+extern char **environ;
 
 #define BHYVE_ADDRESS_IOAPIC 	0xFEC00000
 #define BHYVE_ADDRESS_HPET 	0xFED00000
@@ -315,14 +320,15 @@ basl_open(struct basl_fio *bf, int suffix)
 		bf->fd = mkstemp(bf->f_name);
 	}
 
-	if (bf->fd > 0) {
+	if (bf->fd >= 0) {
 		bf->fp = fdopen(bf->fd, "w+");
 		if (bf->fp == NULL) {
+			err = errno;
 			unlink(bf->f_name);
 			close(bf->fd);
 		}
 	} else {
-		err = 1;
+		err = errno;
 	}
 
 	return (err);
@@ -388,48 +394,62 @@ basl_load(struct vmctx *ctx, int fd)
 	return (0);
 }
 
+/*
+ * This runs with all vCPUs held during restore. Pass both paths directly
+ * to iasl and let spawn redirect stdout, avoiding shell launches while
+ * the guest is paused. The compiler only needs the standard descriptors.
+ */
+static int
+basl_run_iasl(char *input, char *output)
+{
+	char *argv[] = { BHYVE_ASL_COMPILER, "-p", output, input, NULL };
+	posix_spawn_file_actions_t actions;
+	pid_t child, pid;
+	int error, status;
+
+	error = posix_spawn_file_actions_init(&actions);
+	if (error != 0)
+		return (error);
+	if (!basl_verbose_iasl)
+		error = posix_spawn_file_actions_addopen(&actions,
+		    STDOUT_FILENO, _PATH_DEVNULL, O_WRONLY, 0);
+	if (error == 0)
+		error = posix_spawn_file_actions_addclosefrom_np(&actions,
+		    STDERR_FILENO + 1);
+	if (error == 0)
+		error = posix_spawn(&child, BHYVE_ASL_COMPILER, &actions,
+		    NULL, argv, environ);
+	posix_spawn_file_actions_destroy(&actions);
+	if (error != 0)
+		return (error);
+
+	do {
+		pid = waitpid(child, &status, 0);
+	} while (pid == -1 && errno == EINTR);
+	if (pid == -1)
+		return (errno);
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+		return (EIO);
+	return (0);
+}
+
 static int
 basl_compile(struct vmctx *ctx, int (*fwrite_section)(FILE *))
 {
 	struct basl_fio io[2];
-	static char iaslbuf[3*MAXPATHLEN + 10];
-	const char *fmt;
-	int err;
+	int error;
 
-	err = basl_start(&io[0], &io[1]);
-	if (!err) {
-		err = (*fwrite_section)(io[0].fp);
+	error = basl_start(&io[0], &io[1]);
+	if (error != 0)
+		return (error);
+	error = fwrite_section(io[0].fp);
+	if (error == 0)
+		error = basl_run_iasl(io[0].f_name, io[1].f_name);
+	if (error == 0)
+		error = basl_load(ctx, io[1].fd);
+	basl_end(&io[0], &io[1]);
 
-		if (!err) {
-			/*
-			 * iasl sends the results of the compilation to
-			 * stdout. Shut this down by using the shell to
-			 * redirect stdout to /dev/null, unless the user
-			 * has requested verbose output for debugging
-			 * purposes
-			 */
-			fmt = basl_verbose_iasl ?
-				"%s -p %s %s" :
-				"/bin/sh -c \"%s -p %s %s\" 1> /dev/null";
-
-			snprintf(iaslbuf, sizeof(iaslbuf),
-				 fmt,
-				 BHYVE_ASL_COMPILER,
-				 io[1].f_name, io[0].f_name);
-			err = system(iaslbuf);
-
-			if (!err) {
-				/*
-				 * Copy the aml output file into guest
-				 * memory at the specified location
-				 */
-				err = basl_load(ctx, io[1].fd);
-			}
-		}
-		basl_end(&io[0], &io[1]);
-	}
-
-	return (err);
+	return (error);
 }
 
 static int

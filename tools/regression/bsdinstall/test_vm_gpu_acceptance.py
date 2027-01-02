@@ -39,10 +39,10 @@ AMD_PCI = """01:00.0 VGA compatible controller [0300]: AMD Navi 21 [1002:73bf] (
 01:00.1 Audio device [0403]: AMD [1002:ab28]
     Kernel driver in use: snd_hda_intel
 """
-WIN_NVIDIA = dict(PNPDeviceID=r"PCI\VEN_10DE&DEV_2488&SUBSYS_00000000\001",
+WIN_NVIDIA = dict(PNPDeviceID=r"PCI\VEN_10DE&DEV_2488&SUBSYS_C9031028&REV_A1\001",
                   AdapterCompatibility="NVIDIA", DriverVersion="32.0.15.8000",
                   Status="OK", ConfigManagerErrorCode=0)
-WIN_AMD = dict(WIN_NVIDIA, PNPDeviceID=r"PCI\VEN_1002&DEV_73BF&SUBSYS_00000000\002",
+WIN_AMD = dict(WIN_NVIDIA, PNPDeviceID=r"PCI\VEN_1002&DEV_73BF&SUBSYS_0E3A1002\002",
                AdapterCompatibility="Advanced Micro Devices, Inc.")
 SMI = "NVIDIA GeForce RTX 3070, 620.85.02, 00000000:02:00.0, 0x248810DE"
 BDF = "pci0:2:0:0"
@@ -196,6 +196,7 @@ class GuestGpuAcceptance(unittest.TestCase):
         guest["inventory"].update(virtualization={"status": 0, "output": '{"Model":"BHYVE"}'},
                                   peer={"status": 0, "output": "3 replies"})
         baseline = {"id": pci[5:] + pci[:4], "class": "030000", "driver": "vgapci",
+                    "subsystem": "1028:c903" if gpu == "nvidia" else "1002:0e3a",
                     "path": ["vgapci0", "pci2", "pcib2"]}
         report = dict(version=1, kind="host", profile="windows-test", vm="win", expected_os="windows",
                       mode="shutdown", requested_cycles=2, host="FreeBSD-16.0-CURRENT-amd64",
@@ -209,7 +210,7 @@ class GuestGpuAcceptance(unittest.TestCase):
             last = dict(first, intx_interrupts=14, intx_rearms=13)
             boot = dict(BuildNumber="26100", ProductType=1, BootTime=133000000000000000 + number)
             cycle = dict(number=number, passed=True, runner_status=0, guest=deepcopy(guest),
-                         intx_before={BDF: first}, assigned={BDF: last}, restored={BDF: baseline})
+                         intx_before={BDF: first}, assigned={BDF: last}, restored={BDF: deepcopy(baseline)})
             cycle["guest"]["inventory"]["windows_boot"] = {"status": 0, "output": json.dumps(boot)}
             report["cycles"].append(cycle)
         return report
@@ -233,9 +234,54 @@ class GuestGpuAcceptance(unittest.TestCase):
                 result = json.loads(check.stdout)
                 self.assertEqual(result["status"], expected, result)
                 if expected == "passed":
+                    self.assertEqual(result["subsystem"], "1028:c903")
                     self.assertEqual(result["boots"][1]["intx_rearms"], 4)
                     self.assertEqual(result["boots"][0]["nvidia_smi"]["driver"], "620.85.02")
         self.assertEqual(self.qualify(self.evidence("amd"))["pci"], "1002:73bf")
+
+    def test_board_must_match_host_through_assignment_and_recovery(self):
+        report = self.evidence()
+        for phase in ("intx_before", "assigned", "restored"):
+            with self.subTest(phase=phase), self.assertRaises(vmaccept.AcceptanceError):
+                bad = deepcopy(report)
+                bad["cycles"][1][phase][BDF]["subsystem"] = "1028:ffff"
+                self.qualify(bad)
+        for replacement in ("1028C903", "C9041028", "C9031027", "C903"):
+            with self.subTest(board=replacement), self.assertRaisesRegex(
+                    vmaccept.AcceptanceError, "subsystem"):
+                # The two Windows probes agree on every boot. Neither identifies
+                # the board that FreeBSD assigned.
+                bad = deepcopy(report)
+                for cycle in bad["cycles"]:
+                    for probe in ("display", "pci"):
+                        item = cycle["guest"]["inventory"][probe]
+                        item["output"] = item["output"].replace("C9031028", replacement)
+                self.qualify(bad)
+        del report["baseline"][BDF]["subsystem"]
+        with self.assertRaises(vmaccept.EvidencePending):
+            self.qualify(report)
+
+    def test_same_windows_configuration_across_ordered_boots(self):
+        report = self.evidence()
+        for probes, old, new in (
+                (["windows_boot"], "26100", "22631"),
+                (["windows_boot"], "133000000000000002", "132000000000000000"),
+                (["display", "pci"], "001", "002"),
+                (["display"], "32.0.15.8000", "32.0.15.8001"),
+                (["gpu"], "620.85.02", "620.90.03"),
+                (["gpu"], "02:00.0", "03:00.0")):
+            with self.subTest(change=new), self.assertRaises(vmaccept.AcceptanceError):
+                bad = deepcopy(report)
+                for probe in probes:
+                    item = bad["cycles"][1]["guest"]["inventory"][probe]
+                    item["output"] = item["output"].replace(old, new)
+                self.qualify(bad)
+        # PPT and Vulkan enumeration may vary between boots.
+        inventory = report["cycles"][1]["guest"]["inventory"]
+        inventory["vulkan"]["output"] = inventory["vulkan"]["output"].replace("GPU2:", "GPU0:")
+        inventory["gpu_workload"]["gpu_number"] = 0
+        inventory["pci"]["output"] = inventory["pci"]["output"].replace("C903", "c903")
+        self.assertEqual([boot["vulkan_index"] for boot in self.qualify(report)["boots"]], [2, 0])
 
     def test_uses_profile_selectors_and_preserves_original_evidence(self):
         for selector in ("pci1:2:0:0", "pci0:256:0:0", "pci0:2:32:0", "pci0:2:0:8", "ppt7"):
@@ -283,13 +329,15 @@ class GuestGpuAcceptance(unittest.TestCase):
         self.assertNotIn("intx_interrupts", self.qualify(report, False)["boots"][0])
 
     def test_counter_capture_uses_the_current_unit(self):
-        lines = [f"ppt7@{BDF}: class=0x030000", "248810de", "ppt7 pci2 pcib2",
+        lines = [f"ppt7@{BDF}: class=0x030000 rev=0xa1 hdr=0x00 vendor=0x10de "
+                 "device=0x2488 subvendor=0x1028 subdevice=0xC903", "248810de", "ppt7 pci2 pcib2",
                  "win", "0", "0", "1", "0", "123\n121", ""]
         with patch.object(vmaccept, "run", side_effect=[{"output": row} for row in lines]) as run:
             state = vmaccept.pci_state([BDF], intx_device=BDF)[BDF]
         run.assert_any_call("sysctl", "-n", "dev.ppt.7.intx_interrupts", "dev.ppt.7.intx_rearms")
         self.assertEqual((state["ppt_unit"], state["intx_interrupts"], state["intx_rearms"]),
                          ("ppt7", 123, 121))
+        self.assertEqual(state["subsystem"], "1028:c903")
 
     def test_failed_ssh_attempt_does_not_count_towards_intx(self):
         args = Namespace(ssh="windows-test", os="windows", guest_command="check",

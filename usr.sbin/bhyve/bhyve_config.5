@@ -147,6 +147,21 @@ Use
 with
 .Va config.dump
 to inspect the derived policy before launch.
+.It Va migration.restore_timing Ta bool Ta false Ta
+On a snapshot-enabled build, report restore timings to standard error
+after vCPU release and IPC activation.
+The
+.Fl r
+path records a receiver-local monotonic start time in nanoseconds and
+elapsed microseconds for VM setup, device initialization and pause,
+platform tables, guest RAM, device state, kernel state, device resume
+and final release.
+The total excludes time before opening the checkpoint, including
+transport, manager checks and command-line processing.
+When available, a separate line shows process CPU time, page faults and
+context switches during the RAM phase.
+CPU time includes all threads and can exceed elapsed time.
+These diagnostics do not measure application availability.
 .It Va migration.prepare Ta string Ta none Ta
 Rehearse loading an immutable migration RAM seed on the receiver.
 This standalone mode requires a snapshot-enabled build.

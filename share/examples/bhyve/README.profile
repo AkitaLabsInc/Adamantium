@@ -921,6 +921,19 @@ vkcube execution for the requested frame count (at least 120 by default).
 For NVIDIA, the PCI model must match the NVIDIA-SMI device ID as well.
 For AMD use --gpu amd and the actual AMD display ID in the guest command.
 
+The verifier compares the display's PCI subsystem IDs from pciconf -l
+with the Windows Plug and Play hardware ID. For example, a FreeBSD
+subvendor of 0x1028 and subdevice of 0xc903 appear as SUBSYS_C9031028
+in Windows. This distinguishes board variants with the same GPU model.
+Identical boards can share these IDs. Recapture older host reports that
+lack the subsystem field.
+
+Boot times must advance. Use the same Windows build, Plug and Play
+instance and display driver throughout the run. For NVIDIA, keep the
+same NVIDIA-SMI GPU name, guest PCI address and driver version. The
+FreeBSD PPT unit and Vulkan device number can change between boots.
+Start a new run after an OS or driver upgrade.
+
 For the separate experimental intx=on trial, repeat the cycles command
 with --intx-device pci0:2:0:0 and a new output directory. Review the new
 report with windows-gpu --require-intx and the same profile and device.

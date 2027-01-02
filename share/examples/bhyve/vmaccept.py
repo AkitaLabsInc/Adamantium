@@ -444,6 +444,11 @@ def pci_state(devices, *, intx_device=None):
         kind = re.search(r"\bclass=0x([0-9a-fA-F]{6})\b", line)
         if kind:
             state["class"] = kind[1].lower()
+        if state.get("class", "").startswith("03"):
+            board = re.search(r"\bsubvendor=0x([0-9a-f]{4})\s+subdevice=0x([0-9a-f]{4})\b",
+                              line, re.I)
+            if board:
+                state["subsystem"] = f"{board[1]}:{board[2]}".lower()
         if unit.startswith("ppt"):
             prefix = "dev.ppt." + unit[3:]
             for field in ("vm", "available", "reset_error", "reset_method", "needs_bus_reset"):
@@ -467,7 +472,8 @@ def pci_state(devices, *, intx_device=None):
 def pci_identity(device):
     # devinfo -p starts with the driver unit, which changes when binding
     # ppt. The upstream bus and bridge path must stay the same.
-    return device["id"], device.get("class"), device.get("path", [])[1:]
+    return (device["id"], device.get("class"), device.get("subsystem"),
+            device.get("path", [])[1:])
 
 
 def check_ppt_reset(bdf, device):
@@ -895,7 +901,7 @@ def intx_evidence(cycle, report, bdf):
     return deltas
 
 
-def windows_gpu_boot(guest, gpu, pci, frames):
+def windows_gpu_boot(guest, gpu, pci, subsystem, frames):
     """Re-evaluate the captured probes independently of the summary check flags."""
     inventory = guest.get("inventory", {})
     required = ["windows_boot", "virtualization", "pci", "display", "vulkan", "gpu_workload", "peer"]
@@ -918,11 +924,17 @@ def windows_gpu_boot(guest, gpu, pci, frames):
     adapter = windows_adapter(inventory["display"], gpu, pci)
     if not adapter:
         raise AcceptanceError(f"Unhealthy or ambiguous Windows display controller {pci}")
+    instance = adapter["PNPDeviceID"].lower()
+    # Windows puts the subsystem device before the subsystem vendor.
+    board = re.fullmatch(r"pci\\ven_[0-9a-f]{4}&dev_[0-9a-f]{4}&subsys_([0-9a-f]{4})"
+                         r"([0-9a-f]{4})(?:&rev_[0-9a-f]{2})?\\[^\\]+", instance)
+    if not board or f"{board[2]}:{board[1]}" != subsystem:
+        raise AcceptanceError(f"Windows display does not match host PCI subsystem {subsystem}")
     present = json.loads(inventory["pci"]["output"])
     if isinstance(present, dict):
         present = [present]
     devices = [d for d in present if isinstance(d, dict) and
-               d.get("InstanceId", "").lower() == adapter["PNPDeviceID"].lower()]
+               d.get("InstanceId", "").lower() == instance]
     if len(devices) != 1 or devices[0].get("Status") != "OK":
         raise AcceptanceError(f"Missing or unhealthy Plug and Play device for {pci}")
     index = vulkan_device(vulkan_devices(inventory["vulkan"]["output"], gpu, [pci]))
@@ -940,7 +952,7 @@ def windows_gpu_boot(guest, gpu, pci, frames):
         result["nvidia_smi"] = nvidia_display(inventory["gpu"], pci)
         if not result["nvidia_smi"]:
             raise AcceptanceError(f"NVIDIA-SMI did not identify exactly one {pci} adapter")
-    return stamp, result
+    return stamp, instance, result
 
 
 def windows_gpu_evidence(report, profile, bdf, frames, require_intx):
@@ -957,19 +969,30 @@ def windows_gpu_evidence(report, profile, bdf, frames, require_intx):
         raise AcceptanceError(f"Expected an NVIDIA or AMD host display at {bdf}")
     if sum(d.get("id", "").lower() == identity for d in baseline.values()) != 1:
         raise AcceptanceError("Multiple assigned cards share the requested PCI model")
+    subsystem = display.get("subsystem", "")
+    if not DEVICE_ID.fullmatch(subsystem) or subsystem[:4] in ("0000", "ffff"):
+        raise EvidencePending("Recapture the host display with its PCI subsystem IDs")
     pci = identity[4:] + ":" + identity[:4]
     requirement = {"gpu": gpu, "pci": [pci], "gpu_frames": frames}
     result = recovery_evidence(report, "windows", profile, "shutdown", 2, requirement)
-    boots, seen = [], set()
+    boots = []
+    last_boot = 0
+    configuration = None
     for cycle in report["cycles"]:
         if type(cycle.get("runner_status")) is not int or cycle["runner_status"] != 0:
             raise AcceptanceError("Missing clean profile shutdown")
         require_pci_capture(cycle["assigned"])
         require_pci_capture(cycle["restored"])
-        stamp, boot = windows_gpu_boot(cycle["guest"], gpu, pci, frames)
-        if stamp in seen:
-            raise AcceptanceError("Repeated Windows boot identity across recovery cycles")
-        seen.add(stamp)
+        stamp, instance, boot = windows_gpu_boot(cycle["guest"], gpu, pci, subsystem, frames)
+        if stamp <= last_boot:
+            raise AcceptanceError("Windows boot times did not advance across recovery cycles")
+        last_boot = stamp
+        # PPT units and Vulkan enumeration may change on a fresh boot.
+        # A different Windows build, adapter or driver needs its own run.
+        current = (instance, boot["windows_build"], boot["display_driver"], boot.get("nvidia_smi"))
+        if configuration is not None and current != configuration:
+            raise AcceptanceError(f"Cycle {cycle['number']} changed Windows build, GPU or driver")
+        configuration = current
         if require_intx or "intx_before" in cycle:
             deltas = intx_evidence(cycle, report, bdf)
             boot.update(deltas)
@@ -977,7 +1000,7 @@ def windows_gpu_evidence(report, profile, bdf, frames, require_intx):
                 raise EvidencePending(f"Cycle {cycle['number']} lacks repeated INTx assertions and rearms")
         boots.append(boot)
     return dict(result, profile=profile, host_id=report["host_id"], device=bdf, gpu=gpu, pci=pci,
-                require_intx=require_intx, boots=boots)
+                subsystem=subsystem, require_intx=require_intx, boots=boots)
 
 
 def windows_gpu(args):

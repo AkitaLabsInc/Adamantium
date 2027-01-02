@@ -29,6 +29,7 @@
 #include <vm/vm_object.h>
 #include <vm/vm_page.h>
 #include <vm/vm_pager.h>
+#include <vm/vm_radix.h>
 
 #include <dev/vmm/vmm_dev.h>
 #include <dev/vmm/vmm_mem.h>
@@ -168,6 +169,18 @@ vm_reclaim_object(vm_object_t object, vm_pindex_t start, vm_pindex_t end,
 	VM_OBJECT_WLOCK(object);
 	if (object->backing_object != NULL ||
 	    (object->flags & (OBJ_DEAD | OBJ_UNMANAGED | OBJ_FICTITIOUS)) != 0) {
+		VM_OBJECT_WUNLOCK(object);
+		return;
+	}
+	/*
+	 * Most zero runs during RAM restore have never been faulted in.
+	 * One lookup covers such a range while the object remains locked.
+	 * Nonresident pages can still have swap backing to discard.
+	 */
+	page = vm_radix_lookup_ge(&object->rtree, start);
+	if (page == NULL || page->pindex >= end) {
+		vm_pager_freespace(object, start, end - start);
+		reclaim->discarded += (end - start) * PAGE_SIZE;
 		VM_OBJECT_WUNLOCK(object);
 		return;
 	}

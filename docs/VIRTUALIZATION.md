@@ -331,8 +331,10 @@ return of host devices. Include failed cycles.
 
 On the host, use `vmaccept windows-gpu` to check a saved cycle report.
 The [Windows GPU procedure](../share/examples/bhyve/README.profile)
-requires two separate boots, matching device identities, a working
-driver, a rendered Vulkan workload and recovery after each shutdown.
+requires two boots in chronological order, matching host and guest PCI
+subsystem IDs, the same Windows build and display driver, a rendered
+Vulkan workload and recovery after each shutdown. Recapture older host
+reports that omit the subsystem IDs.
 Use `--require-intx` when testing pin interrupts. A passing report covers
 the tested hardware, driver and guest configuration only.
 
@@ -774,6 +776,60 @@ request to MAC movement varied by almost 1.2 seconds while the source
 suspend interval varied by 25 ms. These runs do not isolate the effects
 of packet capture, cache warming and host scheduling. Physical host
 validation and consistent subsecond recovery remain open.
+
+### Timing the receiver
+
+Use [APP_TIMING=1 in the migration lab](https://github.com/sh4un-dot-com/vm-bhyve/tree/master/tests/migration-lab#measure-the-receiver)
+to separate manager and worker startup, firmware generation, RAM load,
+device and kernel state, and vCPU release. The sender measures the
+application gap independently. The clocks on the two hosts need no
+common origin.
+
+The next build returned the final snapshot name and GUID over the same
+SSH channel as the ZFS receive when running without `-Z`. It kept the
+separate release request and the receiver's independent checks. It also
+batched runtime directory checks and invoked the ACPI compiler directly.
+When discarding a range with no resident pages, the VMM now skips
+individual page lookups and still removes swap backing for that range.
+
+Five more `-lDMCW` trials used the same one-vCPU workload, queued TAP
+frames, early announcement off, and receiver timing enabled. Each row
+used a fresh pair. Values are milliseconds rounded to the nearest ms.
+Manager and launch together cover receiver command entry through
+bhyve option parsing. Tables and RAM are included in bhyve time.
+
+| Trial | Manager and launch | Tables | RAM | bhyve | Longest reply gap | Verified writes |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 279 | 463 | 555 | 1080 | 1720 | 57 |
+| 2 | 352 | 82 | 437 | 553 | 1252 | 55 |
+| 3 | 213 | 68 | 233 | 332 | 1023 | 54 |
+| 4 | 327 | 141 | 351 | 528 | 1315 | 54 |
+| 5 | 144 | 104 | 309 | 450 | 1142 | 58 |
+
+All 278 writes verified on disk. Every run missed the one-second limit.
+The median gap was 1252 ms versus 838 ms in the previous series. Host
+load varied and the lab collected extra timestamps. These results give
+no evidence of an overall speedup. On this link without added delay,
+the final transfer took 44–76 ms. Loading RAM took 233–555 ms and was
+the largest individual bhyve stage every time. Device and kernel
+state restoration together took under 1 ms per run.
+
+Two additional runs sampled process resource usage during RAM load.
+With the two lab hosts on separate CPU sets, the reply gap was 1194 ms
+and RAM load took 548 ms. With default scheduling, those intervals were
+937 ms and 317 ms. The two loads recorded 37,505 and 37,480 minor
+faults respectively and no major faults. System CPU time was 772 ms and
+605 ms across all bhyve threads, which can run concurrently. These
+samples warrant profiling kernel work during restore on physical hosts.
+One run per configuration cannot establish the effect of CPU placement.
+
+The sender now exercises the same combined receive and GUID query on
+the initial copy and refresh. If the peer rejects that command, the
+source guest is still running. A separate integration run with this
+change verified all 69 writes and missed the target with a 1639 ms gap.
+
+The separate two-vCPU local snapshot run restored disk and execution
+state. The longest reply gap was 609 ms and all 37 writes verified.
 
 The standard lab disables nested APICv. In separate trials the two-vCPU
 VMX probe passed with virtual interrupt delivery enabled. KVM then

@@ -89,6 +89,19 @@ ready receive ring. Test a full guest ring separately on hardware.
 Use the [application lab](https://github.com/sh4un-dot-com/vm-bhyve/tree/master/tests/migration-lab#keep-one-linux-tcp-session-open-through-migration)
 to check a real TCP session across the move.
 
+## Restore diagnostics
+
+With `-r`, add `-o migration.restore_timing=true` to print receiver
+stage durations after vCPU release. The `bhyve ram usage` line includes
+process CPU time, faults and context switches during RAM loading.
+Inspect the [application lab](../../../../docs/VIRTUALIZATION.md#timing-the-receiver)
+for measurements of client interruptions on the sender.
+
+Run `sh iasl_test.sh` to exercise the ACPI compiler launch with a test
+child. This checks arguments containing spaces, stdout handling, child
+descriptor closure and failure reporting. The firmware and Linux guest
+tests also exercise the actual compiler.
+
 ## Direct round trip
 
 Run as root in this directory with a compiler and objcopy available.

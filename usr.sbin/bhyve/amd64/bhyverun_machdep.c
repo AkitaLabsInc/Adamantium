@@ -491,7 +491,8 @@ bhyve_init_platform_late(struct vmctx *ctx, struct vcpu *bsp __unused)
 
 	if (get_config_bool("acpi_tables")) {
 		error = acpi_build(ctx, guest_ncpus);
-		assert(error == 0);
+		if (error != 0)
+			return (error);
 	}
 
 	return (0);

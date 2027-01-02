@@ -73,6 +73,7 @@ check_o_list_body()
 	# Options are sorted
 	atf_check env LC_ALL=C sort -c options
 	if grep -Fxq migration.prepare options; then
+		atf_check grep -Fxq migration.restore_timing options
 		atf_check -o inline:"prepare-v1\n" bhyve -o migration.prepare=probe
 		atf_check -s not-exit:0 -e ignore bhyve -o migration.prepare=probe guest
 	fi

@@ -34,6 +34,7 @@
 #include <sys/cpuset.h>
 #include <sys/domainset.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/sysctl.h>
 #ifdef BHYVE_SNAPSHOT
@@ -65,6 +66,7 @@
 #include <sysexits.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <time.h>
 #ifdef BHYVE_SNAPSHOT
 #include <ucl.h>
 #include <unistd.h>
@@ -1124,6 +1126,67 @@ prepare_memory(const char *path)
 	printf("PREPARED %zu\n", len);
 	return (0);
 }
+
+/*
+ * Sample only the receiver's monotonic clock. Keep output off the path
+ * to vCPU release. A failed clock read must never prevent a restore.
+ */
+struct restore_timing {
+	uint64_t start, mapped, paused, tables, ram, devices, kernel, resumed;
+	struct rusage before, after;
+	bool have_usage;
+};
+
+static uint64_t
+restore_now(void)
+{
+	struct timespec ts;
+
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) == -1)
+		return (0);
+	return ((uint64_t)ts.tv_sec * 1000000000 + ts.tv_nsec);
+}
+
+static void
+restore_report(const struct restore_timing *t)
+{
+	struct timeval user, sys;
+	uint64_t done;
+
+	done = restore_now();
+	if (t->start == 0 || t->mapped < t->start || t->paused < t->mapped ||
+	    t->tables < t->paused || t->ram < t->tables ||
+	    t->devices < t->ram || t->kernel < t->devices ||
+	    t->resumed < t->kernel || done < t->resumed)
+		return;
+	fprintf(stderr, "bhyve restore: start_ns=%ju setup_us=%ju "
+	    "init_us=%ju tables_us=%ju ram_us=%ju devices_us=%ju "
+	    "kernel_us=%ju resume_us=%ju release_us=%ju total_us=%ju\n",
+	    (uintmax_t)t->start, (uintmax_t)(t->mapped - t->start) / 1000,
+	    (uintmax_t)(t->paused - t->mapped) / 1000,
+	    (uintmax_t)(t->tables - t->paused) / 1000,
+	    (uintmax_t)(t->ram - t->tables) / 1000,
+	    (uintmax_t)(t->devices - t->ram) / 1000,
+	    (uintmax_t)(t->kernel - t->devices) / 1000,
+	    (uintmax_t)(t->resumed - t->kernel) / 1000,
+	    (uintmax_t)(done - t->resumed) / 1000,
+	    (uintmax_t)(done - t->start) / 1000);
+
+	/* RUSAGE_SELF includes both RAM workers and other bhyve threads.
+	 * Their combined CPU time can exceed the elapsed interval. */
+	if (!t->have_usage)
+		return;
+	timersub(&t->after.ru_utime, &t->before.ru_utime, &user);
+	timersub(&t->after.ru_stime, &t->before.ru_stime, &sys);
+	fprintf(stderr, "bhyve ram usage: user_us=%jd system_us=%jd "
+	    "minor_faults=%ld major_faults=%ld voluntary=%ld involuntary=%ld\n",
+	    (intmax_t)user.tv_sec * 1000000 + user.tv_usec,
+	    (intmax_t)sys.tv_sec * 1000000 + sys.tv_usec,
+	    t->after.ru_minflt - t->before.ru_minflt,
+	    t->after.ru_majflt - t->before.ru_majflt,
+	    t->after.ru_nvcsw - t->before.ru_nvcsw,
+	    t->after.ru_nivcsw - t->before.ru_nivcsw);
+}
 #endif
 
 int
@@ -1138,6 +1201,8 @@ main(int argc, char *argv[])
 	const char *value, *vmname;
 #ifdef BHYVE_SNAPSHOT
 	struct restore_state rstate;
+	struct restore_timing timing = { 0 };
+	bool measure = false;
 #endif
 
 	bhyve_init_config();
@@ -1157,6 +1222,9 @@ main(int argc, char *argv[])
 		return (prepare_memory(value));
 	}
 	if (restore_file != NULL) {
+		measure = get_config_bool_default("migration.restore_timing", false);
+		if (measure)
+			timing.start = restore_now();
 		error = load_restore_file(restore_file, &rstate);
 		if (error) {
 			fprintf(stderr, "Failed to read checkpoint info from "
@@ -1237,6 +1305,10 @@ main(int argc, char *argv[])
 		err(EX_OSERR, "Unable to allocate virtio-gpu memory");
 	if (admission_fd != -1)
 		close(admission_fd);
+#ifdef BHYVE_SNAPSHOT
+	if (measure)
+		timing.mapped = restore_now();
+#endif
 
 	set_vcpu_affinities();
 	init_mem(guest_ncpus);
@@ -1404,6 +1476,8 @@ main(int argc, char *argv[])
 			EPRINTLN("Failed to pause PCI device state.");
 			exit(BHYVE_EXIT_ERROR);
 		}
+		if (measure)
+			timing.paused = restore_now();
 	}
 #endif
 
@@ -1418,29 +1492,45 @@ main(int argc, char *argv[])
 
 #ifdef BHYVE_SNAPSHOT
 	if (restore_file != NULL) {
+		if (measure) {
+			timing.have_usage =
+			    getrusage(RUSAGE_SELF, &timing.before) == 0;
+			timing.tables = restore_now();
+		}
 		FPRINTLN(stdout, "Restoring vm mem...");
 		if (restore_vm_mem(ctx, &rstate) != 0) {
 			EPRINTLN("Failed to restore VM memory.");
 			exit(BHYVE_EXIT_ERROR);
 		}
 
+		if (measure) {
+			timing.ram = restore_now();
+			if (getrusage(RUSAGE_SELF, &timing.after) == -1)
+				timing.have_usage = false;
+		}
 		FPRINTLN(stdout, "Restoring pci devs...");
 		if (vm_restore_devices(&rstate) != 0) {
 			EPRINTLN("Failed to restore PCI device state.");
 			exit(BHYVE_EXIT_ERROR);
 		}
 
+		if (measure)
+			timing.devices = restore_now();
 		FPRINTLN(stdout, "Restoring kernel structs...");
 		if (vm_restore_kern_structs(ctx, &rstate) != 0) {
 			EPRINTLN("Failed to restore kernel structs.");
 			exit(BHYVE_EXIT_ERROR);
 		}
 
+		if (measure)
+			timing.kernel = restore_now();
 		FPRINTLN(stdout, "Resuming pci devs...");
 		if (vm_resume_devices() != 0) {
 			EPRINTLN("Failed to resume PCI device state.");
 			exit(BHYVE_EXIT_ERROR);
 		}
+		if (measure)
+			timing.resumed = restore_now();
 	}
 #endif
 
@@ -1481,6 +1571,10 @@ main(int argc, char *argv[])
 	if (vm_resume_cpu(bsp) != 0)
 		err(EX_OSERR, "Unable to resume boot CPU");
 	ipc_enable();
+#ifdef BHYVE_SNAPSHOT
+	if (measure)
+		restore_report(&timing);
+#endif
 
 	/*
 	 * Head off to the main event dispatch loop
