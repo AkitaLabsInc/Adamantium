@@ -10,11 +10,13 @@ trap 'exit 1' HUP INT TERM
 
 awk '
     /^#define[[:space:]]+(KB|MB|SNAPSHOT_CHUNK)[[:space:]]/ { print }
-    /^vm_restore_reclaim\(/ { print previous; emit = 1 }
+    /^struct restore_bulk {/ { bulk = 1 }
+    bulk { print }
+    bulk && /^};/ { bulk = 0 }
+    /^struct restore_work {/ { emit = 1 }
     /^restore_seed\(/ { last = 1 }
     emit { print }
     last && /^}/ { exit }
-    { previous = $0 }
 ' "$bhyve/snapshot.h" "$bhyve/snapshot.c" > "$tmp/restore.inc"
 awk '
     /^(check_host_memory|open_prepare_seed|prepare_memory)\(/ {

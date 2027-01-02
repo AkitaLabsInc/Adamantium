@@ -1202,7 +1202,8 @@ main(int argc, char *argv[])
 #ifdef BHYVE_SNAPSHOT
 	struct restore_state rstate;
 	struct restore_timing timing = { 0 };
-	bool measure = false;
+	struct restore_bulk bulk = { 0 };
+	bool measure = false, use_bulk = false;
 #endif
 
 	bhyve_init_config();
@@ -1223,6 +1224,7 @@ main(int argc, char *argv[])
 	}
 	if (restore_file != NULL) {
 		measure = get_config_bool_default("migration.restore_timing", false);
+		use_bulk = get_config_bool_default("migration.restore_bulk", false);
 		if (measure)
 			timing.start = restore_now();
 		error = load_restore_file(restore_file, &rstate);
@@ -1498,7 +1500,7 @@ main(int argc, char *argv[])
 			timing.tables = restore_now();
 		}
 		FPRINTLN(stdout, "Restoring vm mem...");
-		if (restore_vm_mem(ctx, &rstate) != 0) {
+		if (restore_vm_mem(ctx, &rstate, use_bulk ? &bulk : NULL) != 0) {
 			EPRINTLN("Failed to restore VM memory.");
 			exit(BHYVE_EXIT_ERROR);
 		}
@@ -1572,8 +1574,13 @@ main(int argc, char *argv[])
 		err(EX_OSERR, "Unable to resume boot CPU");
 	ipc_enable();
 #ifdef BHYVE_SNAPSHOT
-	if (measure)
+	if (measure) {
 		restore_report(&timing);
+		if (use_bulk)
+			fprintf(stderr, "bhyve ram bulk: copied_bytes=%ju "
+			    "fallback_bytes=%ju\n", (uintmax_t)bulk.copied,
+			    (uintmax_t)bulk.fallback);
+	}
 #endif
 
 	/*

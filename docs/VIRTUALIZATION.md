@@ -838,6 +838,59 @@ with the host CPU defaults and with posted interrupts disabled. Neither
 trial reached migration. The earlier 60-second timeout occurred after
 handoff with nested APICv disabled and remains unexplained.
 
+### Bulk RAM restore
+
+In a separate comparison on January 2, 2027, the receiver tried copying
+data directly into the guest RAM backing object. The default path copies
+through bhyve's memory mapping. Both paths read the same checkpoint format
+and reclaim long runs of zero pages. A preliminary experiment writing via
+the VMM device still recorded about 37,500 minor faults per restore.
+
+Each row below used a fresh nested FreeBSD pair. We ran the bulk trial
+first in each pair of trials, then the default, with the same binaries.
+The one-vCPU Linux guest had 384 MiB of RAM. Both used `-lDMCW`, receiver
+timing, queued TAP frames and an uncapped link without added delay.
+Early network announcement stayed off. Times are milliseconds. Minor
+faults cover the whole bhyve process during RAM load.
+
+| Pair | Copy path | Minor faults | RAM load | Longest reply gap | Verified writes |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1 | Bulk | 2,078 | 302.126 | 1273.001 | 66 |
+| 1 | Default | 37,083 | 235.398 | 1432.125 | 57 |
+| 2 | Bulk | 2,078 | 349.370 | 1124.454 | 59 |
+| 2 | Default | 37,487 | 380.690 | 1429.121 | 58 |
+| 3 | Bulk | 2,078 | 240.155 | 1472.621 | 55 |
+| 3 | Default | 37,475 | 211.109 | 913.354 | 55 |
+| 4 | Bulk | 2,078 | 195.464 | 2253.871 | 87 |
+| 4 | Default | 37,477 | 303.507 | 811.875 | 56 |
+| 5 | Bulk | 2,078 | 250.485 | 1565.580 | 83 |
+| 5 | Default | 37,573 | 378.058 | 1574.006 | 86 |
+
+All ten TCP sessions survived and all 662 writes verified on disk.
+Across five bulk restores, the VMM copied 726,908,928 bytes with zero
+fallback. Median minor faults fell from 37,477 to 2,078. Median RAM load
+fell from 303.507 to 250.485 ms. Less work setting up process mappings
+can defer page faults until the guest or a device accesses memory.
+
+Median longest reply gaps were 1,429 ms by default and 1,473 ms with
+bulk copying. Two default trials and zero bulk trials came in under one
+second. Host load varied. The fixed order and small samples limit what
+we can infer about speed. The default stays unchanged.
+
+In bulk trial 4 the sender saw the MAC move at 954 ms, then the longest
+gap began at 2,222 ms after pause. The application was already answering
+on the receiver. The cause of this later stall is unknown. The lab now
+retains the boundaries of long gaps between guest TCP payload frames
+even after later frames displace them from its rolling trace. The original
+60-second timeout did not recur.
+
+To [repeat the comparison](https://github.com/sh4un-dot-com/vm-bhyve/tree/master/tests/migration-lab#compare-bulk-ram-restore),
+use matching snapshot-enabled amd64 builds of bhyve, libvmmapi and
+vmm.ko. Set `APP_TIMING=1` for both paths and add `APP_BULK=1` for the
+experimental path. A bulk trial requires a positive byte count and no
+fallback. See the [native memory tests](../tools/regression/vmm/reclaim/README.md)
+for the supported ranges and failure cases.
+
 ### Transfer designs considered for live migration
 
 Shaun Ollivierre, CEO of Akita Labs Inc., directed the Adamantium

@@ -4,9 +4,11 @@
 import json
 from pathlib import Path
 import re
+from statistics import median
 import subprocess
 import unittest
 from urllib.parse import unquote, urlsplit
+import xml.etree.ElementTree as ET
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -44,6 +46,40 @@ class WorkstationDocs(unittest.TestCase):
                     self.assertTrue(path.exists(), f"Missing link target {path}")
                     if url.fragment:
                         self.assertIn(unquote(url.fragment), set(anchors(path.read_text())))
+
+    def test_migration_results(self):
+        """Keep the landing page and README tied to the two published series."""
+        report = (ROOT / "docs/VIRTUALIZATION.md").read_text()
+        readme = (ROOT / "README.md").read_text().split("## Live migration and snapshots\n", 1)[1].split("\n## ", 1)[0]
+        website = (ROOT / "docs/index.html").read_text().split('id="migration"', 1)[1].split("</section>", 1)[0]
+        table = ET.fromstring(re.search(r"<table\b.*?</table>", website, re.S)[0])
+        runs = table.findall("tbody/tr")
+        self.assertEqual(len(runs), 5)
+        total = 0
+        for column, (heading, gap, writes) in enumerate((
+                ("Five trials with a strict one-second limit", 4, 5),
+                ("Timing the receiver", 5, 6))):
+            section = report.split(f"### {heading}\n", 1)[1].split("\n### ", 1)[0]
+            data = [[cell.strip() for cell in row.split("|")]
+                    for row in re.findall(r"^\| (\d+ \| .*)\|$", section, re.M)]
+            self.assertEqual(len(data), len(runs))
+            gaps, records = [], 0
+            for idx, (row, tr) in enumerate(zip(data, runs), 1):
+                self.assertEqual(row[0], str(idx))
+                self.assertEqual(tr.findtext("th"), row[0])
+                ms = int(row[gap].split()[0])
+                count = int(row[writes])
+                cell = tr.findall("td")[column]
+                self.assertEqual(cell.findtext("span[@class='gap']"), f"{ms:,} ms")
+                self.assertEqual(cell.findtext("span[@class='writes']"), f"{count} writes")
+                gaps.append(ms)
+                records += count
+            total += records
+            passed = sum(ms < 1000 for ms in gaps)
+            self.assertIn(f"| 5/5 | {records} | {median(gaps):,} ms | {passed}/5 |", readme)
+            self.assertIn(f"{median(gaps):,} ms", website)
+        for source in (readme, website):
+            self.assertIn(f"all {total} writes", source)
 
     def test_examples(self):
         for guide in GUIDES:

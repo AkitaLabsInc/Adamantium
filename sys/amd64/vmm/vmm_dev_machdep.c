@@ -149,6 +149,7 @@ const struct vmmdev_ioctl vmmdev_machdep_ioctls[] = {
 	VMMDEV_IOCTL(VM_SNAPSHOT_REQ, VMMDEV_IOCTL_LOCK_ALL_VCPUS),
 	VMMDEV_IOCTL(VM_RESTORE_TIME, VMMDEV_IOCTL_LOCK_ALL_VCPUS),
 	VMMDEV_IOCTL(VM_RAM_DIRTY, VMMDEV_IOCTL_SLOCK_MEMSEGS),
+	VMMDEV_IOCTL(VM_RESTORE_RAM, VMMDEV_IOCTL_SLOCK_MEMSEGS),
 #endif
 
 #ifdef COMPAT_FREEBSD13
@@ -774,6 +775,11 @@ vmmdev_machdep_ioctl(struct vm *vm, struct vcpu *vcpu, u_long cmd, caddr_t data,
 		if ((fflag & FWRITE) == 0)
 			return (EBADF);
 		error = vmmdev_ram_dirty(vm, (struct vm_ram_dirty *)data);
+		break;
+	case VM_RESTORE_RAM:
+		if ((fflag & FWRITE) == 0)
+			return (EBADF);
+		error = vm_restore_mem(vm, (const struct vm_restore_ram *)data);
 		break;
 #endif
 	default:

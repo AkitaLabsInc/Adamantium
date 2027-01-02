@@ -13,6 +13,7 @@ Choose [Core](#workstation-and-core) for a headless host.
 
 [Project website](https://akitalabsinc.github.io/Adamantium/) ·
 [Desktop tour](docs/README.md) ·
+[Live migration and snapshots](#live-migration-and-snapshots) ·
 [Engineering decisions](docs/ENGINEERING.md) ·
 [Workstation and Core guide](usr.sbin/bsdinstall/desktop/README.md) ·
 [Offline help](usr.sbin/bsdinstall/desktop/HELP.md) ·
@@ -29,6 +30,41 @@ matching IPv4 and IPv6 traffic after they grow. It also corrects the
 allocation counts in new ZFS images created with `makefs`.
 
 [![Original with the Veil wallpaper, top bar and floating dock](docs/images/desktop.png)](docs/images/desktop.png)
+
+## Live migration and snapshots
+
+**20 live bhyve migrations. All 20 TCP sessions stayed connected.**
+In four five-run series, a Linux service moved between nested FreeBSD
+hosts while its client kept writing over the same connection. After
+shutdown, independent disk checks confirmed **all 1,216 writes**.
+
+| Test series | Sessions kept open | Writes verified | Median longest reply gap | Runs under 1 second |
+| --- | ---: | ---: | ---: | ---: |
+| [First series](docs/VIRTUALIZATION.md#five-trials-with-a-strict-one-second-limit) | 5/5 | 276 | 838 ms | 3/5 |
+| [Receiver timing enabled](docs/VIRTUALIZATION.md#timing-the-receiver) | 5/5 | 278 | 1,252 ms | 0/5 |
+| [Default RAM copy](docs/VIRTUALIZATION.md#bulk-ram-restore) | 5/5 | 312 | 1,429 ms | 2/5 |
+| [Bulk RAM copy](docs/VIRTUALIZATION.md#bulk-ram-restore) | 5/5 | 350 | 1,473 ms | 0/5 |
+
+In the last two series, bulk copying cut median minor page faults during
+RAM restore from 37,477 to 2,078. The client still waited slightly longer
+for replies, so bulk copying stays off by default.
+[Compare individual runs](https://akitalabsinc.github.io/Adamantium/#migration).
+
+These are **experimental amd64 source builds**. R42 remains a private
+desktop preview. Consistent subsecond recovery and testing on separate
+physical hosts are still ahead. Guests with PCI passthrough are excluded.
+
+- **[Move less data](docs/VIRTUALIZATION.md#repetition-and-guest-progress-on-a-limited-link).**
+  On a 20 Mbit/s link with 40 ms of added round-trip time, Zstandard
+  long-distance matching cut traffic by 37.4% in one repeated-data test.
+  With unique data it increased traffic slightly.
+- **[Capture a running VM](docs/VIRTUALIZATION.md#capture-a-running-guest-locally).**
+  The manager checkpoints RAM and devices alongside the disks on ZFS,
+  then resumes the original VM once. Tests recovered both disks byte
+  for byte into a separate, stopped guest. Independent recovery is disk-only.
+
+[Reproduce the tests](https://github.com/sh4un-dot-com/vm-bhyve/tree/master/tests/migration-lab) ·
+[Check guest compatibility](docs/VIRTUALIZATION.md#hardware-compatibility-and-troubleshooting)
 
 ## First look
 
@@ -274,8 +310,9 @@ GPU reset, Wi-Fi throughput, Bluetooth range, audio latency or sleep.
 Akita Labs Inc. publishes Adamantium from Niagara Falls, Ontario, Canada.
 **Shaun Ollivierre**, CEO of Akita Labs Inc., leads Adamantium development.
 The [engineering notes](docs/ENGINEERING.md) trace his work on bhyve
-networking, guest memory management and one-boot ZFS trials from the
-original commits through the tests.
+networking, guest memory management and one-boot ZFS trials. The
+[migration report](docs/VIRTUALIZATION.md#transfer-designs-considered-for-live-migration)
+covers the team's work on service continuity and transfer efficiency.
 
 For workstation or pilot inquiries, email [info@akitalabs.ca](mailto:info@akitalabs.ca)
 or visit the [project page](https://akitalabsinc.github.io/Adamantium/#about).

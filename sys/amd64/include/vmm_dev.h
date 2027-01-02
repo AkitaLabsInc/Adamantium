@@ -220,6 +220,14 @@ struct vm_ram_dirty {
 	uint8_t		bitmap[VM_RAM_DIRTY_MAX / 4096 / 8];
 };
 
+/* A single page-aligned span in one guest RAM mapping. */
+#define	VM_RESTORE_RAM_MAX	(4 * 1024 * 1024)
+struct vm_restore_ram {
+	uint64_t	gpa;
+	uint64_t	len;
+	uint64_t	src;		/* user address of the checkpoint data */
+};
+
 struct vm_hpet_cap {
 	uint32_t	capabilities;	/* lower 32 bits of HPET capabilities */
 };
@@ -395,6 +403,7 @@ enum {
 
 	IOCNUM_RESTORE_TIME = 115,
 	IOCNUM_RAM_DIRTY = 122,	/* 118-121 are machine-independent */
+	IOCNUM_RESTORE_RAM = 123,
 
 	/* Shared host memory */
 	IOCNUM_MAP_USER_MEM = 116,
@@ -541,4 +550,6 @@ enum {
 	_IOWR('v', IOCNUM_RESTORE_TIME, int)
 #define	VM_RAM_DIRTY \
 	_IOWR('v', IOCNUM_RAM_DIRTY, struct vm_ram_dirty)
+#define	VM_RESTORE_RAM \
+	_IOW('v', IOCNUM_RESTORE_RAM, struct vm_restore_ram)
 #endif

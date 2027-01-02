@@ -147,6 +147,23 @@ Use
 with
 .Va config.dump
 to inspect the derived policy before launch.
+.It Va migration.restore_bulk Ta bool Ta false Ta
+On a snapshot-enabled amd64 build, try copying page-aligned runs
+directly into the guest RAM backing object during restore.
+This experimental option requires matching
+.Xr bhyve 8 ,
+.Li libvmmapi
+and
+.Pa vmm.ko
+builds.
+Each request covers at most 4 MiB in one writable, unwired RAM mapping.
+If the kernel rejects a copy or completes only part of it,
+the worker copies the entire run through the ordinary mapping and
+continues that way for the rest of its memory region.
+With
+.Va migration.restore_timing
+enabled, report bytes copied by each path.
+The totals exclude zero ranges reclaimed without copying.
 .It Va migration.restore_timing Ta bool Ta false Ta
 On a snapshot-enabled build, report restore timings to standard error
 after vCPU release and IPC activation.

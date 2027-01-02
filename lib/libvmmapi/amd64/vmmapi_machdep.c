@@ -88,6 +88,7 @@ const char *vm_capstrmap[] = {
 	VM_RESTART_INSTRUCTION,		\
 	VM_SNAPSHOT_REQ,		\
 	VM_RAM_DIRTY,			\
+	VM_RESTORE_RAM,			\
 	VM_RESTORE_TIME
 
 const cap_ioctl_t vm_ioctl_cmds[] = {
@@ -102,6 +103,18 @@ vm_ram_dirty(struct vmctx *ctx, struct vm_ram_dirty *request)
 {
 
 	return (ioctl(ctx->fd, VM_RAM_DIRTY, request));
+}
+
+int
+vm_restore_ram(struct vmctx *ctx, uint64_t gpa, const void *src, size_t len)
+{
+	struct vm_restore_ram req = {
+		.gpa = gpa,
+		.len = len,
+		.src = (uintptr_t)src,
+	};
+
+	return (ioctl(ctx->fd, VM_RESTORE_RAM, &req));
 }
 
 int

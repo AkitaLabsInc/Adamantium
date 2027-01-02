@@ -5,6 +5,10 @@
  * All rights reserved.
  */
 
+#ifdef __amd64__
+#include "opt_bhyve_snapshot.h"
+#endif
+
 #include <sys/param.h>
 #include <sys/caprights.h>
 #include <sys/file.h>
@@ -18,6 +22,7 @@
 #include <sys/rwlock.h>
 #include <sys/sx.h>
 #include <sys/systm.h>
+#include <sys/uio.h>
 
 #include <machine/vmm.h>
 
@@ -152,6 +157,76 @@ vm_mem_reclaimable(struct vm *vm)
 	}
 	return (true);
 }
+
+#if defined(__amd64__) && defined(BHYVE_SNAPSHOT)
+/*
+ * Copy a data run directly into the backing object while bhyve holds
+ * the guest paused. This avoids faulting the destination into bhyve's
+ * address space. Keep the segment lock across the copy so the mapping,
+ * its permissions and the exclusion of passthrough cannot change.
+ *
+ * An error can leave a prefix written. The caller must restore the
+ * entire run again or abandon the restore before releasing the vCPUs.
+ */
+int
+vm_restore_mem(struct vm *vm, const struct vm_restore_ram *req)
+{
+	struct vm_mem *mem;
+	struct vm_mem_map *map;
+	struct vm_mem_seg *seg;
+	struct iovec iov;
+	struct uio uio;
+	vm_object_t obj;
+	vm_ooffset_t delta;
+	int error;
+
+	vm_assert_memseg_locked(vm);
+	if (req->len > VM_RESTORE_RAM_MAX ||
+	    !vm_valid_page_range(req->gpa, req->len))
+		return (EINVAL);
+	if (req->src == 0 || !vm_map_range_valid(&curproc->p_vmspace->vm_map,
+	    req->src, req->src + req->len))
+		return (EFAULT);
+	if (!vm_mem_reclaimable(vm))
+		return (EBUSY);
+	mem = vm_mem(vm);
+	map = vm_sysmem_mapping(mem, req->gpa);
+	if (map == NULL)
+		return (EINVAL);
+	delta = req->gpa - map->gpa;
+	if (req->len > map->len - delta)
+		return (EINVAL);
+	if ((map->prot & VM_PROT_WRITE) == 0)
+		return (EACCES);
+
+	/* vm_mmap_memseg() bounds the complete mapping within the segment. */
+	seg = &mem->mem_segs[map->segid];
+	if (seg->len > OFF_MAX)
+		return (EOVERFLOW);
+	obj = seg->object;
+	VM_OBJECT_RLOCK(obj);
+	if (obj->type != OBJT_SWAP || obj->backing_object != NULL ||
+	    (obj->flags & (OBJ_DEAD | OBJ_UNMANAGED | OBJ_FICTITIOUS)) != 0) {
+		VM_OBJECT_RUNLOCK(obj);
+		return (EINVAL);
+	}
+	VM_OBJECT_RUNLOCK(obj);
+
+	iov.iov_base = (void *)(uintptr_t)req->src;
+	iov.iov_len = req->len;
+	uio.uio_iov = &iov;
+	uio.uio_iovcnt = 1;
+	uio.uio_offset = map->segoff + delta;
+	uio.uio_resid = req->len;
+	uio.uio_segflg = UIO_USERSPACE;
+	uio.uio_rw = UIO_WRITE;
+	uio.uio_td = curthread;
+	error = uiomove_object(obj, seg->len, &uio);
+	if (error != 0)
+		return (error);
+	return (uio.uio_resid == 0 ? 0 : EIO);
+}
+#endif
 
 /*
  * Reclaim only pages the guest has reported unused. Busy or temporarily wired

@@ -1,6 +1,28 @@
 const themeStorageKey = "adamantium-site-theme";
 const site = document.documentElement;
 
+// Both measurements stay visible in the HTML when scripts are disabled.
+document.addEventListener("DOMContentLoaded", () => {
+  const trials = document.querySelector(".trials");
+  if (!trials) return;
+  const controls = trials.querySelector(".trial-controls");
+  const buttons = controls.querySelectorAll("button");
+  for (const button of buttons) {
+    const metric = button.dataset.metric;
+    const cells = Array.from(trials.querySelectorAll(`td .${metric}`));
+    const values = cells.map(cell => parseInt(cell.textContent.replaceAll(",", ""), 10));
+    const max = Math.max(...values);
+    if (!(max > 0)) return;
+    cells.forEach((cell, i) => cell.style.setProperty("--fill", `${100 * values[i] / max}%`));
+    button.addEventListener("click", () => {
+      trials.dataset.metric = metric;
+      for (const other of buttons) other.setAttribute("aria-pressed", String(other === button));
+    });
+  }
+  trials.dataset.metric = controls.querySelector('[aria-pressed="true"]').dataset.metric;
+  controls.hidden = false;
+});
+
 try {
   if (localStorage.getItem(themeStorageKey) === "light") {
     site.dataset.theme = "light";

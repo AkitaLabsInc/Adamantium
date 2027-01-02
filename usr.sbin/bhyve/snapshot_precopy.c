@@ -105,7 +105,7 @@ fallback:
  */
 void
 snapshot_restore_chunk(void *dst, const void *src, size_t len, uint64_t gpa,
-    snapshot_reclaim_t reclaim, void *arg)
+    snapshot_reclaim_t reclaim, snapshot_store_t store, void *arg)
 {
 	const uint8_t *from = src;
 	uint8_t *to = dst;
@@ -121,7 +121,8 @@ snapshot_restore_chunk(void *dst, const void *src, size_t len, uint64_t gpa,
 				pos += PAGE_BYTES;
 			if (pos - start >= MIN_HOLE &&
 			    reclaim(arg, gpa + start, pos - start)) {
-				if (start > copy)
+				if (start > copy && (store == NULL ||
+				    !store(arg, gpa + copy, from + copy, start - copy)))
 					memcpy(to + copy, from + copy, start - copy);
 				copy = pos;
 			}
@@ -131,7 +132,8 @@ snapshot_restore_chunk(void *dst, const void *src, size_t len, uint64_t gpa,
 			pos += PAGE_BYTES;
 		}
 	}
-	if (len > copy)
+	if (len > copy && (store == NULL || len > UINT64_MAX - gpa ||
+	    !store(arg, gpa + copy, from + copy, len - copy)))
 		memcpy(to + copy, from + copy, len - copy);
 }
 

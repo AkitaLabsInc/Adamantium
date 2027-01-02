@@ -662,18 +662,6 @@ snapshot_spinner_cb(void *arg)
 	return NULL;
 }
 
-static bool
-vm_restore_reclaim(void *arg, uint64_t gpa, size_t len)
-{
-	size_t discarded;
-
-	/* Rehearsal writes each range of a fresh anonymous mapping once. */
-	if (arg == NULL)
-		return (true);
-	return (vm_reclaim_memory(arg, gpa, len, &discarded, NULL) == 0 &&
-	    discarded == len);
-}
-
 /* Each worker owns alternating, disjoint chunks and uses positional reads. */
 struct restore_work {
 	struct vmctx *ctx;
@@ -682,7 +670,46 @@ struct restore_work {
 	size_t len, offset;
 	uint64_t gpa;
 	int fd, error;
+	bool bulk;
+	struct restore_bulk stats;
 };
+
+static bool
+vm_restore_reclaim(void *arg, uint64_t gpa, size_t len)
+{
+	struct restore_work *work = arg;
+	size_t discarded;
+
+	/* Rehearsal writes each range of a fresh anonymous mapping once. */
+	if (work->ctx == NULL)
+		return (true);
+	return (vm_reclaim_memory(work->ctx, gpa, len, &discarded, NULL) == 0 &&
+	    discarded == len);
+}
+
+/*
+ * Only submit complete pages from the worker's private buffer. A failed
+ * transfer can leave some pages changed. The caller copies the full run
+ * again, and this worker uses the mapped path for the rest of the region.
+ */
+static bool
+vm_restore_store(void *arg, uint64_t gpa, const void *src, size_t len)
+{
+	struct restore_work *work = arg;
+
+#ifdef __amd64__
+	if (work->stats.fallback == 0 && (gpa | len) % PAGE_SIZE == 0 &&
+	    vm_restore_ram(work->ctx, gpa, src, len) == 0) {
+		work->stats.copied += len;
+		return (true);
+	}
+#else
+	(void)gpa;
+	(void)src;
+#endif
+	work->stats.fallback += len;
+	return (false);
+}
 
 static void *
 vm_restore_worker(void *arg)
@@ -695,7 +722,7 @@ vm_restore_worker(void *arg)
 		len = min(work->len - off, SNAPSHOT_CHUNK);
 		if (len == SNAPSHOT_CHUNK && work->holes != NULL &&
 		    work->holes[off / SNAPSHOT_CHUNK] != 0 &&
-		    vm_restore_reclaim(work->ctx, work->gpa + off, len))
+		    vm_restore_reclaim(work, work->gpa + off, len))
 			continue;
 		got = 0;
 		while (got < len) {
@@ -710,19 +737,21 @@ vm_restore_worker(void *arg)
 			got += n;
 		}
 		snapshot_restore_chunk(work->dst + off, work->buf, len,
-		    work->gpa + off, vm_restore_reclaim, work->ctx);
+		    work->gpa + off, vm_restore_reclaim,
+		    work->bulk ? vm_restore_store : NULL, work);
 	}
 	return (NULL);
 }
 
 static int
 vm_restore_part(struct vmctx *ctx, int fd, size_t offset, uint64_t gpa,
-    void *dst, size_t len, uint8_t *buf)
+    void *dst, size_t len, uint8_t *buf, struct restore_bulk *bulk)
 {
 	uint8_t *holes = snapshot_holes(fd, offset, len, SNAPSHOT_CHUNK);
 	struct restore_work first = {
 		.ctx = ctx, .fd = fd, .offset = offset, .gpa = gpa,
-		.dst = dst, .len = len, .buf = buf, .holes = holes
+		.dst = dst, .len = len, .buf = buf, .holes = holes,
+	    .bulk = bulk != NULL && ctx != NULL
 	};
 	struct restore_work second = first;
 	struct stat st;
@@ -743,6 +772,10 @@ vm_restore_part(struct vmctx *ctx, int fd, size_t offset, uint64_t gpa,
 			errx(EX_SOFTWARE, "Could not join RAM restore worker");
 	} else if (first.error == 0)
 		vm_restore_worker(&second);
+	if (bulk != NULL) {
+		bulk->copied += first.stats.copied + second.stats.copied;
+		bulk->fallback += first.stats.fallback + second.stats.fallback;
+	}
 	if (holes != NULL) {
 		if (fstat(fd, &st) != 0 || st.st_size < (off_t)(offset + len))
 			first.error = EIO;
@@ -769,7 +802,8 @@ restore_seed(int fd, size_t len, uint8_t *scratch)
 	};
 
 	if (len > SNAPSHOT_CHUNK)
-		return (vm_restore_part(NULL, fd, 0, 0, scratch, len, work.buf));
+		return (vm_restore_part(NULL, fd, 0, 0, scratch, len, work.buf,
+		    NULL));
 	vm_restore_worker(&work);
 	if (work.error != 0) {
 		errno = work.error;
@@ -781,7 +815,7 @@ restore_seed(int fd, size_t len, uint8_t *scratch)
 static int
 vm_snapshot_mem_part(struct vmctx *ctx, const int snapfd, const size_t foff,
     uint64_t gpa, void *src, const size_t len, const size_t totalmem,
-    const bool op_wr)
+    const bool op_wr, struct restore_bulk *bulk)
 {
 	uint8_t *scratch;
 	int error, rc;
@@ -815,12 +849,14 @@ vm_snapshot_mem_part(struct vmctx *ctx, const int snapfd, const size_t foff,
 		scratch = malloc(2 * SNAPSHOT_CHUNK);
 		if (scratch != NULL) {
 			error = vm_restore_part(ctx, snapfd, foff, gpa, src,
-			    len, scratch);
+			    len, scratch, bulk);
 			free(scratch);
 			return (error);
 		}
 	}
 
+	if (bulk != NULL)
+		bulk->fallback += len;
 	part_done = foff;
 	rem = len;
 	error = 0;
@@ -871,7 +907,8 @@ vm_snapshot_mem_part(struct vmctx *ctx, const int snapfd, const size_t foff,
 }
 
 static size_t
-vm_snapshot_mem(struct vmctx *ctx, int snapfd, size_t memsz, const bool op_wr)
+vm_snapshot_mem(struct vmctx *ctx, int snapfd, size_t memsz, const bool op_wr,
+    struct restore_bulk *bulk)
 {
 	int ret;
 	size_t lowmem, highmem, totalmem;
@@ -898,7 +935,7 @@ vm_snapshot_mem(struct vmctx *ctx, int snapfd, size_t memsz, const bool op_wr)
 	old_winch_handler = signal(SIGWINCH, winch_handler);
 
 	ret = vm_snapshot_mem_part(ctx, snapfd, 0, 0, baseaddr, lowmem,
-		totalmem, op_wr);
+	    totalmem, op_wr, bulk);
 	if (ret) {
 		fprintf(stderr, "%s: Could not %s lowmem\r\n",
 			__func__, op_wr ? "write" : "read");
@@ -910,7 +947,8 @@ vm_snapshot_mem(struct vmctx *ctx, int snapfd, size_t memsz, const bool op_wr)
 		goto done;
 
 	ret = vm_snapshot_mem_part(ctx, snapfd, lowmem, vm_get_highmem_base(ctx),
-	    baseaddr + vm_get_highmem_base(ctx), highmem, totalmem, op_wr);
+	    baseaddr + vm_get_highmem_base(ctx), highmem, totalmem, op_wr,
+	    bulk);
 	if (ret) {
 		fprintf(stderr, "%s: Could not %s highmem\r\n",
 		        __func__, op_wr ? "write" : "read");
@@ -957,7 +995,8 @@ vm_announce_taps(struct restore_state *rstate)
 }
 
 int
-restore_vm_mem(struct vmctx *ctx, struct restore_state *rstate)
+restore_vm_mem(struct vmctx *ctx, struct restore_state *rstate,
+    struct restore_bulk *bulk)
 {
 	size_t restored;
 
@@ -966,7 +1005,7 @@ restore_vm_mem(struct vmctx *ctx, struct restore_state *rstate)
 		vm_announce_taps(rstate);
 
 	restored = vm_snapshot_mem(ctx, rstate->vmmem_fd, rstate->vmmem_len,
-				   false);
+	    false, bulk);
 
 	if (restored != rstate->vmmem_len)
 		return (-1);
@@ -1674,7 +1713,7 @@ vm_checkpoint(struct vmctx *ctx, int fddir, const char *checkpoint_file,
 		if (error != 0)
 			goto done;
 	} else
-		memsz = vm_snapshot_mem(ctx, fd_checkpoint, 0, true);
+		memsz = vm_snapshot_mem(ctx, fd_checkpoint, 0, true, NULL);
 	if (memsz == 0) {
 		perror("Could not write guest memory to file");
 		error = -1;

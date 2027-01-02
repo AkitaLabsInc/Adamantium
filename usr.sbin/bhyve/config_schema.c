@@ -51,6 +51,7 @@ static const struct config_option config_options[] = {
 	{ "migration.early_announce", CONFIG_OPTION_BOOL },
 #ifdef BHYVE_SNAPSHOT
 	{ "migration.prepare", CONFIG_OPTION_STRING },
+	{ "migration.restore_bulk", CONFIG_OPTION_BOOL },
 	{ "migration.restore_timing", CONFIG_OPTION_BOOL },
 #endif
 	{ "migration.preserve_rx", CONFIG_OPTION_BOOL },

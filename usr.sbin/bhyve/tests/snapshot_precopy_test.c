@@ -68,7 +68,7 @@ test_restore(void)
 	assert(src != NULL && dst != NULL);
 	memset(dst, 0xa5, size + 1);
 	r = (struct restore){ .dst = dst, .runs = { { 0, size, false } } };
-	snapshot_restore_chunk(dst, src, size, 0, reclaim_run, &r);
+	snapshot_restore_chunk(dst, src, size, 0, reclaim_run, NULL, &r);
 	assert(r.calls == 1 && dst[0] == 0xcc);
 	dst[0] = 0;
 	assert(memcmp(dst, src, size) == 0 && dst[size] == 0xa5);
@@ -76,7 +76,7 @@ test_restore(void)
 	/* Only whole pages count. Never reclaim a partial trailing page. */
 	len = 4 * PAGE - 1;
 	memset(dst, 0xa5, len + 1);
-	snapshot_restore_chunk(dst, src, len, 0, reclaim_run, &r);
+	snapshot_restore_chunk(dst, src, len, 0, reclaim_run, NULL, &r);
 	assert(r.calls == 1 && memcmp(dst, src, len) == 0 && dst[len] == 0xa5);
 
 	/* A lone byte anywhere in a page must keep it out of a zero run. */
@@ -94,26 +94,26 @@ test_restore(void)
 		},
 	};
 	memset(dst, 0xa5, len + 1);
-	snapshot_restore_chunk(dst, src, len, r.base, reclaim_run, &r);
+	snapshot_restore_chunk(dst, src, len, r.base, reclaim_run, NULL, &r);
 	assert(r.calls == 3 && dst[0] == 0xcc && dst[15 * PAGE] == 0xcc);
 	dst[0] = dst[15 * PAGE] = 0;
 	assert(memcmp(dst, src, len) == 0 && dst[len] == 0xa5);
 
 	/* Unsupported reclaim and unaligned GPAs both require a full copy. */
 	memset(dst, 0xa5, len + 1);
-	snapshot_restore_chunk(dst, src, len, r.base, NULL, NULL);
+	snapshot_restore_chunk(dst, src, len, r.base, NULL, NULL, NULL);
 	assert(memcmp(dst, src, len) == 0 && dst[len] == 0xa5);
 	memset(dst, 0xa5, len + 1);
-	snapshot_restore_chunk(dst, src, len, r.base + 1, reclaim_run, &r);
+	snapshot_restore_chunk(dst, src, len, r.base + 1, reclaim_run, NULL, &r);
 	assert(r.calls == 3 && memcmp(dst, src, len) == 0 && dst[len] == 0xa5);
 	memset(dst, 0xa5, len + 1);
 	snapshot_restore_chunk(dst, src, len, UINT64_MAX - PAGE + 1,
-	    reclaim_run, &r);
+	    reclaim_run, NULL, &r);
 	assert(r.calls == 3 && memcmp(dst, src, len) == 0 && dst[len] == 0xa5);
 
 	memset(src, 0x55, size);
 	memset(dst, 0xa5, size + 1);
-	snapshot_restore_chunk(dst, src, size, r.base, reclaim_run, &r);
+	snapshot_restore_chunk(dst, src, size, r.base, reclaim_run, NULL, &r);
 	assert(r.calls == 3 && memcmp(dst, src, size) == 0 && dst[size] == 0xa5);
 	free(dst);
 	free(src);

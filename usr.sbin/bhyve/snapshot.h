@@ -45,6 +45,11 @@
 
 struct vmctx;
 
+struct restore_bulk {
+	uint64_t copied;
+	uint64_t fallback;
+};
+
 struct restore_state {
 	int kdata_fd;
 	int vmmem_fd;
@@ -91,7 +96,8 @@ void checkpoint_cpu_resume(int vcpu);
 void checkpoint_cpu_suspend(int vcpu);
 void checkpoint_restore_hold(bool hold);
 
-int restore_vm_mem(struct vmctx *ctx, struct restore_state *rstate);
+int restore_vm_mem(struct vmctx *ctx, struct restore_state *rstate,
+    struct restore_bulk *bulk);
 int restore_seed(int fd, size_t len, uint8_t *scratch);
 int vm_restore_kern_structs(struct vmctx *ctx, struct restore_state *rstate);
 

@@ -14,8 +14,11 @@ uint8_t *snapshot_holes(int fd, size_t offset, size_t len, size_t chunk);
 
 /* True only if the entire guest range will read back as zero. */
 typedef bool (*snapshot_reclaim_t)(void *arg, uint64_t gpa, size_t len);
+/* On failure the caller overwrites the entire range via the mapping. */
+typedef bool (*snapshot_store_t)(void *arg, uint64_t gpa, const void *src,
+    size_t len);
 void snapshot_restore_chunk(void *dst, const void *src, size_t len, uint64_t gpa,
-    snapshot_reclaim_t reclaim, void *arg);
+    snapshot_reclaim_t reclaim, snapshot_store_t store, void *arg);
 
 int snapshot_precopy(int fd, const void *low, size_t lowlen, const void *high,
     size_t highlen, bool final, size_t *written);

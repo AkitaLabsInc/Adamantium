@@ -43,6 +43,7 @@ struct vcpu;
 struct vm;
 struct vm_guest_paging;
 struct vm_mem_reclaim;
+struct vm_restore_ram;
 struct vm_remote_memmap;
 struct vm_balloon_state;
 struct vm_balloon_stats;
@@ -113,6 +114,9 @@ int vm_map_remote_mem(struct vm *, struct thread *, const struct vm_remote_memma
 int vm_unmap_user_mem(struct vm *vm, vm_paddr_t gpa, size_t len);
 bool vm_sysmem_range(struct vm *vm, vm_paddr_t gpa, size_t len);
 int vm_reclaim_mem(struct vm *vm, struct vm_mem_reclaim *reclaim);
+#if defined(__amd64__) && defined(BHYVE_SNAPSHOT)
+int vm_restore_mem(struct vm *vm, const struct vm_restore_ram *req);
+#endif
 int vm_balloon_ctl(struct vm *vm, struct vm_balloon_state *state);
 int vm_balloon_stats(struct vm *vm, struct vm_balloon_stats *stats);
 int vm_alloc_memseg(struct vm *vm, int ident, size_t len, bool sysmem,

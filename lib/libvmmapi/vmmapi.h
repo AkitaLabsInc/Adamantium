@@ -149,6 +149,9 @@ void	*vm_map_gpa(struct vmctx *ctx, vm_paddr_t gaddr, size_t len);
 vm_paddr_t vm_rev_map_gpa(struct vmctx *ctx, void *addr);
 #ifdef __amd64__
 int	vm_ram_dirty(struct vmctx *ctx, struct vm_ram_dirty *request);
+/* Keep the VM paused. On error, overwrite the entire range before resume. */
+int	vm_restore_ram(struct vmctx *ctx, uint64_t gpa, const void *src,
+	    size_t len);
 int	vm_get_gpa_pmap(struct vmctx *, uint64_t gpa, uint64_t *pte, int *num);
 int	vm_gla2gpa(struct vcpu *vcpu, struct vm_guest_paging *paging,
 		   uint64_t gla, int prot, uint64_t *gpa, int *fault);

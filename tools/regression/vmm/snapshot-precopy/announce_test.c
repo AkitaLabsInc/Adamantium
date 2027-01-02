@@ -163,8 +163,9 @@ static bool pci_vtnet_rx(struct vtnet_backend *);
 #define	FPRINTLN(...)			((void)0)
 #define	EPRINTLN(...)			assert(false)
 #define	lookup_memsize(rs)			4096
-#define	vm_snapshot_mem(ctx, fd, len, wr)	\
-	((void)(ctx), before_ram = sent, (len))
+struct restore_bulk;
+#define	vm_snapshot_mem(ctx, fd, len, wr, bulk)	\
+	((void)(ctx), (void)(bulk), before_ram = sent, (len))
 #define	pci_next(pi)				((pi) == NULL ? &pci : NULL)
 #define	pci_vtnet_init				1
 #define	vi_driver_ready(vs)			(*(vs))
@@ -198,7 +199,7 @@ static void
 restore(unsigned int expected)
 {
 	sent = 0;
-	assert(restore_vm_mem(NULL, &state) == 0);
+	assert(restore_vm_mem(NULL, &state, NULL) == 0);
 	assert(before_ram == expected && sent == expected);
 }
 
