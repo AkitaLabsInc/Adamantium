@@ -6,6 +6,23 @@ on [Workstation and Core](../ADAMANTIUM.md#installation-profiles) spans
 the bhyve hypervisor, guest resource management and recovery with OpenZFS.
 The linked commits list Ollivierre as `sh4un` in the project's Git history.
 
+## Test device recovery after a guest crash
+
+When a CachyOS guest takes control of a GPU and USB controller, the
+FreeBSD host needs its own display and input devices. It also needs a
+way to reclaim the hardware if the guest crashes. Ollivierre
+[made recovery a condition of hardware qualification](https://github.com/AkitaLabsInc/Adamantium/commit/4a80abf63a46f026048fe5db30645599ae5b21e7).
+Before starting another cycle, the [test runner](../share/examples/bhyve/vmaccept.py)
+checks each device's PCI identity and verifies that the original driver
+has taken it back.
+
+The [CachyOS test plan](../share/examples/bhyve/acceptance.json) requires
+at least 100 cycles on physical hardware, covering 34 clean shutdowns,
+33 abrupt poweroffs and 33 virtual machine monitor crashes.
+[R26 completed ten consecutive handoffs](../tools/regression/bsdinstall/VALIDATION.md#installed-applications-and-pci-ownership)
+with an emulated USB controller. The physical GPU and USB controller
+still need the full 100-cycle test.
+
 ## Let a running guest change its network queues
 
 Ollivierre [added multiple VirtIO network queue pairs and receive-side scaling](https://github.com/AkitaLabsInc/Adamantium/commit/6342ca7e9e7407189c2c64997189f01807f67221)

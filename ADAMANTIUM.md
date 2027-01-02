@@ -12,8 +12,8 @@ same management and storage tools for hosts without a display.
 The Workstation milestone is to launch CachyOS from Plasma, play on a
 dedicated GPU and USB controller, then return to a responsive desktop.
 Steam, Proton and the NVIDIA guest driver run in CachyOS.
-[Shaun Ollivierre](docs/ENGINEERING.md) made crash recovery part of the
-[acceptance criteria for GPU passthrough](share/examples/bhyve/README.profile).
+Shaun Ollivierre made [crash recovery](docs/ENGINEERING.md#test-device-recovery-after-a-guest-crash)
+part of the [acceptance criteria for GPU passthrough](share/examples/bhyve/README.profile).
 If the guest crashes, the host must keep its own display, input and
 network access and be able to reclaim the assigned devices.
 
