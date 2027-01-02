@@ -130,6 +130,22 @@ restore authorization and launches bhyve with `-r`. The pause includes
 the comparison, last send and restore. A write-heavy workload may
 change most of RAM. There is no guaranteed downtime bound.
 
+The [amd64 checkpoint](../sys/amd64/vmm/vmm.c) includes a versioned
+section for each vCPU's floating-point and vector registers. Use matching
+snapshot-enabled kernel modules and CPU features. Restore checks the
+save-area size, CPU feature mask and register format before installing
+the FPU state. Active MPX state is unsupported. Older checkpoints lack
+this section and reset those registers on restore. A new receiver cannot
+reconstruct register contents that the sender omitted.
+
+After restore, [VirtIO net](../usr.sbin/bhyve/pci_virtio_net.c) sends a
+broadcast RARP request for an active NIC. This lets switches learn the
+new port even when the guest is waiting for incoming traffic. If a
+session stalls, check the guest MAC with `ifconfig bridge0 addr` on
+both hosts, using the actual bridge names. Confirm that the source
+learned the uplink and the receiver learned the new TAP. Check VLANs
+and port policies if the old mapping persists.
+
 #### Hardware-assisted refresh
 
 Use matching snapshot-enabled `vmm.ko`, libvmmapi, bhyve and bhyvectl.
@@ -366,6 +382,51 @@ the suspended counter. Sampling, host scheduling and serial delivery
 affect this measurement. Use an external workload to measure service
 availability before choosing flags for a real guest.
 
+### Linux service continuity on a limited link
+
+The [application lab](https://github.com/sh4un-dot-com/vm-bhyve/tree/master/tests/migration-lab#keep-one-linux-tcp-session-open-through-migration)
+booted the same [Linux image](../tools/regression/vmm/linux-smoke/README.md#migration-workload)
+for each trial. The guest used CachyOS kernel `7.4.0-6-cachyos`, UEFI,
+one vCPU, 384 MiB of RAM, two VirtIO block devices and a bridged
+VirtIO NIC. The two FreeBSD hosts ran under nested Intel KVM on one
+machine. The private link added 40 ms RTT and limited each direction
+to 20 Mbit/s. Both bridges used normal MAC learning.
+
+The sender issued one write at a time over a single TCP connection,
+about ten per second. Each acknowledgement followed a 4 KiB direct
+write and `fsync`. Requests stayed local until migration and crossed
+the private link afterward. The guest read back all records, then
+the receiver independently checked the stopped disk file against
+the observer's run ID and final count. The boot image checksums
+also matched.
+
+| Mode | Source NIC bytes | Command time | Longest acknowledgement gap | Verified writes |
+| --- | ---: | ---: | ---: | ---: |
+| `-lMC` | 86,278,248 | 48.86 s | 5.62 s | 427 |
+| `-lDMC` | 86,144,754 | 53.00 s | 8.35 s | 441 |
+| `-lDMCZ` | 55,457,320 | 33.54 s | 6.86 s | 285 |
+
+All three connections survived and completed eight requests issued
+after confirmed restore. Each trial had one request over one second.
+The write count varies with transfer duration. Adding `-Z` to `-lDMC`
+reduced traffic by 35.6% in this comparison. The shortest observed
+gap was with `-lMC`. Each row is one trial. The gap includes the
+request interval, TCP retransmission and scheduling. The test uses
+memory-backed pools and cannot establish durability across power loss
+or predict service availability on physical hosts.
+
+### Register continuity
+
+The [IRQ0 firmware](../tools/regression/vmm/snapshot-precopy/pit.S)
+now checks x87, MXCSR and XMM7 before incrementing its counter. With
+the earlier kernel module, the counter remained at 865 after restore.
+With the new module, it advanced from 912 to 1,231 in the same `-l`
+test. The `-lM`, `-lC`, `-lMC` and `-lDMC` runs also passed.
+The separate [two-vCPU format test](../tools/regression/vmm/snapshot-precopy/fpu_test.c)
+preserved distinct XMM and upper YMM values for each vCPU and checked
+legacy reset behavior. That test exercises the kernel serializer.
+The live Linux workload used one vCPU.
+
 ### Memory and architecture
 
 For launch admission on a busy ZFS host, see
@@ -387,7 +448,7 @@ revisions. A reproducible failure is useful even without a patch.
 Keep a FreeBSD-specific fix separate from packaging or manager changes
 so it can be tested against the matching upstream tree.
 
-### What has been exercised
+### Earlier integration checks
 
 On January 1, 2027, an isolated FreeBSD 16.0-CURRENT amd64 VM ran the
 [RAM comparison test](../usr.sbin/bhyve/tests/snapshot_precopy_test.c)
@@ -396,5 +457,7 @@ The test pool covered a stopped guest with a child volume, linked
 recovery, a missing snapshot member, hold cleanup, NVMe and 9P guest
 creation, and full and incremental receives into a second ZFS tree.
 The migration test substituted local commands for SSH and a simulated
-guest for bhyve. The TCP probe was exercised on loopback. Two physical
-hosts, a running guest restore and GPU reset cycles remain unverified.
+guest for bhyve. The Python TCP probe was exercised on loopback.
+The separate two-host lab above exercises real SSH and bhyve restore
+under nested virtualization. A move between two physical hosts and
+physical GPU reset cycles remain unverified.

@@ -52,6 +52,32 @@ Require `BHYVE_LINUX_MQ_PASS` in addition to the boot
 marker when testing that configuration. The [workstation installer
 regression](../../bsdinstall/README.md) automates both checks.
 
+### Migration workload
+
+Build a separate image for the [two-host migration lab](https://github.com/sh4un-dot-com/vm-bhyve/tree/master/tests/migration-lab).
+The lab supplies the observer, bridge, firmware, guest configuration and
+disposable 4 MiB scratch disk. Never attach a data disk as `/dev/vdb`.
+
+```sh
+BHYVE_MIGRATION=1 sh make-image.sh /tmp/bhyve-linux-migration
+python3 -B test_migration.py
+```
+
+This image runs [migration.c](migration.c) instead of the normal boot
+smoke test. It uses one TCP connection from `192.0.2.3` to the observer
+at `192.0.2.2:45000`. Each request has a run ID and sequence number.
+The guest uses direct I/O, writes a distinct 4 KiB record to `/dev/vdb`,
+calls `fsync` and then acknowledges the request. It checks the entire
+acknowledged prefix before reporting completion and waiting for the lab
+to suspend it. A disconnect fails the test. The guest never reconnects.
+
+Compile the same C file on FreeBSD for the observer and offline verifier.
+The Python test checks the verifier against temporary files without
+booting a guest. It covers stale run IDs, wrong counts, corruption of the
+last acknowledged byte, short images and invalid file types.
+
+### Balloon test
+
 Build with `BHYVE_BALLOON=1 sh make-image.sh /tmp/bhyve-balloon-test`
 to include the Linux balloon driver. Attach
 `-s 5,virtio-balloon,balloon_size=0,page_reporting=true` to the unwired VM.

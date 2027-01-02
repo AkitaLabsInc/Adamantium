@@ -36,6 +36,7 @@
 #include <net/if.h> /* IFNAMSIZ */
 #include <net/toeplitz.h>
 #include <netinet/in.h>
+#include <netinet/if_ether.h>
 
 #include <err.h>
 #include <errno.h>
@@ -188,6 +189,9 @@ struct pci_vtnet_softc {
 	uint64_t	generation;	/* updated with every queue lock held */
 
 	bool	features_negotiated;	/* protected by RX and TX locks */
+#ifdef BHYVE_SNAPSHOT
+	bool	announce_on_resume;	/* destination only, never serialized */
+#endif
 
 	bool	resetting;		/* protected by every TX lock */
 
@@ -1387,12 +1391,64 @@ pci_vtnet_pause(void *vsc)
 }
 
 static void
+pci_vtnet_announce(struct pci_vtnet_softc *sc)
+{
+	struct {
+		struct ether_header eth;
+		struct ether_arp arp;
+		uint8_t pad[ETHERMIN - sizeof(struct ether_arp)];
+	} frame;
+	struct virtio_net_rxhdr hdr;
+	struct vtnet_backend *backend;
+	struct iovec iov[2];
+	const uint8_t *mac;
+	ssize_t sent;
+
+	/*
+	 * A quiet guest may be waiting for a unicast packet that the switch
+	 * still forwards to its old port. Advertise the restored MAC once
+	 * via broadcast RARP without assuming a guest IP address. All TX
+	 * queues are still quiesced and only one backend needs to send.
+	 */
+	mac = sc->vsc_config.mac;
+	if (sc->nbackends == 0 || !vi_driver_ready(&sc->vsc_vs) ||
+	    ETHER_IS_MULTICAST(mac) || ETHER_IS_ZERO(mac))
+		return;
+	backend = &sc->backends[0];
+	memset(&frame, 0, sizeof(frame));
+	memset(frame.eth.ether_dhost, 0xff, ETHER_ADDR_LEN);
+	memcpy(frame.eth.ether_shost, mac, ETHER_ADDR_LEN);
+	frame.eth.ether_type = htons(ETHERTYPE_REVARP);
+	frame.arp.arp_hrd = htons(ARPHRD_ETHER);
+	frame.arp.arp_pro = htons(ETHERTYPE_IP);
+	frame.arp.arp_hln = ETHER_ADDR_LEN;
+	frame.arp.arp_pln = sizeof(struct in_addr);
+	frame.arp.arp_op = htons(ARPOP_REVREQUEST);
+	memcpy(frame.arp.arp_sha, mac, ETHER_ADDR_LEN);
+	memcpy(frame.arp.arp_tha, mac, ETHER_ADDR_LEN);
+
+	memset(&hdr, 0, sizeof(hdr));
+	iov[0] = (struct iovec){ &hdr, backend->vhdrlen };
+	iov[1] = (struct iovec){ &frame, sizeof(frame) };
+	if (backend->vhdrlen == 0)
+		sent = netbe_send(backend->be, &iov[1], 1);
+	else
+		sent = netbe_send(backend->be, iov, 2);
+	if (sent != (ssize_t)(sizeof(frame) + backend->vhdrlen))
+		WPRINTF(("vtnet: could not announce restored MAC address"));
+}
+
+static void
 pci_vtnet_resume(void *vsc)
 {
 	struct pci_vtnet_softc *sc = vsc;
 
 	DPRINTF(("vtnet: device resume requested !\n"));
 
+	if (sc->announce_on_resume) {
+		sc->announce_on_resume = false;
+		pci_vtnet_announce(sc);
+	}
 	pci_vtnet_unquiesce(sc);
 	pthread_mutex_unlock(&sc->vsc_mtx);
 }
@@ -1456,6 +1512,7 @@ pci_vtnet_snapshot(void *vsc, struct vm_snapshot_meta *meta)
 		if (sc->rx_started)
 			for (unsigned int i = 0; i < sc->nbackends; i++)
 				netbe_rx_enable(sc->backends[i].be);
+		sc->announce_on_resume = true;
 	}
 
 done:

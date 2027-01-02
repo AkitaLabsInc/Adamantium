@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 /*
  * Publish the same counter as counter.S, but advance only in IRQ0.
- * Progress requires both IRQ delivery and the original XMM7 contents.
+ * Progress requires IRQ delivery and preserved x87, MXCSR and XMM7 state.
  */
 	.code16
 	.org 0xfe00
@@ -23,13 +23,16 @@ start:
 	movw	$0x0000, 0x82
 	xorl	%ebx, %ebx
 
-	/* Enable SSE2. Load XMM7 just once, before the first interrupt. */
+	/* Load non-default register values only before the first interrupt. */
 	movl	%cr0, %eax
 	andl	$~0x0c, %eax		/* Clear EM and TS. */
 	movl	%eax, %cr0
 	movl	%cr4, %eax
 	orl	$0x200, %eax		/* OSFXSR */
 	movl	%eax, %cr4
+	fninit
+	fld1
+	ldmxcsr	(0x7000+rounddown-handler)
 	movdqu	(0x7000+sentinel-handler), %xmm7
 
 	/* Set up the PIC pair at vectors 0x20 and 0x28, unmask IRQ0. */
@@ -61,14 +64,23 @@ start:
 	outb	%al, $0x40
 	ljmp	$0, $(0x7000+loop-handler)
 handler:
+	/* Check ST(0) without popping it and check the SSE rounding mode. */
+	fsts	0x7100
+	cmpl	$0x3f800000, 0x7100
+	jne	eoi
+	stmxcsr	0x7100
+	cmpl	$0x3f80, 0x7100
+	jne	eoi
 	/* Compare every byte without ever repairing a lost register. */
 	movdqu	(0x7000+sentinel-handler), %xmm0
 	pcmpeqb	%xmm7, %xmm0
 	pmovmskb %xmm0, %eax
 	cmpw	$0xffff, %ax
-	jne	lost
+	/* Leave the counter stopped, but keep servicing IRQs for diagnosis. */
+	jne	eoi
 	incl	%ebx
 	movl	%ebx, 0x8000
+eoi:
 	movb	$0x20, %al
 	outb	%al, $0x20
 	iret
@@ -76,12 +88,10 @@ loop:
 	sti
 	hlt
 	jmp	loop
-lost:
-	cli
-	hlt
-	jmp	lost
 sentinel:
 	.long	0x13579bdf, 0x2468ace0, 0x5aa5c33c, 0xf00dbabe
+rounddown:
+	.long	0x3f80
 end:
 	.org 0xfff0
 	jmp	start

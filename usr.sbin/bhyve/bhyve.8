@@ -398,6 +398,18 @@ and
 .Fl l
 options.
 The count of vCPUs and memory configuration are read from the snapshot.
+.Pp
+On amd64, use the same snapshot-enabled
+.Pa vmm.ko
+build and matching CPU features on both hosts.
+Older snapshots lack the guest floating-point and vector registers.
+Restoring such a snapshot resets those registers.
+.Pp
+After restoring an active VirtIO network interface,
+.Nm
+sends a broadcast RARP request with the guest MAC address to update
+bridge forwarding tables.
+Verify connectivity from another machine after a move.
 .It Fl S
 Wire guest memory.
 .It Fl s Cm help

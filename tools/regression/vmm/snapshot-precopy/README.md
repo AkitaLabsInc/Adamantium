@@ -22,18 +22,43 @@ sh run.sh "$lab/pit.bin"
 
 The first run builds [counter.S](counter.S). It increments a register
 and writes it to guest RAM at `0x8000`. The second uses [pit.S](pit.S),
-which halts between interrupts. It can only increment the counter
-when the 8254 interval timer fires and the virtual PIC delivers IRQ0.
+which halts between interrupts. Each IRQ0 handler checks an x87 value,
+the SSE rounding mode in MXCSR and all 128 bits of XMM7 before advancing
+the counter. The guest loads those values once at startup. A failed
+check leaves the counter stopped and continues servicing interrupts.
 Both images are 64 KiB reset ROMs. They use no external guest OS.
 
 The runner checks that a different file of the same size cannot replace
 the pre-copy image. It then checks the suspend exit code, metadata and
 kernel state files, restores the guest and takes a second pre-copy.
 The three readings must increase from seed to stopped image to restored
-guest. Equal readings after restore indicate a stalled guest. If only
-the timer run stalls, inspect the PIT deadline, master PIC request and
-pending interrupt delivery. Time spent in transit is excluded from the
-restored PIT countdown.
+guest. The restored counter must advance at least twice because an IRQ
+already in flight could have passed the register checks at suspend.
+If only the timer run stalls, inspect the floating-point state, PIT
+deadline, master PIC request and pending interrupt delivery. Time spent
+in transit is excluded from the restored PIT countdown.
+
+Use a matching snapshot-enabled `vmm.ko` on both hosts. Older images
+omit the guest floating-point registers. Loading one initializes these
+registers to reset values and cannot recover the lost values.
+
+## Two-vCPU register format check
+
+On the same disposable FreeBSD amd64 host, build and run the
+[FPU checkpoint test](fpu_test.c) against the matching libvmmapi.
+
+```sh
+cc -O2 -Wall -Wextra -o "$lab/fpu_test" fpu_test.c -lvmmapi
+"$lab/fpu_test"
+```
+
+This creates a temporary VM with two vCPUs and checks the kernel's
+save and restore operations without executing guest code. It supplies
+distinct XMM contents per vCPU, plus upper YMM halves when supported.
+It then restores a checkpoint ending at the legacy boundary and checks
+that both sets of registers return to their reset values. Look for
+`FPUPROBE PASS cpus=2`. The field `avx=1` confirms YMM coverage.
+Run the interrupt-driven ROM separately to check execution after resume.
 
 ## ZFS and timer checks
 
