@@ -28,11 +28,19 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+static int migration;
+
 static void
 require(int okay, const char *operation)
 {
 	if (okay)
 		return;
+	if (migration) {
+		fprintf(stderr, "BHYVE_LINUX_MIGRATION_FAIL %s (errno %d)\n",
+		    operation, errno);
+		for (;;)
+			pause();
+	}
 	fprintf(stderr, "BHYVE_LINUX_SMOKE_FAIL %s (errno %d)\n", operation, errno);
 	sync();
 	reboot(RB_POWER_OFF);
@@ -89,11 +97,10 @@ test_cpu_memory(void)
 	puts("Guest SMP and memory passed");
 }
 
-static void
-test_disk(void)
+static int
+open_scratch_disk(void)
 {
 	uint64_t size;
-	void *buffer;
 	int fd = -1;
 
 	for (int i = 0; i < 100 && fd < 0; i++) {
@@ -105,6 +112,16 @@ test_disk(void)
 	/* Only the harness's dedicated 4 MiB scratch image may be written. */
 	require(ioctl(fd, BLKGETSIZE64, &size) == 0 && size == 4 * 1024 * 1024,
 	    "verify scratch disk size");
+	return (fd);
+}
+
+static void
+test_disk(void)
+{
+	void *buffer = NULL;
+	int fd;
+
+	fd = open_scratch_disk();
 	require(posix_memalign(&buffer, 4096, 4096) == 0, "aligned disk buffer");
 	memset(buffer, 0x6d, 4096);
 	require(pwrite(fd, buffer, 4096, 0) == 4096 && fsync(fd) == 0,
@@ -178,28 +195,39 @@ ping_peer(void)
 	puts("VirtIO network ICMP exchange passed");
 }
 
-static void
-test_network(void)
+static int
+configure_network(const char *ip)
 {
 	struct ifreq request = { 0 };
 	struct sockaddr_in *address = (void *)&request.ifr_addr;
-	struct ethtool_channels channels = { .cmd = ETHTOOL_GCHANNELS };
 	int fd;
 
 	fd = socket(AF_INET, SOCK_DGRAM, 0);
 	require(fd >= 0, "network socket");
 	strcpy(request.ifr_name, "eth0");
 	address->sin_family = AF_INET;
-	inet_pton(AF_INET, "192.0.2.2", &address->sin_addr);
+	inet_pton(AF_INET, ip, &address->sin_addr);
 	require(ioctl(fd, SIOCSIFADDR, &request) == 0, "VirtIO network address");
 	inet_pton(AF_INET, "255.255.255.0", &address->sin_addr);
 	require(ioctl(fd, SIOCSIFNETMASK, &request) == 0, "VirtIO network mask");
 	require(ioctl(fd, SIOCGIFFLAGS, &request) == 0, "VirtIO network flags");
 	request.ifr_flags |= IFF_UP;
 	require(ioctl(fd, SIOCSIFFLAGS, &request) == 0, "VirtIO network up");
+	return (fd);
+}
+
+static void
+test_network(void)
+{
+	struct ifreq request = { 0 };
+	struct ethtool_channels channels = { .cmd = ETHTOOL_GCHANNELS };
+	int fd;
+
+	fd = configure_network("192.0.2.2");
 	ping_peer();
 
 	/* Legacy single-queue guests can still run the original smoke test. */
+	strcpy(request.ifr_name, "eth0");
 	request.ifr_data = (void *)&channels;
 	if (ioctl(fd, SIOCETHTOOL, &request) == 0 && channels.max_combined >= 2) {
 		for (unsigned int count = 1; count <= 2; count++) {
@@ -241,13 +269,44 @@ test_wakeup(void)
 	    WEXITSTATUS(status) == 0, "wake-up probe on vCPU 1");
 }
 
+static void
+run_migration(void)
+{
+	pid_t worker;
+	int status;
+
+	/* Leave the scratch image untouched for the migration workload. */
+	close(open_scratch_disk());
+	close(configure_network("192.0.2.3"));
+	worker = fork();
+	require(worker != -1, "start migration guest");
+	if (worker == 0) {
+		execl("/migration", "migration", "guest", NULL);
+		perror("exec /migration");
+		_exit(1);
+	}
+	require(waitpid(worker, &status, 0) == worker, "wait for migration guest");
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+		fprintf(stderr, "BHYVE_LINUX_MIGRATION_FAIL guest status %#x\n", status);
+	/* The lab controls both hosts and decides when to stop this VM. */
+	for (;;)
+		pause();
+}
+
 int
 main(void)
 {
+	const char *mode = getenv("bhyve_migration");
+
+	migration = mode != NULL && strcmp(mode, "1") == 0;
 	setvbuf(stdout, NULL, _IONBF, 0);
 	require(mount("proc", "/proc", "proc", 0, NULL) == 0, "mount proc");
 	require(mount("sysfs", "/sys", "sysfs", 0, NULL) == 0, "mount sysfs");
 	require(mount("devtmpfs", "/dev", "devtmpfs", 0, NULL) == 0, "mount devtmpfs");
+	if (migration) {
+		load_modules();
+		run_migration();
+	}
 	test_cpu_memory();
 	load_modules();
 	test_disk();

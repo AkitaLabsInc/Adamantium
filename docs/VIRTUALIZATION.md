@@ -88,11 +88,36 @@ The same `-M` and `-C` flags work with restart migration.
   that change many pages during the first transfer and then settle down.
   It can move work out of the pause at the cost of extra time and traffic.
   This option requires `-l`.
+* `-Z` uses Zstandard long-distance matching within each live send.
+  Try it on a bandwidth-limited link when a disk or RAM image contains
+  several copies of the same data. The decoder must pass preflight on
+  the destination. Unique data can cost extra CPU for little saving.
 
 The [SatMux design](https://github.com/Th0rgal/satmux#how-it-works)
 illustrates why repeated handshakes can dominate short remote requests.
 The manager applies connection reuse to ordered ZFS streams over SSH.
 No relay or additional network service is required.
+
+#### Matching repeated data
+
+Use `vm migrate -lMZp -d fast devbox admin@node2` to test the codec
+on both hosts. Omit `p` for the live move. Add `C` to feed the encoder
+native compressed ZFS records where supported. Add `D` for a running
+refresh if the guest changes many pages during the first send.
+
+The [ZFS send manual in this tree](../sys/contrib/openzfs/man/man8/zfs-send.8)
+documents that `zfs send -D` emits an ordinary stream.
+The manager uses [Zstandard's long-distance mode](../sys/contrib/zstd/programs/zstd.1.md)
+to refer back to matches up to 64 MiB away. It starts fresh for each
+send and leaves pool deduplication settings alone. Both hosts need
+memory for the match window and additional codec buffers. ZFS
+incremental snapshots handle unchanged records between sends.
+
+The receiver checks both decompression and ZFS receive before handoff.
+Even if a snapshot exists after a failed transfer, leave it unmounted
+and follow the recovery procedure below.
+
+#### What happens at cutover
 
 During the [initial RAM copy](../usr.sbin/bhyve/snapshot_precopy.c)
 the guest keeps running. The seed file retains the full logical memory
@@ -309,6 +334,37 @@ from 6.39 to 12.67 seconds without tracking and 7.13 to 11.63 seconds
 with tracking. These tests did not measure service downtime. A guest
 that keeps rewriting the same memory can send it twice. AMD nested
 page tables and production workloads still need testing.
+
+### Repetition and guest progress on a limited link
+
+The two-host lab then used a 20 Mbit/s limit in each direction, 40 ms
+of added RTT and the same 16 MiB guest write burst. Each guest also had
+a 16 MiB disk on LZ4 storage. The repeated disk held four copies of
+one random 4 MiB block. The unique disk held independent random bytes.
+All modes within a group used the same disk contents.
+
+| Disk | Mode | Source NIC bytes overall | Command time | Observed guest gap |
+| --- | --- | ---: | ---: | ---: |
+| Repeated | `-lMC` | 35,322,362 | 22.18 s | 10.79 s |
+| Repeated | `-lDMC` | 35,341,720 | 22.58 s | 1.93 s |
+| Repeated | `-lDMCZ` | 22,117,170 | 15.88 s | 1.61 s |
+| Unique | `-lMC` | 35,321,768 | 18.26 s | 8.14 s |
+| Unique | `-lDMC` | 35,339,932 | 22.30 s | 2.25 s |
+| Unique | `-lDMCZ` | 35,358,706 | 21.30 s | 1.24 s |
+
+With tracking enabled, adding `-Z` saved 37.4% of the bytes on the
+repeated workload and added 18,774 bytes on the unique workload.
+The main benefit of `-D` was moving the memory burst out of the pause.
+In a separate uncapped timer test with the repeated disk, `-Z` saved
+74.9% of the bytes but extended the command from 6.35 to 9.42 seconds.
+
+Each row is one trial. All six restored guests passed the memory and
+disk checks. The [lab observer](https://github.com/sh4un-dot-com/vm-bhyve/tree/master/tests/migration-lab)
+sampled the counter about every 25 ms. One outer clock measured the gap
+between the last source advance and the first destination value above
+the suspended counter. Sampling, host scheduling and serial delivery
+affect this measurement. Use an external workload to measure service
+availability before choosing flags for a real guest.
 
 ### Memory and architecture
 

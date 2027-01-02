@@ -2069,14 +2069,134 @@ VMM_STAT_FUNC(VMM_MEM_RESIDENT, "Resident memory", vm_get_rescnt);
 VMM_STAT_FUNC(VMM_MEM_WIRED, "Wired memory", vm_get_wiredcnt);
 
 #ifdef BHYVE_SNAPSHOT
-static int
-vm_snapshot_vcpus(struct vm *vm, struct vm_snapshot_meta *meta)
+/*
+ * The original STRUCT_VM ends at startup_cpus. Append a versioned FPU
+ * section in vCPU order. Keep XCR0 at its original offset, but do not
+ * install it or any restored FPU image until the whole section is valid.
+ */
+#define	VM_FPU_VERSION	1
+
+struct vm_fpu_restore {
+	uint64_t xcr0;
+	struct savefpu *area;
+};
+
+static bool
+vm_valid_xcr0(uint64_t xcr0)
 {
-	uint64_t tsc, now;
+	const struct xsave_limits *limits;
+
+	limits = vmm_get_xsave_limits();
+	if (!limits->xsave_enabled)
+		return (xcr0 == XFEATURE_ENABLED_X87);
+	/* Apply guest XSETBV dependencies even to legacy input. */
+	if ((xcr0 & ~limits->xcr0_allowed) != 0 ||
+	    (xcr0 & XFEATURE_ENABLED_X87) == 0)
+		return (false);
+	if ((xcr0 & XFEATURE_ENABLED_AVX) != 0 &&
+	    (xcr0 & XFEATURE_AVX) != XFEATURE_AVX)
+		return (false);
+	if ((xcr0 & XFEATURE_AVX512) != 0 &&
+	    (xcr0 & (XFEATURE_AVX | XFEATURE_AVX512)) !=
+	    (XFEATURE_AVX | XFEATURE_AVX512))
+		return (false);
+	return ((xcr0 & XFEATURE_MPX) == 0 ||
+	    (xcr0 & XFEATURE_MPX) == XFEATURE_MPX);
+}
+
+/*
+ * Never expose the reserved parts of an FXSAVE area or stale register
+ * bytes left behind by XSAVEOPT. MXCSR is shared by SSE and AVX.
+ */
+static void
+vm_copy_fxsave(struct savefpu *dst, const struct savefpu *src, uint64_t bv)
+{
+	u_int i;
+
+	if ((bv & XFEATURE_ENABLED_X87) != 0) {
+		dst->sv_env = src->sv_env;
+		dst->sv_env.en_zero = 0;
+		dst->sv_env.en_opcode &= 0x7ff;
+		for (i = 0; i < nitems(dst->sv_fp); i++)
+			dst->sv_fp[i].fp_acc = src->sv_fp[i].fp_acc;
+	}
+	dst->sv_env.en_mxcsr = src->sv_env.en_mxcsr;
+	dst->sv_env.en_mxcsr_mask = cpu_mxcsr_mask;
+	if ((bv & XFEATURE_ENABLED_SSE) != 0)
+		memcpy(dst->sv_xmm, src->sv_xmm, sizeof(dst->sv_xmm));
+}
+
+static int
+vm_snapshot_fpu(struct vm_snapshot_meta *meta, struct savefpu *area,
+    uint64_t features)
+{
+	struct savefpu fx;
+	struct xstate_hdr *hdr;
+	uint64_t bit, bv;
+	size_t off, end;
+	uint32_t len;
+	int ret;
+
+	hdr = features == 0 ? NULL : (struct xstate_hdr *)(area + 1);
+	bv = XFEATURE_ENABLED_X87 | XFEATURE_ENABLED_SSE;
+	if (meta->op == VM_SNAPSHOT_SAVE && hdr != NULL) {
+		if (hdr->xstate_xcomp_bv != 0)
+			return (EOPNOTSUPP);
+		bv = hdr->xstate_bv & features;
+	}
+	SNAPSHOT_VAR_OR_LEAVE(bv, meta, ret, done);
+	if (hdr == NULL) {
+		if (bv != (XFEATURE_ENABLED_X87 | XFEATURE_ENABLED_SSE))
+			return (EINVAL);
+	} else if ((bv & ~features) != 0)
+		return (EINVAL);
+	/* Only the register arrays below are safe to import as raw bytes. */
+	if ((bv & ~(uint64_t)(XFEATURE_AVX | XFEATURE_AVX512)) != 0)
+		return (EOPNOTSUPP);
+
+	memset(&fx, 0, sizeof(fx));
+	if (meta->op == VM_SNAPSHOT_SAVE)
+		vm_copy_fxsave(&fx, area, bv);
+	SNAPSHOT_VAR_OR_LEAVE(fx, meta, ret, done);
+	if ((fx.sv_env.en_mxcsr & ~cpu_mxcsr_mask) != 0)
+		return (EINVAL);
+	if (meta->op == VM_SNAPSHOT_RESTORE) {
+		/* Reconstruct the standard, non-compacted XSAVE header. */
+		vm_copy_fxsave(area, &fx, bv);
+		if (hdr != NULL)
+			hdr->xstate_bv = bv;
+	}
+
+	/* Use local offsets and lengths, never import an XSAVE layout. */
+	for (bit = XFEATURE_ENABLED_AVX; bit <= XFEATURE_ENABLED_HI16_ZMM;
+	    bit <<= 1) {
+		if ((bv & bit) == 0)
+			continue;
+		off = xsave_area_offset(bit, bit, false, false);
+		end = xsave_area_size(bit, false, false);
+		if (off < sizeof(fx) + sizeof(*hdr) || end <= off ||
+		    end > cpu_max_ext_state_size)
+			return (EINVAL);
+		len = end - off;
+		SNAPSHOT_VAR_OR_LEAVE(len, meta, ret, done);
+		if (len != end - off)
+			return (EINVAL);
+		SNAPSHOT_BUF_OR_LEAVE((char *)area + off, len, meta, ret, done);
+	}
+done:
+	return (ret);
+}
+
+static int
+vm_snapshot_vcpus(struct vm *vm, struct vm_snapshot_meta *meta,
+    struct vm_fpu_restore *pending)
+{
+	uint64_t tsc, now, xcr0;
 	int ret;
 	struct vcpu *vcpu;
 	uint16_t i, maxcpus;
 
+	ret = 0;
 	now = rdtsc();
 	maxcpus = vm_get_maxcpus(vm);
 	for (i = 0; i < maxcpus; i++) {
@@ -2089,7 +2209,12 @@ vm_snapshot_vcpus(struct vm *vm, struct vm_snapshot_meta *meta)
 		SNAPSHOT_VAR_OR_LEAVE(vcpu->exc_vector, meta, ret, done);
 		SNAPSHOT_VAR_OR_LEAVE(vcpu->exc_errcode_valid, meta, ret, done);
 		SNAPSHOT_VAR_OR_LEAVE(vcpu->exc_errcode, meta, ret, done);
-		SNAPSHOT_VAR_OR_LEAVE(vcpu->guest_xcr0, meta, ret, done);
+		xcr0 = vcpu->guest_xcr0;
+		SNAPSHOT_VAR_OR_LEAVE(xcr0, meta, ret, done);
+		if (!vm_valid_xcr0(xcr0))
+			return (EINVAL);
+		if (pending != NULL)
+			pending[i].xcr0 = xcr0;
 		SNAPSHOT_VAR_OR_LEAVE(vcpu->exitinfo, meta, ret, done);
 		SNAPSHOT_VAR_OR_LEAVE(vcpu->nextrip, meta, ret, done);
 
@@ -2112,14 +2237,87 @@ done:
 static int
 vm_snapshot_vm(struct vm *vm, struct vm_snapshot_meta *meta)
 {
+	struct vm_fpu_restore *pending;
+	struct savefpu *area;
+	struct vcpu *vcpu;
+	uint64_t features;
+	uint32_t version, size;
+	uint16_t i, id, maxcpus;
 	int ret;
 
-	ret = vm_snapshot_vcpus(vm, meta);
+	maxcpus = vm_get_maxcpus(vm);
+	pending = NULL;
+	if (meta->op == VM_SNAPSHOT_RESTORE) {
+		pending = mallocarray(maxcpus, sizeof(*pending), M_VM,
+		    M_WAITOK | M_ZERO);
+		if (pending == NULL)
+			return (ENOMEM);
+	}
+	ret = vm_snapshot_vcpus(vm, meta, pending);
 	if (ret != 0)
 		goto done;
 
 	SNAPSHOT_VAR_OR_LEAVE(vm->startup_cpus, meta, ret, done);
+	/* Only an exact end at the old boundary denotes a legacy image. */
+	if (pending != NULL && meta->buffer.buf_rem == 0)
+		goto done;
+
+	version = VM_FPU_VERSION;
+	size = cpu_max_ext_state_size;
+	features = vmm_get_xsave_limits()->xcr0_allowed;
+	SNAPSHOT_VAR_OR_LEAVE(version, meta, ret, done);
+	SNAPSHOT_VAR_OR_LEAVE(size, meta, ret, done);
+	SNAPSHOT_VAR_OR_LEAVE(features, meta, ret, done);
+	if (version != VM_FPU_VERSION || size != cpu_max_ext_state_size ||
+	    size < sizeof(struct savefpu) +
+	    (features != 0 ? sizeof(struct xstate_hdr) : 0) ||
+	    features != vmm_get_xsave_limits()->xcr0_allowed) {
+		ret = EOPNOTSUPP;
+		goto done;
+	}
+	for (i = 0; i < maxcpus; i++) {
+		vcpu = vm->vcpu[i];
+		if (vcpu == NULL)
+			continue;
+		id = i;
+		SNAPSHOT_VAR_OR_LEAVE(id, meta, ret, done);
+		if (id != i || vcpu->guestfpu == NULL) {
+			ret = EINVAL;
+			goto done;
+		}
+		if (pending != NULL) {
+			area = pending[i].area = fpu_save_area_alloc();
+			fpu_save_area_reset(area);
+		} else
+			area = vcpu->guestfpu;
+		ret = vm_snapshot_fpu(meta, area, features);
+		if (ret != 0)
+			goto done;
+	}
+	if (pending != NULL && meta->buffer.buf_rem != 0)
+		ret = EINVAL;
 done:
+	if (pending != NULL) {
+		for (i = 0; i < maxcpus; i++) {
+			vcpu = vm->vcpu[i];
+			if (vcpu == NULL)
+				continue;
+			area = pending[i].area;
+			if (ret == 0) {
+				vcpu->guest_xcr0 = pending[i].xcr0;
+				if (area == NULL)
+					fpu_save_area_reset(vcpu->guestfpu);
+				else
+					memcpy(vcpu->guestfpu, area,
+					    cpu_max_ext_state_size);
+			}
+			if (area != NULL) {
+				explicit_bzero(area, cpu_max_ext_state_size);
+				fpu_save_area_free(area);
+			}
+		}
+		free(pending, M_VM);
+	}
 	return (ret);
 }
 

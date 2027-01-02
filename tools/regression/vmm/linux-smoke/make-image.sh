@@ -26,14 +26,19 @@ ${CC:-cc} -static -O2 -Wall -Wextra -o "$work/root/init" "$here/init.c"
 # Keep dependency order for modular VirtIO drivers.
 drivers="virtio_pci virtio_blk virtio_net"
 extra=
-if [ "${BHYVE_BALLOON:-0}" = 1 ]; then
-	drivers="$drivers virtio_balloon"
-	extra=" bhyve_balloon=1"
-fi
-if [ "${BHYVE_WAKEUP:-0}" = 1 ]; then
-	${CC:-cc} -static -std=c11 -O2 -Wall -Wextra -o "$work/root/vmwake" \
-	    "$here/../../../../share/examples/bhyve/vmwake.c"
-	extra="$extra bhyve_wakeup=1"
+if [ "${BHYVE_MIGRATION:-0}" = 1 ]; then
+	${CC:-cc} -static -O2 -Wall -Wextra -o "$work/root/migration" "$here/migration.c"
+	extra=" bhyve_migration=1"
+else
+	if [ "${BHYVE_BALLOON:-0}" = 1 ]; then
+		drivers="$drivers virtio_balloon"
+		extra=" bhyve_balloon=1"
+	fi
+	if [ "${BHYVE_WAKEUP:-0}" = 1 ]; then
+		${CC:-cc} -static -std=c11 -O2 -Wall -Wextra -o "$work/root/vmwake" \
+		    "$here/../../../../share/examples/bhyve/vmwake.c"
+		extra="$extra bhyve_wakeup=1"
+	fi
 fi
 for driver in $drivers; do
 	modprobe --set-version "$release" --show-depends "$driver"

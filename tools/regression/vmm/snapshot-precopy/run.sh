@@ -156,5 +156,7 @@ finish "$work/resumed"
 echo "Counter at pre-copy, suspend and restore was $first, $last, $after"
 [ "$first" -gt 0 ]
 [ "$last" -gt "$first" ]
-[ "$after" -gt "$last" ]
+# A saved IRQ handler could have passed its XMM check just before the
+# counter store. Require at least one complete new interrupt on restore.
+[ "$after" -gt "$((last + 1))" ]
 echo "bhyve RAM pre-copy and restore passed"
